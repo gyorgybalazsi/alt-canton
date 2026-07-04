@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Backtrace / debug
+*.pdb
+
+# WASM component build outputs (guest crates)
+**/*.wasm
+
+# Editor / OS cruft
+.DS_Store
+*.swp
