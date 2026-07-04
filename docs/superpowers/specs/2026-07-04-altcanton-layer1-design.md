@@ -71,6 +71,15 @@ Layer 1 models a **partial order**, not a single global sequence. Causality emer
 
 `offset` remains as an assigned **identifier** on `Transaction` nodes (carried over from the indexer schema), but it is *not* the ordering authority — the causal edges are. A single global total order is deferred to the multi-participant synchronization layer.
 
+> **Terminology — "causal DAG".** *Directed Acyclic Graph of causal (happens-before) dependencies.*
+> - **Directed:** edges mean "A must come before B." An `Exercised` event depends on the `Created` node it targets/consumes, which was written by an earlier transaction — *the exercise depends on the create*.
+> - **Causal:** an edge is causal precedence — a later event could only happen because an earlier one did (a contract must exist before it is exercised or archived).
+> - **Acyclic:** following the arrows never loops back. A transaction cannot depend on a contract that does not yet exist, and a create cannot come from a transaction that depends on that create — a cycle would make "happens-before" self-contradictory. This is the acyclicity check in §7.1.
+> - **DAG, not a sequence:** two transactions with no shared history are **concurrent** — incomparable in the partial order; nothing forces one before the other. A total order would invent an ordering that the ledger does not actually require.
+> - **DAG, not a tree:** a transaction may depend on many prior contracts, and a contract may feed many later transactions — nodes have multiple parents and children, which a tree forbids.
+>
+> Note there are **two** structures layered in the graph: the *within-transaction tree* (`ACTION`/`CONSEQUENCE` edges — one transaction's action hierarchy) and the *cross-transaction causal DAG* (dependencies through shared contracts). "The ledger is a causal DAG" refers to the second.
+
 ## 5. Graph Schema
 
 Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preorder encoding (`node_id`, `last_descendant_node_id`) is **dropped** — in a graph-native ledger the tree is the `CONSEQUENCE` edges.
