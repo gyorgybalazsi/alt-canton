@@ -9,9 +9,11 @@
 
 It is built to eventually become a **real, usable ledger that runs actual workloads** — not a throwaway prototype or a research demo. That intent sets the bar: design decisions are made for production-grade rigor (clear component boundaries, atomic commits, an explicit validation engine, a load-bearing correctness suite) and follow a layered roadmap toward a full ledger. It does *not* mean the current code is production-ready — this spec is Layer 1 of four — and it does not commit to specific scale or SLAs. The Neo4j-as-authoritative-store and WASM-contract choices are still bets that the early layers are meant to prove out.
 
-This spec covers **Layer 1: the core ledger model and graph store** — the component that *validates* a proposed ledger update against the event graph and *commits* it. It is the foundation every later layer builds on, and it is where the graph-database bet is proven: the Canton ledger's causal partial order is represented directly as a Neo4j graph rather than encoded into tables.
+This spec covers **Layer 1: the core ledger model and graph store**. Layer 1 defines the ledger-model rules and can answer, deterministically, one question: *given a committed graph state G, is transaction T a legal extension of it?* — and, if so, commit T. It is the foundation every later layer builds on, and it is where the graph-database bet is proven: the Canton ledger's causal partial order is represented directly as a Neo4j graph rather than encoded into tables.
 
-Layer 1 does **not** execute smart contracts and does **not** model contract state. It receives a pre-formed, typed ledger update, checks it against the committed graph, and applies it atomically.
+**Layer 1 does not own the transaction-request lifecycle.** Deciding request admission and ordering, and — critically — resolving *conflicts* (two individually-valid requests that both consume the same active contract, where consensus must pick a winner) is the job of the **consensus / multi-participant synchronization layer** (Layer 3). That layer *invokes* Layer 1's rules; the rules are defined once, here, not duplicated. The clean line is concurrency: Layer 1 validates against a *given* state deterministically; it cannot and does not decide *which* state, or which of two competing transactions wins.
+
+Layer 1 also does **not** execute smart contracts and does **not** model contract state. It receives a pre-formed, typed ledger update, checks it against a given committed graph, and applies it atomically.
 
 ## 2. The System This Fits Into
 
@@ -19,7 +21,7 @@ The full ledger decomposes into layers, each its own spec/plan/implementation cy
 
 1. **Core ledger model + graph store** — *this spec*.
 2. **Command processing / WASM execution** — runs Rust→WASM smart contracts to produce ledger updates; home of the deferred *conformance* check.
-3. **Multi-participant synchronization** — global/commit ordering and cross-node causality.
+3. **Consensus / multi-participant synchronization** — owns the transaction-request lifecycle: request admission, global/commit ordering, cross-node causality, and conflict resolution among competing requests. Invokes Layer 1's ledger-model rules rather than redefining them.
 4. **Client API** — a Ledger-API-like submission/streaming surface.
 
 ### WASM host/guest communication model
@@ -98,20 +100,22 @@ The hybrid validation strategy maps onto a ports-and-adapters split, which keeps
 | `altcanton-model` | Typed transaction (graph-mutation) types, event and relationship types, identifiers. Pure; no I/O. | — |
 | `altcanton-validation` | Rule engine: consistency, authorization, projection. Defines the `LedgerStore` **port trait** for the graph facts it needs. No neo4rs. | `model` |
 | `altcanton-store` | neo4rs-backed typed query layer; **implements `LedgerStore`**; Cypher reachability queries and the atomic commit. | `model`, `neo4rs` |
-| `altcanton-ledger` | Orchestration: `submit(transaction) -> Result<Committed, Rejection>` wiring validation + store + atomic commit. | all above |
+| `altcanton-ledger` | Orchestration: `validate_and_commit(transaction) -> Result<Committed, Rejection>` — check the transaction against the *current* committed state and, if valid, commit atomically. This is the local check+commit path (used by Layer 1's conformance tests and, later, by a participant after consensus); it is **not** the request-admission gate, which is the consensus layer. | all above |
 | `altcanton-testkit` | Shared proptest generators + ledger-model example fixtures; an in-memory fake `LedgerStore`. | `model` |
 
 The key seam is the **`LedgerStore` port trait**, defined in `validation` and implemented in `store`. It exposes the graph-native operations validation needs (active-contract lookup, causal reachability, witness/stakeholder closure) as Cypher behind the trait. Property tests drive `validation` against the in-memory fake; the real Cypher traversals are exercised in `store` integration tests.
 
 ## 7. Validation (hybrid: Cypher reachability + Rust rules)
 
-Given a proposed transaction, Layer 1 runs three checks. Reachability/causality facts are gathered via Cypher through the `LedgerStore` port; the decision logic runs in Rust over the returned facts and the typed transaction.
+Given a proposed transaction **and a given committed graph state**, Layer 1 runs three checks. Reachability/causality facts are gathered via Cypher through the `LedgerStore` port; the decision logic runs in Rust over the returned facts and the typed transaction. All three are deterministic functions of the transaction and the committed state — they do not resolve concurrency between competing transactions, which is the consensus layer's job (§1, §9).
 
 ### 7.1 Consistency
 
-- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that **exists** and is **active** (no existing incoming `CONSUMES`).
-- No contract is consumed more than once — neither against the committed graph nor twice within the same transaction.
+- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that **exists** and is **active** in the given state (no existing incoming `CONSUMES`).
+- No contract is consumed more than once — neither against the given committed graph nor twice within the same transaction.
 - The resulting causal graph must remain **acyclic** (a transaction cannot causally depend on itself).
+
+This detects a transaction that is invalid against the given state. It does **not** resolve the case of two *individually-valid* transactions that both consume the same active contract — picking a winner requires cross-participant agreement and belongs to the consensus layer.
 
 ### 7.2 Authorization
 
@@ -142,6 +146,7 @@ Store/infrastructure errors (Neo4j connectivity, transient deadlocks) are distin
 - Executing Rust→WASM smart contracts and the **conformance** check (Layer 2).
 - Command processing (commands → interpreted transaction).
 - Contract keys and key-uniqueness.
+- The transaction-request lifecycle: request admission/ordering, conflict resolution among competing requests, and cross-participant agreement (Layer 3, consensus). Layer 1 validates only against a given committed state.
 - Multi-participant synchronization and global total ordering (Layer 3).
 - A client-facing API (Layer 4).
 - Solana sync for the alt-Canton Network (future roadmap; Solana chosen for high TPS and Rust stack consistency).
