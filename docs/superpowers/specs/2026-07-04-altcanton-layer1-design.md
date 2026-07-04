@@ -63,7 +63,7 @@ A **ledger update** is a typed value describing graph additions:
 - `CONSEQUENCE` edges among the new events (parent `Exercised` → child event) — these carry the transaction-tree structure directly.
 - `TARGET` and `CONSUMES` edges from new `Exercised` nodes onto **existing** `Created` nodes.
 
-This typed representation is simultaneously (a) what Layer 2 produces by interpreting a choice body, (b) what Layer 1 validates, and (c) the input to the neo4rs typed query layer that commits it. It is the single most important type in the system. Because Layer 2 produces it in a WASM guest, the type must round-trip across the Component-Model boundary described in §2. Its all-or-nothing nature is honored end-to-end: the `Update` chain fails atomically in Layer 2, and Layer 1's commit (§8) is a single atomic write.
+This typed representation is simultaneously (a) what Layer 2 produces by interpreting a choice body, (b) what Layer 1 validates, and (c) the input to the neo4rs typed query layer that commits it. It is the single most important type in the system. Because Layer 2 produces it in a WASM guest, the type must round-trip across the Component-Model boundary described in §2. Its all-or-nothing nature is honored end-to-end: the `Update` chain fails atomically in Layer 2, and Layer 1's commit (§9) is a single atomic write.
 
 ## 4. Ordering: Partial-Order Causality DAG
 
@@ -121,7 +121,7 @@ The key seam is the **`LedgerStore` port trait**, defined in `validation` and im
 
 ## 7. Validation (hybrid: Cypher reachability + Rust rules)
 
-Given a proposed transaction **and a given committed graph state**, Layer 1 runs three checks. Reachability/causality facts are gathered via Cypher through the `LedgerStore` port; the decision logic runs in Rust over the returned facts and the typed transaction. All three are deterministic functions of the transaction and the committed state — they do not resolve concurrency between competing transactions, which is the consensus layer's job (§1, §9).
+Given a proposed transaction **and a given committed graph state**, Layer 1 runs three checks. Reachability/causality facts are gathered via Cypher through the `LedgerStore` port; the decision logic runs in Rust over the returned facts and the typed transaction. All three are deterministic functions of the transaction and the committed state — they do not resolve concurrency between competing transactions, which is the consensus layer's job (§1, §10).
 
 ### 7.1 Consistency
 
@@ -139,14 +139,33 @@ A Rust walk over the transaction's `CONSEQUENCE` tree:
 - A consequence event is authorized by the signatories of its parent's target contract together with the exercising `acting_parties`.
 - Each event's **required authorizers must be present** among the authorizers granted at that point in the tree.
 
-The source of each event's *required* authorizers (supplied by Layer 2 vs. derived) is an open point for the plan — see §11.
+The source of each event's *required* authorizers (supplied by Layer 2 vs. derived) is an open point for the plan — see §12.
 
 ### 7.3 Privacy / Projection
 
 - For each stakeholder/witness party, compute its **projection** of the transaction via graph traversal (informees = stakeholders + witnesses of each event).
 - Verify the projection is well-formed per the ledger-model projection definition (need-to-know disclosure; divulgence handled by the traversal).
 
-## 8. Commit
+## 8. Conformance to the Canton Ledger Model Requirements
+
+The Daml/Canton ledger model defines a valid shared ledger by three integrity conditions — **consistency**, **conformance**, and **authorization** — plus a **privacy** property expressed as per-party **projection** (local ledgers). This section states each requirement (per the ledger-model spec) and exactly how alt-canton fulfills it, so the mapping is explicit rather than implied by §7.
+
+| Ledger-model requirement | Definition (paraphrased from the spec) | How alt-canton Layer 1 fulfills it |
+|--------------------------|----------------------------------------|------------------------------------|
+| **Consistency — per contract** | For every action on a contract `c`: `c` is created before (or by) the action; no action happens before `c`'s create; no action happens after a consuming exercise of `c`. (Prevents double-spend / use-after-archive.) | **§7.1.** Every `TARGET`/`CONSUMES` must reference a `Created` that **exists** and is **active** (no incoming `CONSUMES`); no contract consumed twice; the causal DAG stays **acyclic** so "before/after" is well-defined. Answered by graph reachability. **Fulfilled.** |
+| **Consistency — per key** | Key states alternate Create → consuming Exercise starting with Create; `NoSuchKey` only when the key is free/unknown; keyed actions are totally ordered. | **Deferred.** Contract keys are out of scope for Layer 1 (§10); this condition is picked up when keys are added. |
+| **Conformance** | Every top-level action on the ledger is a member of the contract model `M` — i.e., the transaction is the result of a *valid interpretation* of the contract code. | **Deferred to Layer 2.** Here `M` is the set of actions the Rust→WASM contract code can produce; conformance = interpreting that code. Layer 1 does not run contract code (§1), so it trusts the transaction's structure and defers conformance to the WASM execution layer. |
+| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise/Fetch** needs its **actors**; a **NoSuchKey** needs the key's **maintainers**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `signatories` + the exercising `acting_parties`; every event's required authorizers must be present. Create→signatories and Exercise→actors map to node properties directly. **Fulfilled** (NoSuchKey/maintainers deferred with keys; the *source* of required-authorizer metadata is an open point — §12). |
+| **Privacy — projection / local ledger** | A party sees only its projection (the *P-reduction*) of the shared causality graph: keep actions where the party is a stakeholder-informee, drop the rest. Non-stakeholder witnesses need not order those actions. | **§7.3.** Per-party projection computed by graph traversal (informees = stakeholders + witnesses per event); the materialized causal DAG (§4) is the shared causality graph, and projection is a graph reduction over it. **Fulfilled.** |
+
+Two model-level notes:
+
+- **Causality is structural, not clock-based.** Canton's protocol tracks this same causality with privacy-aware **vector clocks** because its participants each hold only a *partial* view and lack the global causality graph. alt-canton **materializes the full causal DAG** in Neo4j, so causality is answered by reachability queries and vector clocks are unnecessary at Layer 1. (They may re-appear as a design option at Layer 3, where partial per-participant views coordinate across synchronizers.)
+- **Validity vs. agreement.** The three integrity conditions are deterministic functions of a transaction and a *given* committed state — which is exactly Layer 1's remit. Choosing *which* committed state / resolving conflicts between individually-valid transactions is agreement, and belongs to the consensus layer (§1).
+
+Requirements sourced from the Daml/Canton ledger model — Integrity ([ledger-integrity](https://docs.daml.com/2.3.6/concepts/ledger-model/ledger-integrity.html)) and Causality & Local Ledgers ([local-ledger](https://docs.daml.com/1.18.1/concepts/local-ledger.html)).
+
+## 9. Commit
 
 Commit is a single atomic neo4rs transaction:
 
@@ -155,7 +174,7 @@ Commit is a single atomic neo4rs transaction:
 
 Store/infrastructure errors (Neo4j connectivity, transient deadlocks) are distinct from validation `Rejection`s; transient errors may be retried, validation rejections never are.
 
-## 9. Non-Goals (deferred to later layers)
+## 10. Non-Goals (deferred to later layers)
 
 - Executing Rust→WASM smart contracts and the **conformance** check (Layer 2).
 - Command processing (commands → interpreted transaction).
@@ -165,7 +184,7 @@ Store/infrastructure errors (Neo4j connectivity, transient deadlocks) are distin
 - A client-facing API (Layer 4).
 - Solana sync for the alt-Canton Network (future roadmap; Solana chosen for high TPS and Rust stack consistency).
 
-## 10. Success Criteria
+## 11. Success Criteria
 
 Layer 1 is correct and complete when all four hold:
 
@@ -174,7 +193,7 @@ Layer 1 is correct and complete when all four hold:
 3. **Projection round-trip** — for each committed transaction, every party's computed projection matches the ledger-model definition (witnesses/divulgence correct).
 4. **Graph-integrity assertions** — after each commit, Neo4j graph invariants hold (no dangling `TARGET`/`CONSUMES`, causal DAG acyclicity, active-contract-set consistency).
 
-## 11. Open Points (to resolve in the implementation plan)
+## 12. Open Points (to resolve in the implementation plan)
 
 1. **Identifier assignment.** How `contract_id` is minted (content-addressed / hash vs. assigned counter) and what `offset` means under a partial order (monotonic counter vs. per-causal-chain sequence). This affects how consistency checks look contracts up.
 2. **Authorization authority source.** Because Layer 1 does not run WASM, it must obtain each event's required authorizers/signatories from the emitted transaction (supplied and trusted from Layer 2) rather than deriving them. The exact shape of that supplied metadata is to be settled with the Layer 2 boundary.
