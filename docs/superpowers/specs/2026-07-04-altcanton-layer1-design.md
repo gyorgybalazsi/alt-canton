@@ -5,7 +5,9 @@
 
 ## 1. Purpose
 
-`alt-canton` is a production-track alternative implementation of the Canton ledger model, written in Rust with Neo4j as the authoritative store and Rust→WASM modules as smart contracts.
+`alt-canton` is an alternative implementation of the Canton ledger model, written in Rust with Neo4j as the authoritative store and Rust→WASM modules as smart contracts.
+
+It is built to eventually become a **real, usable ledger that runs actual workloads** — not a throwaway prototype or a research demo. That intent sets the bar: design decisions are made for production-grade rigor (clear component boundaries, atomic commits, an explicit validation engine, a load-bearing correctness suite) and follow a layered roadmap toward a full ledger. It does *not* mean the current code is production-ready — this spec is Layer 1 of four — and it does not commit to specific scale or SLAs. The Neo4j-as-authoritative-store and WASM-contract choices are still bets that the early layers are meant to prove out.
 
 This spec covers **Layer 1: the core ledger model and graph store** — the component that *validates* a proposed ledger update against the event graph and *commits* it. It is the foundation every later layer builds on, and it is where the graph-database bet is proven: the Canton ledger's causal partial order is represented directly as a Neo4j graph rather than encoded into tables.
 
