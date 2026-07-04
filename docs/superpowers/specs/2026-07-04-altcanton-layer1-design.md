@@ -46,8 +46,13 @@ The model is **append-only**. There is no mutable state anywhere.
 
 - **A contract is an immutable event.** A contract *is* a `Created` event node. Once written it never changes. There is no separate "contract state" to store, mutate, or serialize.
 - **Archival is a relationship, not a mutation.** A contract becomes archived when a `CONSUMES` edge is added from an `Exercised` node to its `Created` node. An **active contract** is a `Created` node with no incoming `CONSUMES` edge. The entire contract lifecycle is: *node exists* (created) → *edge added* (archived).
-- **A smart contract is a pure function that emits graph additions.** A Rust→WASM smart contract (Layer 2) produces a **typed Rust representation of the Cypher queries** that add event nodes and relationships to the graph. That typed representation *is* the transaction / ledger update. Executing WASM is Layer 2; Layer 1 only receives, validates, and applies the representation.
-- **Arguments are uninterpreted typed data.** `create_arguments` (on `Created`) and `choice_argument` (on `Exercised`) are typed data the contract records on the event nodes at emission time. Layer 1 stores them as node properties and never looks inside them. The validation checks read only the relationship structure and the `signatories` / `acting_parties` properties.
+- **Contract *code* is not a contract *instance*.** A contract instance is the `Created` event above. Smart contract **code** — templates and the choices defined on them — is a separate Rust→WASM artifact that lives in Layer 2. The `template_name` / code-reference on a `Created` node is the pointer from an instance back to the code that produced it.
+- **A choice body is a monad-like ledger-update computation, not a pure function.** Following Daml's `Update` monad (Haskell `do`-notation), a choice body *composes* ledger operations — create, exercise, fetch — sequentially into a *description* of ledger effects; building that description is pure, and the engine interprets it against ledger state to yield a transaction. Rust is not a functional language, so a firm Layer 2 design requirement is that the Rust smart-contract API give choice bodies this same **composable, `do`-block-style sequencing of ledger updates** — not a raw "emit graph writes" API — with the two properties that make it monadic:
+  - **Bind (data dependency):** the return value of one update can be fed into a subsequent update — e.g. `let cid = create(...); exercise(cid, ...)` — so updates chain, not merely accumulate.
+  - **All-or-nothing failure:** if any update in the chain fails, the whole composed update fails; there is no partial transaction.
+
+  Interpreting a choice body (Layer 2) is what produces the transaction — the typed graph additions defined below. Layer 1 never runs contract code; it only receives the interpreted transaction, validates it against a given state, and applies it.
+- **Arguments are uninterpreted typed data.** `create_arguments` (on `Created`) and `choice_argument` (on `Exercised`) are typed data recorded on the event nodes when the transaction is produced. Layer 1 stores them as node properties and never looks inside them. The validation checks read only the relationship structure and the `signatories` / `acting_parties` properties.
 
 ### The transaction (central artifact)
 
@@ -58,7 +63,7 @@ A **ledger update** is a typed value describing graph additions:
 - `CONSEQUENCE` edges among the new events (parent `Exercised` → child event) — these carry the transaction-tree structure directly.
 - `TARGET` and `CONSUMES` edges from new `Exercised` nodes onto **existing** `Created` nodes.
 
-This typed representation is simultaneously (a) what Layer 2 smart contracts emit, (b) what Layer 1 validates, and (c) the input to the neo4rs typed query layer that commits it. It is the single most important type in the system. Because Layer 2 emits it from a WASM guest, the type must round-trip across the Component-Model boundary described in §2.
+This typed representation is simultaneously (a) what Layer 2 produces by interpreting a choice body, (b) what Layer 1 validates, and (c) the input to the neo4rs typed query layer that commits it. It is the single most important type in the system. Because Layer 2 produces it in a WASM guest, the type must round-trip across the Component-Model boundary described in §2. Its all-or-nothing nature is honored end-to-end: the `Update` chain fails atomically in Layer 2, and Layer 1's commit (§8) is a single atomic write.
 
 ## 4. Ordering: Partial-Order Causality DAG
 
