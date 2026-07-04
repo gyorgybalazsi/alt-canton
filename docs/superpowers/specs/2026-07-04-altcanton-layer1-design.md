@@ -89,8 +89,8 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 | Label | Key properties |
 |-------|----------------|
 | `Transaction` | `offset`, `update_id`, `command_id`, `effective_at`, `record_time`, `synchronizer_id` |
-| `Created` | `contract_id`, `template_name` (WASM code reference), `signatories`, `create_arguments` (typed data), `offset` |
-| `Exercised` | `choice_name`, `target_contract_id`, `acting_parties`, `consuming`, `choice_argument` (typed data), `offset` |
+| `Created` | `contract_id`, `template_name` (WASM code reference), `signatories`, `observers`, `create_arguments` (typed data), `offset` |
+| `Exercised` | `choice_name`, `target_contract_id`, `acting_parties`, `choice_observers`, `consuming`, `choice_argument` (typed data), `offset` |
 | `Party` | `party_id` |
 
 `template_name` becomes a **code reference** (WASM module id / code hash) identifying the contract code that emitted the event, so Layer 2 can locate it.
@@ -104,6 +104,23 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 | `TARGET` | `Exercised` → `Created` | The contract being exercised |
 | `CONSUMES` | `Exercised` → `Created` | The contract archived by a consuming exercise |
 | `REQUESTED` | `Party` → `Transaction` | Party that requested the transaction |
+
+### Party roles: signatories, observers, and controllers
+
+**Semantics.** *Signatories* authorize a contract's creation and its archival, and are stakeholders (required authorizers of `Create`). *Observers* are stakeholders who only see the contract; they authorize nothing. *Choice controllers* are the actors who may exercise a choice (required authorizers of `Exercise`). *Choice observers* witness an exercise without controlling it.
+
+**Computed by Layer 2, trusted by Layer 1.** In Daml these are expressions over the contract's `Party`-typed fields (and, for controllers, the choice argument) — e.g. `signatory issuer`, `controller newOwner`. In alt-canton they are computed by **Layer 2 contract code**: the WASM module exposes pure functions the interpreter calls while producing a transaction —
+
+- per template: `signatories(args) -> {Party}`, `observers(args) -> {Party}`
+- per choice: `controllers(args, choice_arg) -> {Party}`, optionally `choice_observers(args, choice_arg) -> {Party}`
+
+Their results are **recorded onto the emitted event nodes** (`signatories`/`observers` on `Created`; `acting_parties` = the acting controllers and `choice_observers` on `Exercised`). Layer 1 does not run WASM, so it **consumes these party sets as trusted data**; that they *match what the code computes* is **conformance**, which is Layer 2's responsibility (§8). This resolves open point §12 #2: the party sets travel on the transaction and Layer 1 trusts them.
+
+**How Layer 1 uses them.**
+- *Authorization (§7.2):* required authorizers of a `Create` = its `signatories`; of an `Exercise` = its `acting_parties`.
+- *Projection (§7.3):* **stakeholders = signatories ∪ observers**; informees of a create = its stakeholders, of an exercise = stakeholders(target) ∪ actors ∪ choice-observers, with witnesses propagating down the tree. Layer 1 **derives** informees from the stored party sets — nothing extra to store.
+
+**Representation — PROPOSED, pending confirmation.** The recommended representation is **edges to `Party` nodes** — `SIGNATORY`/`OBSERVER` from `Created`→`Party`, `ACTED` (the exercise's actors) and `CHOICE_OBSERVER` from `Exercised`→`Party` — because projection and "every contract where P is a stakeholder" then become edge traversals, which is the whole graph-native bet. The alternative is the `event-graph-indexer` style (string-list properties, as shown in the tables above), which writes fewer edges but forces projection to read and parse properties. The tables above currently show the property form; **if edges are confirmed, the party-set properties are replaced by the corresponding relationships.** This choice was raised with the pilot and is left open here.
 
 ## 6. Crate Architecture (ports & adapters)
 
@@ -196,4 +213,5 @@ Layer 1 is correct and complete when all four hold:
 ## 12. Open Points (to resolve in the implementation plan)
 
 1. **Identifier assignment.** How `contract_id` is minted (content-addressed / hash vs. assigned counter) and what `offset` means under a partial order (monotonic counter vs. per-causal-chain sequence). This affects how consistency checks look contracts up.
-2. **Authorization authority source.** Because Layer 1 does not run WASM, it must obtain each event's required authorizers/signatories from the emitted transaction (supplied and trusted from Layer 2) rather than deriving them. The exact shape of that supplied metadata is to be settled with the Layer 2 boundary.
+2. **Authorization authority source — resolved (§5).** Signatories, observers, and controllers are computed by Layer 2 contract code and recorded on the emitted event nodes; Layer 1 trusts them (their correctness is conformance, a Layer 2 concern). The remaining sub-decision is the exact WIT/serialization shape of that metadata, settled with the Layer 2 boundary.
+3. **Party-set representation.** Whether signatories/observers/controllers are stored as `Party`-node **edges** (recommended, graph-native) or as **string-list properties** (indexer style). Raised with the pilot; pending confirmation (§5).
