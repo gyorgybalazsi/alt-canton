@@ -20,7 +20,7 @@ Layer 1 also does **not** execute smart contracts and does **not** model contrac
 The full ledger decomposes into layers, each its own spec/plan/implementation cycle:
 
 1. **Core ledger model + graph store** — *this spec*.
-2. **Command processing / WASM execution** — runs Rust→WASM smart contract code to produce ledger updates; home of the deferred *conformance* check.
+2. **Command processing / WASM execution** — runs Rust→WASM smart contract code to produce ledger updates; home of the deferred *conformance* check. Owns the **typed payload model** (templates/choices define typed fields and arguments) and must choose the **canonical serialization** of payloads — JSON is adequate for Layer 1 storage, but a deterministic/canonical encoding will likely be wanted here and is a prerequisite for content-addressed `contract_id`s (§12 #1). Layer 1 only stores the serialized bytes opaquely (§3).
 3. **Consensus / multi-participant synchronization** — owns the transaction-request lifecycle: request admission, global/commit ordering, cross-node causality, and conflict resolution among competing requests. Invokes Layer 1's ledger-model rules rather than redefining them.
 4. **Client API** — a Ledger-API-like submission/streaming surface.
 
@@ -52,7 +52,7 @@ The model is **append-only**. There is no mutable state anywhere.
   - **All-or-nothing failure:** if any update in the chain fails, the whole composed update fails; there is no partial transaction.
 
   Interpreting a choice body (Layer 2) is what produces the transaction — the typed graph additions defined below. Layer 1 never runs contract code; it only receives the interpreted transaction, validates it against a given state, and applies it.
-- **Arguments are uninterpreted typed data.** `create_arguments` (on `Created`) and `choice_argument` (on `Exercised`) are typed data recorded on the event nodes when the transaction is produced. Layer 1 stores them as node properties and never looks inside them. The validation checks read only the relationship structure — including the party-role edges (§5, `SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`) — never the argument contents.
+- **Arguments are typed at Layer 2, opaque-serialized at Layer 1.** `create_arguments` (on `Created`) and `choice_argument` (on `Exercised`) are *typed* values in the smart contract code — a template is a Rust struct with typed fields, and a choice takes a typed argument. Layer 1 receives them already serialized and stores them opaquely as node properties (the Layer-1 implementation uses a JSON string — a storage detail, **not** a claim that payloads are untyped). Layer 1 never looks inside them: the validation checks read only the relationship structure — including the party-role edges (§5, `SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`) — never the argument contents. The typed payload model and the canonical serialization format belong to Layer 2 (see §2).
 
 ### The transaction (central artifact)
 
