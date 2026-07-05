@@ -1,6 +1,6 @@
 # alt-canton — Layer 1: Core Ledger Model + Graph Store
 
-**Status:** Design approved (2026-07-04)
+**Status:** In review (drafted 2026-07-04)
 **Scope:** First sub-project of the alt-canton ledger. Later layers are out of scope (see Non-Goals).
 
 ## 1. Purpose
@@ -20,13 +20,13 @@ Layer 1 also does **not** execute smart contracts and does **not** model contrac
 The full ledger decomposes into layers, each its own spec/plan/implementation cycle:
 
 1. **Core ledger model + graph store** — *this spec*.
-2. **Command processing / WASM execution** — runs Rust→WASM smart contracts to produce ledger updates; home of the deferred *conformance* check.
+2. **Command processing / WASM execution** — runs Rust→WASM smart contract code to produce ledger updates; home of the deferred *conformance* check.
 3. **Consensus / multi-participant synchronization** — owns the transaction-request lifecycle: request admission, global/commit ordering, cross-node causality, and conflict resolution among competing requests. Invokes Layer 1's ledger-model rules rather than redefining them.
 4. **Client API** — a Ledger-API-like submission/streaming surface.
 
 ### WASM host/guest communication model
 
-Layer 2 runs smart contracts as sandboxed WASM guests. The **host↔guest communication model is the one implemented in `/Users/gyorgybalazsi/wasm`** and is adopted as-is:
+Layer 2 runs smart contract code as sandboxed WASM guests. The **host↔guest communication model is the one implemented in `/Users/gyorgybalazsi/wasm`** and is adopted as-is:
 
 - **WebAssembly Component Model** with a **WIT contract** (`.wit`) declaring the typed host/guest interface once. `cargo component` generates the guest-side glue; Wasmtime's `bindgen!` macro generates the host-side glue. Rich, typed data crosses the boundary with no hand-written marshalling — there is no passing of raw pointers/lengths.
 - **Sandbox per invocation:** no ambient capabilities (a guest gets only the imports the host explicitly links), fuel metering (a runaway guest traps instead of pinning a core), a memory ceiling via `StoreLimits`, and a fresh `Store` per call so no state leaks between invocations.
@@ -61,7 +61,8 @@ A **ledger update** is a typed value describing graph additions:
 - New `Created` and `Exercised` event nodes (with their properties).
 - `ACTION` edges from the new `Transaction` to its root events.
 - `CONSEQUENCE` edges among the new events (parent `Exercised` → child event) — these carry the transaction-tree structure directly.
-- `TARGET` and `CONSUMES` edges from new `Exercised` nodes onto **existing** `Created` nodes.
+- `TARGET` and `CONSUMES` edges from new `Exercised` nodes onto `Created` nodes that are either **pre-existing** (from earlier transactions) or **created earlier within this same transaction** (create-then-use).
+- `REQUESTED` edges from each submitting `Party` to the new `Transaction` — the transaction carries its requesters/submitters, which Layer 1 trusts (like the party-role edges).
 
 This typed representation is simultaneously (a) what Layer 2 produces by interpreting a choice body, (b) what Layer 1 validates, and (c) the input to the neo4rs typed query layer that commits it. It is the single most important type in the system. Because Layer 2 produces it in a WASM guest, the type must round-trip across the Component-Model boundary described in §2. Its all-or-nothing nature is honored end-to-end: the `Update` chain fails atomically in Layer 2, and Layer 1's commit (§9) is a single atomic write.
 
@@ -93,7 +94,9 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 | `Exercised` | `choice_name`, `target_contract_id`, `consuming`, `choice_argument` (typed data), `offset` |
 | `Party` | `party_id` |
 
-`template_name` becomes a **code reference** (WASM module id / code hash) identifying the contract code that emitted the event, so Layer 2 can locate it.
+`template_name` becomes a **code reference** (WASM module id / code hash) identifying the contract code that emitted the event, so Layer 2 can locate it. (The property name is retained from the indexer schema; it now holds a code reference, not a template name — a rename to `code_ref` is a candidate, deferred to keep schema churn low.)
+
+Following the Canton Ledger API, **`Fetch` and key-lookup actions are not surfaced as event nodes** — only `Created` and `Exercised` exist. Consequently fetch-based consistency and fetch divulgence are not modeled at Layer 1 (decided; §12 records this).
 
 ### Relationships
 
@@ -142,13 +145,13 @@ The key seam is the **`LedgerStore` port trait**, defined in `validation` and im
 
 ## 7. Validation (hybrid: Cypher reachability + Rust rules)
 
-Given a proposed transaction **and a given committed graph state**, Layer 1 runs three checks. Reachability/causality facts are gathered via Cypher through the `LedgerStore` port; the decision logic runs in Rust over the returned facts and the typed transaction. All three are deterministic functions of the transaction and the committed state — they do not resolve concurrency between competing transactions, which is the consensus layer's job (§1, §10).
+Given a proposed transaction **and a given committed graph state**, Layer 1 runs two **validity checks** — consistency (§7.1) and authorization (§7.2) — and **computes** each party's **projection** (§7.3), the privacy view. Reachability/causality facts are gathered via Cypher through the `LedgerStore` port; the decision logic runs in Rust over the returned facts and the typed transaction. All are deterministic functions of the transaction and the committed state — they do not resolve concurrency between competing transactions, which is the consensus layer's job (§1, §10). **Validity (accept/reject) rests on consistency and authorization only; projection is a disclosure computation, not a rejection gate** (§7.3).
 
 ### 7.1 Consistency
 
-- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that **exists** and is **active** in the given state (no existing incoming `CONSUMES`).
+- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that is **active** — either in the given committed state, or created earlier within the same transaction and not yet consumed within it (no incoming `CONSUMES`).
 - No contract is consumed more than once — neither against the given committed graph nor twice within the same transaction.
-- The resulting causal graph must remain **acyclic** (a transaction cannot causally depend on itself).
+- **Acyclicity** of the cross-transaction causal DAG is structurally guaranteed (a transaction references only already-committed contracts and its own new ones, so no cycle can form); it is asserted as a post-commit invariant (§11 #4) rather than a check that well-formed input could fail.
 
 This detects a transaction that is invalid against the given state. It does **not** resolve the case of two *individually-valid* transactions that both consume the same active contract — picking a winner requires cross-participant agreement and belongs to the consensus layer.
 
@@ -157,15 +160,17 @@ This detects a transaction that is invalid against the given state. It does **no
 A Rust walk over the transaction's `CONSEQUENCE` tree:
 
 - Root events are authorized by the requesting parties (`REQUESTED`).
-- A consequence event is authorized by the signatories of its parent's target contract together with the exercising `acting_parties`.
-- Each event's **required authorizers must be present** among the authorizers granted at that point in the tree.
+- A consequence event is authorized by the `SIGNATORY` parties of its parent's target contract together with the exercising `ACTED` parties.
+- Each event's **required authorizers must be present** among the authorizers in scope at that point in the tree. Precisely (the Daml rule): the authorization scope at the root is the `REQUESTED` parties; descending into an exercise's consequences adds `SIGNATORY`(target) ∪ `ACTED`(exercise) to the scope; an action is well-authorized iff its required authorizers (`Create` → `SIGNATORY`; `Exercise` → `ACTED`) are a subset of the scope in force at that node.
 
 The source of each event's *required* authorizers (supplied by Layer 2 vs. derived) is an open point for the plan — see §12.
 
 ### 7.3 Privacy / Projection
 
-- For each stakeholder/witness party, compute its **projection** of the transaction via graph traversal (informees = stakeholders + witnesses of each event).
-- Verify the projection is well-formed per the ledger-model projection definition (need-to-know disclosure; divulgence handled by the traversal).
+Projection is a **disclosure computation**, not a validity gate — a well-formed transaction is never *rejected* for projection reasons (privacy concerns what each party sees, not whether the transaction is legal).
+
+- For each party, compute its **projection** via graph traversal: the informees of a create are its stakeholders (`SIGNATORY` ∪ `OBSERVER`); the informees of an exercise are `SIGNATORY`(target) ∪ `ACTED` ∪ `CHOICE_OBSERVER`; a party **witnesses** an action if it is an informee of that action or of an ancestor in the `CONSEQUENCE` tree (this is where divulgence arises).
+- That each party's computed view matches the ledger-model P-reduction (including divulgence) is asserted as a **soundness property** verified by tests (§11 #3), not enforced as a commit-time rejection.
 
 ## 8. Conformance to the Canton Ledger Model Requirements
 
@@ -175,7 +180,7 @@ The Daml/Canton ledger model defines a valid shared ledger by three integrity co
 |--------------------------|----------------------------------------|------------------------------------|
 | **Consistency — per contract** | For every action on a contract `c`: `c` is created before (or by) the action; no action happens before `c`'s create; no action happens after a consuming exercise of `c`. (Prevents double-spend / use-after-archive.) | **§7.1.** Every `TARGET`/`CONSUMES` must reference a `Created` that **exists** and is **active** (no incoming `CONSUMES`); no contract consumed twice; the causal DAG stays **acyclic** so "before/after" is well-defined. Answered by graph reachability. **Fulfilled.** |
 | **Conformance** | Every top-level action on the ledger is a member of the contract model `M` — i.e., the transaction is the result of a *valid interpretation* of the contract code. | **Deferred to Layer 2.** Here `M` is the set of actions the Rust→WASM contract code can produce; conformance = interpreting that code. Layer 1 does not run contract code (§1), so it trusts the transaction's structure and defers conformance to the WASM execution layer. |
-| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise/Fetch** needs its **actors**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `signatories` + the exercising `acting_parties`; every event's required authorizers must be present. Create→signatories and Exercise→actors map to `SIGNATORY` / `ACTED` edges directly. **Fulfilled** (the *source* of required-authorizer metadata is an open point — §12). |
+| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise** needs its **actors**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `SIGNATORY` parties + the exercising `ACTED` parties; every event's required authorizers must be present. Create→signatories and Exercise→actors map to `SIGNATORY` / `ACTED` edges directly. **Fulfilled** (the *source* of required-authorizer metadata is an open point — §12). |
 | **Privacy — projection / local ledger** | A party sees only its projection (the *P-reduction*) of the shared causality graph: keep actions where the party is a stakeholder-informee, drop the rest. Non-stakeholder witnesses need not order those actions. | **§7.3.** Per-party projection computed by graph traversal (informees = stakeholders + witnesses per event); the materialized causal DAG (§4) is the shared causality graph, and projection is a graph reduction over it. **Fulfilled.** |
 
 Two model-level notes:
@@ -187,16 +192,18 @@ Requirements sourced from the Daml/Canton ledger model — Integrity ([ledger-in
 
 ## 9. Commit
 
-Commit is a single atomic neo4rs transaction:
+Read-validate-write runs as **one serializable neo4rs transaction**, so validation and the write see the same state:
 
-- On any validation failure, **nothing is written** and a typed `Rejection` (with a specific reason: inconsistent / unauthorized / projection-invalid, plus detail) is returned.
-- On success, the new nodes and all edges (`ACTION`, `CONSEQUENCE`, `TARGET`, `CONSUMES`, `REQUESTED`) are added in one transaction, and a `Committed` result (assigned identifiers) is returned.
+- On any validity failure, **nothing is written** and a typed `Rejection` (reason `inconsistent` or `unauthorized`, plus detail) is returned. Projection is not a rejection reason (§7.3).
+- On success, the new nodes and **all** edges (`ACTION`, `CONSEQUENCE`, `TARGET`, `CONSUMES`, `REQUESTED`, `SIGNATORY`, `OBSERVER`, `ACTED`, `CHOICE_OBSERVER`) are added in that transaction, and a `Committed` result (assigned identifiers) is returned.
+
+**Intra-node concurrency (decided).** Two concurrent `validate_and_commit` calls could otherwise both observe a contract active and both archive it. Layer 1 prevents this with (a) the single serializable transaction above, and (b) a Neo4j **uniqueness constraint of at most one incoming `CONSUMES` per `Created`**, so the losing concurrent double-archive is rejected by the store rather than silently double-spending. This is intra-node safety only; cross-participant conflict resolution remains the consensus layer's job (§1).
 
 Store/infrastructure errors (Neo4j connectivity, transient deadlocks) are distinct from validation `Rejection`s; transient errors may be retried, validation rejections never are.
 
 ## 10. Non-Goals (deferred to later layers)
 
-- Executing Rust→WASM smart contracts and the **conformance** check (Layer 2).
+- Executing Rust→WASM smart contract code and the **conformance** check (Layer 2).
 - Command processing (commands → interpreted transaction).
 - Contract keys — deliberately excluded from the model (no keys, hence no key-uniqueness, `NoSuchKey`, or maintainers).
 - The transaction-request lifecycle: request admission/ordering, conflict resolution among competing requests, and cross-participant agreement (Layer 3, consensus). Layer 1 validates only against a given committed state.
@@ -208,7 +215,7 @@ Store/infrastructure errors (Neo4j connectivity, transient deadlocks) are distin
 
 Layer 1 is correct and complete when all four hold:
 
-1. **Property-based invariants** — generated transactions preserve the ledger-model invariants (consistency, authorization soundness, projection soundness), tested against the in-memory fake `LedgerStore`.
+1. **Property-based invariants** — generated transactions preserve the ledger-model invariants (consistency, authorization soundness, projection soundness), tested against the in-memory fake `LedgerStore`, with a subset also run against a real Neo4j (testcontainers) so the fake cannot silently diverge from the Cypher store.
 2. **Ledger-model example conformance** — the worked examples from the Canton/Daml ledger-model spec are reproduced: valid ones accepted, invalid ones rejected with the correct reason.
 3. **Projection round-trip** — for each committed transaction, every party's computed projection matches the ledger-model definition (witnesses/divulgence correct).
 4. **Graph-integrity assertions** — after each commit, Neo4j graph invariants hold (no dangling `TARGET`/`CONSUMES`, causal DAG acyclicity, active-contract-set consistency).
@@ -218,3 +225,5 @@ Layer 1 is correct and complete when all four hold:
 1. **Identifier assignment.** How `contract_id` is minted (content-addressed / hash vs. assigned counter) and what `offset` means under a partial order (monotonic counter vs. per-causal-chain sequence). This affects how consistency checks look contracts up.
 2. **Authorization authority source — resolved (§5).** Signatories, observers, and controllers are computed by Layer 2 contract code and recorded on the emitted event nodes; Layer 1 trusts them (their correctness is conformance, a Layer 2 concern). The remaining sub-decision is the exact WIT/serialization shape of that metadata, settled with the Layer 2 boundary.
 3. **Party-set representation — resolved (§5).** Stored as `Party`-node edges (`SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`), not string-list properties.
+4. **`Transaction` metadata provenance.** Which of `synchronizer_id`, `command_id`, `update_id`, `effective_at`, `record_time` (carried over from the indexer schema) are meaningful at Layer 1, and who assigns them — there is no synchronizer (Layer 3), command processor (Layer 2), or ledger-time authority yet. Likely trimmed, or marked supplied-and-trusted, until later layers.
+5. **Decisions recorded from the design review (best-judgment defaults, confirm on return):** `Fetch`/lookup actions are **elided** from the event graph (§5); projection is a **derived computation + tested soundness property**, not a rejection gate (§7.3); intra-node concurrency uses a **serializable transaction + a ≤1-`CONSUMES`-per-`Created` uniqueness constraint** (§9).
