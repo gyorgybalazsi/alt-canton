@@ -95,4 +95,14 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     store.commit(&archive(cid.clone())).await.unwrap();
     // Second archive of the same contract must fail on the CONSUMES uniqueness constraint.
     assert!(store.commit(&archive(cid)).await.is_err());
+
+    // The rejected commit must have rolled back (not just been dropped) — otherwise its
+    // still-open transaction holds a write lock on the singleton Counter node and every
+    // subsequent commit (which bumps that counter) would hang. Prove it didn't leak by
+    // committing again and requiring it to succeed.
+    let another = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    assert!(store.commit(&another).await.is_ok());
 }

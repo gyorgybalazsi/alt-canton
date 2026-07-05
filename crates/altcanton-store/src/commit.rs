@@ -14,61 +14,79 @@ impl Neo4jStore {
     pub async fn commit(&self, tx: &Transaction) -> Result<Committed, StoreError> {
         let mut txn = self.graph.start_txn().await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
-        // 1. Assign the next offset atomically.
-        let mut rows = txn.execute(query(
-            "MERGE (c:Counter {name:'offset'}) \
-             ON CREATE SET c.value = 0 \
-             SET c.value = c.value + 1 RETURN c.value AS offset"
-        )).await.map_err(|e| StoreError::Backend(e.to_string()))?;
-        // neo4rs 0.8: `Txn::execute` returns a `RowStream` (not `DetachedRowStream`), whose
-        // `next` needs the txn handle passed back in on every call (it doesn't carry its own
-        // connection). The brief assumed a bare `rows.next().await`; adapted here and below.
-        let offset: i64 = rows.next(&mut txn).await.map_err(|e| StoreError::Backend(e.to_string()))?
-            .and_then(|r| r.get("offset").ok())
-            .ok_or_else(|| StoreError::Backend("counter returned no row".into()))?;
-        drop(rows);
-
-        // 2. Assign contract_ids to Creates by preorder index; build local->global map.
-        let mut local_to_cid: HashMap<u32, String> = HashMap::new();
-        for (idx, action) in tx.preorder() {
-            if let Action::Create(c) = action {
-                local_to_cid.insert(c.local_id.0, format!("{offset}#{idx}"));
+        // neo4rs 0.8's `Txn` has no `Drop` impl that rolls back — dropping it merely
+        // returns the connection to the pool with the transaction still open server-side
+        // (and its locks, e.g. on the singleton Counter node, still held) until that
+        // connection is next recycled. So on any error we must roll back explicitly
+        // before returning, not just let `?` drop `txn`.
+        match write_transaction(&mut txn, tx).await {
+            Ok(committed) => {
+                txn.commit().await.map_err(|e| StoreError::Backend(e.to_string()))?;
+                Ok(committed)
+            }
+            Err(e) => {
+                let _ = txn.rollback().await; // best-effort; the original error is what matters
+                Err(e)
             }
         }
-
-        // 3. Create the Transaction node + REQUESTED edges.
-        txn.run(query("CREATE (t:Transaction {offset: $offset})").param("offset", offset))
-            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-        for s in &tx.submitters {
-            txn.run(query(
-                "MERGE (p:Party {party_id:$pid}) WITH p \
-                 MATCH (t:Transaction {offset:$offset}) MERGE (p)-[:REQUESTED]->(t)"
-            ).param("pid", s.0.clone()).param("offset", offset))
-            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-        }
-
-        // 4. Write each action node + its edges, walking preorder with parent links.
-        let ordered = tx.preorder();
-        // Map preorder index -> a stable node key we can MATCH on later in this txn.
-        // We tag each event node with transient properties `tmp_offset`/`tmp_idx`.
-        for (idx, action) in &ordered {
-            write_action(&mut txn, offset, *idx, action, &local_to_cid).await?;
-        }
-        // 5. Wire ACTION (roots) and CONSEQUENCE (children) edges with `index`.
-        wire_tree_edges(&mut txn, offset, tx).await?;
-
-        // 6. Drop the transient keys.
-        txn.run(query("MATCH (n {tmp_offset:$offset}) REMOVE n.tmp_offset, n.tmp_idx")
-            .param("offset", offset))
-            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-
-        txn.commit().await.map_err(|e| StoreError::Backend(e.to_string()))?;
-
-        let mut contract_ids: Vec<(LocalId, ContractId)> = local_to_cid.into_iter()
-            .map(|(l, c)| (LocalId(l), ContractId(c))).collect();
-        contract_ids.sort_by_key(|(l, _)| l.0); // deterministic order (HashMap iteration is not)
-        Ok(Committed { offset: Offset(offset), contract_ids })
     }
+}
+
+/// Everything commit() does inside the transaction *except* the final `commit`/`rollback`,
+/// so the caller can decide which of those to call based on this function's `Result`.
+async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Committed, StoreError> {
+    // 1. Assign the next offset atomically.
+    let mut rows = txn.execute(query(
+        "MERGE (c:Counter {name:'offset'}) \
+         ON CREATE SET c.value = 0 \
+         SET c.value = c.value + 1 RETURN c.value AS offset"
+    )).await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    // neo4rs 0.8: `Txn::execute` returns a `RowStream` (not `DetachedRowStream`), whose
+    // `next` needs the txn handle passed back in on every call (it doesn't carry its own
+    // connection). The brief assumed a bare `rows.next().await`; adapted here and below.
+    let offset: i64 = rows.next(&mut *txn).await.map_err(|e| StoreError::Backend(e.to_string()))?
+        .and_then(|r| r.get("offset").ok())
+        .ok_or_else(|| StoreError::Backend("counter returned no row".into()))?;
+    drop(rows);
+
+    // 2. Assign contract_ids to Creates by preorder index; build local->global map.
+    let mut local_to_cid: HashMap<u32, String> = HashMap::new();
+    for (idx, action) in tx.preorder() {
+        if let Action::Create(c) = action {
+            local_to_cid.insert(c.local_id.0, format!("{offset}#{idx}"));
+        }
+    }
+
+    // 3. Create the Transaction node + REQUESTED edges.
+    txn.run(query("CREATE (t:Transaction {offset: $offset})").param("offset", offset))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    for s in &tx.submitters {
+        txn.run(query(
+            "MERGE (p:Party {party_id:$pid}) WITH p \
+             MATCH (t:Transaction {offset:$offset}) MERGE (p)-[:REQUESTED]->(t)"
+        ).param("pid", s.0.clone()).param("offset", offset))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+
+    // 4. Write each action node + its edges, walking preorder with parent links.
+    let ordered = tx.preorder();
+    // Map preorder index -> a stable node key we can MATCH on later in this txn.
+    // We tag each event node with transient properties `tmp_offset`/`tmp_idx`.
+    for (idx, action) in &ordered {
+        write_action(txn, offset, *idx, action, &local_to_cid).await?;
+    }
+    // 5. Wire ACTION (roots) and CONSEQUENCE (children) edges with `index`.
+    wire_tree_edges(txn, offset, tx).await?;
+
+    // 6. Drop the transient keys.
+    txn.run(query("MATCH (n {tmp_offset:$offset}) REMOVE n.tmp_offset, n.tmp_idx")
+        .param("offset", offset))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+    let mut contract_ids: Vec<(LocalId, ContractId)> = local_to_cid.into_iter()
+        .map(|(l, c)| (LocalId(l), ContractId(c))).collect();
+    contract_ids.sort_by_key(|(l, _)| l.0); // deterministic order (HashMap iteration is not)
+    Ok(Committed { offset: Offset(offset), contract_ids })
 }
 
 async fn write_action(
@@ -135,6 +153,20 @@ async fn link_target(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) 
 }
 
 async fn link_consumes(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) -> Result<(), StoreError> {
+    // The guarded write below returns zero rows both when the target doesn't exist and
+    // when it's already consumed. Check existence first (no lock needed — it's only for
+    // an accurate error message, not for the correctness guard itself) so we can tell
+    // the two cases apart.
+    let mut exists_rows = txn.execute(
+        query("MATCH (c:Created {contract_id:$cid}) RETURN count(c) > 0 AS found").param("cid", cid.to_string())
+    ).await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    let found: bool = exists_rows.next(&mut *txn).await.map_err(|e| StoreError::Backend(e.to_string()))?
+        .and_then(|r| r.get("found").ok()).unwrap_or(false);
+    drop(exists_rows);
+    if !found {
+        return Err(StoreError::Backend(format!("contract {cid} does not exist")));
+    }
+
     // Single-archival guard (§9): SET forces a write lock on the target, so a
     // concurrent archival blocks here; then create the CONSUMES edge only if the
     // contract is not already consumed. If it is, the WHERE yields no row and we
