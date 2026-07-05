@@ -6,11 +6,13 @@
 
 **Architecture:** Multi-crate Rust workspace in ports-and-adapters style. Pure domain types (`altcanton-model`) and a pure rule engine (`altcanton-validation`) that depends only on a `LedgerStore` **port trait**; a Neo4j adapter (`altcanton-store`) implements the port with `neo4rs` + Cypher; an orchestration crate (`altcanton-ledger`) wires validate-then-commit; a `altcanton-testkit` crate provides an in-memory fake store, proptest generators, and ledger-model example fixtures.
 
-**Tech Stack:** Rust (edition 2021), `neo4rs` (Neo4j Bolt driver), `serde`/`serde_json` (opaque typed payloads), `thiserror` (error types), `proptest` (property tests), `testcontainers` + `testcontainers-modules` (real Neo4j for integration tests), Neo4j 5.x.
+**Tech Stack:** Rust **edition 2024** on the **latest stable toolchain** (MSRV floor 1.85, the edition-2024 baseline), `neo4rs` (Neo4j Bolt driver), `serde`/`serde_json` (opaque typed payloads), `thiserror` (error types), `proptest` (property tests), `testcontainers` + `testcontainers-modules` (real Neo4j for integration tests), Neo4j 5.x.
+
+**Modern-Rust usage:** workspace-level `package`/`dependencies` inheritance (each crate uses `edition.workspace = true`), Cargo **resolver 3** (MSRV-aware, the edition-2024 default), `let`-else and let-chains for flatter control flow, and native `async fn` in traits where an interface is inherently async. Note: `LedgerStore` is kept **synchronous by design** — even though async-fn-in-traits is stable, a sync, runtime-free rule engine is what makes it pure and property-testable without a database (spec §6); async I/O lives in the `store` adapter's inherent methods and the orchestrator.
 
 ## Global Constraints
 
-- **Rust edition:** 2021. Workspace with `resolver = "2"`.
+- **Rust edition:** 2024, latest stable toolchain (pin via `rust-toolchain.toml`, `channel = "stable"`). Workspace with `resolver = "3"` and `[workspace.package]` inheritance.
 - **Layer 1 never runs WASM and never inspects payloads.** Validation reads only graph structure, party-role edges, and submitters. `create_arguments` / `choice_argument` are opaque (`serde_json::Value`).
 - **Edges are the single source of truth for links.** No `target_contract_id` property (use the `TARGET` edge); no `consuming` node property (an exercise is consuming iff a `CONSUMES` edge exists). Party sets are edges (`SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`), not properties.
 - **Validity = consistency + authorization only.** Projection is a computed disclosure view + tested soundness property, never a rejection reason.
@@ -27,6 +29,14 @@ These settle open points §12 #1 and the §12 #2 sub-decision. They are plan-lev
 - **`contract_id` (§12 #1):** assigned at commit as the string `"{offset}#{preorder_index}"`, where `preorder_index` is the position of the `Create` action in the transaction's preorder. Deterministic within a commit, globally unique because `offset` is unique. (Content-addressed hashing is deferred — it matters for cross-node determinism, a Layer 3 concern; YAGNI here.)
 - **Contract references in the transaction (§12 #2 shape):** an `Exercise`/`Fetch` target is a `ContractRef` — either `Existing(ContractId)` (a contract committed by an earlier transaction) or `Local(LocalId)` (a `Create` earlier in *this* transaction, referenced by its preorder index). Layer 1 resolves `Local` refs to freshly-assigned `contract_id`s at commit.
 - **Payload type:** `serde_json::Value`, stored as a JSON-string node property. Opaque to Layer 1.
+
+## Implementation Notes / API Caveats
+
+Verify these against the pinned crate versions at implementation time; the plan's code assumes them:
+- **neo4rs 0.8:** `Graph::new(uri, user, pass) -> Result<Graph>` is **synchronous** (no `.await`); `Txn` provides `run`, `run_queries`, `execute` (query-with-results, borrows `&mut txn` — drop the returned stream before the next `txn` call), and `commit`.
+- **testcontainers-modules Neo4j:** the container sets its own auth; configure and use a known password (the plan uses `Neo4j::default().with_password("password")` + login `("neo4j","password")`). Adjust to the module's actual builder if the method name differs.
+- **Commit serialization:** every commit increments the singleton `(:Counter)` node, which takes a write lock held until commit — so commits effectively serialize on it (a deliberate, acceptable Layer-1 bottleneck). This does **not** by itself close the snapshot→commit window (validation reads a snapshot *before* the commit txn), which is why single-archival is guarded under a target-node lock inside `commit`.
+- **`_lock` property:** the archival guard writes a transient `_lock` marker on the target `Created` purely to acquire its write lock; it is benign residue (not read by any query).
 
 ## File Structure
 
@@ -80,8 +90,12 @@ crates/
 ```toml
 # Cargo.toml
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -94,6 +108,15 @@ testcontainers-modules = { version = "0.11", features = ["neo4j"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
+Also create `rust-toolchain.toml` so everyone builds on the same latest stable toolchain:
+
+```toml
+# rust-toolchain.toml
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+```
+
 - [ ] **Step 2: Create the model crate manifest**
 
 ```toml
@@ -101,7 +124,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 [package]
 name = "altcanton-model"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 serde = { workspace = true }
@@ -183,8 +207,8 @@ Expected: PASS (2 tests).
 - [ ] **Step 7: Commit**
 
 ```bash
-git add Cargo.toml crates/altcanton-model
-git commit -m "feat(model): workspace + identifier newtypes"
+git add Cargo.toml rust-toolchain.toml crates/altcanton-model
+git commit -m "feat(model): workspace (edition 2024, resolver 3) + identifier newtypes"
 ```
 
 ---
@@ -372,12 +396,16 @@ git commit -m "feat(model): transaction tree types + preorder traversal"
 [package]
 name = "altcanton-validation"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 ```
 
 - [ ] **Step 2: Write the port trait and error types (no test needed — pure declarations)**
@@ -917,24 +945,22 @@ mod tests {
 
     #[test]
     fn witness_of_ancestor_sees_descendant_via_divulgence() {
-        // Root exercise informs alice; its consequence create has signatory bob only.
-        // alice witnesses the consequence because she is an informee of the ancestor.
+        // Root exercise on c1 (EmptyStore reports its signatory as bob) by actor alice;
+        // its consequence create has signatory CAROL, who is NOT an informee of the root.
         let tx = Transaction { submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractRef::Existing(ContractId("c1".into())), choice: "Do".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Create(Create { local_id: LocalId(1),
-                    code_ref: CodeRef("m#T".into()), signatories: vec![p("bob")],
+                    code_ref: CodeRef("m#T".into()), signatories: vec![p("carol")],
                     observers: vec![], arguments: json!({}) })],
             })
         ] };
-        // alice witnesses both preorder index 0 (root, she's an actor) and 1 (descendant).
-        let alice_view = projection_for(&p("alice"), &tx, &EmptyStore).unwrap();
-        assert_eq!(alice_view, vec![0, 1]);
-        // bob witnesses only the create he is a signatory of (index 1), not the ancestor.
-        let bob_view = projection_for(&p("bob"), &tx, &EmptyStore).unwrap();
-        assert_eq!(bob_view, vec![1]);
+        // alice (root actor) witnesses index 0 and, by divulgence, its descendant index 1.
+        assert_eq!(projection_for(&p("alice"), &tx, &EmptyStore).unwrap(), vec![0, 1]);
+        // carol is a stakeholder only of the consequence, so she witnesses index 1 alone.
+        assert_eq!(projection_for(&p("carol"), &tx, &EmptyStore).unwrap(), vec![1]);
     }
 }
 ```
@@ -964,46 +990,17 @@ pub fn informees(tx: &Transaction, store: &dyn LedgerStore) -> Result<Vec<Projec
     let local_sigs = index_local_signatories(tx);
     let mut out = Vec::new();
     for (idx, action) in tx.preorder() {
-        let set = match action {
-            Action::Create(c) => dedup([c.signatories.clone(), c.observers.clone()].concat()),
-            Action::Fetch(f) => {
-                let sigs = target_signatories(&f.target, store, &local_sigs)?;
-                dedup([sigs, f.actors.clone()].concat())
-            }
-            Action::Exercise(ex) => {
-                let sigs = target_signatories(&ex.target, store, &local_sigs)?;
-                dedup([sigs, ex.actors.clone(), ex.choice_observers.clone()].concat())
-            }
-        };
-        out.push(ProjectedAction { preorder_index: idx, informees: set });
+        out.push(ProjectedAction {
+            preorder_index: idx,
+            informees: action_informees(action, store, &local_sigs)?,
+        });
     }
     Ok(out)
 }
 
 /// The preorder indices a party witnesses: it is an informee of the action or of
-/// an ancestor in the tree. Divulgence arises here (§7.3).
-pub fn projection_for(party: &PartyId, tx: &Transaction, store: &dyn LedgerStore) -> Result<Vec<usize>, StoreError> {
-    let local_sigs = index_local_signatories(tx);
-    let mut witnessed = Vec::new();
-    for root in &tx.roots {
-        walk(root, party, false, store, &local_sigs, &mut next_index(&mut 0), &mut witnessed)?;
-    }
-    // `walk` above needs a shared preorder counter; use the helper below instead.
-    Ok(witnessed)
-}
-
-// A cleaner recursive walk with an explicit preorder counter.
-fn walk(
-    _unused: &Action, _p: &PartyId, _anc: bool, _s: &dyn LedgerStore,
-    _ls: &HashMap<u32, Vec<PartyId>>, _c: &mut usize, _out: &mut Vec<usize>,
-) -> Result<(), StoreError> { unreachable!("replaced by walk_indexed") }
-
-fn next_index(_c: &mut usize) -> usize { 0 }
-```
-
-Note: the projection walk needs the *same* preorder indices as `informees`. Replace the placeholder `walk`/`projection_for` above with this correct implementation (delete the two placeholder fns):
-
-```rust
+/// an ancestor in the tree. Divulgence arises here (§7.3). Uses the *same* preorder
+/// indexing as `informees` (an explicit shared counter over the depth-first walk).
 pub fn projection_for(party: &PartyId, tx: &Transaction, store: &dyn LedgerStore) -> Result<Vec<usize>, StoreError> {
     let local_sigs = index_local_signatories(tx);
     let mut counter = 0usize;
@@ -1087,8 +1084,6 @@ fn dedup(mut v: Vec<PartyId>) -> Vec<PartyId> {
 }
 ```
 
-Also fix the `informees` function to call the shared `action_informees` helper (replace its inline `match` with `action_informees(action, store, &local_sigs)?`).
-
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test -p altcanton-validation projection`
@@ -1134,7 +1129,7 @@ git commit -m "feat(validation): projection/divulgence computation + validate() 
 - Consumes: `altcanton-model`, `altcanton-validation`.
 - Produces:
   - `struct FakeStore { contracts: HashMap<ContractId, ContractInfo> }` implementing `LedgerStore`, with `FakeStore::new()`, `fn insert_active(&mut self, id: &str, sigs: &[&str], obs: &[&str])`, `fn archive(&mut self, id: &str)`.
-  - `fn arb_transaction() -> impl Strategy<Value = Transaction>` (proptest strategy producing well-formed trees).
+  - targeted proptest strategies for invariants (e.g. create-only transactions over generated party names, as in Step 3). A general `arb_transaction()` generator of arbitrary well-formed trees is deliberately deferred (writing a *well-formed*-by-construction tree generator is a task in itself); the targeted strategies plus the fixtures give the §11 #1 coverage for now.
   - `mod fixtures` with `fn valid_examples() -> Vec<(&'static str, Transaction, FakeStore)>` and `fn invalid_examples() -> Vec<(&'static str, Transaction, FakeStore, RejectionKind)>` where `enum RejectionKind { Inconsistent, Unauthorized }`. (Ledger-model worked examples — Task 12 consumes these.)
 
 - [ ] **Step 1: Create the crate manifest**
@@ -1144,7 +1139,8 @@ git commit -m "feat(validation): projection/divulgence computation + validate() 
 [package]
 name = "altcanton-testkit"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
@@ -1358,7 +1354,8 @@ git commit -m "test(testkit): fake store, proptest generator, ledger-model fixtu
 [package]
 name = "altcanton-store"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
@@ -1376,9 +1373,11 @@ testcontainers-modules = { workspace = true }
 
 ```rust
 // crates/altcanton-store/src/schema.rs
-/// Idempotent DDL run at startup. The CONSUMES relationship-uniqueness
-/// constraint (§9) enforces at most one incoming CONSUMES per Created contract,
-/// so a concurrent double-archive is rejected by the store.
+/// Idempotent DDL run at startup. Node uniqueness constraints only — these work
+/// in Neo4j Community Edition. Relationship-uniqueness constraints would require
+/// Enterprise and, on read-committed isolation, would not by themselves close the
+/// snapshot-to-commit window. Single-archival (§9) is instead enforced in `commit`
+/// (Task 10) by locking the target and guarding on the absence of a CONSUMES edge.
 pub const CONSTRAINTS: &[&str] = &[
     "CREATE CONSTRAINT contract_id_unique IF NOT EXISTS \
      FOR (c:Created) REQUIRE c.contract_id IS UNIQUE",
@@ -1386,13 +1385,10 @@ pub const CONSTRAINTS: &[&str] = &[
      FOR (t:Transaction) REQUIRE t.offset IS UNIQUE",
     "CREATE CONSTRAINT party_id_unique IF NOT EXISTS \
      FOR (p:Party) REQUIRE p.party_id IS UNIQUE",
-    // At most one CONSUMES edge may point at a given Created contract.
-    "CREATE CONSTRAINT one_consumes_per_created IF NOT EXISTS \
-     FOR ()-[r:CONSUMES]-() REQUIRE (r.target) IS REL UNIQUE",
 ];
 ```
 
-Note on the `one_consumes_per_created` constraint: Neo4j relationship-uniqueness constraints are keyed on a relationship *property*. Store the target `contract_id` on the `CONSUMES` relationship as property `target` and make it unique. (The commit code in Task 10 sets `r.target = contract_id`.)
+Single-archival (≤1 `CONSUMES` per `Created`, §9) is enforced in `commit` (Task 10), not by a relationship constraint: the commit takes a write lock on the target `Created` and creates the `CONSUMES` edge only if none exists, so a concurrent second archival blocks on the lock and then fails the guard. This works on Community Edition and closes the snapshot-to-commit window.
 
 ```rust
 // crates/altcanton-store/src/lib.rs
@@ -1407,9 +1403,8 @@ pub struct Neo4jStore {
 
 impl Neo4jStore {
     pub async fn connect(uri: &str, user: &str, pass: &str) -> Result<Self, StoreError> {
-        let graph = Graph::new(uri, user, pass)
-            .await
-            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        // neo4rs `Graph::new` is synchronous (returns Result); the connection is lazy.
+        let graph = Graph::new(uri, user, pass).map_err(|e| StoreError::Backend(e.to_string()))?;
         Ok(Self { graph })
     }
 
@@ -1433,9 +1428,9 @@ use altcanton_store::Neo4jStore;
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
 async fn start() -> (impl Sized, Neo4jStore) {
-    let container = Neo4j::default().start().await.unwrap();
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = Neo4jStore::connect(&uri, "neo4j", "neo4j").await.unwrap();
+    let store = Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap();
     (container, store)
 }
 
@@ -1731,8 +1726,9 @@ impl Neo4jStore {
 
         txn.commit().await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
-        let contract_ids = local_to_cid.into_iter()
+        let mut contract_ids: Vec<(LocalId, ContractId)> = local_to_cid.into_iter()
             .map(|(l, c)| (LocalId(l), ContractId(c))).collect();
+        contract_ids.sort_by_key(|(l, _)| l.0); // deterministic order (HashMap iteration is not)
         Ok(Committed { offset: Offset(offset), contract_ids })
     }
 }
@@ -1801,12 +1797,24 @@ async fn link_target(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) 
 }
 
 async fn link_consumes(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) -> Result<(), StoreError> {
-    // r.target carries the contract_id so the relationship-uniqueness constraint applies.
-    txn.run(query(
-        "MATCH (n {tmp_offset:$o, tmp_idx:$i}), (c:Created {contract_id:$cid}) \
-         CREATE (n)-[:CONSUMES {target:$cid}]->(c)"
+    // Single-archival guard (§9): SET forces a write lock on the target, so a
+    // concurrent archival blocks here; then create the CONSUMES edge only if the
+    // contract is not already consumed. If it is, the WHERE yields no row and we
+    // fail the whole commit transaction (it rolls back — nothing is written).
+    let mut rows = txn.execute(query(
+        "MATCH (c:Created {contract_id:$cid}) SET c._lock = $o \
+         WITH c WHERE NOT EXISTS { (c)<-[:CONSUMES]-() } \
+         MATCH (n {tmp_offset:$o, tmp_idx:$i}) \
+         CREATE (n)-[:CONSUMES]->(c) RETURN 1 AS ok"
     ).param("o", offset).param("i", idx as i64).param("cid", cid.to_string()))
-    .await.map_err(|e| StoreError::Backend(e.to_string()))
+    .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    let created = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    // Drop the stream (releases the &mut txn borrow) before returning to the caller.
+    drop(rows);
+    match created {
+        Some(_) => Ok(()),
+        None => Err(StoreError::Backend(format!("contract {cid} already consumed"))),
+    }
 }
 
 async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str, parties: &[PartyId]) -> Result<(), StoreError> {
@@ -1893,7 +1901,8 @@ git commit -m "feat(store): atomic commit of transaction trees + causal/party ed
 [package]
 name = "altcanton-ledger"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
@@ -1901,6 +1910,8 @@ altcanton-validation = { path = "../altcanton-validation" }
 altcanton-store = { path = "../altcanton-store" }
 
 [dev-dependencies]
+altcanton-testkit = { path = "../altcanton-testkit" }
+neo4rs = { workspace = true }
 tokio = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
@@ -1919,9 +1930,9 @@ use serde_json::json;
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
 async fn start() -> (impl Sized, Neo4jStore) {
-    let container = Neo4j::default().start().await.unwrap();
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = Neo4jStore::connect(&uri, "neo4j", "neo4j").await.unwrap();
+    let store = Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -2027,9 +2038,9 @@ use altcanton_testkit::fixtures;
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
 async fn start() -> (impl Sized, Neo4jStore) {
-    let container = Neo4j::default().start().await.unwrap();
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = Neo4jStore::connect(&uri, "neo4j", "neo4j").await.unwrap();
+    let store = Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -2076,17 +2087,18 @@ use serde_json::json;
 #[test]
 fn projection_round_trip_divulgence() {
     let mut store = FakeStore::new();
-    store.insert_active("c1", &["bob"], &[]);
+    store.insert_active("c1", &["bob"], &[]); // c1's signatory is bob
     let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: ContractRef::Existing(ContractId("c1".into())),
             choice: "Do".into(), actors: vec![PartyId("alice".into())], choice_observers: vec![],
             argument: json!({}), consuming: false,
             consequences: vec![Action::Create(Create { local_id: LocalId(1), code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId("bob".into())], observers: vec![], arguments: json!({}) })] })
+                signatories: vec![PartyId("carol".into())], observers: vec![], arguments: json!({}) })] })
     ] };
-    // alice witnesses root(0) and its consequence(1) via divulgence; bob only the create(1).
+    // alice (root actor) witnesses root(0) and, by divulgence, its consequence(1);
+    // carol is a stakeholder only of the consequence, so she witnesses index 1 alone.
     assert_eq!(projection_for(&PartyId("alice".into()), &tx, &store).unwrap(), vec![0, 1]);
-    assert_eq!(projection_for(&PartyId("bob".into()), &tx, &store).unwrap(), vec![1]);
+    assert_eq!(projection_for(&PartyId("carol".into()), &tx, &store).unwrap(), vec![1]);
 }
 ```
 
