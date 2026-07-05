@@ -68,7 +68,7 @@ This typed representation is simultaneously (a) what Layer 2 produces by interpr
 
 ## 4. Ordering: Partial-Order Causality DAG
 
-Layer 1 models a **partial order**, not a single global sequence. Causality emerges from the graph: an `Exercised` node's `TARGET`/`CONSUMES` edge points to a `Created` node, which was written by some earlier `Transaction`; that establishes a happens-before edge between transactions. The committed ledger is therefore a causal DAG.
+Layer 1 models a **partial order**, not a single global sequence. Causality emerges from the graph: an `Exercised` or `Fetched` node's `TARGET`/`CONSUMES` edge points to a `Created` node written by some earlier `Transaction`; that establishes a happens-before edge between transactions. The committed ledger is therefore a causal DAG.
 
 `offset` remains as an assigned **identifier** on `Transaction` nodes (carried over from the indexer schema), but it is *not* the ordering authority — the causal edges are. A single global total order is deferred to the multi-participant synchronization layer.
 
@@ -89,22 +89,24 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 
 | Label | Key properties |
 |-------|----------------|
-| `Transaction` | `offset`, `update_id`, `command_id`, `effective_at`, `record_time`, `synchronizer_id` |
+| `Transaction` | `offset` (the assigned transaction identifier — semantics per §12 #1) |
 | `Created` | `contract_id`, `template_name` (WASM code reference), `create_arguments` (typed data), `offset` |
-| `Exercised` | `choice_name`, `target_contract_id`, `consuming`, `choice_argument` (typed data), `offset` |
-| `Fetched` | `target_contract_id`, `offset` |
+| `Exercised` | `choice_name`, `choice_argument` (typed data), `offset` |
+| `Fetched` | `offset` |
 | `Party` | `party_id` |
 
 `template_name` becomes a **code reference** (WASM module id / code hash) identifying the contract code that emitted the event, so Layer 2 can locate it. (The property name is retained from the indexer schema; it now holds a code reference, not a template name — a rename to `code_ref` is a candidate, deferred to keep schema churn low.)
 
 **`Fetch` actions are first-class events.** A fetch reads a contract without archiving it, modeled as a `Fetched` node with a `TARGET` to the fetched `Created` and `ACTED` edges to the fetching parties (no `CONSUMES`, no consequences). This makes **fetch consistency** (a fetch targets an active contract) and **fetch divulgence** (the fetched contract is disclosed to the fetch's informees) enforced/recorded at Layer 1. Key-lookup (`NoSuchKey`) actions remain out of scope, since keys are excluded (§10).
 
+**Edges are the single source of truth for links.** An event's target contract is the `TARGET` edge — there is no duplicated `target_contract_id` property — and an exercise is consuming *iff* it has a `CONSUMES` edge, so there is no separate `consuming` flag. This mirrors the party-set decision: relationships, not properties, carry structure. **Within-transaction action order** (needed to make "created *earlier* in the same transaction" meaningful, since Neo4j relationships are unordered) is carried by the `index` property on `ACTION` and `CONSEQUENCE` edges; the ledger-model action order is the tree preorder under those indices.
+
 ### Relationships
 
 | Type | From → To | Meaning |
 |------|-----------|---------|
-| `ACTION` | `Transaction` → `Created`/`Exercised`/`Fetched` | Root-level events of the transaction |
-| `CONSEQUENCE` | `Exercised` → `Created`/`Exercised`/`Fetched` | Child event produced by an exercise (the tree) |
+| `ACTION` | `Transaction` → `Created`/`Exercised`/`Fetched` | Root-level events of the transaction; carries an `index` property giving root-action order |
+| `CONSEQUENCE` | `Exercised` → `Created`/`Exercised`/`Fetched` | Child event produced by an exercise (the tree); carries an `index` property giving child order |
 | `TARGET` | `Exercised`/`Fetched` → `Created` | The contract being exercised or fetched |
 | `CONSUMES` | `Exercised` → `Created` | The contract archived by a consuming exercise |
 | `REQUESTED` | `Party` → `Transaction` | Party that requested the transaction |
@@ -150,7 +152,7 @@ Given a proposed transaction **and a given committed graph state**, Layer 1 runs
 
 ### 7.1 Consistency
 
-- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that is **active** — either in the given committed state, or created earlier within the same transaction and not yet consumed within it (no incoming `CONSUMES`). `TARGET` covers both exercises and fetches, so a **fetch** also requires an active target.
+- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that is **active** — either in the given committed state, or created **earlier in this transaction's action preorder** (§4) and not yet consumed within it (no incoming `CONSUMES`). `TARGET` covers both exercises and fetches, so a **fetch** also requires an active target.
 - No contract is consumed more than once — neither against the given committed graph nor twice within the same transaction.
 - **Acyclicity** of the cross-transaction causal DAG is structurally guaranteed (a transaction references only already-committed contracts and its own new ones, so no cycle can form); it is asserted as a post-commit invariant (§11 #4) rather than a check that well-formed input could fail.
 
@@ -226,7 +228,7 @@ Layer 1 is correct and complete when all four hold:
 1. **Identifier assignment.** How `contract_id` is minted (content-addressed / hash vs. assigned counter) and what `offset` means under a partial order (monotonic counter vs. per-causal-chain sequence). This affects how consistency checks look contracts up.
 2. **Authorization authority source — resolved (§5).** Signatories, observers, and controllers are computed by Layer 2 contract code and recorded on the emitted event nodes; Layer 1 trusts them (their correctness is conformance, a Layer 2 concern). The remaining sub-decision is the exact WIT/serialization shape of that metadata, settled with the Layer 2 boundary.
 3. **Party-set representation — resolved (§5).** Stored as `Party`-node edges (`SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`), not string-list properties.
-4. **`Transaction` metadata provenance.** Which of `synchronizer_id`, `command_id`, `update_id`, `effective_at`, `record_time` (carried over from the indexer schema) are meaningful at Layer 1, and who assigns them — there is no synchronizer (Layer 3), command processor (Layer 2), or ledger-time authority yet. Likely trimmed, or marked supplied-and-trusted, until later layers.
+4. **`Transaction` metadata provenance — resolved (§5).** Trimmed to the minimum Layer 1 needs: an assigned transaction identifier (`offset`) plus the causal edges. `synchronizer_id`, `command_id`, `update_id`, `effective_at`, and `record_time` are dropped from Layer 1 and arrive with the layers that produce them (command processing, consensus/synchronizer). (`offset`'s exact minting/semantics under the partial order is #1.)
 5. **Decisions recorded from the design review:**
    - `Fetch` actions are **modeled as first-class `Fetched` events** (§5), so fetch consistency and fetch divulgence are enforced (key-lookup remains out of scope). *Pilot-confirmed.*
    - Projection is a **derived computation + tested soundness property**, not a rejection gate (§7, §7.3). *Pilot-confirmed.*
