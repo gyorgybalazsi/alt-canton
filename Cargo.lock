@@ -12,6 +12,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "altcanton-ledger"
+version = "0.1.0"
+dependencies = [
+ "altcanton-model",
+ "altcanton-store",
+ "altcanton-testkit",
+ "altcanton-validation",
+ "neo4rs",
+ "serde_json",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+]
+
+[[package]]
 name = "altcanton-model"
 version = "0.1.0"
 dependencies = [

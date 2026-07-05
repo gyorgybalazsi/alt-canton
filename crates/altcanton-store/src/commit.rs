@@ -5,6 +5,7 @@ use altcanton_validation::StoreError;
 use neo4rs::query;
 use std::collections::HashMap;
 
+#[derive(Debug)]
 pub struct Committed {
     pub offset: Offset,
     pub contract_ids: Vec<(LocalId, ContractId)>,
