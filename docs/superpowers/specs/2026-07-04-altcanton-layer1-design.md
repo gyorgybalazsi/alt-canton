@@ -52,7 +52,7 @@ The model is **append-only**. There is no mutable state anywhere.
   - **All-or-nothing failure:** if any update in the chain fails, the whole composed update fails; there is no partial transaction.
 
   Interpreting a choice body (Layer 2) is what produces the transaction — the typed graph additions defined below. Layer 1 never runs contract code; it only receives the interpreted transaction, validates it against a given state, and applies it.
-- **Arguments are uninterpreted typed data.** `create_arguments` (on `Created`) and `choice_argument` (on `Exercised`) are typed data recorded on the event nodes when the transaction is produced. Layer 1 stores them as node properties and never looks inside them. The validation checks read only the relationship structure and the `signatories` / `acting_parties` properties.
+- **Arguments are uninterpreted typed data.** `create_arguments` (on `Created`) and `choice_argument` (on `Exercised`) are typed data recorded on the event nodes when the transaction is produced. Layer 1 stores them as node properties and never looks inside them. The validation checks read only the relationship structure — including the party-role edges (§5, `SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`) — never the argument contents.
 
 ### The transaction (central artifact)
 
@@ -89,8 +89,8 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 | Label | Key properties |
 |-------|----------------|
 | `Transaction` | `offset`, `update_id`, `command_id`, `effective_at`, `record_time`, `synchronizer_id` |
-| `Created` | `contract_id`, `template_name` (WASM code reference), `signatories`, `observers`, `create_arguments` (typed data), `offset` |
-| `Exercised` | `choice_name`, `target_contract_id`, `acting_parties`, `choice_observers`, `consuming`, `choice_argument` (typed data), `offset` |
+| `Created` | `contract_id`, `template_name` (WASM code reference), `create_arguments` (typed data), `offset` |
+| `Exercised` | `choice_name`, `target_contract_id`, `consuming`, `choice_argument` (typed data), `offset` |
 | `Party` | `party_id` |
 
 `template_name` becomes a **code reference** (WASM module id / code hash) identifying the contract code that emitted the event, so Layer 2 can locate it.
@@ -104,6 +104,10 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 | `TARGET` | `Exercised` → `Created` | The contract being exercised |
 | `CONSUMES` | `Exercised` → `Created` | The contract archived by a consuming exercise |
 | `REQUESTED` | `Party` → `Transaction` | Party that requested the transaction |
+| `SIGNATORY` | `Created` → `Party` | Signatory of the contract (authorizes create/archive; stakeholder) |
+| `OBSERVER` | `Created` → `Party` | Observer of the contract (non-authorizing stakeholder) |
+| `ACTED` | `Exercised` → `Party` | Acting party (controller) of the exercise |
+| `CHOICE_OBSERVER` | `Exercised` → `Party` | Observer of the exercise (witness, non-controlling) |
 
 ### Party roles: signatories, observers, and controllers
 
@@ -114,13 +118,13 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 - per template: `signatories(args) -> {Party}`, `observers(args) -> {Party}`
 - per choice: `controllers(args, choice_arg) -> {Party}`, optionally `choice_observers(args, choice_arg) -> {Party}`
 
-Their results are **recorded onto the emitted event nodes** (`signatories`/`observers` on `Created`; `acting_parties` = the acting controllers and `choice_observers` on `Exercised`). Layer 1 does not run WASM, so it **consumes these party sets as trusted data**; that they *match what the code computes* is **conformance**, which is Layer 2's responsibility (§8). This resolves open point §12 #2: the party sets travel on the transaction and Layer 1 trusts them.
+Their results are **recorded on the emitted transaction as party-role edges** (`SIGNATORY`/`OBSERVER` from `Created`→`Party`; `ACTED` = the acting controllers and `CHOICE_OBSERVER` from `Exercised`→`Party`). Layer 1 does not run WASM, so it **consumes these party sets as trusted data**; that they *match what the code computes* is **conformance**, which is Layer 2's responsibility (§8). This resolves open point §12 #2: the party sets travel on the transaction and Layer 1 trusts them.
 
 **How Layer 1 uses them.**
-- *Authorization (§7.2):* required authorizers of a `Create` = its `signatories`; of an `Exercise` = its `acting_parties`.
-- *Projection (§7.3):* **stakeholders = signatories ∪ observers**; informees of a create = its stakeholders, of an exercise = stakeholders(target) ∪ actors ∪ choice-observers, with witnesses propagating down the tree. Layer 1 **derives** informees from the stored party sets — nothing extra to store.
+- *Authorization (§7.2):* required authorizers of a `Create` = its `SIGNATORY` parties; of an `Exercise` = its `ACTED` parties.
+- *Projection (§7.3):* **stakeholders = `SIGNATORY` ∪ `OBSERVER`**; informees of a create = its stakeholders, of an exercise = stakeholders(target) ∪ actors (`ACTED`) ∪ choice-observers (`CHOICE_OBSERVER`), with witnesses propagating down the tree. Layer 1 **derives** informees by following these edges — nothing extra to store.
 
-**Representation — PROPOSED, pending confirmation.** The recommended representation is **edges to `Party` nodes** — `SIGNATORY`/`OBSERVER` from `Created`→`Party`, `ACTED` (the exercise's actors) and `CHOICE_OBSERVER` from `Exercised`→`Party` — because projection and "every contract where P is a stakeholder" then become edge traversals, which is the whole graph-native bet. The alternative is the `event-graph-indexer` style (string-list properties, as shown in the tables above), which writes fewer edges but forces projection to read and parse properties. The tables above currently show the property form; **if edges are confirmed, the party-set properties are replaced by the corresponding relationships.** This choice was raised with the pilot and is left open here.
+**Representation — edges to `Party` nodes (decided).** Party sets are stored as relationships — `SIGNATORY`/`OBSERVER` from `Created`→`Party`, and `ACTED` (the exercise's actors) and `CHOICE_OBSERVER` from `Exercised`→`Party` (see the relationships table above) — not as string-list properties. Projection and "every contract where P is a stakeholder" are then edge traversals, matching the graph-native bet. This diverges deliberately from the `event-graph-indexer`, which stores these as display properties; alt-canton needs them traversable for the projection check (§7.3).
 
 ## 6. Crate Architecture (ports & adapters)
 
@@ -171,7 +175,7 @@ The Daml/Canton ledger model defines a valid shared ledger by three integrity co
 |--------------------------|----------------------------------------|------------------------------------|
 | **Consistency — per contract** | For every action on a contract `c`: `c` is created before (or by) the action; no action happens before `c`'s create; no action happens after a consuming exercise of `c`. (Prevents double-spend / use-after-archive.) | **§7.1.** Every `TARGET`/`CONSUMES` must reference a `Created` that **exists** and is **active** (no incoming `CONSUMES`); no contract consumed twice; the causal DAG stays **acyclic** so "before/after" is well-defined. Answered by graph reachability. **Fulfilled.** |
 | **Conformance** | Every top-level action on the ledger is a member of the contract model `M` — i.e., the transaction is the result of a *valid interpretation* of the contract code. | **Deferred to Layer 2.** Here `M` is the set of actions the Rust→WASM contract code can produce; conformance = interpreting that code. Layer 1 does not run contract code (§1), so it trusts the transaction's structure and defers conformance to the WASM execution layer. |
-| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise/Fetch** needs its **actors**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `signatories` + the exercising `acting_parties`; every event's required authorizers must be present. Create→signatories and Exercise→actors map to node properties directly. **Fulfilled** (the *source* of required-authorizer metadata is an open point — §12). |
+| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise/Fetch** needs its **actors**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `signatories` + the exercising `acting_parties`; every event's required authorizers must be present. Create→signatories and Exercise→actors map to `SIGNATORY` / `ACTED` edges directly. **Fulfilled** (the *source* of required-authorizer metadata is an open point — §12). |
 | **Privacy — projection / local ledger** | A party sees only its projection (the *P-reduction*) of the shared causality graph: keep actions where the party is a stakeholder-informee, drop the rest. Non-stakeholder witnesses need not order those actions. | **§7.3.** Per-party projection computed by graph traversal (informees = stakeholders + witnesses per event); the materialized causal DAG (§4) is the shared causality graph, and projection is a graph reduction over it. **Fulfilled.** |
 
 Two model-level notes:
@@ -213,4 +217,4 @@ Layer 1 is correct and complete when all four hold:
 
 1. **Identifier assignment.** How `contract_id` is minted (content-addressed / hash vs. assigned counter) and what `offset` means under a partial order (monotonic counter vs. per-causal-chain sequence). This affects how consistency checks look contracts up.
 2. **Authorization authority source — resolved (§5).** Signatories, observers, and controllers are computed by Layer 2 contract code and recorded on the emitted event nodes; Layer 1 trusts them (their correctness is conformance, a Layer 2 concern). The remaining sub-decision is the exact WIT/serialization shape of that metadata, settled with the Layer 2 boundary.
-3. **Party-set representation.** Whether signatories/observers/controllers are stored as `Party`-node **edges** (recommended, graph-native) or as **string-list properties** (indexer style). Raised with the pilot; pending confirmation (§5).
+3. **Party-set representation — resolved (§5).** Stored as `Party`-node edges (`SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`), not string-list properties.
