@@ -52,3 +52,47 @@ async fn reads_active_and_archived_and_unknown() {
     assert_eq!(snap.contract_info(&ContractId("a1".into())).unwrap().signatories,
                vec![altcanton_model::PartyId("alice".into())]);
 }
+
+use altcanton_model::{CodeRef, LocalId, PartyId};
+use altcanton_model::transaction::{Action, Create, Transaction};
+use serde_json::json;
+
+#[tokio::test]
+async fn commit_create_then_read_active() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({"x":1}) })
+    ] };
+    let committed = store.commit(&tx).await.unwrap();
+    assert_eq!(committed.contract_ids.len(), 1);
+    let (_local, cid) = &committed.contract_ids[0];
+    let info = store.contract_info_async(cid).await.unwrap();
+    assert_eq!(info.status, ContractStatus::Active);
+    assert_eq!(info.signatories, vec![PartyId("alice".into())]);
+}
+
+#[tokio::test]
+async fn double_archive_is_rejected_by_uniqueness_constraint() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    // Create c, then commit two separate archiving transactions on it.
+    let create = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    let committed = store.commit(&create).await.unwrap();
+    let cid = committed.contract_ids[0].1.clone();
+
+    let archive = |cid: altcanton_model::ContractId| Transaction {
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
+            target: altcanton_model::transaction::ContractRef::Existing(cid),
+            choice: "Archive".into(), actors: vec![PartyId("alice".into())],
+            choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })],
+    };
+    store.commit(&archive(cid.clone())).await.unwrap();
+    // Second archive of the same contract must fail on the CONSUMES uniqueness constraint.
+    assert!(store.commit(&archive(cid)).await.is_err());
+}

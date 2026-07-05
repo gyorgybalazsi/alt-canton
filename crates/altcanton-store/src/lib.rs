@@ -1,6 +1,8 @@
+pub mod commit;
 pub mod reads;
 pub mod schema;
 
+pub use commit::Committed;
 pub use reads::SnapshotStore;
 
 use altcanton_validation::StoreError;
