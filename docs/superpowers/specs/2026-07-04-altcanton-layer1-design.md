@@ -58,10 +58,10 @@ The model is **append-only**. There is no mutable state anywhere.
 
 A **ledger update** is a typed value describing graph additions:
 
-- New `Created` and `Exercised` event nodes (with their properties).
+- New `Created`, `Exercised`, and `Fetched` event nodes (with their properties).
 - `ACTION` edges from the new `Transaction` to its root events.
 - `CONSEQUENCE` edges among the new events (parent `Exercised` → child event) — these carry the transaction-tree structure directly.
-- `TARGET` and `CONSUMES` edges from new `Exercised` nodes onto `Created` nodes that are either **pre-existing** (from earlier transactions) or **created earlier within this same transaction** (create-then-use).
+- `TARGET` edges (from a new `Exercised` or `Fetched`) and `CONSUMES` edges (from a consuming `Exercised`) onto `Created` nodes that are either **pre-existing** (from earlier transactions) or **created earlier within this same transaction** (create-then-use).
 - `REQUESTED` edges from each submitting `Party` to the new `Transaction` — the transaction carries its requesters/submitters, which Layer 1 trusts (like the party-role edges).
 
 This typed representation is simultaneously (a) what Layer 2 produces by interpreting a choice body, (b) what Layer 1 validates, and (c) the input to the neo4rs typed query layer that commits it. It is the single most important type in the system. Because Layer 2 produces it in a WASM guest, the type must round-trip across the Component-Model boundary described in §2. Its all-or-nothing nature is honored end-to-end: the `Update` chain fails atomically in Layer 2, and Layer 1's commit (§9) is a single atomic write.
@@ -92,24 +92,25 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 | `Transaction` | `offset`, `update_id`, `command_id`, `effective_at`, `record_time`, `synchronizer_id` |
 | `Created` | `contract_id`, `template_name` (WASM code reference), `create_arguments` (typed data), `offset` |
 | `Exercised` | `choice_name`, `target_contract_id`, `consuming`, `choice_argument` (typed data), `offset` |
+| `Fetched` | `target_contract_id`, `offset` |
 | `Party` | `party_id` |
 
 `template_name` becomes a **code reference** (WASM module id / code hash) identifying the contract code that emitted the event, so Layer 2 can locate it. (The property name is retained from the indexer schema; it now holds a code reference, not a template name — a rename to `code_ref` is a candidate, deferred to keep schema churn low.)
 
-Following the Canton Ledger API, **`Fetch` and key-lookup actions are not surfaced as event nodes** — only `Created` and `Exercised` exist. Consequently fetch-based consistency and fetch divulgence are not modeled at Layer 1 (decided; §12 records this).
+**`Fetch` actions are first-class events.** A fetch reads a contract without archiving it, modeled as a `Fetched` node with a `TARGET` to the fetched `Created` and `ACTED` edges to the fetching parties (no `CONSUMES`, no consequences). This makes **fetch consistency** (a fetch targets an active contract) and **fetch divulgence** (the fetched contract is disclosed to the fetch's informees) enforced/recorded at Layer 1. Key-lookup (`NoSuchKey`) actions remain out of scope, since keys are excluded (§10).
 
 ### Relationships
 
 | Type | From → To | Meaning |
 |------|-----------|---------|
-| `ACTION` | `Transaction` → `Created`/`Exercised` | Root-level events of the transaction |
-| `CONSEQUENCE` | `Exercised` → `Created`/`Exercised` | Child event produced by an exercise (the tree) |
-| `TARGET` | `Exercised` → `Created` | The contract being exercised |
+| `ACTION` | `Transaction` → `Created`/`Exercised`/`Fetched` | Root-level events of the transaction |
+| `CONSEQUENCE` | `Exercised` → `Created`/`Exercised`/`Fetched` | Child event produced by an exercise (the tree) |
+| `TARGET` | `Exercised`/`Fetched` → `Created` | The contract being exercised or fetched |
 | `CONSUMES` | `Exercised` → `Created` | The contract archived by a consuming exercise |
 | `REQUESTED` | `Party` → `Transaction` | Party that requested the transaction |
 | `SIGNATORY` | `Created` → `Party` | Signatory of the contract (authorizes create/archive; stakeholder) |
 | `OBSERVER` | `Created` → `Party` | Observer of the contract (non-authorizing stakeholder) |
-| `ACTED` | `Exercised` → `Party` | Acting party (controller) of the exercise |
+| `ACTED` | `Exercised`/`Fetched` → `Party` | Acting party of the exercise or fetch (required authorizer) |
 | `CHOICE_OBSERVER` | `Exercised` → `Party` | Observer of the exercise (witness, non-controlling) |
 
 ### Party roles: signatories, observers, and controllers
@@ -149,7 +150,7 @@ Given a proposed transaction **and a given committed graph state**, Layer 1 runs
 
 ### 7.1 Consistency
 
-- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that is **active** — either in the given committed state, or created earlier within the same transaction and not yet consumed within it (no incoming `CONSUMES`).
+- Every `TARGET` and `CONSUMES` edge must reference a `Created` node that is **active** — either in the given committed state, or created earlier within the same transaction and not yet consumed within it (no incoming `CONSUMES`). `TARGET` covers both exercises and fetches, so a **fetch** also requires an active target.
 - No contract is consumed more than once — neither against the given committed graph nor twice within the same transaction.
 - **Acyclicity** of the cross-transaction causal DAG is structurally guaranteed (a transaction references only already-committed contracts and its own new ones, so no cycle can form); it is asserted as a post-commit invariant (§11 #4) rather than a check that well-formed input could fail.
 
@@ -161,7 +162,7 @@ A Rust walk over the transaction's `CONSEQUENCE` tree:
 
 - Root events are authorized by the requesting parties (`REQUESTED`).
 - A consequence event is authorized by the `SIGNATORY` parties of its parent's target contract together with the exercising `ACTED` parties.
-- Each event's **required authorizers must be present** among the authorizers in scope at that point in the tree. Precisely (the Daml rule): the authorization scope at the root is the `REQUESTED` parties; descending into an exercise's consequences adds `SIGNATORY`(target) ∪ `ACTED`(exercise) to the scope; an action is well-authorized iff its required authorizers (`Create` → `SIGNATORY`; `Exercise` → `ACTED`) are a subset of the scope in force at that node.
+- Each event's **required authorizers must be present** among the authorizers in scope at that point in the tree. Precisely (the Daml rule): the authorization scope at the root is the `REQUESTED` parties; descending into an exercise's consequences adds `SIGNATORY`(target) ∪ `ACTED`(exercise) to the scope; an action is well-authorized iff its required authorizers (`Create` → `SIGNATORY`; `Exercise`/`Fetch` → `ACTED`) are a subset of the scope in force at that node.
 
 The source of each event's *required* authorizers (supplied by Layer 2 vs. derived) is an open point for the plan — see §12.
 
@@ -169,7 +170,7 @@ The source of each event's *required* authorizers (supplied by Layer 2 vs. deriv
 
 Projection is a **disclosure computation**, not a validity gate — a well-formed transaction is never *rejected* for projection reasons (privacy concerns what each party sees, not whether the transaction is legal).
 
-- For each party, compute its **projection** via graph traversal: the informees of a create are its stakeholders (`SIGNATORY` ∪ `OBSERVER`); the informees of an exercise are `SIGNATORY`(target) ∪ `ACTED` ∪ `CHOICE_OBSERVER`; a party **witnesses** an action if it is an informee of that action or of an ancestor in the `CONSEQUENCE` tree (this is where divulgence arises).
+- For each party, compute its **projection** via graph traversal: the informees of a create are its stakeholders (`SIGNATORY` ∪ `OBSERVER`); of an exercise, `SIGNATORY`(target) ∪ `ACTED` ∪ `CHOICE_OBSERVER`; of a **fetch**, `SIGNATORY`(target) ∪ `ACTED`. A party **witnesses** an action if it is an informee of that action or of an ancestor in the `CONSEQUENCE` tree — this is where divulgence arises, and a fetch is a primary divulgence source (it discloses the fetched contract to its informees and to witnesses up the tree).
 - That each party's computed view matches the ledger-model P-reduction (including divulgence) is asserted as a **soundness property** verified by tests (§11 #3), not enforced as a commit-time rejection.
 
 ## 8. Conformance to the Canton Ledger Model Requirements
@@ -180,7 +181,7 @@ The Daml/Canton ledger model defines a valid shared ledger by three integrity co
 |--------------------------|----------------------------------------|------------------------------------|
 | **Consistency — per contract** | For every action on a contract `c`: `c` is created before (or by) the action; no action happens before `c`'s create; no action happens after a consuming exercise of `c`. (Prevents double-spend / use-after-archive.) | **§7.1.** Every `TARGET`/`CONSUMES` must reference a `Created` that **exists** and is **active** (no incoming `CONSUMES`); no contract consumed twice; the causal DAG stays **acyclic** so "before/after" is well-defined. Answered by graph reachability. **Fulfilled.** |
 | **Conformance** | Every top-level action on the ledger is a member of the contract model `M` — i.e., the transaction is the result of a *valid interpretation* of the contract code. | **Deferred to Layer 2.** Here `M` is the set of actions the Rust→WASM contract code can produce; conformance = interpreting that code. Layer 1 does not run contract code (§1), so it trusts the transaction's structure and defers conformance to the WASM execution layer. |
-| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise** needs its **actors**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `SIGNATORY` parties + the exercising `ACTED` parties; every event's required authorizers must be present. Create→signatories and Exercise→actors map to `SIGNATORY` / `ACTED` edges directly. **Fulfilled** (the *source* of required-authorizer metadata is an open point — §12). |
+| **Authorization** | Required authorizers: a **Create** needs the contract's **signatories**; an **Exercise** or **Fetch** needs its **actors**. A commit is **well-authorized** iff every subaction is authorized by at least its required authorizers — top-level actions by the requesters, and every exercise consequence by the signatories of the target contract *and* the actors of the exercise. | **§7.2.** Rust walk over the `CONSEQUENCE` tree: root events authorized by `REQUESTED` parties; each consequence authorized by the target `Created`'s `SIGNATORY` parties + the exercising `ACTED` parties; every event's required authorizers must be present. Create→signatories and Exercise→actors map to `SIGNATORY` / `ACTED` edges directly. **Fulfilled** (the *source* of required-authorizer metadata is an open point — §12). |
 | **Privacy — projection / local ledger** | A party sees only its projection (the *P-reduction*) of the shared causality graph: keep actions where the party is a stakeholder-informee, drop the rest. Non-stakeholder witnesses need not order those actions. | **§7.3.** Per-party projection computed by graph traversal (informees = stakeholders + witnesses per event); the materialized causal DAG (§4) is the shared causality graph, and projection is a graph reduction over it. **Fulfilled.** |
 
 Two model-level notes:
@@ -226,4 +227,7 @@ Layer 1 is correct and complete when all four hold:
 2. **Authorization authority source — resolved (§5).** Signatories, observers, and controllers are computed by Layer 2 contract code and recorded on the emitted event nodes; Layer 1 trusts them (their correctness is conformance, a Layer 2 concern). The remaining sub-decision is the exact WIT/serialization shape of that metadata, settled with the Layer 2 boundary.
 3. **Party-set representation — resolved (§5).** Stored as `Party`-node edges (`SIGNATORY`/`OBSERVER`/`ACTED`/`CHOICE_OBSERVER`), not string-list properties.
 4. **`Transaction` metadata provenance.** Which of `synchronizer_id`, `command_id`, `update_id`, `effective_at`, `record_time` (carried over from the indexer schema) are meaningful at Layer 1, and who assigns them — there is no synchronizer (Layer 3), command processor (Layer 2), or ledger-time authority yet. Likely trimmed, or marked supplied-and-trusted, until later layers.
-5. **Decisions recorded from the design review (best-judgment defaults, confirm on return):** `Fetch`/lookup actions are **elided** from the event graph (§5); projection is a **derived computation + tested soundness property**, not a rejection gate (§7.3); intra-node concurrency uses a **serializable transaction + a ≤1-`CONSUMES`-per-`Created` uniqueness constraint** (§9).
+5. **Decisions recorded from the design review:**
+   - `Fetch` actions are **modeled as first-class `Fetched` events** (§5), so fetch consistency and fetch divulgence are enforced (key-lookup remains out of scope). *Pilot-confirmed.*
+   - Projection is a **derived computation + tested soundness property**, not a rejection gate (§7, §7.3). *Pilot-confirmed.*
+   - Intra-node concurrency uses a **serializable transaction + a ≤1-`CONSUMES`-per-`Created` uniqueness constraint** (§9). *Pilot-confirmed.*
