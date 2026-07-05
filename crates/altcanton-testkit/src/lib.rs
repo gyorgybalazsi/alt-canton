@@ -35,11 +35,107 @@ impl LedgerStore for FakeStore {
     }
 }
 
+/// Proptest strategies producing well-formed ledger transactions (§11 #1).
+pub mod generators {
+    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use altcanton_model::{CodeRef, LocalId, PartyId};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    /// Shape of one root-level step. `build` turns it into concrete actions, allocating
+    /// local ids and only referencing contracts it has already created and not consumed
+    /// — so every generated transaction is consistent (§7.1); and every signatory/actor
+    /// is the single submitter, so every transaction is well-authorized (§7.2). Both by
+    /// construction, which is what lets the property tests assert "valid tx validates".
+    #[derive(Clone, Debug)]
+    enum Step {
+        /// A plain create signed by the submitter.
+        Create,
+        /// A create, then a consuming exercise (by the submitter) that archives it.
+        CreateThenConsume,
+        /// A create, then a non-consuming exercise (by the submitter) whose single
+        /// consequence creates a child signed by the submitter — a nested tree.
+        CreateThenExerciseWithChild,
+    }
+
+    fn arb_step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            Just(Step::Create),
+            Just(Step::CreateThenConsume),
+            Just(Step::CreateThenExerciseWithChild),
+        ]
+    }
+
+    fn create(local: u32, party: &PartyId) -> Action {
+        Action::Create(Create {
+            local_id: LocalId(local),
+            code_ref: CodeRef("m#T".into()),
+            signatories: vec![party.clone()],
+            observers: vec![],
+            arguments: json!({}),
+        })
+    }
+
+    fn build(party: PartyId, steps: Vec<Step>) -> Transaction {
+        let mut roots = Vec::new();
+        let mut next: u32 = 0;
+        for step in steps {
+            match step {
+                Step::Create => {
+                    roots.push(create(next, &party));
+                    next += 1;
+                }
+                Step::CreateThenConsume => {
+                    let l = next;
+                    next += 1;
+                    roots.push(create(l, &party));
+                    roots.push(Action::Exercise(Exercise {
+                        target: ContractRef::Local(LocalId(l)),
+                        choice: "Archive".into(),
+                        actors: vec![party.clone()],
+                        choice_observers: vec![],
+                        argument: json!({}),
+                        consuming: true,
+                        consequences: vec![],
+                    }));
+                }
+                Step::CreateThenExerciseWithChild => {
+                    let parent = next;
+                    let child = next + 1;
+                    next += 2;
+                    roots.push(create(parent, &party));
+                    roots.push(Action::Exercise(Exercise {
+                        target: ContractRef::Local(LocalId(parent)),
+                        choice: "Do".into(),
+                        actors: vec![party.clone()],
+                        choice_observers: vec![],
+                        argument: json!({}),
+                        consuming: false,
+                        consequences: vec![create(child, &party)],
+                    }));
+                }
+            }
+        }
+        Transaction { submitters: vec![party], roots }
+    }
+
+    /// A `Strategy` yielding well-formed `Transaction`s over a small party set:
+    /// create-only or create-then-exercise trees, all signed/acted by a single
+    /// submitter, hence consistent and well-authorized by construction (§7).
+    pub fn arb_valid_transaction() -> impl Strategy<Value = Transaction> {
+        let party = prop::sample::select(vec!["alice", "bob", "carol"])
+            .prop_map(|s| PartyId(s.to_string()));
+        let steps = prop::collection::vec(arb_step(), 1..5);
+        (party, steps).prop_map(|(p, s)| build(p, s))
+    }
+}
+
 #[cfg(test)]
 mod props {
     use super::*;
-    use altcanton_model::{CodeRef, LocalId};
+    use crate::generators::arb_valid_transaction;
     use altcanton_model::transaction::{Action, Create, Transaction};
+    use altcanton_model::{CodeRef, LocalId};
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -59,9 +155,18 @@ mod props {
             };
             prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
         }
+
+        // §11 #1: a generated well-formed transaction satisfies both ledger-model
+        // validity checks and therefore validates against the in-memory fake.
+        #[test]
+        fn generated_transactions_preserve_validity_invariants(tx in arb_valid_transaction()) {
+            let store = FakeStore::new();
+            prop_assert!(altcanton_validation::consistency::check_consistency(&tx, &store).is_ok());
+            prop_assert!(altcanton_validation::authorization::check_authorization(&tx, &store).is_ok());
+            prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
+        }
     }
 
-    #[cfg(test)]
     mod fixture_tests {
         use super::super::fixtures::{self, RejectionKind};
         use altcanton_validation::{validate, RejectionReason};
