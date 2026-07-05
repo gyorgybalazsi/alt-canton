@@ -17,3 +17,4 @@ tokio = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 serde_json = { workspace = true }
+proptest = { workspace = true }

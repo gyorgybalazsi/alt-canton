@@ -20,6 +20,7 @@ dependencies = [
  "altcanton-testkit",
  "altcanton-validation",
  "neo4rs",
+ "proptest",
  "serde_json",
  "testcontainers",
  "testcontainers-modules",
