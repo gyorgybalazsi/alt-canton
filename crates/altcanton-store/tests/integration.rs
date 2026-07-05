@@ -39,7 +39,7 @@ async fn reads_active_and_archived_and_unknown() {
     store.graph.run(neo4rs::query(
         "CREATE (c:Created {contract_id:'a2', template_name:'m#T', offset:1}) \
          CREATE (e:Exercised {choice_name:'Archive', offset:2}) \
-         MERGE (e)-[:TARGET]->(c) MERGE (e)-[:CONSUMES {target:'a2'}]->(c)"
+         MERGE (e)-[:TARGET]->(c) MERGE (e)-[:CONSUMES]->(c)"
     )).await.unwrap();
 
     let snap = store.snapshot_for(&[
@@ -107,4 +107,96 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
     ] };
     assert!(store.commit(&another).await.is_ok());
+}
+
+use altcanton_model::transaction::{ContractRef, Exercise, Fetch};
+
+// I1: commit() must re-check that a TARGET's Created is active *inside the commit txn*,
+// not merely at snapshot time. A non-consuming exercise or a fetch whose target was
+// archived by an earlier commit must be rejected by commit() directly (rolling back),
+// closing the snapshot->commit window for non-consuming actions. This drives commit()
+// straight (bypassing validate_and_commit) so it proves the store-layer guard itself.
+#[tokio::test]
+async fn commit_rejects_non_consuming_exercise_on_archived_target() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+
+    // Create c, then archive it via a consuming exercise.
+    let create = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    let cid = store.commit(&create).await.unwrap().contract_ids[0].1.clone();
+    let archive = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractRef::Existing(cid.clone()), choice: "Archive".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            consuming: true, consequences: vec![] })
+    ] };
+    store.commit(&archive).await.unwrap();
+
+    // A non-consuming exercise on the now-archived contract must be rejected by commit().
+    let nonconsuming = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractRef::Existing(cid.clone()), choice: "Peek".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            consuming: false, consequences: vec![] })
+    ] };
+    assert!(store.commit(&nonconsuming).await.is_err());
+
+    // A fetch on the archived contract must likewise be rejected by commit().
+    let fetch = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Fetch(Fetch { target: ContractRef::Existing(cid), actors: vec![PartyId("alice".into())] })
+    ] };
+    assert!(store.commit(&fetch).await.is_err());
+}
+
+// I2: commit a nested tree (an Exercise with two Create consequences) end-to-end and
+// assert the CONSEQUENCE edges, their `index` ordering, and the assigned contract_ids
+// all follow the transaction preorder.
+#[tokio::test]
+async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+
+    // Seed an active target c0 for the root exercise.
+    let seed = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    let c0 = store.commit(&seed).await.unwrap().contract_ids[0].1.clone();
+
+    // Root = non-consuming Exercise on c0 with two Create consequences (local 1, local 2).
+    // Preorder indices: 0 = Exercise, 1 = create(1), 2 = create(2).
+    let child = |local: u32| Action::Create(Create { local_id: LocalId(local),
+        code_ref: CodeRef("m#T".into()), signatories: vec![PartyId("alice".into())],
+        observers: vec![], arguments: json!({}) });
+    let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractRef::Existing(c0), choice: "Do".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            consuming: false, consequences: vec![child(1), child(2)] })
+    ] };
+    let committed = store.commit(&tx).await.unwrap();
+    let offset = committed.offset.0;
+
+    // contract_ids follow preorder: local 1 -> {offset}#1, local 2 -> {offset}#2.
+    let by_local: std::collections::HashMap<u32, String> = committed.contract_ids.iter()
+        .map(|(l, c)| (l.0, c.0.clone())).collect();
+    assert_eq!(by_local[&1], format!("{offset}#1"));
+    assert_eq!(by_local[&2], format!("{offset}#2"));
+
+    // The Exercised node (this txn's root) has two CONSEQUENCE edges to the two Created
+    // children, ordered by `index` 0,1 and pointing at the preorder-matching contract_ids.
+    let mut rows = store.graph.execute(neo4rs::query(
+        "MATCH (t:Transaction {offset:$o})-[:ACTION]->(e:Exercised)-[r:CONSEQUENCE]->(c:Created) \
+         RETURN r.index AS idx, c.contract_id AS cid ORDER BY r.index"
+    ).param("o", offset)).await.unwrap();
+    let mut got = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let idx: i64 = row.get("idx").unwrap();
+        let cid: String = row.get("cid").unwrap();
+        got.push((idx, cid));
+    }
+    assert_eq!(got, vec![
+        (0, format!("{offset}#1")),
+        (1, format!("{offset}#2")),
+    ]);
 }

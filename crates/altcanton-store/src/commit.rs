@@ -50,11 +50,16 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
         .ok_or_else(|| StoreError::Backend("counter returned no row".into()))?;
     drop(rows);
 
+    // Single preorder walk with parent + child-position context; every step below
+    // (contract_id assignment, node writes, edge wiring) reads from this one vec, so
+    // node ordering can never drift the way two independent traversals could.
+    let nodes = tx.preorder_nodes();
+
     // 2. Assign contract_ids to Creates by preorder index; build local->global map.
     let mut local_to_cid: HashMap<u32, String> = HashMap::new();
-    for (idx, action) in tx.preorder() {
-        if let Action::Create(c) = action {
-            local_to_cid.insert(c.local_id.0, format!("{offset}#{idx}"));
+    for n in &nodes {
+        if let Action::Create(c) = n.action {
+            local_to_cid.insert(c.local_id.0, format!("{offset}#{}", n.index));
         }
     }
 
@@ -69,18 +74,42 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     }
 
-    // 4. Write each action node + its edges, walking preorder with parent links.
-    let ordered = tx.preorder();
-    // Map preorder index -> a stable node key we can MATCH on later in this txn.
-    // We tag each event node with transient properties `tmp_offset`/`tmp_idx`.
-    for (idx, action) in &ordered {
-        write_action(txn, offset, *idx, action, &local_to_cid).await?;
+    // 4. Write each action node + its edges. Each event node is tagged with transient
+    // properties `tmp_offset`/`tmp_idx` so later steps can MATCH it within this txn.
+    for n in &nodes {
+        write_action(txn, offset, n.index, n.action, &local_to_cid).await?;
     }
-    // 5. Wire ACTION (roots) and CONSEQUENCE (children) edges with `index`.
-    wire_tree_edges(txn, offset, tx).await?;
+    // 5. Wire ACTION (roots) and CONSEQUENCE (children) edges with `index`, driven by
+    // the same walk: a root (parent == None) gets an ACTION edge from the Transaction;
+    // every other node gets a CONSEQUENCE edge from its parent. `child_pos` is the edge
+    // `index`.
+    for n in &nodes {
+        match n.parent {
+            None => {
+                txn.run(query(
+                    "MATCH (t:Transaction {offset:$o}), (n {tmp_offset:$o, tmp_idx:$i}) \
+                     MERGE (t)-[:ACTION {index:$pos}]->(n)"
+                ).param("o", offset).param("i", n.index as i64).param("pos", n.child_pos as i64))
+                .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+            Some(parent_idx) => {
+                txn.run(query(
+                    "MATCH (parent {tmp_offset:$o, tmp_idx:$pi}), (child {tmp_offset:$o, tmp_idx:$ci}) \
+                     MERGE (parent)-[:CONSEQUENCE {index:$pos}]->(child)"
+                ).param("o", offset).param("pi", parent_idx as i64)
+                 .param("ci", n.index as i64).param("pos", n.child_pos as i64))
+                .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+        }
+    }
 
-    // 6. Drop the transient keys.
+    // 6. Drop the transient keys: `tmp_offset`/`tmp_idx` on this txn's new event nodes,
+    // and `_lock` on every node this txn write-locked (target/consumed contracts, which
+    // may belong to earlier transactions and so aren't tagged with `tmp_offset`).
     txn.run(query("MATCH (n {tmp_offset:$offset}) REMOVE n.tmp_offset, n.tmp_idx")
+        .param("offset", offset))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    txn.run(query("MATCH (c {_lock:$offset}) REMOVE c._lock")
         .param("offset", offset))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
@@ -146,11 +175,31 @@ fn resolve(target: &ContractRef, local_to_cid: &HashMap<u32, String>) -> String 
 }
 
 async fn link_target(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) -> Result<(), StoreError> {
-    txn.run(query(
-        "MATCH (n {tmp_offset:$o, tmp_idx:$i}), (c:Created {contract_id:$cid}) \
-         MERGE (n)-[:TARGET]->(c)"
+    // Commit-time active re-check (§7.1/§9): the consistency snapshot was read in
+    // autocommit *before* this txn opened, so a concurrent commit could have archived
+    // the target in the window between. Mirror `link_consumes`: `SET` forces a write
+    // lock on the target so a concurrent archival serializes behind us, then create the
+    // TARGET edge only if the contract exists and has no incoming CONSUMES. This closes
+    // the snapshot->commit window for non-consuming exercises and fetches; the whole
+    // commit fails (rolls back) if the target is archived or absent. For a *consuming*
+    // exercise this runs before `link_consumes` on the same target — the CONSUMES edge
+    // does not exist yet at this point, so this check passes and link_consumes then adds
+    // it. A Local target created earlier in this same txn is active (no CONSUMES yet),
+    // so create-then-use still commits.
+    let mut rows = txn.execute(query(
+        "MATCH (c:Created {contract_id:$cid}) SET c._lock = $o \
+         WITH c WHERE NOT EXISTS { (c)<-[:CONSUMES]-() } \
+         MATCH (n {tmp_offset:$o, tmp_idx:$i}) \
+         MERGE (n)-[:TARGET]->(c) RETURN 1 AS ok"
     ).param("o", offset).param("i", idx as i64).param("cid", cid.to_string()))
-    .await.map_err(|e| StoreError::Backend(e.to_string()))
+    .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    let created = rows.next(&mut *txn).await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    // Drop the stream (releases the &mut txn borrow) before returning to the caller.
+    drop(rows);
+    match created {
+        Some(_) => Ok(()),
+        None => Err(StoreError::Backend(format!("target contract {cid} is absent or archived"))),
+    }
 }
 
 async fn link_consumes(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) -> Result<(), StoreError> {
@@ -176,7 +225,7 @@ async fn link_consumes(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str
         "MATCH (c:Created {contract_id:$cid}) SET c._lock = $o \
          WITH c WHERE NOT EXISTS { (c)<-[:CONSUMES]-() } \
          MATCH (n {tmp_offset:$o, tmp_idx:$i}) \
-         CREATE (n)-[:CONSUMES {target:$cid}]->(c) RETURN 1 AS ok"
+         CREATE (n)-[:CONSUMES]->(c) RETURN 1 AS ok"
     ).param("o", offset).param("i", idx as i64).param("cid", cid.to_string()))
     .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     let created = rows.next(&mut *txn).await.map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -195,38 +244,6 @@ async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str,
              MERGE (p:Party {{party_id:$pid}}) MERGE (n)-[:{rel}]->(p)"
         )).param("o", offset).param("i", idx as i64).param("pid", p.0.clone()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-    }
-    Ok(())
-}
-
-async fn wire_tree_edges(txn: &mut neo4rs::Txn, offset: i64, tx: &Transaction) -> Result<(), StoreError> {
-    // Recompute preorder with parent + child-position info.
-    let mut counter = 0usize;
-    for (child_pos, root) in tx.roots.iter().enumerate() {
-        let my_idx = counter; counter += 1;
-        // ACTION edge from the Transaction to this root, with index = child_pos.
-        txn.run(query(
-            "MATCH (t:Transaction {offset:$o}), (n {tmp_offset:$o, tmp_idx:$i}) \
-             MERGE (t)-[:ACTION {index:$pos}]->(n)"
-        ).param("o", offset).param("i", my_idx as i64).param("pos", child_pos as i64))
-        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-        wire_children(txn, offset, my_idx, root, &mut counter).await?;
-    }
-    Ok(())
-}
-
-async fn wire_children(txn: &mut neo4rs::Txn, offset: i64, parent_idx: usize, action: &Action, counter: &mut usize) -> Result<(), StoreError> {
-    if let Action::Exercise(ex) = action {
-        for (child_pos, child) in ex.consequences.iter().enumerate() {
-            let child_idx = *counter; *counter += 1;
-            txn.run(query(
-                "MATCH (parent {tmp_offset:$o, tmp_idx:$pi}), (child {tmp_offset:$o, tmp_idx:$ci}) \
-                 MERGE (parent)-[:CONSEQUENCE {index:$pos}]->(child)"
-            ).param("o", offset).param("pi", parent_idx as i64)
-             .param("ci", child_idx as i64).param("pos", child_pos as i64))
-            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-            Box::pin(wire_children(txn, offset, child_idx, child, counter)).await?;
-        }
     }
     Ok(())
 }
