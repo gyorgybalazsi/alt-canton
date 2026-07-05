@@ -96,10 +96,12 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // Second archive of the same contract must fail on the CONSUMES uniqueness constraint.
     assert!(store.commit(&archive(cid)).await.is_err());
 
-    // The rejected commit must have rolled back (not just been dropped) — otherwise its
-    // still-open transaction holds a write lock on the singleton Counter node and every
-    // subsequent commit (which bumps that counter) would hang. Prove it didn't leak by
-    // committing again and requiring it to succeed.
+    // Sanity check that the store is still usable after a rejected archival — NOT a
+    // regression guard for the rollback fix itself: this test runs sequentially on a
+    // single pooled connection, so deadpool's checkout-time `RESET` would absorb an
+    // un-rolled-back transaction here too, masking a missing `txn.rollback()`. Rollback
+    // correctness is established by code review of the explicit commit-or-rollback
+    // branch in `Neo4jStore::commit()`, not by this assertion.
     let another = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
