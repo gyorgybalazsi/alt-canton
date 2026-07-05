@@ -1,5 +1,3 @@
-// Authorization rules — filled in Task 5
-
 use crate::error::{Rejection, RejectionReason};
 use crate::store::LedgerStore;
 use altcanton_model::transaction::{Action, ContractRef, Transaction};
@@ -87,7 +85,7 @@ mod tests {
     use super::*;
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
     use altcanton_model::{CodeRef, ContractId};
-    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Fetch, Transaction};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -150,6 +148,27 @@ mod tests {
                 actors: vec![p("carol")], choice_observers: vec![], argument: json!({}),
                 consuming: false, consequences: vec![],
             })
+        ] };
+        assert!(check_authorization(&tx, &store).is_err());
+    }
+
+    // A Fetch's required authorizers are its actors (§7.2) — same rule as Exercise.
+    #[test]
+    fn accepts_fetch_whose_actor_is_a_requester() {
+        let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
+        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+            Action::Fetch(Fetch { target: ContractRef::Existing(ContractId("c1".into())),
+                actors: vec![p("alice")] })
+        ] };
+        assert!(check_authorization(&tx, &store).is_ok());
+    }
+
+    #[test]
+    fn rejects_fetch_whose_actor_did_not_authorize() {
+        let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
+        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+            Action::Fetch(Fetch { target: ContractRef::Existing(ContractId("c1".into())),
+                actors: vec![p("carol")] })
         ] };
         assert!(check_authorization(&tx, &store).is_err());
     }

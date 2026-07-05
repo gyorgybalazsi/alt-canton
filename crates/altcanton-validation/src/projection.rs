@@ -112,7 +112,7 @@ mod tests {
     use super::*;
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
     use altcanton_model::{CodeRef, ContractId, LocalId, PartyId};
-    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Fetch, Transaction};
     use serde_json::json;
 
     struct EmptyStore;
@@ -154,5 +154,44 @@ mod tests {
         assert_eq!(projection_for(&p("alice"), &tx, &EmptyStore).unwrap(), vec![0, 1]);
         // carol is a stakeholder only of the consequence, so she witnesses index 1 alone.
         assert_eq!(projection_for(&p("carol"), &tx, &EmptyStore).unwrap(), vec![1]);
+    }
+
+    // Fetch informees are SIGNATORY(target) ∪ ACTED (§7.3) — no choice observers,
+    // and (unlike an exercise) the target's signatories still count.
+    #[test]
+    fn fetch_informees_are_target_signatories_and_actors() {
+        // create local0 (signatory bob), then fetch it with actor alice.
+        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+                signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
+            Action::Fetch(Fetch { target: ContractRef::Local(LocalId(0)), actors: vec![p("alice")] }),
+        ] };
+        let inf = informees(&tx, &EmptyStore).unwrap();
+        // index 1 is the fetch; its informees are {bob (target sig), alice (actor)}.
+        let mut got = inf[1].informees.clone();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, vec![p("alice"), p("bob")]);
+    }
+
+    // A fetch is a primary divulgence source: an ancestor-witness of the fetch sees
+    // the fetched contract even when it is not one of the fetch's own informees.
+    #[test]
+    fn witness_of_ancestor_sees_fetch_via_divulgence() {
+        // create local0 (signatory bob); exercise it (actor alice, non-consuming) with a
+        // consequence that fetches local0 with actor bob. alice is an informee of the
+        // exercise but NOT of the fetch (fetch informees = {bob}), yet witnesses it.
+        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+                signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
+            Action::Exercise(Exercise { target: ContractRef::Local(LocalId(0)), choice: "Do".into(),
+                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                consuming: false,
+                consequences: vec![Action::Fetch(Fetch {
+                    target: ContractRef::Local(LocalId(0)), actors: vec![p("bob")] })] }),
+        ] };
+        // Preorder: 0 = create, 1 = exercise, 2 = fetch (consequence of 1).
+        // alice: not a stakeholder of create(0); informee of exercise(1); witnesses
+        // fetch(2) by divulgence from its ancestor exercise.
+        assert_eq!(projection_for(&p("alice"), &tx, &EmptyStore).unwrap(), vec![1, 2]);
     }
 }

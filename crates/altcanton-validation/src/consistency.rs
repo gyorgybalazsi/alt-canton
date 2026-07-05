@@ -85,7 +85,7 @@ mod tests {
     use super::*;
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
     use altcanton_model::{ContractId, LocalId, PartyId};
-    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Fetch, Transaction};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -108,6 +108,9 @@ mod tests {
             local_id: LocalId(local), code_ref: altcanton_model::CodeRef("m#T".into()),
             signatories: vec![PartyId("a".into())], observers: vec![], arguments: json!({}),
         })
+    }
+    fn fetch(target: ContractRef) -> Action {
+        Action::Fetch(Fetch { target, actors: vec![PartyId("a".into())] })
     }
 
     #[test]
@@ -163,5 +166,43 @@ mod tests {
             create(5),
         ] };
         assert!(check_consistency(&tx, &store).is_err());
+    }
+
+    // A fetch targets a contract via a TARGET edge (§5), so like an exercise it
+    // requires an active target (§7.1) — but it never consumes.
+    #[test]
+    fn accepts_fetch_on_active_existing_contract() {
+        let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
+        let tx = Transaction { submitters: vec![PartyId("a".into())],
+            roots: vec![fetch(ContractRef::Existing(ContractId("c1".into())))] };
+        assert!(check_consistency(&tx, &store).is_ok());
+    }
+
+    #[test]
+    fn rejects_fetch_on_archived_contract() {
+        let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Archived)]));
+        let tx = Transaction { submitters: vec![PartyId("a".into())],
+            roots: vec![fetch(ContractRef::Existing(ContractId("c1".into())))] };
+        assert!(check_consistency(&tx, &store).is_err());
+    }
+
+    #[test]
+    fn rejects_fetch_on_unknown_contract() {
+        let store = MapStore(HashMap::new());
+        let tx = Transaction { submitters: vec![PartyId("a".into())],
+            roots: vec![fetch(ContractRef::Existing(ContractId("missing".into())))] };
+        assert!(check_consistency(&tx, &store).is_err());
+    }
+
+    // A fetch does not consume, so a fetch followed by a consuming exercise on the
+    // same contract is consistent (both see it active).
+    #[test]
+    fn accepts_fetch_then_consume_of_same_contract() {
+        let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
+        let tx = Transaction { submitters: vec![PartyId("a".into())], roots: vec![
+            fetch(ContractRef::Existing(ContractId("c1".into()))),
+            ex_consuming(ContractRef::Existing(ContractId("c1".into()))),
+        ] };
+        assert!(check_consistency(&tx, &store).is_ok());
     }
 }
