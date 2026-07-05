@@ -1,4 +1,7 @@
+pub mod reads;
 pub mod schema;
+
+pub use reads::SnapshotStore;
 
 use altcanton_validation::StoreError;
 use neo4rs::{Graph, query};
