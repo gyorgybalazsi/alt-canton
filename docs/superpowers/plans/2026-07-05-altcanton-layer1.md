@@ -28,7 +28,7 @@ These settle open points §12 #1 and the §12 #2 sub-decision. They are plan-lev
 - **`offset` (§12 #1):** a monotonic `i64` counter assigned by Layer 1 at commit from a singleton `(:Counter {name:'offset'})` node incremented inside the commit transaction. It is a unique transaction identifier and a convenience ordering key — **not** the causal authority.
 - **`contract_id` (§12 #1):** assigned at commit as the string `"{offset}#{preorder_index}"`, where `preorder_index` is the position of the `Create` action in the transaction's preorder. Deterministic within a commit, globally unique because `offset` is unique. (Content-addressed hashing is deferred — it matters for cross-node determinism, a Layer 3 concern; YAGNI here.)
 - **Contract references in the transaction (§12 #2 shape):** an `Exercise`/`Fetch` target is a `ContractRef` — either `Existing(ContractId)` (a contract committed by an earlier transaction) or `Local(LocalId)` (a `Create` earlier in *this* transaction, referenced by its preorder index). Layer 1 resolves `Local` refs to freshly-assigned `contract_id`s at commit.
-- **Payload type:** `serde_json::Value`, stored as a JSON-string node property. Opaque to Layer 1.
+- **Payload type (Layer 1 storage only):** `serde_json::Value`, stored as a JSON-string node property, opaque to Layer 1. Payloads are *typed* in the Layer 2 smart contract code; this JSON form is only how Layer 1 round-trips them without interpreting them. The canonical/typed serialization is a Layer 2 decision (spec §2).
 
 ## Implementation Notes / API Caveats
 
