@@ -1,0 +1,173 @@
+use crate::{CodeRef, ContractId, LocalId, PartyId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ContractRef {
+    Existing(ContractId),
+    Local(LocalId),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Create {
+    pub local_id: LocalId,
+    pub code_ref: CodeRef,
+    pub signatories: Vec<PartyId>,
+    pub observers: Vec<PartyId>,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Exercise {
+    pub target: ContractRef,
+    pub choice: String,
+    pub actors: Vec<PartyId>,
+    pub choice_observers: Vec<PartyId>,
+    pub argument: serde_json::Value,
+    pub consuming: bool,
+    pub consequences: Vec<Action>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Fetch {
+    pub target: ContractRef,
+    pub actors: Vec<PartyId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Create(Create),
+    Exercise(Exercise),
+    Fetch(Fetch),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Transaction {
+    pub submitters: Vec<PartyId>,
+    pub roots: Vec<Action>,
+}
+
+/// One action in a transaction's preorder walk, carrying enough tree context to
+/// wire its graph edges without re-walking: its own preorder `index`, its
+/// `parent`'s index (`None` for a root), and its `child_pos` (position among its
+/// siblings — root order for roots, `CONSEQUENCE` order for consequences). This is
+/// the single source of node ordering + parent linkage the commit layer consumes,
+/// so it cannot drift from `preorder()`.
+#[derive(Clone, Copy, Debug)]
+pub struct PreorderNode<'a> {
+    pub index: usize,
+    pub parent: Option<usize>,
+    pub child_pos: usize,
+    pub action: &'a Action,
+}
+
+impl Transaction {
+    /// Actions in preorder (depth-first, children in `Vec` order) with full tree
+    /// context (see [`PreorderNode`]). The `index` is the within-transaction action
+    /// order (§4) and the basis for assigned `contract_id`s.
+    pub fn preorder_nodes(&self) -> Vec<PreorderNode<'_>> {
+        let mut out = Vec::new();
+        let mut counter = 0usize;
+        for (pos, root) in self.roots.iter().enumerate() {
+            visit(root, None, pos, &mut counter, &mut out);
+        }
+        out
+    }
+
+    /// Actions in preorder, each paired with its zero-based preorder index.
+    /// Thin projection of [`Transaction::preorder_nodes`] for callers that only
+    /// need the index (consistency, projection).
+    pub fn preorder(&self) -> Vec<(usize, &Action)> {
+        self.preorder_nodes()
+            .iter()
+            .map(|n| (n.index, n.action))
+            .collect()
+    }
+}
+
+fn visit<'a>(
+    action: &'a Action,
+    parent: Option<usize>,
+    child_pos: usize,
+    counter: &mut usize,
+    out: &mut Vec<PreorderNode<'a>>,
+) {
+    let index = *counter;
+    *counter += 1;
+    out.push(PreorderNode { index, parent, child_pos, action });
+    if let Action::Exercise(ex) = action {
+        for (pos, child) in ex.consequences.iter().enumerate() {
+            visit(child, Some(index), pos, counter, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CodeRef, LocalId, PartyId};
+    use serde_json::json;
+
+    fn create(local: u32) -> Action {
+        Action::Create(Create {
+            local_id: LocalId(local),
+            code_ref: CodeRef("mod#Iou".into()),
+            signatories: vec![PartyId("alice".into())],
+            observers: vec![],
+            arguments: json!({"amount": 1}),
+        })
+    }
+
+    #[test]
+    fn preorder_visits_roots_then_consequences_depth_first() {
+        // root0 = Exercise with two consequences [create(1), create(2)]; root1 = create(3)
+        let tx = Transaction {
+            submitters: vec![PartyId("alice".into())],
+            roots: vec![
+                Action::Exercise(Exercise {
+                    target: ContractRef::Existing(crate::ContractId("0#0".into())),
+                    choice: "Do".into(),
+                    actors: vec![PartyId("alice".into())],
+                    choice_observers: vec![],
+                    argument: json!({}),
+                    consuming: false,
+                    consequences: vec![create(1), create(2)],
+                }),
+                create(3),
+            ],
+        };
+        let order: Vec<usize> = tx.preorder().iter().map(|(i, _)| *i).collect();
+        assert_eq!(order, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn preorder_nodes_carry_parent_and_child_position() {
+        // Same shape as above: root0 = Exercise[create(1), create(2)]; root1 = create(3).
+        let tx = Transaction {
+            submitters: vec![PartyId("alice".into())],
+            roots: vec![
+                Action::Exercise(Exercise {
+                    target: ContractRef::Existing(crate::ContractId("0#0".into())),
+                    choice: "Do".into(),
+                    actors: vec![PartyId("alice".into())],
+                    choice_observers: vec![],
+                    argument: json!({}),
+                    consuming: false,
+                    consequences: vec![create(1), create(2)],
+                }),
+                create(3),
+            ],
+        };
+        let nodes = tx.preorder_nodes();
+        let shape: Vec<(usize, Option<usize>, usize)> =
+            nodes.iter().map(|n| (n.index, n.parent, n.child_pos)).collect();
+        assert_eq!(
+            shape,
+            vec![
+                (0, None, 0),    // root0 exercise, first root
+                (1, Some(0), 0), // create(1), first consequence of node 0
+                (2, Some(0), 1), // create(2), second consequence of node 0
+                (3, None, 1),    // root1 create, second root
+            ]
+        );
+    }
+}

@@ -1,0 +1,20 @@
+# crates/altcanton-ledger/Cargo.toml
+[package]
+name = "altcanton-ledger"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+altcanton-model = { path = "../altcanton-model" }
+altcanton-validation = { path = "../altcanton-validation" }
+altcanton-store = { path = "../altcanton-store" }
+
+[dev-dependencies]
+altcanton-testkit = { path = "../altcanton-testkit" }
+neo4rs = { workspace = true }
+tokio = { workspace = true }
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true }
+serde_json = { workspace = true }
+proptest = { workspace = true }

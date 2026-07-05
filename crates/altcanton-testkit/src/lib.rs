@@ -1,0 +1,249 @@
+use altcanton_model::{ContractId, PartyId};
+use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub struct FakeStore {
+    contracts: HashMap<String, ContractInfo>,
+}
+
+impl FakeStore {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn insert_active(&mut self, id: &str, sigs: &[&str], obs: &[&str]) {
+        self.contracts.insert(id.to_string(), ContractInfo {
+            status: ContractStatus::Active,
+            signatories: sigs.iter().map(|s| PartyId(s.to_string())).collect(),
+            observers: obs.iter().map(|s| PartyId(s.to_string())).collect(),
+        });
+    }
+
+    pub fn archive(&mut self, id: &str) {
+        if let Some(info) = self.contracts.get_mut(id) {
+            info.status = ContractStatus::Archived;
+        }
+    }
+}
+
+impl LedgerStore for FakeStore {
+    fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
+        Ok(self.contracts.get(&id.0).cloned().unwrap_or(ContractInfo {
+            status: ContractStatus::Unknown,
+            signatories: vec![],
+            observers: vec![],
+        }))
+    }
+}
+
+/// Proptest strategies producing well-formed ledger transactions (§11 #1).
+pub mod generators {
+    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use altcanton_model::{CodeRef, LocalId, PartyId};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    /// Shape of one root-level step. `build` turns it into concrete actions, allocating
+    /// local ids and only referencing contracts it has already created and not consumed
+    /// — so every generated transaction is consistent (§7.1); and every signatory/actor
+    /// is the single submitter, so every transaction is well-authorized (§7.2). Both by
+    /// construction, which is what lets the property tests assert "valid tx validates".
+    #[derive(Clone, Debug)]
+    enum Step {
+        /// A plain create signed by the submitter.
+        Create,
+        /// A create, then a consuming exercise (by the submitter) that archives it.
+        CreateThenConsume,
+        /// A create, then a non-consuming exercise (by the submitter) whose single
+        /// consequence creates a child signed by the submitter — a nested tree.
+        CreateThenExerciseWithChild,
+    }
+
+    fn arb_step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            Just(Step::Create),
+            Just(Step::CreateThenConsume),
+            Just(Step::CreateThenExerciseWithChild),
+        ]
+    }
+
+    fn create(local: u32, party: &PartyId) -> Action {
+        Action::Create(Create {
+            local_id: LocalId(local),
+            code_ref: CodeRef("m#T".into()),
+            signatories: vec![party.clone()],
+            observers: vec![],
+            arguments: json!({}),
+        })
+    }
+
+    fn build(party: PartyId, steps: Vec<Step>) -> Transaction {
+        let mut roots = Vec::new();
+        let mut next: u32 = 0;
+        for step in steps {
+            match step {
+                Step::Create => {
+                    roots.push(create(next, &party));
+                    next += 1;
+                }
+                Step::CreateThenConsume => {
+                    let l = next;
+                    next += 1;
+                    roots.push(create(l, &party));
+                    roots.push(Action::Exercise(Exercise {
+                        target: ContractRef::Local(LocalId(l)),
+                        choice: "Archive".into(),
+                        actors: vec![party.clone()],
+                        choice_observers: vec![],
+                        argument: json!({}),
+                        consuming: true,
+                        consequences: vec![],
+                    }));
+                }
+                Step::CreateThenExerciseWithChild => {
+                    let parent = next;
+                    let child = next + 1;
+                    next += 2;
+                    roots.push(create(parent, &party));
+                    roots.push(Action::Exercise(Exercise {
+                        target: ContractRef::Local(LocalId(parent)),
+                        choice: "Do".into(),
+                        actors: vec![party.clone()],
+                        choice_observers: vec![],
+                        argument: json!({}),
+                        consuming: false,
+                        consequences: vec![create(child, &party)],
+                    }));
+                }
+            }
+        }
+        Transaction { submitters: vec![party], roots }
+    }
+
+    /// A `Strategy` yielding well-formed `Transaction`s over a small party set:
+    /// create-only or create-then-exercise trees, all signed/acted by a single
+    /// submitter, hence consistent and well-authorized by construction (§7).
+    pub fn arb_valid_transaction() -> impl Strategy<Value = Transaction> {
+        let party = prop::sample::select(vec!["alice", "bob", "carol"])
+            .prop_map(|s| PartyId(s.to_string()));
+        let steps = prop::collection::vec(arb_step(), 1..5);
+        (party, steps).prop_map(|(p, s)| build(p, s))
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::generators::arb_valid_transaction;
+    use altcanton_model::transaction::{Action, Create, Transaction};
+    use altcanton_model::{CodeRef, LocalId};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    proptest! {
+        #[test]
+        fn create_only_tx_by_single_signatory_is_valid(party in "[a-z]{1,6}") {
+            let store = FakeStore::new();
+            let tx = Transaction {
+                submitters: vec![PartyId(party.clone())],
+                roots: vec![Action::Create(Create {
+                    local_id: LocalId(0),
+                    code_ref: CodeRef("m#T".into()),
+                    signatories: vec![PartyId(party)],
+                    observers: vec![],
+                    arguments: json!({}),
+                })],
+            };
+            prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
+        }
+
+        // §11 #1: a generated well-formed transaction satisfies both ledger-model
+        // validity checks and therefore validates against the in-memory fake.
+        #[test]
+        fn generated_transactions_preserve_validity_invariants(tx in arb_valid_transaction()) {
+            let store = FakeStore::new();
+            prop_assert!(altcanton_validation::consistency::check_consistency(&tx, &store).is_ok());
+            prop_assert!(altcanton_validation::authorization::check_authorization(&tx, &store).is_ok());
+            prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
+        }
+    }
+
+    mod fixture_tests {
+        use super::super::fixtures::{self, RejectionKind};
+        use altcanton_validation::{validate, RejectionReason};
+
+        #[test]
+        fn valid_examples_are_accepted() {
+            for (name, tx, store) in fixtures::valid_examples() {
+                assert!(validate(&tx, &store).is_ok(), "{name} should be valid");
+            }
+        }
+
+        #[test]
+        fn invalid_examples_are_rejected_with_expected_reason() {
+            for (name, tx, store, kind) in fixtures::invalid_examples() {
+                let err = validate(&tx, &store).expect_err(&format!("{name} should be rejected"));
+                let got = match err.reason {
+                    RejectionReason::Inconsistent(_) => RejectionKind::Inconsistent,
+                    RejectionReason::Unauthorized(_) => RejectionKind::Unauthorized,
+                };
+                assert_eq!(got, kind, "{name} rejection kind");
+            }
+        }
+    }
+}
+
+pub mod fixtures {
+    use super::*;
+    use altcanton_model::{CodeRef, LocalId};
+    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use serde_json::json;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum RejectionKind { Inconsistent, Unauthorized }
+
+    fn p(s: &str) -> PartyId { PartyId(s.into()) }
+    fn create(local: u32, sigs: &[&str]) -> Action {
+        Action::Create(Create { local_id: LocalId(local), code_ref: CodeRef("m#T".into()),
+            signatories: sigs.iter().map(|s| p(s)).collect(), observers: vec![], arguments: json!({}) })
+    }
+    fn consume(target: ContractRef, actor: &str) -> Action {
+        Action::Exercise(Exercise { target, choice: "Archive".into(), actors: vec![p(actor)],
+            choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })
+    }
+
+    /// (name, transaction, store) — each must be accepted by validate().
+    pub fn valid_examples() -> Vec<(&'static str, Transaction, FakeStore)> {
+        let mut v = Vec::new();
+        // 1. Simple create by its signatory.
+        v.push(("create", Transaction { submitters: vec![p("alice")], roots: vec![create(0, &["alice"])] }, FakeStore::new()));
+        // 2. Archive an existing active contract by its signatory.
+        let mut s = FakeStore::new();
+        s.insert_active("c1", &["alice"], &[]);
+        v.push(("archive-existing", Transaction { submitters: vec![p("alice")],
+            roots: vec![consume(ContractRef::Existing(ContractId("c1".into())), "alice")] }, s));
+        // 3. Create then consume within the same transaction.
+        v.push(("create-then-consume", Transaction { submitters: vec![p("alice")],
+            roots: vec![create(0, &["alice"]), consume(ContractRef::Local(LocalId(0)), "alice")] }, FakeStore::new()));
+        v
+    }
+
+    /// (name, transaction, store, expected rejection kind) — each must be rejected.
+    pub fn invalid_examples() -> Vec<(&'static str, Transaction, FakeStore, RejectionKind)> {
+        let mut v = Vec::new();
+        // 1. Exercise on a non-existent contract -> inconsistent.
+        v.push(("exercise-missing", Transaction { submitters: vec![p("alice")],
+            roots: vec![consume(ContractRef::Existing(ContractId("nope".into())), "alice")] },
+            FakeStore::new(), RejectionKind::Inconsistent));
+        // 2. Create whose signatory did not authorize -> unauthorized.
+        v.push(("create-unauthorized", Transaction { submitters: vec![p("alice")],
+            roots: vec![create(0, &["bob"])] }, FakeStore::new(), RejectionKind::Unauthorized));
+        // 3. Double consume within a transaction -> inconsistent.
+        let mut s = FakeStore::new();
+        s.insert_active("c1", &["alice"], &[]);
+        v.push(("double-consume", Transaction { submitters: vec![p("alice")], roots: vec![
+            consume(ContractRef::Existing(ContractId("c1".into())), "alice"),
+            consume(ContractRef::Existing(ContractId("c1".into())), "alice"),
+        ] }, s, RejectionKind::Inconsistent));
+        v
+    }
+}

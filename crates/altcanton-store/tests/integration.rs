@@ -1,0 +1,202 @@
+use altcanton_store::Neo4jStore;
+use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+
+async fn start() -> (impl Sized, Neo4jStore) {
+    let container = Neo4j::default()
+        .with_password("password")
+        .start()
+        .await
+        .unwrap();
+    let uri = format!(
+        "neo4j://127.0.0.1:{}",
+        container.get_host_port_ipv4(7687).await.unwrap()
+    );
+    let store = Neo4jStore::connect(&uri, "neo4j", "password")
+        .await
+        .unwrap();
+    (container, store)
+}
+
+#[tokio::test]
+async fn bootstrap_is_idempotent() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.bootstrap().await.unwrap(); // second run must not error
+}
+
+use altcanton_model::ContractId;
+use altcanton_validation::{ContractStatus, LedgerStore};
+
+#[tokio::test]
+async fn reads_active_and_archived_and_unknown() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    // Seed one active and one archived contract directly via Cypher.
+    store.graph.run(neo4rs::query(
+        "CREATE (c:Created {contract_id:'a1', template_name:'m#T', offset:1}) \
+         CREATE (p:Party {party_id:'alice'}) MERGE (c)-[:SIGNATORY]->(p)"
+    )).await.unwrap();
+    store.graph.run(neo4rs::query(
+        "CREATE (c:Created {contract_id:'a2', template_name:'m#T', offset:1}) \
+         CREATE (e:Exercised {choice_name:'Archive', offset:2}) \
+         MERGE (e)-[:TARGET]->(c) MERGE (e)-[:CONSUMES]->(c)"
+    )).await.unwrap();
+
+    let snap = store.snapshot_for(&[
+        ContractId("a1".into()), ContractId("a2".into()), ContractId("zzz".into()),
+    ]).await.unwrap();
+
+    assert_eq!(snap.contract_info(&ContractId("a1".into())).unwrap().status, ContractStatus::Active);
+    assert_eq!(snap.contract_info(&ContractId("a2".into())).unwrap().status, ContractStatus::Archived);
+    assert_eq!(snap.contract_info(&ContractId("zzz".into())).unwrap().status, ContractStatus::Unknown);
+    assert_eq!(snap.contract_info(&ContractId("a1".into())).unwrap().signatories,
+               vec![altcanton_model::PartyId("alice".into())]);
+}
+
+use altcanton_model::{CodeRef, LocalId, PartyId};
+use altcanton_model::transaction::{Action, Create, Transaction};
+use serde_json::json;
+
+#[tokio::test]
+async fn commit_create_then_read_active() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({"x":1}) })
+    ] };
+    let committed = store.commit(&tx).await.unwrap();
+    assert_eq!(committed.contract_ids.len(), 1);
+    let (_local, cid) = &committed.contract_ids[0];
+    let info = store.contract_info_async(cid).await.unwrap();
+    assert_eq!(info.status, ContractStatus::Active);
+    assert_eq!(info.signatories, vec![PartyId("alice".into())]);
+}
+
+#[tokio::test]
+async fn double_archive_is_rejected_by_uniqueness_constraint() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    // Create c, then commit two separate archiving transactions on it.
+    let create = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    let committed = store.commit(&create).await.unwrap();
+    let cid = committed.contract_ids[0].1.clone();
+
+    let archive = |cid: altcanton_model::ContractId| Transaction {
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
+            target: altcanton_model::transaction::ContractRef::Existing(cid),
+            choice: "Archive".into(), actors: vec![PartyId("alice".into())],
+            choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })],
+    };
+    store.commit(&archive(cid.clone())).await.unwrap();
+    // Second archive of the same contract must fail on the CONSUMES uniqueness constraint.
+    assert!(store.commit(&archive(cid)).await.is_err());
+
+    // Sanity check that the store is still usable after a rejected archival — NOT a
+    // regression guard for the rollback fix itself: this test runs sequentially on a
+    // single pooled connection, so deadpool's checkout-time `RESET` would absorb an
+    // un-rolled-back transaction here too, masking a missing `txn.rollback()`. Rollback
+    // correctness is established by code review of the explicit commit-or-rollback
+    // branch in `Neo4jStore::commit()`, not by this assertion.
+    let another = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    assert!(store.commit(&another).await.is_ok());
+}
+
+use altcanton_model::transaction::{ContractRef, Exercise, Fetch};
+
+// I1: commit() must re-check that a TARGET's Created is active *inside the commit txn*,
+// not merely at snapshot time. A non-consuming exercise or a fetch whose target was
+// archived by an earlier commit must be rejected by commit() directly (rolling back),
+// closing the snapshot->commit window for non-consuming actions. This drives commit()
+// straight (bypassing validate_and_commit) so it proves the store-layer guard itself.
+#[tokio::test]
+async fn commit_rejects_non_consuming_exercise_on_archived_target() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+
+    // Create c, then archive it via a consuming exercise.
+    let create = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    let cid = store.commit(&create).await.unwrap().contract_ids[0].1.clone();
+    let archive = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractRef::Existing(cid.clone()), choice: "Archive".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            consuming: true, consequences: vec![] })
+    ] };
+    store.commit(&archive).await.unwrap();
+
+    // A non-consuming exercise on the now-archived contract must be rejected by commit().
+    let nonconsuming = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractRef::Existing(cid.clone()), choice: "Peek".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            consuming: false, consequences: vec![] })
+    ] };
+    assert!(store.commit(&nonconsuming).await.is_err());
+
+    // A fetch on the archived contract must likewise be rejected by commit().
+    let fetch = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Fetch(Fetch { target: ContractRef::Existing(cid), actors: vec![PartyId("alice".into())] })
+    ] };
+    assert!(store.commit(&fetch).await.is_err());
+}
+
+// I2: commit a nested tree (an Exercise with two Create consequences) end-to-end and
+// assert the CONSEQUENCE edges, their `index` ordering, and the assigned contract_ids
+// all follow the transaction preorder.
+#[tokio::test]
+async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+
+    // Seed an active target c0 for the root exercise.
+    let seed = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+    ] };
+    let c0 = store.commit(&seed).await.unwrap().contract_ids[0].1.clone();
+
+    // Root = non-consuming Exercise on c0 with two Create consequences (local 1, local 2).
+    // Preorder indices: 0 = Exercise, 1 = create(1), 2 = create(2).
+    let child = |local: u32| Action::Create(Create { local_id: LocalId(local),
+        code_ref: CodeRef("m#T".into()), signatories: vec![PartyId("alice".into())],
+        observers: vec![], arguments: json!({}) });
+    let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractRef::Existing(c0), choice: "Do".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            consuming: false, consequences: vec![child(1), child(2)] })
+    ] };
+    let committed = store.commit(&tx).await.unwrap();
+    let offset = committed.offset.0;
+
+    // contract_ids follow preorder: local 1 -> {offset}#1, local 2 -> {offset}#2.
+    let by_local: std::collections::HashMap<u32, String> = committed.contract_ids.iter()
+        .map(|(l, c)| (l.0, c.0.clone())).collect();
+    assert_eq!(by_local[&1], format!("{offset}#1"));
+    assert_eq!(by_local[&2], format!("{offset}#2"));
+
+    // The Exercised node (this txn's root) has two CONSEQUENCE edges to the two Created
+    // children, ordered by `index` 0,1 and pointing at the preorder-matching contract_ids.
+    let mut rows = store.graph.execute(neo4rs::query(
+        "MATCH (t:Transaction {offset:$o})-[:ACTION]->(e:Exercised)-[r:CONSEQUENCE]->(c:Created) \
+         RETURN r.index AS idx, c.contract_id AS cid ORDER BY r.index"
+    ).param("o", offset)).await.unwrap();
+    let mut got = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let idx: i64 = row.get("idx").unwrap();
+        let cid: String = row.get("cid").unwrap();
+        got.push((idx, cid));
+    }
+    assert_eq!(got, vec![
+        (0, format!("{offset}#1")),
+        (1, format!("{offset}#2")),
+    ]);
+}
