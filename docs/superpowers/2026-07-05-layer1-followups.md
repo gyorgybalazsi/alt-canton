@@ -25,3 +25,8 @@ Verdict: **merge with fixes** — no Critical (the Task-10 rollback Critical is 
 - Global Counter write-lock serializes all commits (throughput bottleneck) — accepted for Layer 1; revisit in later layers.
 - Redundant nested `#[cfg(test)] mod fixture_tests` (`testkit/src/lib.rs:64`).
 - Per-task Minor coverage gaps: no Local-target unit tests in consistency/authorization/projection; consistency duplicate-`local_id` guard untested; `SnapshotStore` "never-prefetched" fallback untested; `snapshot_for` is N+1 (batch later); Task-2 preorder test covers only a 2-level tree.
+
+## From PR #1 review (fix delta) — non-blocking follow-ups
+
+- I4 generator coverage is narrow: single submitter/signatory, no observers/choice-observers/multi-party authorization, and never references an `Existing` (cross-tx) contract. Strengthen the `arb_valid_transaction` strategy later.
+- Test name `double_archive_is_rejected_by_uniqueness_constraint` is a misnomer (rejection is via the app-level commit lock+guard, not a DB constraint). Rename when convenient.

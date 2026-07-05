@@ -156,8 +156,8 @@ mod tests {
         assert_eq!(projection_for(&p("carol"), &tx, &EmptyStore).unwrap(), vec![1]);
     }
 
-    // Fetch informees are SIGNATORY(target) ∪ ACTED (§7.3) — no choice observers,
-    // and (unlike an exercise) the target's signatories still count.
+    // Fetch informees are SIGNATORY(target) ∪ ACTED (§7.3). Like an exercise, the
+    // target's signatories count; unlike an exercise, a fetch has no choice observers.
     #[test]
     fn fetch_informees_are_target_signatories_and_actors() {
         // create local0 (signatory bob), then fetch it with actor alice.
