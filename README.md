@@ -31,7 +31,16 @@ The ledger is built in layers, each with its own spec/plan/implementation cycle:
 
 ## Run the demo
 
-See Layer 1 populate a real Neo4j you can click around in:
+See Layer 1 populate a real Neo4j you can click around in.
+
+With [`just`](https://github.com/casey/just) — one command starts Neo4j, waits for it, and runs the demo:
+
+```sh
+just demo-up      # then open http://localhost:7474 (neo4j / password)
+just neo4j-stop   # tear the container down when done
+```
+
+Or manually:
 
 ```sh
 # 1. Start Neo4j (matching the demo's default credentials)
