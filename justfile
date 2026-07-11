@@ -1,0 +1,40 @@
+# alt-canton dev tasks. Run `just` (or `just --list`) to see all recipes.
+
+neo4j_image := "neo4j:5"
+neo4j_name := "altcanton-neo4j"
+neo4j_auth := "neo4j/password"
+
+# List available recipes
+default:
+    @just --list
+
+# Start a local Neo4j for the demo (browser: http://localhost:7474, login neo4j/password)
+neo4j:
+    docker run -d --rm --name {{neo4j_name}} \
+      -p 7474:7474 -p 7687:7687 \
+      -e NEO4J_AUTH={{neo4j_auth}} {{neo4j_image}}
+
+# Stop the local Neo4j started by `just neo4j`
+neo4j-stop:
+    -docker rm -f {{neo4j_name}}
+
+# Run the demo against an already-running Neo4j (see `just neo4j`)
+demo:
+    cargo run -p altcanton-ledger --example demo
+
+# One-shot: start Neo4j, wait until it accepts connections, then run the demo
+demo-up: neo4j
+    @echo "Waiting for Neo4j to accept connections..."
+    @for i in $(seq 1 40); do \
+        if docker exec {{neo4j_name}} cypher-shell -u neo4j -p password 'RETURN 1' >/dev/null 2>&1; then echo "ready"; break; fi; \
+        sleep 3; \
+    done
+    cargo run -p altcanton-ledger --example demo
+
+# Run the full workspace test suite (needs Docker for the integration tests)
+test:
+    cargo test --workspace
+
+# Format check + clippy (note: fmt is not enforced repo-wide; see README)
+lint:
+    cargo clippy --workspace --all-targets

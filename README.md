@@ -24,10 +24,37 @@ WASM gives a typed, language-agnostic, air-tight host/guest boundary with fast s
 
 The ledger is built in layers, each with its own spec/plan/implementation cycle:
 
-1. **Core ledger model + graph store** — validate and commit ledger updates against the Neo4j event graph. *(In design — see [`docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md`](docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md).)*
+1. **Core ledger model + graph store** — validate and commit ledger updates against the Neo4j event graph. *(Implemented — see the [spec](docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md); try the [demo](#run-the-demo).)*
 2. **Command processing / WASM execution** — run Rust→WASM smart contracts to produce ledger updates; home of the conformance check.
 3. **Multi-participant synchronization** — global/commit ordering and cross-node causality.
 4. **Client API** — a Ledger-API-like submission/streaming surface.
+
+## Run the demo
+
+See Layer 1 populate a real Neo4j you can click around in.
+
+With [`just`](https://github.com/casey/just) — one command starts Neo4j, waits for it, and runs the demo:
+
+```sh
+just demo-up      # then open http://localhost:7474 (neo4j / password)
+just neo4j-stop   # tear the container down when done
+```
+
+Or manually:
+
+```sh
+# 1. Start Neo4j (matching the demo's default credentials)
+docker run --rm -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
+
+# 2. Commit a few transactions (create → non-consuming exercise w/ consequence → fetch → archive)
+cargo run -p altcanton-ledger --example demo
+
+# 3. Open http://localhost:7474 (neo4j / password) and run the Cypher the demo prints, e.g.
+#    MATCH p=()-->() RETURN p                                    // the event graph
+#    MATCH (c:Created) WHERE NOT (c)<-[:CONSUMES]-() RETURN c     // active contracts
+```
+
+Override the connection with `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD`. The ledger is append-only, so re-running mints fresh contracts each time. (The integration test suite uses ephemeral testcontainers Neo4j instead, so `cargo test` leaves nothing to browse.)
 
 ## Roadmap
 
