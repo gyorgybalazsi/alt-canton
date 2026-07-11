@@ -132,7 +132,7 @@ Two reviewable deliverables. **(a) The model layer** — the `altcanton-contract
 - Create: `crates/altcanton-execution/wit/contract.wit`
 - Create: `guests/counter/Cargo.toml`, `guests/counter/src/lib.rs`, `guests/counter/src/bindings.rs` (generated, then committed)
 - Create: `crates/altcanton-execution/tests/fixtures/counter.wasm` (built artifact, committed)
-- Modify: `Cargo.toml` (workspace `[workspace.dependencies]`)
+- Modify: `Cargo.toml` (workspace `[workspace.dependencies]` + `exclude = ["guests"]`)
 - Modify: `justfile` (add `build-guests` recipe)
 - Test: `crates/altcanton-contract/src/lib.rs` (`#[cfg(test)]`, native), `crates/altcanton-execution/tests/toolchain.rs`
 
@@ -140,7 +140,7 @@ Two reviewable deliverables. **(a) The model layer** — the `altcanton-contract
 - Consumes: nothing.
 - Produces: `altcanton-contract`'s `Ledger`/`Template`/`Choice` traits + helpers (Types section); the WIT world `contract` (package `alt:contract@0.1.0`); the committed `counter.wasm` fixture; workspace deps `wasmtime`, `anyhow`. The `counter` guest defines template `Counter` (`CODE_REF = "counter#Counter"`, signatory = `owner`) and choice `Increment` (`CONSUMING = true`); its body is stubbed here (real body in Task 6).
 
-- [ ] **Step 1: Add workspace dependencies**
+- [ ] **Step 1: Add workspace dependencies and exclude the guests**
 
 In root `Cargo.toml`, add to `[workspace.dependencies]` (leave existing entries untouched, keep the compact style):
 
@@ -148,6 +148,17 @@ In root `Cargo.toml`, add to `[workspace.dependencies]` (leave existing entries 
 wasmtime = "45"
 anyhow = "1"
 ```
+
+The `guests/` crates target `wasm32-wasip1` and are built only via `cargo component` — they must **not** be workspace members (else `cargo test --workspace` would try to build them for the host target). They live under the workspace root, so Cargo would otherwise error "package believes it's in a workspace but the root doesn't contain it". Exclude them explicitly in the root `[workspace]` table (which keeps `members = ["crates/*"]`):
+
+```toml
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["guests"]
+```
+
+Each guest crate is then a **standalone package** (literal `edition = "2024"`, not `edition.workspace`); its path dependency on the workspace member `altcanton-contract` still resolves that crate's own `workspace = true` inheritance against the alt-canton root, so no duplication is needed.
 
 - [ ] **Step 2: Create the `altcanton-contract` model layer + native unit test (criterion 6)**
 
