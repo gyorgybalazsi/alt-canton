@@ -4,9 +4,9 @@
 
 **Goal:** Build a Wasmtime host interpreter that runs Rust→WASM contract components (via host-imported ledger operations) and produces the Layer 1 `altcanton_model::transaction::Transaction`, honoring conformance, determinism, and the pure/update metadata split.
 
-**Architecture:** One new host crate `altcanton-execution` and two example guest crates under `guests/`. The guest calls host-imported `create`/`fetch`/`exercise`/`log` (WebAssembly Component Model, WIT contract, wasmtime 45 `bindgen!` with `imports: { default: trappable }`). The host accumulates a `Transaction` in a **frame-stacked partial-transaction builder**: each exercise body runs in its own frame, and **nested exercise is re-entrant** — the `exercise` host import synchronously instantiates and runs the target component in a fresh `Store` whose imports append to the same shared builder, then pops the frame into an `Exercise` action. Party-role/precondition metadata is computed by instantiating the target component in a **Pure** mode where `create`/`fetch`/`exercise` **trap**. Reads of committed contracts go through a synchronous `ContractReader` port (in-memory fake for unit tests; a `block_on` Neo4j adapter for the e2e).
+**Architecture:** Two new crates — the host `altcanton-execution` and the **contract-author model layer** `altcanton-contract` — plus example guest crates under `guests/`. `altcanton-contract` is alt-canton's analogue of Daml's model layer: the intended users *write their own smart contracts* against its `Template`/`Choice` traits and typed `create`/`fetch`/`exercise` helpers, never touching the raw WIT bindings. A guest cdylib is then thin: the generated bindings, a `HostLedger` that forwards the imports, and a name→type dispatch `match`. The guest calls host-imported `create`/`fetch`/`exercise`/`log` (WebAssembly Component Model, WIT contract, wasmtime 45 `bindgen!` with `imports: { default: trappable }`). The host accumulates a `Transaction` in a **frame-stacked partial-transaction builder**: each exercise body runs in its own frame, and **nested exercise is re-entrant** — the `exercise` host import synchronously instantiates and runs the target component in a fresh `Store` whose imports append to the same shared builder, then pops the frame into an `Exercise` action. Party-role/precondition metadata is computed by instantiating the target component in a **Pure** mode where `create`/`fetch`/`exercise` **trap** (defense-in-depth: the `Template::signatories` trait can't even reach a `Ledger`, so purity is the default, and the host trap catches a guest that bypasses the trait). Reads of committed contracts go through a synchronous `ContractReader` port (in-memory fake for unit tests; a `block_on` Neo4j adapter for the e2e).
 
-**Tech Stack:** Rust edition 2024 (rust 1.85), `wasmtime = "45"` (host), `cargo-component` + `wit-bindgen-rt` targeting `wasm32-wasip1` (guests), `serde_json` for opaque payloads, `anyhow` for traps, existing `altcanton-model` / `altcanton-validation` / `altcanton-store` / `altcanton-testkit`, `testcontainers` for the Neo4j e2e.
+**Tech Stack:** Rust edition 2024 (rust 1.85), `wasmtime = "45"` (host), `altcanton-contract` (model layer; `serde`/`serde_json` only, compiles native + `wasm32`), `cargo-component` + `wit-bindgen-rt` targeting `wasm32-wasip1` (guests), `serde_json` for opaque payloads, `anyhow` for traps, existing `altcanton-model` / `altcanton-validation` / `altcanton-store` / `altcanton-testkit`, `testcontainers` for the Neo4j e2e.
 
 ## Global Constraints
 
@@ -19,6 +19,7 @@
 - **Payloads are opaque JSON** across the boundary (`list<u8>` = JSON bytes); the host stores them as `serde_json::Value`. Canonical serialization and content-addressed ids are **out of scope** (spec §7, §10).
 - **`code_ref` format is `"<module>#<Template>"`** (matches the existing fixture `CodeRef("mod#Iou")`). The part before `#` is the registry key selecting a component; the part after is the `template` argument passed to the component's exports.
 - **Local contract-id wire encoding is `"local:<n>"`** (`n` = `LocalId` value); any other string is an existing `ContractId`.
+- **Contract authors use `altcanton-contract`** (`Template`/`Choice` traits + typed `create`/`fetch`/`exercise`); a guest cdylib holds only the generated bindings, a `HostLedger` forwarding impl, and a `(template, choice)`→type dispatch `match`. Author-written contract logic carries **no** reference to the WIT bindings, so it is unit-testable natively against a mock `Ledger`.
 
 ## Types & Interfaces (defined once; referenced by tasks)
 
@@ -81,27 +82,63 @@ impl Interpreter {
         -> Result<altcanton_model::transaction::Transaction, ExErr>;
     pub fn with_reader(self, reader: std::rc::Rc<dyn ContractReader>) -> Self;
 }
+
+// altcanton-contract — the contract-author model layer (Task 1). serde only; native + wasm32.
+pub type Party = String;
+pub trait Ledger {                                    // capability a guest cdylib implements over its generated imports
+    fn create(&self, code_ref: &str, args: &[u8]) -> String;
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
+    fn log(&self, msg: &str);
+}
+pub trait Template: serde::Serialize + serde::de::DeserializeOwned {
+    const CODE_REF: &'static str;                     // e.g. "counter#Counter"
+    fn name() -> &'static str;                        // part after '#'
+    fn signatories(&self) -> Vec<Party>;
+    fn observers(&self) -> Vec<Party> { Vec::new() }
+    fn precond(&self) -> Result<(), String> { Ok(()) }
+}
+pub trait Choice: serde::Serialize + serde::de::DeserializeOwned {
+    type Tpl: Template;
+    const NAME: &'static str;
+    const CONSUMING: bool;
+    fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;
+    fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { Vec::new() }
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Vec<u8>, String>;
+}
+// typed author helpers
+pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String;             // l.create(T::CODE_REF, json(tpl))
+pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String>;
+pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String>;
+// dispatch helpers a guest's `Guest` impl calls, one per export:
+pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Vec<Party>;
+pub fn tpl_observers<T: Template>(ca: &[u8]) -> Vec<Party>;
+pub fn tpl_precond<T: Template>(ca: &[u8]) -> Result<(), String>;
+pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party>;
+pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party>;
+pub fn choice_consuming<C: Choice>() -> bool;                              // C::CONSUMING
+pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &[u8], a: &[u8]) -> Result<Vec<u8>, String>;
 ```
 
 ---
 
-## Task 1: Toolchain end-to-end — WIT + a guest that builds to a component + host loads it
+## Task 1: Contract-author model layer (`altcanton-contract`) + toolchain end-to-end
 
-Proves the whole Component-Model toolchain works before any logic: the shared WIT, a minimal guest compiled by `cargo component`, and a host that loads and calls the simplest export (`consuming`).
+Two reviewable deliverables. **(a) The model layer** — the `altcanton-contract` crate (`Template`/`Choice` traits + typed helpers + dispatch helpers), proven by a **native** unit test of a sample contract's choice against a mock `Ledger` (no WASM) — this is **success criterion 6** (the intended contract-author workflow). **(b) The toolchain** — the shared WIT, a `counter` guest written *on the model layer* and compiled by `cargo component`, and a host that loads it and calls `consuming`/`signatories`.
 
 **Files:**
-- Create: `crates/altcanton-execution/Cargo.toml`, `crates/altcanton-execution/src/lib.rs`
+- Create: `crates/altcanton-contract/Cargo.toml`, `crates/altcanton-contract/src/lib.rs`
+- Create: `crates/altcanton-execution/Cargo.toml`, `crates/altcanton-execution/src/lib.rs`, `crates/altcanton-execution/src/wire.rs`
 - Create: `crates/altcanton-execution/wit/contract.wit`
-- Create: `guests/counter/Cargo.toml`, `guests/counter/src/lib.rs`
-- Create: `guests/counter/src/bindings.rs` (generated by cargo-component, then committed)
+- Create: `guests/counter/Cargo.toml`, `guests/counter/src/lib.rs`, `guests/counter/src/bindings.rs` (generated, then committed)
 - Create: `crates/altcanton-execution/tests/fixtures/counter.wasm` (built artifact, committed)
 - Modify: `Cargo.toml` (workspace `[workspace.dependencies]`)
 - Modify: `justfile` (add `build-guests` recipe)
-- Test: `crates/altcanton-execution/tests/toolchain.rs`
+- Test: `crates/altcanton-contract/src/lib.rs` (`#[cfg(test)]`, native), `crates/altcanton-execution/tests/toolchain.rs`
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: the WIT world `contract` (package `alt:contract@0.1.0`); the committed `counter.wasm` fixture; workspace deps `wasmtime`, `anyhow`.
+- Produces: `altcanton-contract`'s `Ledger`/`Template`/`Choice` traits + helpers (Types section); the WIT world `contract` (package `alt:contract@0.1.0`); the committed `counter.wasm` fixture; workspace deps `wasmtime`, `anyhow`. The `counter` guest defines template `Counter` (`CODE_REF = "counter#Counter"`, signatory = `owner`) and choice `Increment` (`CONSUMING = true`); its body is stubbed here (real body in Task 6).
 
 - [ ] **Step 1: Add workspace dependencies**
 
@@ -112,7 +149,123 @@ wasmtime = "45"
 anyhow = "1"
 ```
 
-- [ ] **Step 2: Write the WIT contract**
+- [ ] **Step 2: Create the `altcanton-contract` model layer + native unit test (criterion 6)**
+
+`crates/altcanton-contract/Cargo.toml`:
+
+```toml
+[package]
+name = "altcanton-contract"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+```
+
+`crates/altcanton-contract/src/lib.rs` — the traits + helpers exactly as in the Types section, with concrete bodies:
+
+```rust
+use serde::{Serialize, de::DeserializeOwned};
+
+pub type Party = String;
+
+pub trait Ledger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String;
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
+    fn log(&self, msg: &str);
+}
+
+pub trait Template: Serialize + DeserializeOwned {
+    const CODE_REF: &'static str;
+    fn name() -> &'static str { Self::CODE_REF.split('#').nth(1).unwrap_or(Self::CODE_REF) }
+    fn signatories(&self) -> Vec<Party>;
+    fn observers(&self) -> Vec<Party> { Vec::new() }
+    fn precond(&self) -> Result<(), String> { Ok(()) }
+}
+
+pub trait Choice: Serialize + DeserializeOwned {
+    type Tpl: Template;
+    const NAME: &'static str;
+    const CONSUMING: bool;
+    fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;
+    fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { Vec::new() }
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Vec<u8>, String>;
+}
+
+pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { serde_json::to_vec(v).expect("serialize") }
+pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> { serde_json::from_slice(b).map_err(|e| e.to_string()) }
+
+pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::CODE_REF, &encode(tpl)) }
+pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
+pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
+
+pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Vec<Party> { decode::<T>(ca).map(|t| t.signatories()).unwrap_or_default() }
+pub fn tpl_observers<T: Template>(ca: &[u8]) -> Vec<Party> { decode::<T>(ca).map(|t| t.observers()).unwrap_or_default() }
+pub fn tpl_precond<T: Template>(ca: &[u8]) -> Result<(), String> { decode::<T>(ca)?.precond() }
+pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party> {
+    match (decode::<C::Tpl>(ca), decode::<C>(a)) { (Ok(t), Ok(c)) => c.controllers(&t), _ => Vec::new() }
+}
+pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party> {
+    match (decode::<C::Tpl>(ca), decode::<C>(a)) { (Ok(t), Ok(c)) => c.choice_observers(&t), _ => Vec::new() }
+}
+pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
+pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &[u8], a: &[u8]) -> Result<Vec<u8>, String> {
+    let tpl = decode::<C::Tpl>(ca)?;
+    decode::<C>(a)?.exercise(l, tpl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use serde::{Serialize, Deserialize};
+
+    #[derive(Serialize, Deserialize)] struct Sample { owner: String, count: i64 }
+    impl Template for Sample { const CODE_REF: &'static str = "sample#Sample"; fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] } }
+    #[derive(Serialize, Deserialize)] struct Bump;
+    impl Choice for Bump {
+        type Tpl = Sample; const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
+        fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<Vec<u8>, String> {
+            let next = Sample { owner: t.owner, count: t.count + 1 };
+            Ok(create(l, &next).into_bytes())
+        }
+    }
+
+    #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, Vec<u8>)>> }
+    impl Ledger for MockLedger {
+        fn create(&self, code_ref: &str, args: &[u8]) -> String {
+            let mut c = self.created.borrow_mut(); c.push((code_ref.into(), args.to_vec())); format!("local:{}", c.len() - 1)
+        }
+        fn fetch(&self, _cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
+        fn exercise(&self, _cid: &str, _ch: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
+        fn log(&self, _msg: &str) {}
+    }
+
+    #[test]
+    fn author_choice_runs_against_mock_ledger() {
+        let l = MockLedger::default();
+        let ca = encode(&Sample { owner: "alice".into(), count: 4 });
+        let a = encode(&Bump);
+        assert!(choice_consuming::<Bump>());
+        assert_eq!(choice_controllers::<Bump>(&ca, &a), vec!["alice".to_string()]);
+        let out = run_choice::<Bump>(&l, &ca, &a).unwrap();
+        assert_eq!(out, b"local:0");
+        let created = l.created.borrow();
+        assert_eq!(created[0].0, "sample#Sample");
+        let made: Sample = serde_json::from_slice(&created[0].1).unwrap();
+        assert_eq!(made.count, 5);
+    }
+}
+```
+
+Run: `cargo test -p altcanton-contract`
+Expected: PASS — the sample contract's choice logic is exercised natively, no WASM, proving the author workflow.
+
+- [ ] **Step 3: Write the WIT contract**
 
 Create `crates/altcanton-execution/wit/contract.wit`:
 
@@ -138,7 +291,7 @@ world contract {
 }
 ```
 
-- [ ] **Step 3: Create the host crate skeleton**
+- [ ] **Step 4: Create the host crate skeleton**
 
 `crates/altcanton-execution/Cargo.toml`:
 
@@ -175,7 +328,7 @@ pub mod wire;
 // filled in Task 2
 ```
 
-- [ ] **Step 4: Create the guest crate**
+- [ ] **Step 5: Create the `counter` guest on the model layer**
 
 `guests/counter/Cargo.toml`:
 
@@ -189,6 +342,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
 wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -201,32 +355,76 @@ path = "../../crates/altcanton-execution/wit"
 world = "contract"
 ```
 
-`guests/counter/src/lib.rs` — minimal: implement only `consuming` truthfully, stub the rest so it compiles (real logic in Task 8). Imports are the generated free functions; exports implement the generated `Guest` trait:
+`guests/counter/src/lib.rs` — the `Counter` template + `Increment` choice written on `altcanton-contract` (body stubbed until Task 6), a `HostLedger` forwarding the generated imports, and the `Guest` dispatch `match`. This structure is fixed for all guests; later guest tasks only add template/choice types and match arms.
 
 ```rust
 #[allow(warnings)]
 mod bindings;
 
 use bindings::Guest;
+use bindings::alt::contract::ledger as imports;   // confirm this path from the generated bindings.rs
+use altcanton_contract::{self as ac, Choice, Ledger, Template};
+use serde::{Deserialize, Serialize};
+
+// ---- the author's contract ----
+#[derive(Serialize, Deserialize)]
+pub struct Counter { pub owner: String, pub count: i64 }
+impl Template for Counter {
+    const CODE_REF: &'static str = "counter#Counter";
+    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+    fn precond(&self) -> Result<(), String> { if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) } }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Increment;
+impl Choice for Increment {
+    type Tpl = Counter;
+    const NAME: &'static str = "Increment";
+    const CONSUMING: bool = true;
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> { Err("stub: implemented in Task 6".into()) }
+}
+
+// ---- fixed guest plumbing ----
+struct HostLedger;
+impl Ledger for HostLedger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String { imports::create(code_ref, args) }
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String> { imports::fetch(cid) }
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String> { imports::exercise(cid, choice, arg) }
+    fn log(&self, msg: &str) { imports::log(msg) }
+}
 
 struct Component;
-
 impl Guest for Component {
-    fn exercise_choice(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Result<Vec<u8>, String> {
-        Err("not implemented".into())
+    fn exercise_choice(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
+        match (t.as_str(), c.as_str()) {
+            ("Counter", "Increment") => ac::run_choice::<Increment>(&HostLedger, &ca, &a),
+            _ => Err(format!("no choice {c} on {t}")),
+        }
     }
-    fn signatories(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
-    fn observers(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
-    fn controllers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn choice_observers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn consuming(_t: String, choice: String) -> bool { choice == "Increment" }
-    fn precond(_t: String, _ca: Vec<u8>) -> Result<(), String> { Ok(()) }
+    fn signatories(t: String, ca: Vec<u8>) -> Vec<String> {
+        match t.as_str() { "Counter" => ac::tpl_signatories::<Counter>(&ca), _ => vec![] }
+    }
+    fn observers(t: String, ca: Vec<u8>) -> Vec<String> {
+        match t.as_str() { "Counter" => ac::tpl_observers::<Counter>(&ca), _ => vec![] }
+    }
+    fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+        match (t.as_str(), c.as_str()) { ("Counter", "Increment") => ac::choice_controllers::<Increment>(&ca, &a), _ => vec![] }
+    }
+    fn choice_observers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+        match (t.as_str(), c.as_str()) { ("Counter", "Increment") => ac::choice_observers_of::<Increment>(&ca, &a), _ => vec![] }
+    }
+    fn consuming(t: String, c: String) -> bool {
+        match (t.as_str(), c.as_str()) { ("Counter", "Increment") => ac::choice_consuming::<Increment>(), _ => false }
+    }
+    fn precond(t: String, ca: Vec<u8>) -> Result<(), String> {
+        match t.as_str() { "Counter" => ac::tpl_precond::<Counter>(&ca), _ => Ok(()) }
+    }
 }
 
 bindings::export!(Component with_types_in bindings);
 ```
 
-- [ ] **Step 5: Generate + commit the guest bindings and build the component**
+- [ ] **Step 6: Generate + commit the guest bindings and build the component**
 
 Add to `justfile`:
 
@@ -242,7 +440,7 @@ build-guests:
 Run: `just build-guests`
 Expected: produces `crates/altcanton-execution/tests/fixtures/counter.wasm` and generates `guests/counter/src/bindings.rs`. Commit `bindings.rs` and `counter.wasm` (the fixture is a build input for host tests).
 
-- [ ] **Step 6: Write the failing host toolchain test**
+- [ ] **Step 7: Write the failing host toolchain test**
 
 `crates/altcanton-execution/tests/toolchain.rs`:
 
@@ -273,19 +471,21 @@ fn loads_component_and_calls_consuming() {
     let bindings = Contract::instantiate(&mut store, &component, &linker).unwrap();
     assert!(bindings.call_consuming(&mut store, "Counter", "Increment").unwrap());
     assert!(!bindings.call_consuming(&mut store, "Counter", "Nope").unwrap());
+    let ca = serde_json::to_vec(&serde_json::json!({"owner":"alice","count":0})).unwrap();
+    assert_eq!(bindings.call_signatories(&mut store, "Counter", &ca).unwrap(), vec!["alice".to_string()]);
 }
 ```
 
-- [ ] **Step 7: Run the test**
+- [ ] **Step 8: Run the tests**
 
-Run: `cargo test -p altcanton-execution --test toolchain -- --nocapture`
-Expected: PASS. (If the generated import module path differs, adjust `impl ledger::Host` — confirm the exact trait path from `guests/counter/src/bindings.rs` / the macro-expanded host bindings.)
+Run: `cargo test -p altcanton-contract && cargo test -p altcanton-execution --test toolchain -- --nocapture`
+Expected: PASS. The model-layer native test (criterion 6) and the toolchain test both pass. (If the generated import module path differs, adjust `impl ledger::Host` and the guest's `use bindings::...` — confirm the exact path from `guests/counter/src/bindings.rs` / the macro-expanded host bindings.)
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add Cargo.toml justfile crates/altcanton-execution guests/counter
-git commit -m "feat(execution): WIT contract + guest toolchain + host load smoke test"
+git add Cargo.toml justfile crates/altcanton-contract crates/altcanton-execution guests/counter
+git commit -m "feat(layer2): contract-author model layer + WIT + guest toolchain"
 ```
 
 ## Task 2: Contract-id wire encoding
@@ -592,13 +792,11 @@ git commit -m "feat(execution): ContractReader port + in-memory fake"
 
 ## Task 5: Host plumbing + pure-mode metadata computation
 
-Engine/config/fuel/limits, the `bindgen!`-generated host bindings, `HostState`/`Mode`/`InterpCtx`, the `ComponentRegistry`, and the fresh-Pure-instance helpers that compute `signatories`/`observers`/`controllers`/`choice-observers`/`consuming`/`precond`. Upgrades the Counter guest to implement its pure metadata for real.
+Engine/config/fuel/limits, the `bindgen!`-generated host bindings, `HostState`/`Mode`/`InterpCtx`, the `ComponentRegistry`, and the fresh-Pure-instance helpers that compute `signatories`/`observers`/`controllers`/`choice-observers`/`consuming`/`precond`. The Counter guest already implements its pure metadata (Task 1), so this task adds only the host side.
 
 **Files:**
 - Create: `crates/altcanton-execution/src/host.rs`, `crates/altcanton-execution/src/interp.rs`
 - Modify: `crates/altcanton-execution/src/lib.rs` (add `pub mod host; pub mod interp;`)
-- Modify: `guests/counter/src/lib.rs` (real `signatories`/`observers`/`consuming`/`precond`)
-- Modify: `crates/altcanton-execution/tests/fixtures/counter.wasm` (rebuild)
 - Test: `crates/altcanton-execution/tests/metadata.rs`
 
 **Interfaces:**
@@ -734,41 +932,7 @@ pub fn precond(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8]) -> Result<(
 
 Add `pub mod host; pub mod interp;` to `src/lib.rs`.
 
-- [ ] **Step 3: Upgrade the Counter guest metadata**
-
-Replace `guests/counter/src/lib.rs`'s stubbed metadata (keep `exercise_choice` stubbed until Task 6). The template args are `{"owner": String, "count": i64}`:
-
-```rust
-#[allow(warnings)]
-mod bindings;
-use bindings::Guest;
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize)]
-struct Counter { owner: String, count: i64 }
-
-fn decode(b: &[u8]) -> Counter { serde_json::from_slice(b).expect("counter args") }
-
-struct Component;
-impl Guest for Component {
-    fn exercise_choice(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Result<Vec<u8>, String> {
-        Err("not implemented".into())
-    }
-    fn signatories(_t: String, ca: Vec<u8>) -> Vec<String> { vec![decode(&ca).owner] }
-    fn observers(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
-    fn controllers(_t: String, ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![decode(&ca).owner] }
-    fn choice_observers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn consuming(_t: String, choice: String) -> bool { choice == "Increment" }
-    fn precond(_t: String, ca: Vec<u8>) -> Result<(), String> {
-        if decode(&ca).count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
-    }
-}
-bindings::export!(Component with_types_in bindings);
-```
-
-Rebuild: `just build-guests`.
-
-- [ ] **Step 4: Write the failing metadata test**
+- [ ] **Step 3: Write the failing metadata test**
 
 `crates/altcanton-execution/tests/metadata.rs`:
 
@@ -814,15 +978,15 @@ fn precond_rejects_negative_count() {
 }
 ```
 
-- [ ] **Step 5: Run the test**
+- [ ] **Step 4: Run the test**
 
 Run: `cargo test -p altcanton-execution --test metadata`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add crates/altcanton-execution/src/host.rs crates/altcanton-execution/src/interp.rs crates/altcanton-execution/src/lib.rs guests/counter crates/altcanton-execution/tests/fixtures/counter.wasm crates/altcanton-execution/tests/metadata.rs
+git add crates/altcanton-execution/src/host.rs crates/altcanton-execution/src/interp.rs crates/altcanton-execution/src/lib.rs crates/altcanton-execution/tests/metadata.rs
 git commit -m "feat(execution): host plumbing + pure-mode metadata computation"
 ```
 
@@ -999,21 +1163,20 @@ impl Interpreter {
 }
 ```
 
-- [ ] **Step 3: Implement Counter's `exercise_choice`**
+- [ ] **Step 3: Implement `Increment`'s body on the model layer**
 
-In `guests/counter/src/lib.rs`, replace the stubbed `exercise_choice`. `Increment` creates a successor and returns its contract-id bytes. Import the generated `create` free function (confirm the exact module path from `bindings.rs`):
+In `guests/counter/src/lib.rs`, replace the stubbed `Increment::exercise` (from Task 1) with the real body — it creates a successor `Counter` via the typed `ac::create` helper and returns its contract-id bytes. The `Guest` dispatch `match` is unchanged.
 
 ```rust
-use bindings::alt::contract::ledger::create as ledger_create;
-
-// inside impl Guest for Component:
-fn exercise_choice(_t: String, ca: Vec<u8>, c: String, _a: Vec<u8>) -> Result<Vec<u8>, String> {
-    if c != "Increment" { return Err(format!("unknown choice {c}")); }
-    let cur = decode(&ca);
-    let next = Counter { owner: cur.owner, count: cur.count + 1 };
-    let bytes = serde_json::to_vec(&next).map_err(|e| e.to_string())?;
-    let new_cid = ledger_create("counter#Counter", &bytes);
-    Ok(new_cid.into_bytes())
+impl Choice for Increment {
+    type Tpl = Counter;
+    const NAME: &'static str = "Increment";
+    const CONSUMING: bool = true;
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+        let next = Counter { owner: t.owner, count: t.count + 1 };
+        Ok(ac::create(l, &next).into_bytes())
+    }
 }
 ```
 
@@ -1095,41 +1258,55 @@ A second guest `iou` whose choice `fetch`es another contract and branches its co
 
 - [ ] **Step 1: Create the `iou` guest**
 
-`guests/iou/Cargo.toml` — identical to `guests/counter/Cargo.toml` but `name = "iou-guest"`. `guests/iou/src/lib.rs`:
+`guests/iou/Cargo.toml` — identical to `guests/counter/Cargo.toml` but `name = "iou-guest"` (same `altcanton-contract` dependency and `[package.metadata.component]` block). `guests/iou/src/lib.rs` — written on the model layer. The choice body uses the typed `ac::fetch::<Iou>` helper (a fetch import + decode) and branches on the fetched amount:
 
 ```rust
 #[allow(warnings)]
 mod bindings;
 use bindings::Guest;
-use bindings::alt::contract::ledger::{create as ledger_create, fetch as ledger_fetch};
+use bindings::alt::contract::ledger as imports;
+use altcanton_contract::{self as ac, Choice, Ledger, Template};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
-struct Iou { owner: String, amount: i64 }
-#[derive(Deserialize)]
-struct FetchArg { other: String }
+pub struct Iou { pub owner: String, pub amount: i64 }
+impl Template for Iou {
+    const CODE_REF: &'static str = "iou#Iou";
+    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+}
+#[derive(Serialize, Deserialize)]
+pub struct FetchAndFlag { pub other: String }
+impl Choice for FetchAndFlag {
+    type Tpl = Iou;
+    const NAME: &'static str = "FetchAndFlag";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Iou) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<Vec<u8>, String> {
+        let other: Iou = ac::fetch(l, &self.other)?;              // fetch import + decode; ? propagates a Reject
+        let amount = if other.amount > me.amount { 999 } else { 0 };
+        Ok(ac::create(l, &Iou { owner: me.owner, amount }).into_bytes())
+    }
+}
 
-fn iou(b: &[u8]) -> Iou { serde_json::from_slice(b).expect("iou args") }
+struct HostLedger;
+impl Ledger for HostLedger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String { imports::create(code_ref, args) }
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String> { imports::fetch(cid) }
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String> { imports::exercise(cid, choice, arg) }
+    fn log(&self, msg: &str) { imports::log(msg) }
+}
 
 struct Component;
 impl Guest for Component {
-    fn exercise_choice(_t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
-        if c != "FetchAndFlag" { return Err(format!("unknown choice {c}")); }
-        let me = iou(&ca);
-        let arg: FetchArg = serde_json::from_slice(&a).map_err(|e| e.to_string())?;
-        let other_bytes = ledger_fetch(&arg.other)?;           // fetch import; ? propagates a ledger Reject
-        let other = iou(&other_bytes);
-        let amount = if other.amount > me.amount { 999 } else { 0 };
-        let created = Iou { owner: me.owner, amount };
-        let bytes = serde_json::to_vec(&created).map_err(|e| e.to_string())?;
-        Ok(ledger_create("iou#Iou", &bytes).into_bytes())
+    fn exercise_choice(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
+        match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::run_choice::<FetchAndFlag>(&HostLedger, &ca, &a), _ => Err(format!("no choice {c} on {t}")) }
     }
-    fn signatories(_t: String, ca: Vec<u8>) -> Vec<String> { vec![iou(&ca).owner] }
+    fn signatories(t: String, ca: Vec<u8>) -> Vec<String> { match t.as_str() { "Iou" => ac::tpl_signatories::<Iou>(&ca), _ => vec![] } }
     fn observers(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
-    fn controllers(_t: String, ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![iou(&ca).owner] }
-    fn choice_observers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn consuming(_t: String, _c: String) -> bool { false }
-    fn precond(_t: String, _ca: Vec<u8>) -> Result<(), String> { Ok(()) }
+    fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> { match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::choice_controllers::<FetchAndFlag>(&ca, &a), _ => vec![] } }
+    fn choice_observers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> { match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::choice_observers_of::<FetchAndFlag>(&ca, &a), _ => vec![] } }
+    fn consuming(t: String, c: String) -> bool { match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::choice_consuming::<FetchAndFlag>(), _ => false } }
+    fn precond(t: String, ca: Vec<u8>) -> Result<(), String> { match t.as_str() { "Iou" => ac::tpl_precond::<Iou>(&ca), _ => Ok(()) } }
 }
 bindings::export!(Component with_types_in bindings);
 ```
@@ -1207,38 +1384,36 @@ Adds two Counter choices: `IncrementOther` (exercises `Increment` on another Cou
 
 - [ ] **Step 1: Extend the Counter guest**
 
-Add imports and choices in `guests/counter/src/lib.rs`:
+Add two more `Choice` types in `guests/counter/src/lib.rs` on the model layer. `IncrementOther` exercises `Increment` on another Counter (nested subtree, threaded result); `Recur` creates a local child and exercises `Recur` on it (unbounded → hits `MAX_DEPTH`). Both use the typed `ac::exercise`/`ac::create` helpers:
 
 ```rust
-use bindings::alt::contract::ledger::{create as ledger_create, exercise as ledger_exercise};
-```
+#[derive(Serialize, Deserialize)]
+pub struct IncrementOther { pub other: String }
+impl Choice for IncrementOther {
+    type Tpl = Counter;
+    const NAME: &'static str = "IncrementOther";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> {
+        ac::exercise(l, &self.other, &Increment)      // nested exercise; result threaded back
+    }
+}
 
-Extend `exercise_choice`'s match and the metadata:
-
-```rust
-fn exercise_choice(_t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
-    let cur = decode(&ca);
-    match c.as_str() {
-        "Increment" => {
-            let next = Counter { owner: cur.owner, count: cur.count + 1 };
-            Ok(ledger_create("counter#Counter", &serde_json::to_vec(&next).unwrap()).into_bytes())
-        }
-        "IncrementOther" => {
-            let arg: serde_json::Value = serde_json::from_slice(&a).map_err(|e| e.to_string())?;
-            let other = arg["other"].as_str().ok_or("missing other")?;
-            ledger_exercise(other, "Increment", b"null")  // returns Result<Vec<u8>,String>; thread it back
-        }
-        "Recur" => {
-            let child = Counter { owner: cur.owner, count: cur.count };
-            let cid = ledger_create("counter#Counter", &serde_json::to_vec(&child).unwrap());
-            ledger_exercise(&cid, "Recur", b"null")
-        }
-        other => Err(format!("unknown choice {other}")),
+#[derive(Serialize, Deserialize)]
+pub struct Recur;
+impl Choice for Recur {
+    type Tpl = Counter;
+    const NAME: &'static str = "Recur";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+        let child = ac::create(l, &Counter { owner: t.owner, count: t.count });
+        ac::exercise(l, &child, &Recur)               // unbounded recursion
     }
 }
 ```
 
-Update `consuming` (only `Increment` consumes) and `controllers` (all choices controlled by `owner`) — they already return `owner` for any choice and `consuming` already returns `choice == "Increment"`, so no change needed. Rebuild: `just build-guests`.
+Add match arms for both choices to every dispatch method in `impl Guest for Component` (`exercise_choice`, `controllers`, `choice_observers`, `consuming` — all keyed `("Counter", "IncrementOther")` / `("Counter", "Recur")`), following the `Increment` pattern. Rebuild: `just build-guests`.
 
 - [ ] **Step 2: Write the failing test**
 
@@ -1309,49 +1484,66 @@ A `probes` guest whose `Naughty` template's `signatories` export calls `create`;
 - Test: `crates/altcanton-execution/tests/purity.rs`
 
 **Interfaces:**
-- Produces: `probes` component with template `Naughty` whose `signatories` calls `ledger_create` (illegal in pure context) and template `Ticker` (used by Task 10).
+- Produces: `probes` component with template `Naughty` whose `signatories` bypasses the trait and calls the raw `imports::create` (illegal in pure context) and template `Ticker`/choice `Tick` (used by Task 10).
 
 - [ ] **Step 1: Create the `probes` guest**
 
-`guests/probes/Cargo.toml` — as the others but `name = "probes-guest"`. `guests/probes/src/lib.rs`:
+`guests/probes/Cargo.toml` — as the others but `name = "probes-guest"` (same `altcanton-contract` dependency). `guests/probes/src/lib.rs` — the `Ticker` template/choice are written on the model layer; the `Naughty` `signatories` **deliberately bypasses the trait** and calls the raw import to prove host-side enforcement (the well-behaved `Template::signatories` has no `Ledger`, so this is the only way to even attempt an effect):
 
 ```rust
 #[allow(warnings)]
 mod bindings;
 use bindings::Guest;
-use bindings::alt::contract::ledger::create as ledger_create;
+use bindings::alt::contract::ledger as imports;
+use altcanton_contract::{self as ac, Choice, Ledger, Template};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
-struct Ticker { owner: String, seq: i64 }
-
+pub struct Ticker { pub owner: String, pub seq: i64 }
+impl Template for Ticker {
+    const CODE_REF: &'static str = "probes#Ticker";
+    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Tick;
 static mut SEQ: i64 = 0;
+impl Choice for Tick {
+    type Tpl = Ticker;
+    const NAME: &'static str = "Tick";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<Vec<u8>, String> {
+        let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
+        Ok(ac::create(l, &Ticker { owner: t.owner, seq: n }).into_bytes())
+    }
+}
+
+struct HostLedger;
+impl Ledger for HostLedger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String { imports::create(code_ref, args) }
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String> { imports::fetch(cid) }
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String> { imports::exercise(cid, choice, arg) }
+    fn log(&self, msg: &str) { imports::log(msg) }
+}
 
 struct Component;
 impl Guest for Component {
-    fn exercise_choice(t: String, ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Result<Vec<u8>, String> {
-        match t.as_str() {
-            "Ticker" => {
-                let owner: String = serde_json::from_slice::<Ticker>(&ca).map(|x| x.owner).unwrap_or_default();
-                let n = unsafe { SEQ += 1; SEQ };                 // mutable global (Task 10 asserts no leak)
-                let created = Ticker { owner, seq: n };
-                Ok(ledger_create("probes#Ticker", &serde_json::to_vec(&created).unwrap()).into_bytes())
-            }
-            other => Err(format!("no choice on {other}")),
-        }
+    fn exercise_choice(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
+        match (t.as_str(), c.as_str()) { ("Ticker", "Tick") => ac::run_choice::<Tick>(&HostLedger, &ca, &a), _ => Err(format!("no choice {c} on {t}")) }
     }
     fn signatories(t: String, ca: Vec<u8>) -> Vec<String> {
-        if t == "Naughty" {
-            // ILLEGAL: a pure metadata export must not cause ledger effects. The host traps this.
-            let _ = ledger_create("probes#Naughty", &ca);
+        match t.as_str() {
+            "Ticker" => ac::tpl_signatories::<Ticker>(&ca),
+            // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
+            "Naughty" => { let _ = imports::create("probes#Naughty", &ca); vec!["alice".into()] }
+            _ => vec![],
         }
-        vec!["alice".into()]
     }
     fn observers(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
-    fn controllers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec!["alice".into()] }
+    fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> { match (t.as_str(), c.as_str()) { ("Ticker", "Tick") => ac::choice_controllers::<Tick>(&ca, &a), _ => vec![] } }
     fn choice_observers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn consuming(_t: String, _c: String) -> bool { false }
-    fn precond(_t: String, _ca: Vec<u8>) -> Result<(), String> { Ok(()) }
+    fn consuming(t: String, c: String) -> bool { match (t.as_str(), c.as_str()) { ("Ticker", "Tick") => ac::choice_consuming::<Tick>(), _ => false } }
+    fn precond(t: String, ca: Vec<u8>) -> Result<(), String> { match t.as_str() { "Ticker" => ac::tpl_precond::<Ticker>(&ca), _ => Ok(()) } }
 }
 bindings::export!(Component with_types_in bindings);
 ```
@@ -1452,7 +1644,7 @@ fn mutable_global_does_not_leak_across_calls() {
 }
 ```
 
-Note: the `probes` `Ticker` needs a `Tick` choice — `exercise_choice` already matches on template `"Ticker"` regardless of choice name; confirm `consuming("Ticker","Tick") == false` and `controllers` returns `alice`. If the guest matched on choice name, add a `Tick` arm; as written it matches on template, so `Tick` works.
+Note: this exercises the `probes` `("Ticker", "Tick")` dispatch arm added in Task 9 (`Tick` is non-consuming, controlled by `owner`).
 
 - [ ] **Step 2: Run the test**
 
@@ -1694,7 +1886,7 @@ git commit -m "feat(execution): Neo4j reader adapter + e2e via validate_and_comm
 - [ ] **Step 1: Run the whole workspace suite**
 
 Run: `just build-guests && cargo test --workspace` (needs Docker for the store/e2e tests)
-Expected: all Layer 1 tests still green **plus** the new `altcanton-execution` tests (`toolchain`, `wire`, `builder`, `reader`, `metadata`, `interpret`, `branching`, `nesting`, `purity`, `determinism`, `validation`, `e2e`).
+Expected: all Layer 1 tests still green **plus** the new `altcanton-contract` native test and the `altcanton-execution` tests (`toolchain`, `wire`, `builder`, `reader`, `metadata`, `interpret`, `branching`, `nesting`, `purity`, `determinism`, `validation`, `e2e`).
 
 - [ ] **Step 2: Lint**
 
@@ -1707,7 +1899,8 @@ Add an entry under an `## [Unreleased]` heading (create the file with a standard
 
 ```markdown
 ### Added
-- Layer 2 WASM execution boundary (`altcanton-execution`): a Wasmtime host interpreter that runs Rust→WASM contract components via host-imported `create`/`fetch`/`exercise` (Component Model) and produces the Layer 1 `Transaction`. Includes the pure/update metadata split, re-entrant nested exercise, per-call fresh-sandbox determinism (fuel + memory limits), a `ContractReader` port with in-memory and Neo4j (`resolve_contract`) adapters, and example guest contracts (`counter`, `iou`, `probes`).
+- Layer 2 contract-author model layer (`altcanton-contract`): `Template`/`Choice` traits with typed `create`/`fetch`/`exercise`, so authors write smart contracts without touching the WASM/WIT bindings (alt-canton's analogue of Daml's model layer); author logic is unit-testable natively.
+- Layer 2 WASM execution boundary (`altcanton-execution`): a Wasmtime host interpreter that runs Rust→WASM contract components via host-imported `create`/`fetch`/`exercise` (Component Model) and produces the Layer 1 `Transaction`. Includes the pure/update metadata split, re-entrant nested exercise, per-call fresh-sandbox determinism (fuel + memory limits), a `ContractReader` port with in-memory and Neo4j (`resolve_contract`) adapters, and example guest contracts (`counter`, `iou`, `probes`) built on `altcanton-contract`.
 ```
 
 - [ ] **Step 4: Add a crate doc comment**
@@ -1734,8 +1927,8 @@ Then use the **superpowers:finishing-a-development-branch** skill to open the PR
 
 ## Plan self-review
 
-- **Spec coverage.** Spec §3 (host imports on Component Model) → Tasks 1,5,6. §4 (imperative host calls, no monad) → Task 6 (guests are straight-line Rust). §5 (pure/update split) → Tasks 5,9. §6 (determinism/sandbox: fresh Store, fuel, memory, no WASI) → Tasks 5,10. §7 (opaque JSON payloads) → throughout (`serde_json` at the boundary). §8 (conformance = deterministic re-interpretation) → Task 10. §11 success criteria 1–5 → Tasks 6/11/13, 7, 8, 9, 10 respectively. §12 open points: #1 resolved (ContractReader + `resolve_contract`, Tasks 4/12); #2 (`local:<n>` encoding, Task 2); #3 (guests are self-contained — the `altcanton-contract` mid-level crate from spec §9 is deliberately **deferred** as YAGNI; noted here); #4 (`MAX_DEPTH`, Task 8); #5 (submitters from command, fetch actors = enclosing controllers, Task 6); #6 (ledger-op failure: `Ok(Err)` propagates, Task 6); #7 (async under sync imports: `block_in_place`+`block_on`, Task 13).
-- **Deviation from spec §9 (flagged):** the `altcanton-contract` guest library is not built this cycle; the three example guests implement the generated `Guest` trait directly and call imports as free functions. Rationale: no author-facing surface is a success criterion, and one crate fewer keeps the boundary honest. Extract the shared traits later if a third-party author appears.
-- **Placeholder scan:** no `TBD`/`TODO`/"add error handling"; every code step is concrete. Two intentional "confirm against generated bindings / schema" notes (Tasks 5, 12) are verification instructions, not missing logic — they exist because the exact generated import-module path and the Neo4j property names must be read from the actual artifacts, and both have a stated default to use.
-- **Type consistency:** `Interpreter`, `InterpCtx`, `HostState`, `PartialTx`, `ContractReader`, `ResolvedContract`, `ExErr`, `Mode`, `PartyExport` are used identically across tasks and match the Types & Interfaces section. `code_ref` is `"module#Template"` everywhere; local ids are `"local:<n>"` everywhere.
+- **Spec coverage.** Spec §3 (host imports on Component Model) → Tasks 1,5,6. §4 (imperative host calls, no monad) → Tasks 1,6 (choice bodies are straight-line Rust on the `Choice::exercise` trait method). §5 (pure/update split) → Tasks 5,9. §6 (determinism/sandbox: fresh Store, fuel, memory, no WASI) → Tasks 5,10. §7 (opaque JSON payloads) → throughout (`serde_json` at the boundary). §8 (conformance = deterministic re-interpretation) → Task 10. §9 (crate architecture) → `altcanton-execution` (host) + **`altcanton-contract` (the author model layer, Task 1)** + example guests, all implemented. §11 success criteria 1–5 → Tasks 6/11/13, 7, 8, 9, 10; **criterion 6 (author model layer, added this revision) → Task 1** (native mock-`Ledger` test). §12 open points: #1 resolved (ContractReader + `resolve_contract`, Tasks 4/12); #2 (`local:<n>` encoding, Task 2); #3 resolved (guests depend on `altcanton-contract`; the model-layer types are shared, WIT bindings are per-cdylib, Task 1); #4 (`MAX_DEPTH`, Task 8); #5 (submitters from command, fetch actors = enclosing controllers, Task 6); #6 (ledger-op failure: `Ok(Err)` propagates, Task 6); #7 (async under sync imports: `block_in_place`+`block_on`, Task 13).
+- **Author model layer (`altcanton-contract`).** Fully implemented (Task 1), realizing spec §9's intent: contract authors write `Template`/`Choice` trait impls with typed `create`/`fetch`/`exercise`, never touching WIT bindings; a guest cdylib adds only a `HostLedger` forwarding impl + a `(template, choice)`→type dispatch `match`. Because author logic has no bindings dependency, it is unit-testable natively (criterion 6). This is alt-canton's analogue of Daml's model layer, per the pilot's intended use case.
+- **Placeholder scan:** no `TBD`/`TODO`/"add error handling"; every code step is concrete. Three intentional "confirm against generated bindings / schema" notes (the `use bindings::alt::contract::ledger` path in Tasks 1/5, and the Neo4j property names in Task 12) are verification instructions, not missing logic — they exist because the exact generated import-module path and the Neo4j property names must be read from the actual artifacts, and both have a stated default to use.
+- **Type consistency:** `Interpreter`, `InterpCtx`, `HostState`, `PartialTx`, `ContractReader`, `ResolvedContract`, `ExErr`, `Mode`, `PartyExport` (host) and `Ledger`, `Template`, `Choice` + the `ac::*` helpers (author layer) are used identically across tasks and match the Types & Interfaces section. `code_ref` is `"module#Template"` everywhere; local ids are `"local:<n>"` everywhere; guest dispatch keys on `(template, choice)` strings everywhere.
 - **Risk note:** the highest-risk step is the exact generated-import trait path from wasmtime 45's `bindgen!` (`ledger::Host` vs a namespaced path) — Task 1's smoke test surfaces it immediately, before any logic is built on top.
