@@ -1,11 +1,29 @@
 # Ledger-Model Foundations (living notes)
 
 **Status:** living document — extend as layers are built (Layer 2 WASM/conformance, Layer 3 sync).
-**Scope:** the theory alt-canton relies on, in our own words, grounded in the Daml/Canton ledger-model docs. Two topics so far: (1) why per-party projection consistency implies whole-ledger consistency; (2) why causality can be tracked structurally (a materialized DAG) instead of with vector clocks.
+**Scope:** the theory alt-canton relies on, in our own words, grounded in the Daml/Canton ledger-model docs. Topics so far: (0) how DA's *causality graph* relates to our *event graph*; (1) why per-party projection consistency implies whole-ledger consistency; (2) why causality can be tracked structurally (a materialized DAG) instead of with vector clocks.
 
 Sources: Daml "Causality and Local Ledgers" ([local-ledger](https://docs.daml.com/1.18.1/concepts/local-ledger.html)); "Integrity" ([ledger-integrity](https://docs.daml.com/concepts/ledger-model/ledger-integrity.html)); the Daml language paper ([arXiv:2303.03749](https://arxiv.org/pdf/2303.03749)). The theorem *statement* and *proof framing* below are our synthesis — the docs define the pieces and state the causality-graph↔ledger equivalence but do not spell out the local⇒global proof.
 
 ---
+
+## 0. Two views of the same partial order: DA's *causality graph* vs. our *event graph*
+
+Digital Asset's ledger-model theory is stated over a **causality graph**; alt-canton stores and reasons over an **event graph**. They present the *same underlying happens-before order* but differ in granularity, representation, and purpose.
+
+| Dimension | DA causality graph (docs) | alt-canton event graph (Neo4j) |
+|---|---|---|
+| **Vertices** | Transactions (each itself an action tree) | Individual events — `Created`, `Exercised`, `Fetched` — plus `Transaction` and `Party` nodes |
+| **Granularity** | Transaction-level; the action tree lives *inside* each vertex | Event-level; the action tree is unrolled into nodes wired by `CONSEQUENCE`, and each transaction links to its roots via `ACTION` |
+| **Edges** | Explicit causal (happens-before) edges between transactions | Data edges (`TARGET`/`CONSUMES`/`CONSEQUENCE`/`ACTION` + party-role edges); **no** dedicated happens-before edge |
+| **Causality** | First-class and **transitively closed** (all implied edges present) | **Derived by reachability**: an `Exercised`'s `TARGET`/`CONSUMES` → a `Created` → its creating `Transaction`; the order is *computed*, not stored, and the graph is kept normalized (un-closed) |
+| **Nature** | An **abstract**, "virtual shared" object used to *define* the model; no participant holds it whole | A **materialized** store that *is* the ledger; you query it directly |
+| **Content vs. order** | An ordering layer; contracts/actions sit inside the vertices | Content and order unified — a contract *is* a `Created` node; its lifecycle is a `CONSUMES` edge |
+| **Role** | Definitional device for the consistency/projection/local-ledger theory | Concrete representation; causality/consistency/projection are graph traversals |
+
+**How they relate.** The event graph is essentially a **materialized, event-level, normalized realization** of the causality graph. DA's transaction-vertices correspond to our `Transaction` nodes together with their `ACTION`/`CONSEQUENCE`-linked event subtrees; DA's explicit inter-transaction causal edges correspond to the reachability our `TARGET`/`CONSUMES` edges induce through shared `Created` contracts. For the fragment we model (no contract keys), the two induce the **same happens-before order over transactions** — they are two presentations of one object: DA's is *explicit, transitively-closed, abstract* (right for defining the theory in a distributed setting where the graph is only virtual); ours is *implicit, normalized, materialized* (right for a single authoritative graph store where reachability answers the questions directly).
+
+**Why this framing matters for the rest of the doc.** Because both present the same order, the projection-consistency theorem (§1) transfers verbatim to the event graph. And the abstract-vs-materialized split *is* the vector-clock story (§2): DA's graph is virtual, so Canton tracks it with per-party vector clocks; ours is materialized, so Layer 1 answers causality by reachability and needs none.
 
 ## 1. Per-party projection consistency ⇒ whole-ledger consistency
 
