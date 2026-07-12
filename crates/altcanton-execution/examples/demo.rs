@@ -2,10 +2,10 @@
 //! the resulting transactions to a live Neo4j.
 //!
 //! 1. Start a Neo4j (matching the default credentials below):
-//!      docker run --rm -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
+//!    docker run --rm -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
 //! 2. Build the WASM guest fixtures (once): `just build-guests`
 //! 3. Run this demo:
-//!      cargo run -p altcanton-execution --example demo
+//!    cargo run -p altcanton-execution --example demo
 //! 4. Open http://localhost:7474 (user `neo4j`, password `password`) to browse the graph.
 //!
 //! Override the connection with env vars: NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD.
