@@ -27,6 +27,31 @@ impl Choice for Increment {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct IncrementOther { pub other: String }
+impl Choice for IncrementOther {
+    type Tpl = Counter;
+    const NAME: &'static str = "IncrementOther";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> {
+        ac::exercise(l, &self.other, &Increment)      // nested exercise; result threaded back
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Recur;
+impl Choice for Recur {
+    type Tpl = Counter;
+    const NAME: &'static str = "Recur";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+        let child = ac::create(l, &Counter { owner: t.owner, count: t.count });
+        ac::exercise(l, &child, &Recur)               // unbounded recursion
+    }
+}
+
 // ---- fixed guest plumbing ----
 struct HostLedger;
 impl Ledger for HostLedger {
@@ -41,6 +66,8 @@ impl Guest for Component {
     fn exercise_choice(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
         match (t.as_str(), c.as_str()) {
             ("Counter", "Increment") => ac::run_choice::<Increment>(&HostLedger, &ca, &a),
+            ("Counter", "IncrementOther") => ac::run_choice::<IncrementOther>(&HostLedger, &ca, &a),
+            ("Counter", "Recur") => ac::run_choice::<Recur>(&HostLedger, &ca, &a),
             _ => Err(format!("no choice {c} on {t}")),
         }
     }
@@ -51,13 +78,28 @@ impl Guest for Component {
         match t.as_str() { "Counter" => ac::tpl_observers::<Counter>(&ca), _ => vec![] }
     }
     fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
-        match (t.as_str(), c.as_str()) { ("Counter", "Increment") => ac::choice_controllers::<Increment>(&ca, &a), _ => vec![] }
+        match (t.as_str(), c.as_str()) {
+            ("Counter", "Increment") => ac::choice_controllers::<Increment>(&ca, &a),
+            ("Counter", "IncrementOther") => ac::choice_controllers::<IncrementOther>(&ca, &a),
+            ("Counter", "Recur") => ac::choice_controllers::<Recur>(&ca, &a),
+            _ => vec![],
+        }
     }
     fn choice_observers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
-        match (t.as_str(), c.as_str()) { ("Counter", "Increment") => ac::choice_observers_of::<Increment>(&ca, &a), _ => vec![] }
+        match (t.as_str(), c.as_str()) {
+            ("Counter", "Increment") => ac::choice_observers_of::<Increment>(&ca, &a),
+            ("Counter", "IncrementOther") => ac::choice_observers_of::<IncrementOther>(&ca, &a),
+            ("Counter", "Recur") => ac::choice_observers_of::<Recur>(&ca, &a),
+            _ => vec![],
+        }
     }
     fn consuming(t: String, c: String) -> bool {
-        match (t.as_str(), c.as_str()) { ("Counter", "Increment") => ac::choice_consuming::<Increment>(), _ => false }
+        match (t.as_str(), c.as_str()) {
+            ("Counter", "Increment") => ac::choice_consuming::<Increment>(),
+            ("Counter", "IncrementOther") => ac::choice_consuming::<IncrementOther>(),
+            ("Counter", "Recur") => ac::choice_consuming::<Recur>(),
+            _ => false,
+        }
     }
     fn precond(t: String, ca: Vec<u8>) -> Result<(), String> {
         match t.as_str() { "Counter" => ac::tpl_precond::<Counter>(&ca), _ => Ok(()) }
