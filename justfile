@@ -47,3 +47,5 @@ build-guests:
     cp guests/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
     cd guests/iou && cargo component build --release
     cp guests/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
+    cd guests/probes && cargo component build --release
+    cp guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
