@@ -56,4 +56,41 @@ impl Neo4jStore {
         }
         Ok(SnapshotStore { map })
     }
+
+    /// Read-only resolution of a committed contract's code reference, create
+    /// arguments, signatories/observers, and active status. Returns `None` if
+    /// no `Created` node with this `contract_id` exists. Additive — does not
+    /// alter any existing method.
+    pub async fn resolve_contract(&self, id: &ContractId) -> Result<Option<ContractRow>, StoreError> {
+        let mut rows = self.graph.execute(query(
+            "MATCH (c:Created {contract_id: $cid}) \
+             OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
+             OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
+             RETURN c.template_name AS code_ref, c.create_arguments AS args, \
+                    NOT EXISTS { (c)<-[:CONSUMES]-() } AS active, \
+                    collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
+        ).param("cid", id.0.clone()))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+        let Some(row) = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))? else {
+            return Ok(None);
+        };
+        let code_ref: String = row.get("code_ref").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let args_str: String = row.get("args").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let active: bool = row.get("active").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let signatories: Vec<String> = row.get("sigs").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let observers: Vec<String> = row.get("obs").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let arguments = serde_json::from_str(&args_str).map_err(|e| StoreError::Backend(e.to_string()))?;
+        Ok(Some(ContractRow { code_ref, arguments, signatories, observers, active }))
+    }
+}
+
+/// Read-only projection of a committed contract, returned by `Neo4jStore::resolve_contract`.
+#[derive(Debug, Clone)]
+pub struct ContractRow {
+    pub code_ref: String,
+    pub arguments: serde_json::Value,
+    pub signatories: Vec<String>,
+    pub observers: Vec<String>,
+    pub active: bool,
 }

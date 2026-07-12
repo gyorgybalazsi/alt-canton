@@ -74,6 +74,29 @@ async fn commit_create_then_read_active() {
 }
 
 #[tokio::test]
+async fn resolve_contract_returns_code_ref_and_arguments() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![PartyId("bob".into())],
+            arguments: json!({"x": 1}) })
+    ] };
+    let committed = store.commit(&tx).await.unwrap();
+    let (_local, cid) = &committed.contract_ids[0];
+
+    let row = store.resolve_contract(cid).await.unwrap().unwrap();
+    assert_eq!(row.code_ref, "m#T");
+    assert_eq!(row.arguments, json!({"x": 1}));
+    assert_eq!(row.signatories, vec!["alice".to_string()]);
+    assert_eq!(row.observers, vec!["bob".to_string()]);
+    assert!(row.active);
+
+    let unknown = store.resolve_contract(&ContractId("zzz".into())).await.unwrap();
+    assert!(unknown.is_none());
+}
+
+#[tokio::test]
 async fn double_archive_is_rejected_by_uniqueness_constraint() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
