@@ -1,4 +1,6 @@
+use crate::interp;
 use crate::interp::InterpCtx;
+use crate::wire::local_cid;
 use anyhow::anyhow;
 use altcanton_model::PartyId;
 use std::collections::HashMap;
@@ -40,22 +42,57 @@ impl WasiView for HostState {
     fn ctx(&mut self) -> WasiCtxView<'_> { WasiCtxView { ctx: &mut self.wasi, table: &mut self.table } }
 }
 
+// wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error`, and `ExErr::Trap`
+// carries an `anyhow::Error`. Host-import methods must return a `wasmtime::Error` to trap, so this
+// helper carries the anyhow chain across the boundary via its formatted message (there is no
+// `From<anyhow::Error> for wasmtime::Error` on this version). Matches the `wasmtime::Error::msg`
+// pattern Task 5 established.
+fn host_trap(e: anyhow::Error) -> wasmtime::Error { wasmtime::Error::msg(format!("{e:#}")) }
+
 // `Contract::add_to_linker` requires `HostState: ledger::Host` to resolve the `ledger` import at
-// link time, but Task 5 only drives Pure-mode calls (`signatories`/`observers`/`controllers`/
-// `choice-observers`/`consuming`/`precond`), which must not call back into the ledger at all.
-// This stub traps if a guest ever does so; Task 6 replaces these bodies with real Update-mode
-// dispatch (create/fetch/exercise against `ctx`/`current_actors`).
+// link time. Behavior is mode-aware: in `Mode::Pure` (the metadata calls signatories/observers/
+// controllers/choice-observers/consuming/precond) the ledger is off-limits, so any create/fetch/
+// exercise TRAPS. In `Mode::Update` the imports delegate to the interpreter core against
+// `ctx`/`current_actors`. `ExErr` mapping: `Reject` on create traps (create has no WIT error
+// channel, so a rejected create aborts the tx); `Reject` on fetch/exercise surfaces as the guest's
+// `Result::Err`; `Trap` always traps.
 impl ledger::Host for HostState {
-    fn create(&mut self, _code_ref: String, _args: Vec<u8>) -> wasmtime::Result<String> {
-        Err(wasmtime::Error::msg("ledger.create is not available in pure mode"))
+    fn create(&mut self, code_ref: String, args: Vec<u8>) -> wasmtime::Result<String> {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg("create() forbidden in pure/metadata context"));
+        }
+        match interp::do_create(&self.ctx, &code_ref, &args) {
+            Ok(id) => Ok(local_cid(id)),
+            Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
+            Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+        }
     }
-    fn fetch(&mut self, _cid: String) -> wasmtime::Result<Result<Vec<u8>, String>> {
-        Err(wasmtime::Error::msg("ledger.fetch is not available in pure mode"))
+    fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<Vec<u8>, String>> {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
+        }
+        let actors = self.current_actors.clone();
+        match interp::do_fetch(&self.ctx, &cid, actors) {
+            Ok(b) => Ok(Ok(b)),
+            Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
+            Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+        }
     }
-    fn exercise(&mut self, _cid: String, _choice: String, _arg: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, String>> {
-        Err(wasmtime::Error::msg("ledger.exercise is not available in pure mode"))
+    fn exercise(&mut self, cid: String, choice: String, arg: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, String>> {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg("exercise() forbidden in pure/metadata context"));
+        }
+        let value: serde_json::Value = match serde_json::from_slice(&arg) {
+            Ok(v) => v,
+            Err(e) => return Err(wasmtime::Error::msg(format!("bad choice arg json: {e}"))),
+        };
+        match interp::run_exercise(&self.ctx, &cid, &choice, value) {
+            Ok(b) => Ok(Ok(b)),
+            Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
+            Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+        }
     }
-    fn log(&mut self, _msg: String) -> wasmtime::Result<()> { Ok(()) }
+    fn log(&mut self, msg: String) -> wasmtime::Result<()> { eprintln!("[guest] {msg}"); Ok(()) }
 }
 
 pub struct ComponentRegistry {

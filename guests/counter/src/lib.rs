@@ -21,7 +21,10 @@ impl Choice for Increment {
     const NAME: &'static str = "Increment";
     const CONSUMING: bool = true;
     fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> { Err("stub: implemented in Task 6".into()) }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+        let next = Counter { owner: t.owner, count: t.count + 1 };
+        Ok(ac::create(l, &next).into_bytes())
+    }
 }
 
 // ---- fixed guest plumbing ----
