@@ -39,6 +39,8 @@ impl PartialTx {
     pub fn record_fetch(&mut self, target: ContractRef, actors: Vec<PartyId>) {
         self.top().push(Action::Fetch(Fetch { target, actors }));
     }
+    // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_exercise(&mut self, target: ContractRef, choice: String, actors: Vec<PartyId>,
         choice_observers: Vec<PartyId>, argument: serde_json::Value, consuming: bool, consequences: Vec<Action>) {
         self.top().push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));

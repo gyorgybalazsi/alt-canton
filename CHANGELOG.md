@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Layer 2 contract-author model layer (`altcanton-contract`): `Template`/`Choice` traits with typed `create`/`fetch`/`exercise`, so authors write smart contracts without touching the WASM/WIT bindings (alt-canton's analogue of Daml's model layer); author logic is unit-testable natively.
+- Layer 2 WASM execution boundary (`altcanton-execution`): a Wasmtime host interpreter that runs Rust→WASM contract components via host-imported `create`/`fetch`/`exercise` (Component Model) and produces the Layer 1 `Transaction`. Includes the pure/update metadata split, re-entrant nested exercise, per-call fresh-sandbox determinism (fuel + memory limits), a `ContractReader` port with in-memory and Neo4j (`resolve_contract`) adapters, and example guest contracts (`counter`, `iou`, `probes`) built on `altcanton-contract`.
