@@ -42,7 +42,7 @@ demo-layer2-up: neo4j
         if docker exec {{neo4j_name}} cypher-shell -u neo4j -p password 'RETURN 1' >/dev/null 2>&1; then echo "ready"; break; fi; \
         sleep 3; \
     done
-    just build-guests
+    just build-contracts
     cargo run -p altcanton-execution --example demo
 
 # Run the full workspace test suite (needs Docker for the integration tests)
@@ -53,13 +53,13 @@ test:
 lint:
     cargo clippy --workspace --all-targets
 
-# Build the WASM guest fixtures and copy them into the execution crate's test fixtures.
-build-guests:
+# Build the example-contract WASM components and copy them into the execution crate's test fixtures.
+build-contracts:
     rustup target add wasm32-wasip1
-    cd guests/counter && cargo component build --release
+    cd example-contracts/counter && cargo component build --release
     mkdir -p crates/altcanton-execution/tests/fixtures
-    cp guests/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
-    cd guests/iou && cargo component build --release
-    cp guests/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
-    cd guests/probes && cargo component build --release
-    cp guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
+    cp example-contracts/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
+    cd example-contracts/iou && cargo component build --release
+    cp example-contracts/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
+    cd example-contracts/probes && cargo component build --release
+    cp example-contracts/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm

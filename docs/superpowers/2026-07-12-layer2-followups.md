@@ -9,7 +9,7 @@ Non-blocking items surfaced during subagent-driven execution and the final whole
 
 ## Cosmetic / docs
 
-- **Stale dev comment** — `guests/counter/src/lib.rs:5`: `// confirm this path from the generated bindings.rs` (path was confirmed = `alt::contract::ledger`; iou/probes already dropped it). Delete.
+- **Stale dev comment** — `example-contracts/counter/src/lib.rs:5`: `// confirm this path from the generated bindings.rs` (path was confirmed = `alt::contract::ledger`; iou/probes already dropped it). Delete.
 - **`unsafe impl Send` SAFETY comment** — `crates/altcanton-execution/src/host.rs`: add one line noting the promise becomes unsound the moment `HostState` is driven from a second thread (async executor / cross-thread pooling), to protect future maintainers.
 - **`precond` message wrapping** — `crates/altcanton-execution/src/interp.rs`: `precond` re-wraps an already-descriptive guest message as `"precondition failed: {msg}"`. Harmless; drop the prefix or leave.
 - **e2e registry re-instantiation** — `crates/altcanton-execution/tests/e2e.rs`: `interp()` recompiles the wasm registry per call. Test-only, negligible; ignore or memoize.
