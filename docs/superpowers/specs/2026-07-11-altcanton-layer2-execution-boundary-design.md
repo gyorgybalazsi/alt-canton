@@ -123,10 +123,10 @@ Following Layer 1's ports-and-adapters split. New crates are **proposed**, not c
 | Crate | Responsibility | Depends on |
 |-------|----------------|------------|
 | `altcanton-execution` (host) | The interpreter: Wasmtime host, WIT `bindgen!`, partial-transaction builder, pure/update host implementations, sandbox config. Produces a `Transaction`. | `model`, `wasmtime`, (Layer 1 read facade) |
-| `altcanton-contract` (guest lib) | Mid-level guest library: `Template`/`Choice` traits, typed wrappers over the raw `ledger` imports, generated bindings. Compiled to WASM by contract authors. | shared `altcanton-model` types **or** a guest-side mirror (§12 #3); `cargo component` bindings |
-| example guest contracts | Two hand-written Rust contracts used as fixtures (§11). New test/example crates. | `altcanton-contract` |
+| `altcanton-contract` (author model layer) | **In scope.** The contract-author surface — `Template`/`Choice` traits + typed `create`/`fetch`/`exercise` helpers — alt-canton's analogue of Daml's model layer, since the intended users *write their own smart contracts* (criterion §11 #6). Pure Rust (`serde` only), compiles native + `wasm32`; carries **no** WIT/bindings, so author logic is natively unit-testable. | `serde`, `serde_json` |
+| example guest contracts (`counter`, `iou`, `probes`) | Contracts written on `altcanton-contract`, compiled to WASM component fixtures (§11). A guest cdylib adds only the generated bindings, a `HostLedger` forwarding impl, and a `(template, choice)`→type dispatch `match`. | `altcanton-contract`, `wit-bindgen-rt` |
 
-The seam is the **WIT world** (§3.1): the host and every guest are generated from it, so neither side hand-writes marshalling. Whether `altcanton-contract` shares types with `altcanton-model` or redeclares a guest-friendly subset is a plan decision (the guest compiles to `wasm32`, which constrains dependencies).
+The seam is the **WIT world** (§3.1): the host and each guest cdylib are generated from it, so neither hand-writes marshalling. Contract authors, however, never see the WIT — they work against `altcanton-contract`. This resolves §12 #3: the model-layer *types* are shared via `altcanton-contract`; the WIT *bindings* stay per-cdylib (each `cargo component` crate generates its own).
 
 ## 10. Non-Goals (deferred)
 
@@ -146,12 +146,13 @@ This sub-project is done when all hold:
 3. **Nested exercise builds the tree** — a choice that exercises another contract yields the correct `CONSEQUENCE` subtree and threads the nested choice result back.
 4. **Metadata purity is enforced** — a `signatories`/`controllers` export that attempts `create`/`exercise`/`fetch` **traps** (pure/update split, §5), verified by a test.
 5. **Determinism** — interpreting the same command against the same state twice yields byte-identical `Transaction`s; a guest using a mutable global does not leak state across calls (fresh-instance guarantee, §6).
+6. **Author model layer** — a smart contract is written using `altcanton-contract`'s `Template`/`Choice` traits and typed `create`/`fetch`/`exercise` helpers, with **no** reference to the WIT/WASM bindings in the author's code, and its choice logic is unit-tested **natively** against a mock `Ledger` (no WASM). This exercises the intended contract-author workflow — alt-canton's analogue of Daml's model layer, where users write their own smart contracts (§9). The example guests (criteria 1–5) are themselves written on this layer.
 
 ## 12. Open Points (to resolve in the plan)
 
 1. **Contract read access.** Exact facade the interpreter uses to read existing contracts' `code_ref`/`arguments`/party sets — reuse Layer 1's `LedgerStore` port directly, or a narrower Layer-2 read trait. Affects the crate dependency direction.
 2. **`contract-id` encoding for local refs.** How `create` returns an id the guest can pass back and the host resolves to `ContractRef::Local` — and how it coexists with existing `ContractId` strings (`"{offset}#{index}"`) before content-addressing lands (§7).
-3. **Guest ↔ `altcanton-model` type sharing.** Whether the guest library reuses `altcanton-model` types (must compile to `wasm32`, no neo4rs/tokio) or declares a guest-side mirror.
+3. **Guest ↔ model type sharing — resolved (§9).** Contract authors depend on `altcanton-contract` (pure `serde`, compiles to `wasm32`), which is the shared type/trait surface; it does **not** reuse `altcanton-model` (which pulls host-only deps). The WIT bindings stay per-cdylib.
 4. **Recursion/depth limits.** Bound on nested-exercise recursion in the interpreter (in addition to fuel) to keep re-interpretation well-behaved.
 5. **Where `submitters`/authorization scope enters.** `Transaction.submitters` is set from the command (§3.2). The remaining subtlety is the interplay between command-supplied `submitters` (`REQUESTED`) and code-computed `actors` (`ACTED`) on the root exercise, so Layer 1 §7.2's scope is exactly right.
 6. **Ledger-op failure catchability.** Whether a guest may *catch* a failed `fetch`/`exercise` and continue — which requires rolling back the failed sub-action's partial subtree from the builder — or whether such failures always abort the choice. This cycle assumes always-abort (§3.2).
