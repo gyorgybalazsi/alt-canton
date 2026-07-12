@@ -15,7 +15,7 @@
 - **Guests build to `wasm32-wasip1` via `cargo component build --release`**; committed as prebuilt `.wasm` test fixtures so `cargo test --workspace` needs no wasm toolchain.
 - **fmt is not enforced repo-wide** — do not run `cargo fmt` or reformat existing code; match the surrounding compact style.
 - **PRs only — never commit to `main`.** Work on a feature branch.
-- **Determinism rules (conformance):** fuel limit is a fixed constant `FUEL_PER_CALL`, identical on every call; a fresh `Store`/instance per pure and per update call; guests link **no** WASI/clock/rand/filesystem/network; threads/SIMD are off (default for `wasm32-wasip1` single-module components).
+- **Determinism rules (conformance):** fuel limit is a fixed constant `FUEL_PER_CALL`, identical on every call; a fresh `Store`/instance per pure and per update call; threads/SIMD off. `cargo-component`/`wasm32-wasip1` components import WASI Preview 2, so the host **must** link `wasmtime-wasi` to instantiate any guest — but with a **deny-all `WasiCtx`** (the default `WasiCtxBuilder::new().build()` grants no env/args/stdio/filesystem/network), and a fresh `WasiCtx` + `ResourceTable` per call. Guests thus get no ambient nondeterministic capability. (Decision 2026-07-12: "link WASI, lock it down"; the pilot chose this over switching guests to `wasm32-unknown-unknown`.)
 - **Payloads are opaque JSON** across the boundary (`list<u8>` = JSON bytes); the host stores them as `serde_json::Value`. Canonical serialization and content-addressed ids are **out of scope** (spec §7, §10).
 - **`code_ref` format is `"<module>#<Template>"`** (matches the existing fixture `CodeRef("mod#Iou")`). The part before `#` is the registry key selecting a component; the part after is the `template` argument passed to the component's exports.
 - **Local contract-id wire encoding is `"local:<n>"`** (`n` = `LocalId` value); any other string is an existing `ContractId`.
@@ -808,6 +808,7 @@ Engine/config/fuel/limits, the `bindgen!`-generated host bindings, `HostState`/`
 **Files:**
 - Create: `crates/altcanton-execution/src/host.rs`, `crates/altcanton-execution/src/interp.rs`
 - Modify: `crates/altcanton-execution/src/lib.rs` (add `pub mod host; pub mod interp;`)
+- Modify: `crates/altcanton-execution/Cargo.toml` (make `wasmtime-wasi` a normal `[dependencies]` entry — Task 1 had it as dev-only; see the Cargo note after Step 1)
 - Test: `crates/altcanton-execution/tests/metadata.rs`
 
 **Interfaces:**
@@ -821,11 +822,14 @@ use crate::interp::InterpCtx;
 use anyhow::anyhow;
 use altcanton_model::PartyId;
 use std::collections::HashMap;
-use wasmtime::component::{bindgen, Component, HasSelf, Linker};
+use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 bindgen!({ path: "wit", world: "contract", imports: { default: trappable } });
-pub use self::{Contract, ledger};   // re-export generated world + import module
+// Task 1 CONFIRMED the generated import module is `alt::contract::ledger` (from WIT package
+// `alt:contract`), and the world struct is `Contract`. Re-export both under this module.
+pub use self::{Contract, alt::contract::ledger};
 
 pub const FUEL_PER_CALL: u64 = 100_000_000;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
@@ -838,6 +842,13 @@ pub struct HostState {
     pub mode: Mode,
     pub current_actors: Vec<PartyId>,
     pub limits: StoreLimits,
+    pub wasi: WasiCtx,
+    pub table: ResourceTable,
+}
+
+// wasm32-wasip1 guests import WASI Preview 2; the host must satisfy it to instantiate them.
+impl WasiView for HostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> { WasiCtxView { ctx: &mut self.wasi, table: &mut self.table } }
 }
 
 pub struct ComponentRegistry {
@@ -852,6 +863,9 @@ impl ComponentRegistry {
         config.consume_fuel(true);
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
+        // Sync host → sync WASI linker. (Confirm the exact fn against wasmtime-wasi 45; the Task 1
+        // toolchain test already links WASI successfully — mirror whatever it used, sync variant.)
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut map = HashMap::new();
         for (id, path) in components {
@@ -867,9 +881,14 @@ impl ComponentRegistry {
 }
 
 pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>) -> Store<HostState> {
+    // Deny-all WASI: the default builder grants no env/args/stdio/filesystem/network. Fresh ctx +
+    // table per call preserves determinism (§6). If Task 10's determinism test ever shows
+    // wasi:clocks/wasi:random leakage, inject fixed-clock + seeded-RNG overrides here.
     let mut store = Store::new(ctx.registry.engine(), HostState {
         ctx: ctx.clone(), mode, current_actors,
         limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY_BYTES).build(),
+        wasi: WasiCtxBuilder::new().build(),
+        table: ResourceTable::new(),
     });
     store.limiter(|s| &mut s.limits);
     store.set_fuel(FUEL_PER_CALL).expect("fuel enabled on engine");
@@ -877,7 +896,7 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>) ->
 }
 ```
 
-> Note: the exact generated import-trait path (`ledger::Host` vs `alt::contract::ledger::Host`) and the `pub use` line must be confirmed against the macro expansion; wasmtime names the imports module after the WIT interface. Adjust the `pub use` accordingly.
+> **Cargo.toml (Task 5 modifies):** Task 1 added `wasmtime-wasi` as a *dev*-dependency for the toolchain test. `host.rs` is `src/`, so move/add `wasmtime-wasi` to `[dependencies]` of `altcanton-execution` (same major as `wasmtime`, i.e. `"45"`; add to `[workspace.dependencies]` if not already there). The confirmed import path is `alt::contract::ledger` (re-exported as `ledger` above), so `impl ledger::Host` (Task 6) resolves.
 
 - [ ] **Step 2: Write the metadata helpers in `interp.rs`**
 
