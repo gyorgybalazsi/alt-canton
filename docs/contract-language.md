@@ -1,0 +1,240 @@
+# Writing smart contracts for alt-canton (the contract language)
+
+> **Keep this current.** This document describes the contract-author surface defined by the
+> `altcanton-contract` crate (`crates/altcanton-contract/src/lib.rs`). Whenever the `Template`,
+> `Choice`, or `Ledger` traits, the typed helpers (`create`/`fetch`/`exercise`), or the guest
+> plumbing pattern change, update this doc to match. It is the reference contract authors read.
+
+## What "the language" is
+
+alt-canton smart contracts are **plain Rust**, compiled to a **WebAssembly component**, written against a
+small trait vocabulary from the `altcanton-contract` crate. There is no bespoke language and no new
+syntax — the traits *are* the language, deliberately shaped like **Daml's model layer**: you write
+templates and choices, and never touch the WASM/WIT plumbing underneath.
+
+A contract author's code depends only on `altcanton-contract` (pure `serde`, no WASM). It is therefore
+**unit-testable natively** against a mock ledger — no Wasmtime, no Neo4j (see [Testing](#testing)).
+
+## The three concepts
+
+Everything is expressed with three traits.
+
+### `Template` — a contract's data + its party rules
+
+```rust
+pub trait Template: Serialize + DeserializeOwned {
+    const CODE_REF: &'static str;              // "module#Template", e.g. "iou#Iou"
+    fn name() -> &'static str { /* part after '#' */ }
+    fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
+    fn observers(&self) -> Vec<Party> { vec![] }   // may see it (default: none)
+    fn precond(&self) -> Result<(), String> { Ok(()) }  // must hold on create, else rejected
+}
+```
+
+A template is a serializable struct (the contract's fields) plus **pure functions** over those fields.
+`signatories`/`observers`/`precond` receive no `Ledger` — they cannot cause effects, so "who is a
+signatory" is a deterministic function of the data. This is the authorization metadata Layer 1 trusts.
+`Party` is a type alias for `String`.
+
+### `Choice` — an action on a contract
+
+```rust
+pub trait Choice: Serialize + DeserializeOwned {
+    type Tpl: Template;                        // the template this choice lives on
+    const NAME: &'static str;
+    const CONSUMING: bool;                      // does exercising it archive the contract?
+    fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;       // who may exercise it
+    fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { vec![] }
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Vec<u8>, String>;  // the body
+}
+```
+
+The choice's *arguments are its fields* (the `Choice` struct is the argument). `controllers` is a pure
+function. `exercise` is the body — it composes ledger effects and returns the (serialized) choice result.
+
+### `Ledger` — the capability a body uses to act
+
+```rust
+pub trait Ledger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String;              // -> new contract id
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;                // read a contract
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
+    fn log(&self, msg: &str);
+}
+```
+
+A choice body only gets a `&dyn Ledger`. That is the **sole** way it can affect the world — it cannot
+write to a database directly. Use the typed wrappers rather than raw bytes:
+
+```rust
+pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String;            // by value
+pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String>;
+pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String>;
+```
+
+## A complete contract
+
+`Counter` (`example-contracts/counter/src/lib.rs`):
+
+```rust
+#[derive(Serialize, Deserialize)]
+pub struct Counter { pub owner: String, pub count: i64 }
+
+impl Template for Counter {
+    const CODE_REF: &'static str = "counter#Counter";
+    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+    fn precond(&self) -> Result<(), String> {
+        if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Increment;                            // no arguments
+impl Choice for Increment {
+    type Tpl = Counter;
+    const NAME: &'static str = "Increment";
+    const CONSUMING: bool = true;                // archive the old Counter…
+    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+        let next = Counter { owner: t.owner, count: t.count + 1 };
+        Ok(ac::create(l, &next).into_bytes())    // …and create the successor
+    }
+}
+```
+
+## Value-dependent logic: reading the ledger mid-body
+
+The reason to run contract code (vs. accept a pre-built transaction) is that a body can **read ledger
+state and branch on it**. `Iou::FetchAndFlag` (`example-contracts/iou/src/lib.rs`):
+
+```rust
+#[derive(Serialize, Deserialize)]
+pub struct FetchAndFlag { pub other: String }    // another Iou's contract id
+impl Choice for FetchAndFlag {
+    type Tpl = Iou;
+    const NAME: &'static str = "FetchAndFlag";
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Iou) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<Vec<u8>, String> {
+        let other: Iou = ac::fetch(l, &self.other)?;             // read another contract
+        let amount = if other.amount > me.amount { 999 } else { 0 };   // branch on what we read
+        Ok(ac::create(l, &Iou { owner: me.owner, amount }).into_bytes())
+    }
+}
+```
+
+Same code, same choice, but the resulting transaction differs based on a value read at execution time —
+that is value-dependent bind.
+
+## Semantics (the "Update monad", made imperative)
+
+A body is straight-line imperative Rust calling `ledger` methods; the composition has the properties of
+Daml's `Update` monad:
+
+- **Bind** — one operation's result feeds the next (`let cid = ac::create(...); ac::exercise(l, &cid, ...)`;
+  `let x = ac::fetch::<T>(l, cid)?; if x.field { … }`).
+- **Nesting** — a body calling `exercise` on another contract produces a nested sub-transaction; the host
+  assembles the full consequence tree.
+- **All-or-nothing** — return `Err(String)` (or propagate one with `?`) and the *entire* transaction is
+  discarded. No partial effects.
+- **Consuming vs. not** — `CONSUMING = true` archives the target when exercised; `false` leaves it active.
+- **Describe, don't mutate** — `create`/`exercise`/`fetch` *record* effects into a transaction the host is
+  building; the body never writes to storage. The host hands the finished transaction to Layer 1 to
+  validate and commit.
+
+## Authorization model
+
+Party roles are computed by the (pure) template/choice functions and recorded on the transaction; Layer 1
+trusts them and checks authorization against them:
+
+- **Create** requires the new contract's `signatories`.
+- **Exercise**/**Fetch** requires the choice's `controllers` (the acting parties).
+- A submitted command carries its **submitters** (requesters); an action is well-authorized iff its
+  required authorizers are in scope (requesters at the root, plus each ancestor exercise's target
+  signatories ∪ actors as you descend).
+
+`observers`/`choice_observers` widen disclosure (who can see an action) without granting authority.
+
+## The guest crate (fixed plumbing you do *not* hand-tune)
+
+A guest is a `cdylib` crate compiled with `cargo component`. Alongside your templates/choices it contains
+three mechanical, identical-for-every-guest pieces (see `example-contracts/counter/src/lib.rs`):
+
+1. the generated `bindings` module (from the shared WIT at `crates/altcanton-execution/wit/contract.wit`);
+2. a `HostLedger` that forwards `Ledger` calls to the generated imports (`bindings::alt::contract::ledger`);
+3. an `impl Guest` dispatch `match` mapping `(template, choice)` strings to your types via the
+   `altcanton_contract` helpers (`run_choice::<C>`, `tpl_signatories::<T>`, `choice_controllers::<C>`, …).
+
+Your contract logic (the `Template`/`Choice` impls) references **only** `altcanton_contract` and `serde` —
+no `bindings::*`. Adding a template/choice means: define the types, then add one arm per dispatch method.
+(Generating this plumbing from the type definitions is planned; today it is hand-written.)
+
+`Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
+`altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
+`[package.metadata.component]` block pointing at the shared WIT.
+
+## Build & run
+
+```sh
+just build-contracts      # cargo component build --release → wasm32-wasip1, copies fixtures
+just demo-layer2-up    # start Neo4j, build guests, run the Layer 2 demo end-to-end
+```
+
+The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with the interpreter, runs
+create/exercise commands, and commits to Neo4j. See `docs/demo-cypher.md` for queries to explore the
+resulting graph.
+
+## Testing
+
+Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
+
+```rust
+#[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, Vec<u8>)>> }
+impl Ledger for MockLedger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String {
+        let mut c = self.created.borrow_mut(); c.push((code_ref.into(), args.to_vec()));
+        format!("local:{}", c.len() - 1)
+    }
+    fn fetch(&self, _: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
+    fn exercise(&self, _: &str, _: &str, _: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
+    fn log(&self, _: &str) {}
+}
+
+#[test]
+fn bump_increments() {
+    let l = MockLedger::default();
+    let ca = ac::encode(&Counter { owner: "alice".into(), count: 4 });
+    let out = ac::run_choice::<Increment>(&l, &ca, &ac::encode(&Increment)).unwrap();
+    assert_eq!(out, b"local:0");
+    let made: Counter = serde_json::from_slice(&l.created.borrow()[0].1).unwrap();
+    assert_eq!(made.count, 5);
+}
+```
+
+This is the same `run_choice::<C>` the WASM host calls, so a green native test exercises the identical
+logic that runs in the sandbox. Run with `cargo test -p altcanton-contract` (or your guest's crate).
+
+## Current limitations (host/tooling gaps, not language gaps)
+
+- **Payloads cross the boundary as opaque JSON.** No canonical encoding or content-addressed
+  `contract_id`s yet (contract ids are `"{offset}#{index}"`). Planned in the next Layer 2 sub-project.
+- **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
+- **Guest dispatch is hand-written.** Deriving it from the type definitions is future codegen.
+- **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
+- Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
+  randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).
+
+## Keeping this current
+
+Update this document when any of these change in `crates/altcanton-contract/src/lib.rs`:
+
+- the `Template` / `Choice` / `Ledger` trait method sets or signatures;
+- the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
+  `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
+  `tpl_precond`, `encode`/`decode`);
+- the guest crate structure (bindings + `HostLedger` + dispatch `match`), the WIT world
+  (`crates/altcanton-execution/wit/contract.wit`), or the build/run recipes;
+- any of the "Current limitations" being lifted (e.g. canonical serialization landing, codegen, keys).
+
+Authoritative sources: the spec `docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md`
+and the code above.
