@@ -5,7 +5,9 @@ exclude = ["guests"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+# Floor raised from 1.85 to match wasmtime-wasi 45's declared MSRV (linked by altcanton-execution
+# per the 2026-07-12 "link WASI, lock it down" decision). wasmtime 45 already needed a recent Rust.
+rust-version = "1.93"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
