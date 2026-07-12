@@ -31,6 +31,20 @@ demo-up: neo4j
     done
     cargo run -p altcanton-ledger --example demo
 
+# Run the Layer 2 (WASM execution) demo against an already-running Neo4j with fixtures already built
+demo-layer2:
+    cargo run -p altcanton-execution --example demo
+
+# One-shot: start Neo4j, wait until it accepts connections, build the guest fixtures, then run the Layer 2 demo
+demo-layer2-up: neo4j
+    @echo "Waiting for Neo4j to accept connections..."
+    @for i in $(seq 1 40); do \
+        if docker exec {{neo4j_name}} cypher-shell -u neo4j -p password 'RETURN 1' >/dev/null 2>&1; then echo "ready"; break; fi; \
+        sleep 3; \
+    done
+    just build-guests
+    cargo run -p altcanton-execution --example demo
+
 # Run the full workspace test suite (needs Docker for the integration tests)
 test:
     cargo test --workspace
