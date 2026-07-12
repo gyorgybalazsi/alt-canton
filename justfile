@@ -45,3 +45,5 @@ build-guests:
     cd guests/counter && cargo component build --release
     mkdir -p crates/altcanton-execution/tests/fixtures
     cp guests/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
+    cd guests/iou && cargo component build --release
+    cp guests/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
