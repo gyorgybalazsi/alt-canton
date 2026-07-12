@@ -1,0 +1,93 @@
+use serde::{Serialize, de::DeserializeOwned};
+
+pub type Party = String;
+
+pub trait Ledger {
+    fn create(&self, code_ref: &str, args: &[u8]) -> String;
+    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;
+    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
+    fn log(&self, msg: &str);
+}
+
+pub trait Template: Serialize + DeserializeOwned {
+    const CODE_REF: &'static str;
+    fn name() -> &'static str { Self::CODE_REF.split('#').nth(1).unwrap_or(Self::CODE_REF) }
+    fn signatories(&self) -> Vec<Party>;
+    fn observers(&self) -> Vec<Party> { Vec::new() }
+    fn precond(&self) -> Result<(), String> { Ok(()) }
+}
+
+pub trait Choice: Serialize + DeserializeOwned {
+    type Tpl: Template;
+    const NAME: &'static str;
+    const CONSUMING: bool;
+    fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;
+    fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { Vec::new() }
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Vec<u8>, String>;
+}
+
+pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { serde_json::to_vec(v).expect("serialize") }
+pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> { serde_json::from_slice(b).map_err(|e| e.to_string()) }
+
+pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::CODE_REF, &encode(tpl)) }
+pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
+pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
+
+pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Vec<Party> { decode::<T>(ca).map(|t| t.signatories()).unwrap_or_default() }
+pub fn tpl_observers<T: Template>(ca: &[u8]) -> Vec<Party> { decode::<T>(ca).map(|t| t.observers()).unwrap_or_default() }
+pub fn tpl_precond<T: Template>(ca: &[u8]) -> Result<(), String> { decode::<T>(ca)?.precond() }
+pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party> {
+    match (decode::<C::Tpl>(ca), decode::<C>(a)) { (Ok(t), Ok(c)) => c.controllers(&t), _ => Vec::new() }
+}
+pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party> {
+    match (decode::<C::Tpl>(ca), decode::<C>(a)) { (Ok(t), Ok(c)) => c.choice_observers(&t), _ => Vec::new() }
+}
+pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
+pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &[u8], a: &[u8]) -> Result<Vec<u8>, String> {
+    let tpl = decode::<C::Tpl>(ca)?;
+    decode::<C>(a)?.exercise(l, tpl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use serde::{Serialize, Deserialize};
+
+    #[derive(Serialize, Deserialize)] struct Sample { owner: String, count: i64 }
+    impl Template for Sample { const CODE_REF: &'static str = "sample#Sample"; fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] } }
+    #[derive(Serialize, Deserialize)] struct Bump;
+    impl Choice for Bump {
+        type Tpl = Sample; const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
+        fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<Vec<u8>, String> {
+            let next = Sample { owner: t.owner, count: t.count + 1 };
+            Ok(create(l, &next).into_bytes())
+        }
+    }
+
+    #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, Vec<u8>)>> }
+    impl Ledger for MockLedger {
+        fn create(&self, code_ref: &str, args: &[u8]) -> String {
+            let mut c = self.created.borrow_mut(); c.push((code_ref.into(), args.to_vec())); format!("local:{}", c.len() - 1)
+        }
+        fn fetch(&self, _cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
+        fn exercise(&self, _cid: &str, _ch: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
+        fn log(&self, _msg: &str) {}
+    }
+
+    #[test]
+    fn author_choice_runs_against_mock_ledger() {
+        let l = MockLedger::default();
+        let ca = encode(&Sample { owner: "alice".into(), count: 4 });
+        let a = encode(&Bump);
+        assert!(choice_consuming::<Bump>());
+        assert_eq!(choice_controllers::<Bump>(&ca, &a), vec!["alice".to_string()]);
+        let out = run_choice::<Bump>(&l, &ca, &a).unwrap();
+        assert_eq!(out, b"local:0");
+        let created = l.created.borrow();
+        assert_eq!(created[0].0, "sample#Sample");
+        let made: Sample = serde_json::from_slice(&created[0].1).unwrap();
+        assert_eq!(made.count, 5);
+    }
+}

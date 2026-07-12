@@ -1,0 +1,19 @@
+package alt:contract@0.1.0;
+
+interface ledger {
+  create: func(code-ref: string, args: list<u8>) -> string;
+  fetch: func(cid: string) -> result<list<u8>, string>;
+  exercise: func(cid: string, choice: string, arg: list<u8>) -> result<list<u8>, string>;
+  log: func(msg: string);
+}
+
+world contract {
+  import ledger;
+  export exercise-choice: func(template: string, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<u8>, string>;
+  export signatories: func(template: string, contract-arg: list<u8>) -> list<string>;
+  export observers: func(template: string, contract-arg: list<u8>) -> list<string>;
+  export controllers: func(template: string, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> list<string>;
+  export choice-observers: func(template: string, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> list<string>;
+  export consuming: func(template: string, choice: string) -> bool;
+  export precond: func(template: string, contract-arg: list<u8>) -> result<_, string>;
+}

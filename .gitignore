@@ -7,6 +7,8 @@
 
 # WASM component build outputs (guest crates)
 **/*.wasm
+# ...except committed test fixtures built from those guests
+!crates/*/tests/fixtures/*.wasm
 
 # Editor / OS cruft
 .DS_Store

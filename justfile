@@ -31,6 +31,20 @@ demo-up: neo4j
     done
     cargo run -p altcanton-ledger --example demo
 
+# Run the Layer 2 (WASM execution) demo against an already-running Neo4j with fixtures already built
+demo-layer2:
+    cargo run -p altcanton-execution --example demo
+
+# One-shot: start Neo4j, wait until it accepts connections, build the guest fixtures, then run the Layer 2 demo
+demo-layer2-up: neo4j
+    @echo "Waiting for Neo4j to accept connections..."
+    @for i in $(seq 1 40); do \
+        if docker exec {{neo4j_name}} cypher-shell -u neo4j -p password 'RETURN 1' >/dev/null 2>&1; then echo "ready"; break; fi; \
+        sleep 3; \
+    done
+    just build-guests
+    cargo run -p altcanton-execution --example demo
+
 # Run the full workspace test suite (needs Docker for the integration tests)
 test:
     cargo test --workspace
@@ -38,3 +52,14 @@ test:
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
 lint:
     cargo clippy --workspace --all-targets
+
+# Build the WASM guest fixtures and copy them into the execution crate's test fixtures.
+build-guests:
+    rustup target add wasm32-wasip1
+    cd guests/counter && cargo component build --release
+    mkdir -p crates/altcanton-execution/tests/fixtures
+    cp guests/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
+    cd guests/iou && cargo component build --release
+    cp guests/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
+    cd guests/probes && cargo component build --release
+    cp guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm

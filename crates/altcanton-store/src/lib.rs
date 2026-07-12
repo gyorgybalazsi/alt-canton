@@ -3,7 +3,7 @@ pub mod reads;
 pub mod schema;
 
 pub use commit::Committed;
-pub use reads::SnapshotStore;
+pub use reads::{ContractRow, SnapshotStore};
 
 use altcanton_validation::StoreError;
 use neo4rs::{Graph, query};

@@ -1,0 +1,42 @@
+use altcanton_execution::interp::Interpreter;
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::transaction::{Action, ContractRef};
+use altcanton_model::PartyId;
+use serde_json::json;
+use std::rc::Rc;
+
+fn interp() -> Interpreter {
+    Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
+}
+
+#[test]
+fn create_command_yields_root_create() {
+    let tx = interp().run_create_command(vec![PartyId("alice".into())], "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    assert_eq!(tx.roots.len(), 1);
+    match &tx.roots[0] {
+        Action::Create(c) => { assert_eq!(c.signatories, vec![PartyId("alice".into())]); assert_eq!(c.arguments, json!({"owner":"alice","count":0})); }
+        _ => panic!("expected create"),
+    }
+}
+
+#[test]
+fn increment_yields_consuming_exercise_with_create_consequence() {
+    let mut reader = InMemoryContracts::new();
+    reader.insert("7#0", "counter#Counter", json!({"owner":"alice","count":4}), &["alice"], &[]);
+    let tx = interp().with_reader(Rc::new(reader))
+        .run_exercise_command(vec![PartyId("alice".into())], "7#0", "Increment", json!(null)).unwrap();
+    assert_eq!(tx.roots.len(), 1);
+    match &tx.roots[0] {
+        Action::Exercise(ex) => {
+            assert!(ex.consuming);
+            assert_eq!(ex.actors, vec![PartyId("alice".into())]);
+            assert_eq!(ex.target, ContractRef::Existing(altcanton_model::ContractId("7#0".into())));
+            assert_eq!(ex.consequences.len(), 1);
+            match &ex.consequences[0] {
+                Action::Create(c) => assert_eq!(c.arguments, json!({"owner":"alice","count":5})),
+                _ => panic!("expected create consequence"),
+            }
+        }
+        _ => panic!("expected exercise root"),
+    }
+}
