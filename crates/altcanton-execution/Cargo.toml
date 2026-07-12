@@ -11,9 +11,10 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 testcontainers.workspace = true
 testcontainers-modules.workspace = true
 altcanton-testkit = { path = "../altcanton-testkit" }
+altcanton-ledger = { path = "../altcanton-ledger" }

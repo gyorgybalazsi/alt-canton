@@ -38,6 +38,7 @@ dependencies = [
 name = "altcanton-execution"
 version = "0.0.0"
 dependencies = [
+ "altcanton-ledger",
  "altcanton-model",
  "altcanton-store",
  "altcanton-testkit",
