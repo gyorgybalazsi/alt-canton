@@ -1,7 +1,7 @@
 # Cypher queries for the Layer 2 demo
 
 Handy queries for exploring the graph the demo produces. Run `just demo-layer2-up` (or `just neo4j` +
-`just build-guests` + `cargo run -p altcanton-execution --example demo`), then open the Neo4j browser at
+`just build-contracts` + `cargo run -p altcanton-execution --example demo`), then open the Neo4j browser at
 **http://localhost:7474** (user `neo4j`, password `password`) and paste these.
 
 > **Keep this current.** These queries target the event-graph schema written by

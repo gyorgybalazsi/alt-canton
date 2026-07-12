@@ -74,7 +74,7 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 
 ## A complete contract
 
-`Counter` (`guests/counter/src/lib.rs`):
+`Counter` (`example-contracts/counter/src/lib.rs`):
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -105,7 +105,7 @@ impl Choice for Increment {
 ## Value-dependent logic: reading the ledger mid-body
 
 The reason to run contract code (vs. accept a pre-built transaction) is that a body can **read ledger
-state and branch on it**. `Iou::FetchAndFlag` (`guests/iou/src/lib.rs`):
+state and branch on it**. `Iou::FetchAndFlag` (`example-contracts/iou/src/lib.rs`):
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -158,7 +158,7 @@ trusts them and checks authorization against them:
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
 A guest is a `cdylib` crate compiled with `cargo component`. Alongside your templates/choices it contains
-three mechanical, identical-for-every-guest pieces (see `guests/counter/src/lib.rs`):
+three mechanical, identical-for-every-guest pieces (see `example-contracts/counter/src/lib.rs`):
 
 1. the generated `bindings` module (from the shared WIT at `crates/altcanton-execution/wit/contract.wit`);
 2. a `HostLedger` that forwards `Ledger` calls to the generated imports (`bindings::alt::contract::ledger`);
@@ -176,7 +176,7 @@ no `bindings::*`. Adding a template/choice means: define the types, then add one
 ## Build & run
 
 ```sh
-just build-guests      # cargo component build --release → wasm32-wasip1, copies fixtures
+just build-contracts      # cargo component build --release → wasm32-wasip1, copies fixtures
 just demo-layer2-up    # start Neo4j, build guests, run the Layer 2 demo end-to-end
 ```
 
