@@ -38,3 +38,10 @@ test:
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
 lint:
     cargo clippy --workspace --all-targets
+
+# Build the WASM guest fixtures and copy them into the execution crate's test fixtures.
+build-guests:
+    rustup target add wasm32-wasip1
+    cd guests/counter && cargo component build --release
+    mkdir -p crates/altcanton-execution/tests/fixtures
+    cp guests/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm

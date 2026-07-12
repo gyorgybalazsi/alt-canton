@@ -1,0 +1,19 @@
+[package]
+name = "altcanton-execution"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+altcanton-model = { path = "../altcanton-model" }
+altcanton-validation = { path = "../altcanton-validation" }
+altcanton-store = { path = "../altcanton-store" }
+wasmtime.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+testcontainers.workspace = true
+testcontainers-modules.workspace = true
+altcanton-testkit = { path = "../altcanton-testkit" }
+wasmtime-wasi.workspace = true
