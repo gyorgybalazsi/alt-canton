@@ -4,6 +4,7 @@
 //! `docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md`.
 
 pub mod builder;
+pub mod conformance;
 pub mod host;
 pub mod interp;
 pub mod neo4j;
