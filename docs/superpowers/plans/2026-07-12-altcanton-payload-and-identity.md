@@ -20,6 +20,7 @@
 - **Payload shape rule:** payloads are records / lists / scalars / optionals; no maps with dynamic string keys; field names contain no `.`.
 - neo4rs 0.8 patterns: `Graph::execute(q).await` for non-txn reads then `stream.next().await`; inside a txn `txn.execute(q).await` then `rows.next(&mut *txn).await`; `.param(k, v)` takes `Into<BoltType>`.
 - `cargo test --workspace` is green at the start (store integration + testcontainer tests require Docker). Every task ends green.
+- **Test-authoring gotcha (from Task 6 onward):** content-addressed ids mean two byte-identical creates with the same `create_index` under the same `seed` mint the *same* `contract_id` — a second `commit` of such a create fails the `contract_id_unique` constraint. This is correct behavior, not a bug. A test that must commit two *distinct* contracts with identical contents (via the builder/`commit` path) must give the two transactions **different seeds** (not both `Seed::ZERO`). Tests that build `Transaction` literals directly (validation/store) sidestep this by assigning their own distinct `contract_id` strings.
 
 ---
 
@@ -867,7 +868,8 @@ Add to `crates/altcanton-store/tests/integration.rs` (these run under `#[tokio::
 ```rust
 #[tokio::test]
 async fn created_node_has_native_typed_properties() {
-    let store = /* existing test-store setup helper in this file */;
+    let (_c, store) = start().await; // `start()` is the existing testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-native".into()), code_ref: CodeRef("m#Iou".into()),
@@ -889,7 +891,8 @@ async fn created_node_has_native_typed_properties() {
 
 #[tokio::test]
 async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
-    let store = /* existing test-store setup helper */;
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reserved".into()), code_ref: CodeRef("m#T".into()),
@@ -957,6 +960,8 @@ fn scalar_to_bolt(s: &altcanton_model::Scalar) -> neo4rs::BoltType {
 }
 ```
 
+Note: Neo4j array properties must be **homogeneous**. A typed guest's `Vec<T>` always serializes to a homogeneous JSON array, so this holds for real payloads; a hand-crafted heterogeneous array (e.g. `[1, "a"]`) would lower fine but fail at `SET n += $props`. That is an acceptable limitation (it cannot arise from a `#[derive(Serialize)]` struct) — do not add handling for it.
+
 - [ ] **Step 4: Run test, verify pass**
 
 Run: `cargo test -p altcanton-store created_node_has_native_typed_properties -- --nocapture 2>&1 | tail -25`
@@ -997,7 +1002,8 @@ Add to `crates/altcanton-store/tests/integration.rs`:
 ```rust
 #[tokio::test]
 async fn resolve_contract_reconstructs_original_json() {
-    let store = /* existing test-store setup helper */;
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
     let args = serde_json::json!({"amount": 100, "owner": "alice", "meta": {"ref": "r1"}, "tags": ["x","y"]});
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
