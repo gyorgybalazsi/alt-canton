@@ -9,7 +9,7 @@ Layer 1 stores payloads as opaque JSON strings and mints `contract_id`s as `"{of
 
 1. **Payload encoding.** Contract arguments are stored as an opaque `create_arguments` JSON blob. There is no designed, deterministic form, so payloads cannot be hashed consistently or queried natively in the graph.
 2. **Contract identity.** `"{offset}#{index}"` is node-local: `offset` is a per-node counter, so two participants would mint colliding, meaningless ids. Multi-participant consensus needs a **globally stable, verifiable** contract identity — which requires a deterministic payload encoding to hash.
-3. **Conformance.** The Canton ledger model's third integrity condition (consistency, **conformance**, authorization) is entirely deferred: nothing verifies that a transaction is a *valid interpretation* of the contract code. Layer 1 §8 defers this to Layer 2 explicitly.
+3. **Conformance.** The Canton ledger model's third integrity condition (consistency, **conformance**, authorization) is entirely deferred: nothing verifies that a transaction is a *valid interpretation* of the contract code. Layer 1 §8 defers this to Layer 2 explicitly. (Implemented 2026-07-13 — see §5 and `docs/superpowers/specs/2026-07-13-altcanton-conformance-design.md`.)
 
 This sub-project closes all three. The through-line is **determinism**: a designed encoding makes payloads hashable and comparable; hashing makes identity global and verifiable; deterministic re-execution makes conformance checkable.
 
@@ -150,7 +150,7 @@ This preserves the layer boundary: `altcanton-ledger`'s `validate_and_commit` is
 
 ## 8. Non-Goals
 
-**Implemented (2026-07-13):** conformance re-interpretation (this section's "not signature-based/not consensus" scoping) is now built — see §5's implementation note and `2026-07-13-altcanton-conformance-design.md`.
+**Implemented (2026-07-13):** conformance re-interpretation (§5) is now built; it does not change the non-goals listed below (consensus/synchronization, the seed-generating submission layer, contract keys, client-facing API), which remain deferred — see §5's implementation note and `2026-07-13-altcanton-conformance-design.md`.
 
 - Consensus, multi-participant synchronization, global total ordering, conflict resolution (Layer 3).
 - The command/submission layer that will generate `tx_seed` in production (Layer 3/4). This sub-project only threads the seed as an input.

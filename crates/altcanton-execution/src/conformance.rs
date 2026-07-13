@@ -44,6 +44,15 @@ pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), C
 /// Conformance check (§5) composed above Layer 1: on a conformant transaction,
 /// commit it via Layer 1 `validate_and_commit`. Commits the input `tx` (which,
 /// conformance having passed, equals the re-interpreted transaction).
+///
+/// **Invariant:** `interp`'s `ContractReader` and `store` must be the **same backend**.
+/// Conformance resolves already-committed contracts through `interp`'s reader (via
+/// `Interpreter::reinterpret`), while `validate_and_commit` reads through `store`. If `interp`
+/// was built without a reader (the default `EmptyReader`, see `Interpreter::new`), any
+/// transaction that exercises or fetches an already-committed contract fails re-interpretation
+/// with `ConformanceError::Interp` (unresolvable target) — not a real verdict. Callers
+/// committing to a `Neo4jStore` must construct the interpreter with a `Neo4jReader` over that
+/// same store (`Interpreter::with_reader`).
 pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
     check_conformance(interp, tx)?;
     validate_and_commit(store, tx).await.map_err(|e| match e {

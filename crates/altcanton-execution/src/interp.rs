@@ -201,6 +201,16 @@ impl Interpreter {
         self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), choice: choice.to_string(), arg }])
     }
 
+    /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
+    /// `Create`, `target`/`choice`/`argument` for `Exercise`, `target`/`actors` for `Fetch` —
+    /// through `run_commands`. The recorded consequences, party sets (signatories/observers/
+    /// controllers/choice-observers), ids, and consuming flag are **re-derived** by re-running the
+    /// contract code; none of them are reused from `tx`.
+    ///
+    /// `tx.submitters` and `tx.seed` are **trusted inputs copied through, not re-validated**:
+    /// submitter authorization is Layer 1's concern, not this function's; a self-consistent change
+    /// to `seed` just produces a legitimately different (re-derived) transaction, and `seed` is
+    /// otherwise bound into the result via the content-addressed ids it feeds.
     pub fn reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr> {
         use altcanton_model::transaction::Action;
         let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
