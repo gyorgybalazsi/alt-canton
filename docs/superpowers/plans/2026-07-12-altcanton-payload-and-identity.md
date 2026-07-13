@@ -35,7 +35,7 @@
 - `crates/altcanton-model/Cargo.toml` — add `sha2`.
 - `crates/altcanton-validation/src/consistency.rs`, `.../authorization.rs` — resolve in-tx creates by `ContractId`.
 - `crates/altcanton-execution/src/builder.rs` — mint id at `record_create`; key in-tx table by `ContractId`; carry `seed` + `create_index`.
-- `crates/altcanton-execution/src/interp.rs`, `.../wire.rs` — thread `seed`; drop `local:`/`Local` path; hand real id to guest.
+- `crates/altcanton-execution/src/interp.rs`, `.../wire.rs`, `.../host.rs` — thread `seed`; drop `local:`/`Local` path; the `ledger::Host::create` impl returns the real id (`id.0`) instead of `local_cid(id)`.
 - `crates/altcanton-store/src/commit.rs` — use `Create.contract_id`; drop `{offset}#{index}`/`local_to_cid`; write native properties; store `seed`.
 - `crates/altcanton-store/src/reads.rs` — reconstruct JSON from native properties.
 - `crates/altcanton-execution/src/neo4j.rs` — reconstruct JSON from native properties.
@@ -644,6 +644,7 @@ Add `seed: altcanton_model::Seed::ZERO,` (or `Seed::ZERO` where imported) as the
 - `crates/altcanton-ledger/examples/demo.rs` — every literal.
 - `crates/altcanton-testkit/src/lib.rs` — every literal / generator.
 - Any `PartialTx::new(` call in `builder.rs` tests and `interp.rs` tests — add `, Seed::ZERO`.
+- **`crates/altcanton-execution/tests/e2e.rs` and `.../tests/nesting.rs`** — these call `run_create_command(...)` / `run_exercise_command(...)`, which gain a trailing `seed: Seed` parameter. Add `, altcanton_model::Seed::ZERO` (or a per-test seed) to each call (`e2e.rs:27,34`; `nesting.rs:15,37`). Decide the exact parameter position (recommended: `run_create_command(submitters, seed, code_ref, args)` and `run_exercise_command(submitters, seed, target, choice, arg)`) and keep it consistent.
 
 Representative edit (a test literal):
 
@@ -770,22 +771,30 @@ pub fn record_create(&mut self, code_ref: CodeRef, arguments: serde_json::Value,
 In `crates/altcanton-execution/src/wire.rs`: delete `local_cid`, the `local:` handling in `parse_ref`, and the `Local` branch. `parse_ref(s) -> ContractId` becomes `ContractId(s.to_string())`. Keep `split_code_ref`.
 
 In `crates/altcanton-execution/src/interp.rs`:
-- `resolve(ctx, cid)`: parse to `ContractId`; first try the in-tx table (`ctx.builder.borrow().local(&id)`), else the reader. Return the `ContractId` as the resolved target.
-- `do_create` returns the minted `ContractId` (propagate `LoweringError` as `ExErr::Reject(format!("bad create args: {e:?}"))`); the host hands `cid.0` back to the guest as the create result string.
+- `resolve(ctx, cid)`: parse to `ContractId`; first try the in-tx table (`ctx.builder.borrow().local(&id)`), else the reader. Return the `ContractId` as the resolved target. (`struct Resolved { target: ContractId, code_ref, arguments }`.)
+- `do_create` returns the minted `ContractId` (propagate `LoweringError` as `ExErr::Reject(format!("bad create args: {e:?}"))`).
 - `record_exercise`/`record_fetch` calls pass the resolved `ContractId`.
 - `run_create_command`/`run_exercise_command` already receive `seed` (Task 5); ensure `start` seeds the builder.
 
+In `crates/altcanton-execution/src/host.rs` (the WIT `create` import — this is where the id reaches the guest):
+- Remove `use crate::wire::local_cid;` (line 3).
+- In `ledger::Host::create`, change the success arm from `Ok(id) => Ok(local_cid(id)),` to `Ok(id) => Ok(id.0),` (line 65) — `do_create` now returns a `ContractId`, and the guest receives the real hex id string. The `fetch`/`exercise` arms are unchanged.
+
 - [ ] **Step 6: Update validation to resolve in-tx creates by id**
 
-In `crates/altcanton-validation/src/consistency.rs`:
-- Replace the `local_created: HashMap<u32, usize>` / `consumed_local: HashSet<u32>` machinery with `ContractId`-keyed structures. Walk preorder; maintain `created_in_tx: HashMap<String, usize>` (contract-id → preorder index) as creates are seen, and `consumed_in_tx: HashSet<String>`.
-- For an exercise/fetch `target: ContractId`: if `created_in_tx` contains it at an earlier preorder index and it is not in `consumed_in_tx`, it is consistent (in-tx active); else consult the store (`contract_info` active). For a consuming exercise, insert into `consumed_in_tx` and reject a second consume.
-- Delete the `ContractRef` import and the `Local`/`Existing` match; the target is now a plain `ContractId`.
+In `crates/altcanton-validation/src/consistency.rs` (`check_consistency` walks preorder today — keep that):
+- Replace `created_local: HashSet<u32>` / `consumed_local: HashSet<u32>` with `created_in_tx: HashSet<String>` (contract ids created so far, in preorder) and `consumed_in_tx: HashSet<String>`. Keep `consumed_existing` folded into `consumed_in_tx` (one set now suffices — ids are global).
+- On `Create(c)`: `if !created_in_tx.insert(c.contract_id.0.clone()) { return Err(reject("duplicate contract id ...")) }` (preserves the old duplicate-local-id guard).
+- `check_target_active(target: &ContractId, store, created_in_tx, consumed_in_tx)`: if `consumed_in_tx` contains it → reject (consumed earlier this tx); else if `created_in_tx` contains it → OK (in-tx active — it was created at an earlier preorder position, which is exactly why it is already in the set); else `store.contract_info(target)` and match Active/Archived/Unknown as today.
+- `mark_consumed` inserts `target.0` into `consumed_in_tx`.
+- Delete the `ContractRef`/`LocalId` imports.
+- **Rewrite this file's `mod tests`:** helper `create(local: u32)` → `create(n: u32)` producing `contract_id: ContractId(format!("c{n}"))`; `ex_consuming`/`fetch` take `ContractId`; every `ContractRef::Existing(ContractId("c1".into()))` → `ContractId("c1".into())`; every `ContractRef::Local(LocalId(k))` → the matching create's id `ContractId(format!("c{k}"))` (e.g. `accepts_create_then_exercise_within_transaction`: `create(0)` then `ex_consuming(ContractId("c0".into()))`; `rejects_exercise_before_local_create_in_preorder`: `ex_consuming(ContractId("c5".into()))` then `create(5)`). Add `seed: Seed::ZERO` to each `Transaction` literal (done in Task 5, but new/edited literals need it too).
 
 In `crates/altcanton-validation/src/authorization.rs`:
-- Replace `local_sigs: HashMap<u32, Vec<PartyId>>` with `intx_sigs: HashMap<String, Vec<PartyId>>` populated from the transaction's `Create`s (`contract_id` → `signatories`).
-- `target_signatories(target: &ContractId, store, intx_sigs)`: if `intx_sigs` has the id, return those; else `store` lookup (unchanged Cypher path).
-- Delete the `ContractRef` import.
+- Replace `local_sigs: HashMap<u32, Vec<PartyId>>` and `index_local_signatories` (keyed by `c.local_id.0`) with `intx_sigs: HashMap<String, Vec<PartyId>>` keyed by `c.contract_id.0`.
+- `target_signatories(target: &ContractId, store, intx_sigs)`: if `intx_sigs` has `target.0`, return those; else `store.contract_info(target).map(|i| i.signatories)` (unchanged Cypher path).
+- Delete the `ContractRef`/`LocalId` imports.
+- **Rewrite this file's `mod tests`:** `Create { local_id: LocalId(k), .. }` → `Create { contract_id: ContractId(format!("c{k}")), .. }`; `ContractRef::Existing(ContractId("c1".into()))` → `ContractId("c1".into())`.
 
 - [ ] **Step 7: Update commit to use `Create.contract_id` (storage stays blob)**
 
@@ -803,7 +812,13 @@ In `crates/altcanton-ledger/src/lib.rs`: `referenced_existing` iterates preorder
 Update all remaining literals (`rg -n "ContractRef|LocalId|local_id" crates`): `crates/altcanton-ledger/tests/*.rs`, `crates/altcanton-store/tests/integration.rs`, `crates/altcanton-ledger/examples/demo.rs`, `crates/altcanton-testkit/src/lib.rs`, model/validation test helpers. Pattern:
 - `Create { local_id: LocalId(0), .. }` → `Create { contract_id: ContractId("c0".into()), .. }` (any distinct string per create).
 - `ContractRef::Existing(cid)` → `cid`; `ContractRef::Local(LocalId(n))` → the matching create's `ContractId` (use the same string you gave that create).
-- `Committed.contract_ids` consumers: now `Vec<ContractId>` (drop the `LocalId` pairing).
+
+**`Committed.contract_ids` shape change — `Vec<(LocalId, ContractId)>` → `Vec<ContractId>`.** Update every consumer (`rg -n "\.contract_ids" crates`):
+- `crates/altcanton-store/tests/integration.rs:69` `committed.contract_ids.len()` — unchanged.
+- `integration.rs:70,86` `let (_local, cid) = &committed.contract_ids[0];` → `let cid = &committed.contract_ids[0];`.
+- `integration.rs:109,152,188` `.contract_ids[0].1.clone()` → `.contract_ids[0].clone()`.
+- `integration.rs:204` builds `HashMap<u32, String>` "by local" from `contract_ids.iter()` — there is no `LocalId` anymore. Rework that test to reference created contracts by their position in `contract_ids` (preorder-create order) instead of a local index, or by the `contract_id` the input transaction assigned. Inspect the test (`sed -n '180,215p' crates/altcanton-store/tests/integration.rs`) and rewrite the lookup to a `Vec<ContractId>` index.
+- `crates/altcanton-ledger/tests/end_to_end.rs:16,37` `.contract_ids[0].1.clone()` → `.contract_ids[0].clone()`.
 
 - [ ] **Step 9: Build + test workspace**
 
@@ -864,6 +879,18 @@ async fn created_node_has_native_typed_properties() {
     assert_eq!(row.get::<String>("meta_ref").unwrap(), "r1");
     assert!(row.get::<Option<String>>("blob").unwrap().is_none());
 }
+
+#[tokio::test]
+async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
+    let store = /* existing test-store setup helper */;
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-reserved".into()), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![],
+            arguments: serde_json::json!({"offset": 7}), // collides with the structural `offset`
+        })] };
+    assert!(store.commit(&tx).await.is_err());
+}
 ```
 
 - [ ] **Step 2: Run test, verify it fails**
@@ -886,6 +913,14 @@ Action::Create(c) => {
 
     let fm = altcanton_model::fieldmap::lower(&c.arguments)
         .map_err(|e| StoreError::Backend(format!("payload lowering: {e:?}")))?;
+    // Reserved-name guard: a top-level payload field named like a structural property
+    // would be silently overwritten by `SET n += $props` (and mis-skipped on read). These
+    // three are the only structural props on a committed Created node.
+    for k in fm.0.keys() {
+        if matches!(k.as_str(), "contract_id" | "template_name" | "offset") {
+            return Err(StoreError::Backend(format!("payload field '{k}' collides with a reserved Created property")));
+        }
+    }
     if !fm.0.is_empty() {
         let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
         for (k, v) in &fm.0 { props.insert(k.clone(), scalar_to_bolt(v)); }
@@ -1037,45 +1072,31 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 
 ---
 
-## Task 9: Execution `Neo4jReader` — reconstruct JSON from native properties
+## Task 9: Verify `Neo4jReader` round-trips native properties (test-only)
 
 **Files:**
-- Modify: `crates/altcanton-execution/src/neo4j.rs`
-- Test: an execution integration test (mirror the existing `neo4j.rs`/reader tests; if they are unit tests over a fake, add a testcontainer-backed test alongside).
+- Test: `crates/altcanton-execution/tests/` (a new testcontainer-backed test, mirroring `e2e.rs`'s store+reader wiring).
 
-**Interfaces:**
-- Consumes: the same reconstruction approach as Task 8 (`bolt_to_scalar` + `to_json`).
-- Produces: `ContractReader::resolve` over Neo4j returns `ResolvedContract.arguments` rebuilt from native properties.
+**Interfaces:** none changed.
 
-**Why:** the interpreter's `fetch`/`exercise` on an existing contract reads it through this adapter; it must see the original JSON.
+**Why / confirmed fact:** `Neo4jReader::resolve` (`crates/altcanton-execution/src/neo4j.rs:18`) is a thin bridge that calls `self.store.resolve_contract(id)` and maps the `ContractRow` into a `ResolvedContract` — it does **no** payload parsing of its own. So Task 8's fix to `resolve_contract` already makes the reader reconstruct the original JSON. **No production code changes in this task** — it exists only to prove the interpreter's `fetch`/`exercise` path sees the original payload, since that is a distinct code path (sync `block_in_place` bridge) from Task 8's direct `resolve_contract` test.
 
-- [ ] **Step 1: Read the current adapter**
+- [ ] **Step 1: Write the test**
 
-Run: `sed -n '1,80p' crates/altcanton-execution/src/neo4j.rs` — locate where it maps a Neo4j row to `ResolvedContract` (it currently parses a `create_arguments` blob, mirroring the old `resolve_contract`).
+Add a testcontainer-backed test that: (1) commits a create with nested + array + integer args via `Neo4jStore::commit`; (2) builds a `Neo4jReader` over that store (see `e2e.rs` for the `Rc<Neo4jStore>` + `tokio::runtime::Handle` wiring); (3) calls `ContractReader::resolve(&cid)` and asserts `resolved.arguments` equals the original JSON and `resolved.code_ref`/`signatories`/`active` are correct.
 
-- [ ] **Step 2: Write the failing test**
-
-Add a test (testcontainer-backed) asserting that after committing a create with nested/array args, `Neo4jReader::resolve(&cid).arguments` equals the original JSON. Model it on the Task 8 test but going through the `ContractReader` trait object the interpreter uses.
-
-- [ ] **Step 3: Run test, verify it fails**
+- [ ] **Step 2: Run test, verify it passes**
 
 Run: `cargo test -p altcanton-execution <test_name> -- --nocapture 2>&1 | tail -25`
-Expected: FAIL.
+Expected: **PASS immediately** (Task 8 already fixed the underlying `resolve_contract`). If it fails, the delegation assumption is wrong — re-read `neo4j.rs` and add the same `properties(c)` + `bolt_to_scalar` + `to_json` reconstruction there.
 
-- [ ] **Step 4: Implement**
+- [ ] **Step 3: Run execution suite + commit**
 
-Update `neo4j.rs` to return `properties(c) AS props` and rebuild `arguments` via `bolt_to_scalar` + `altcanton_model::fieldmap::to_json`, identical to Task 8. If `Neo4jReader` currently calls `Neo4jStore::resolve_contract` under the hood, this task is already satisfied by Task 8 — in that case, verify by test and adjust only if it parses independently. (Confirm in Step 1 which it is.)
-
-- [ ] **Step 5: Run test, verify pass; run execution suite**
-
-Run: `cargo test -p altcanton-execution 2>&1 | tail -20`
-Expected: PASS.
-
-- [ ] **Step 6: Commit**
+Run: `cargo test -p altcanton-execution 2>&1 | tail -20` — Expected: PASS.
 
 ```bash
-git add crates/altcanton-execution/src/neo4j.rs
-git commit -m "feat(execution): Neo4jReader reconstructs payload JSON from native properties
+git add crates/altcanton-execution/tests/
+git commit -m "test(execution): Neo4jReader round-trips native-property payloads via resolve_contract
 
 Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 ```
@@ -1104,7 +1125,7 @@ Run: `cargo test -p altcanton-store <test_name> -- --nocapture 2>&1 | tail -25` 
 
 - [ ] **Step 3: Implement**
 
-In `write_action` `Exercise` branch: after creating the `Exercised` node, lower `ex.argument`, prefix each leaf key with `arg.`, and `SET n += $props` (reuse the Task 7 pattern and `scalar_to_bolt`). Empty argument → no `SET`.
+In `write_action` `Exercise` branch (`commit.rs:142-148`): **remove `choice_argument:$arg` from the `CREATE (n:Exercised {...})` query and drop the `.param("arg", serde_json::to_string(&ex.argument)...)`** — the choice argument is no longer stored as a blob. Then, after the node is created, lower `ex.argument`, prefix each leaf key with `arg.` (so it cannot collide with the structural `choice_name`/`offset`), and `SET n += $props` using the Task 7 `scalar_to_bolt` converter. Empty argument (`fm.0.is_empty()`) → no `SET`. Note the `arg.` prefix means the reserved-name guard from Task 7 is unnecessary here (no structural Exercised prop starts with `arg.`).
 
 - [ ] **Step 4: Update the read side**
 
