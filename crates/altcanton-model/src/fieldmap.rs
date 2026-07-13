@@ -71,6 +71,45 @@ fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Scalar>) -> Resul
     }
 }
 
+/// Invert `lower` (§3.2). All-digit path segments denote array indices; every
+/// other segment a record field. Scalar `List` leaves become JSON arrays.
+pub fn to_json(fm: &FieldMap) -> Value {
+    let mut root = Value::Null;
+    for (path, scalar) in &fm.0 {
+        let segs: Vec<&str> = path.split('.').collect();
+        insert(&mut root, &segs, scalar_to_json(scalar));
+    }
+    if root.is_null() { Value::Object(serde_json::Map::new()) } else { root }
+}
+
+fn scalar_to_json(s: &Scalar) -> Value {
+    match s {
+        Scalar::Int(i) => Value::from(*i),
+        Scalar::Bool(b) => Value::from(*b),
+        Scalar::Str(s) => Value::from(s.clone()),
+        Scalar::List(items) => Value::Array(items.iter().map(scalar_to_json).collect()),
+    }
+}
+
+fn is_index(seg: &str) -> bool { !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) }
+
+fn insert(node: &mut Value, segs: &[&str], leaf: Value) {
+    let seg = segs[0];
+    let last = segs.len() == 1;
+    if is_index(seg) {
+        let idx: usize = seg.parse().unwrap();
+        if !node.is_array() { *node = Value::Array(Vec::new()); }
+        let arr = node.as_array_mut().unwrap();
+        while arr.len() <= idx { arr.push(Value::Null); }
+        if last { arr[idx] = leaf; } else { insert(&mut arr[idx], &segs[1..], leaf); }
+    } else {
+        if !node.is_object() { *node = Value::Object(serde_json::Map::new()); }
+        let obj = node.as_object_mut().unwrap();
+        if last { obj.insert(seg.to_string(), leaf); }
+        else { insert(obj.entry(seg.to_string()).or_insert(Value::Null), &segs[1..], leaf); }
+    }
+}
+
 #[cfg(test)]
 mod lower_tests {
     use super::*;
@@ -122,4 +161,22 @@ mod lower_tests {
         let big = json!({"x": u64::MAX});
         assert_eq!(lower(&big), Err(LoweringError::OversizedInt("x".into())));
     }
+}
+
+#[cfg(test)]
+mod invert_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn roundtrip(v: serde_json::Value) {
+        let fm = lower(&v).unwrap();
+        assert_eq!(to_json(&fm), v, "round-trip mismatch");
+    }
+
+    #[test] fn rt_flat() { roundtrip(json!({"owner": "alice", "n": 3, "ok": true})); }
+    #[test] fn rt_nested() { roundtrip(json!({"meta": {"ref": "x", "deep": {"y": 2}}})); }
+    #[test] fn rt_scalar_array() { roundtrip(json!({"tags": ["a", "b"]})); }
+    #[test] fn rt_record_array() { roundtrip(json!({"items": [{"sku": "p"}, {"sku": "q"}]})); }
+    #[test] fn rt_empty_scalar_array() { roundtrip(json!({"tags": []})); }
+    #[test] fn rt_mixed() { roundtrip(json!({"a": 1, "b": {"c": ["x", "y"]}, "d": [{"e": 2}]})); }
 }
