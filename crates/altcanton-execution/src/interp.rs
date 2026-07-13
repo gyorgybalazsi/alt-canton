@@ -11,13 +11,17 @@ use std::rc::Rc;
 pub const MAX_DEPTH: u32 = 100;
 
 #[derive(Debug)]
-pub enum ExErr { Reject(String), Trap(anyhow::Error) }
+pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String) }
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error` (no longer a type
 // alias), so bindgen-generated call results (`wasmtime::Result<T>`) need an explicit conversion
 // before they fit into `ExErr::Trap(anyhow::Error)`. The "anyhow" feature (on by default) provides
 // `From<wasmtime::Error> for anyhow::Error`.
 fn trap(e: wasmtime::Error) -> ExErr { ExErr::Trap(e.into()) }
+
+fn component<'a>(ctx: &'a InterpCtx, module: &str) -> Result<&'a wasmtime::component::Component, ExErr> {
+    ctx.registry.get(module).map_err(|_| ExErr::MissingModule(module.to_string()))
+}
 
 #[derive(Clone)]
 pub struct InterpCtx {
@@ -33,7 +37,7 @@ pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
     contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<Vec<PartyId>, ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     let raw = match which {
@@ -47,7 +51,7 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
 
 pub fn consuming_of(ctx: &InterpCtx, code_ref: &str, choice: &str) -> Result<bool, ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     b.call_consuming(&mut store, template, choice).map_err(trap)
@@ -55,7 +59,7 @@ pub fn consuming_of(ctx: &InterpCtx, code_ref: &str, choice: &str) -> Result<boo
 
 pub fn precond(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8]) -> Result<(), ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_precond(&mut store, template, contract_arg).map_err(trap)? {
@@ -79,7 +83,7 @@ fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
     match ctx.reader.resolve(&target) {
         Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
-        Err(ReadError::NotFound) => Err(ExErr::Reject(format!("contract not found: {cid}"))),
+        Err(ReadError::NotFound) => Err(ExErr::NotFound(cid.to_string())),
         Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
     }
 }
@@ -130,7 +134,7 @@ pub fn run_exercise(ctx: &InterpCtx, cid: &str, choice: &str, arg: serde_json::V
 fn run_choice_body(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8],
     choice: &str, choice_arg: &[u8], actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Update, actors);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_exercise_choice(&mut store, template, contract_arg, choice, choice_arg).map_err(trap)? {

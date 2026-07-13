@@ -64,6 +64,8 @@ impl ledger::Host for HostState {
             Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+            Err(interp::ExErr::NotFound(m)) => Err(wasmtime::Error::msg(m)),
+            Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
     fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<Vec<u8>, String>> {
@@ -75,6 +77,8 @@ impl ledger::Host for HostState {
             Ok(b) => Ok(Ok(b)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+            Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
+            Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
     fn exercise(&mut self, cid: String, choice: String, arg: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, String>> {
@@ -89,6 +93,8 @@ impl ledger::Host for HostState {
             Ok(b) => Ok(Ok(b)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+            Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
+            Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
     fn log(&mut self, msg: String) -> wasmtime::Result<()> { eprintln!("[guest] {msg}"); Ok(()) }
