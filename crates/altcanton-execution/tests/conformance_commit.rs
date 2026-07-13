@@ -72,3 +72,37 @@ async fn conformance_and_commit_rejects_tampered_before_commit() {
     };
     assert!(store.resolve_contract(&cid).await.unwrap().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conformance_and_commit_surfaces_layer1_rejection() {
+    let container = Neo4j::default()
+        .with_password("password")
+        .start()
+        .await
+        .unwrap();
+    let uri = format!(
+        "neo4j://127.0.0.1:{}",
+        container.get_host_port_ipv4(7687).await.unwrap()
+    );
+    let store = Rc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
+    store.bootstrap().await.unwrap();
+
+    let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
+
+    // owner=alice => signatory alice, recomputed by the code on re-interpretation => conformant.
+    // submitter=bob => Layer 1 authorization rejects (alice not a requester).
+    let tx = interp
+        .run_create_command(
+            vec![PartyId("bob".into())],
+            Seed::ZERO,
+            "counter#Counter",
+            serde_json::json!({"owner":"alice","count":0}),
+        )
+        .unwrap();
+
+    let err = conformance_and_commit(&interp, &store, &tx).await.unwrap_err();
+    assert!(
+        matches!(err, ConformanceError::Rejected(_)),
+        "conformant tx that Layer 1 rejects must surface as ConformanceError::Rejected, got {err:?}"
+    );
+}

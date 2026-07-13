@@ -10,7 +10,9 @@ pub enum ConformanceError {
     /// Re-interpretation itself rejected (a precond / choice-body error) — the code
     /// would not have produced this transaction.
     NonconformantReject(String),
-    /// A referenced code_ref's module is not registered — conformance cannot be decided.
+    /// A root-level command's code_ref module is not registered — conformance cannot be
+    /// decided. A module missing *nested inside* a choice body instead surfaces as a trap
+    /// (`Interp`), since re-interpretation only resolves root modules up front.
     MissingCode(String),
     /// An operational failure during re-interpretation (unresolvable target, trap, backend).
     Interp(String),
