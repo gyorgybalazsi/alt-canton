@@ -47,7 +47,9 @@ The transaction types (`Transaction`, `Action`, `Create`, `Exercise`, `Fetch`) d
 produced == *tx   // conformant iff byte-equal
 ```
 
-Any difference — a wrong contract id, party set, field value, choice flag, or tree shape — fails equality. **Provisional decision (Option A, pending pilot confirmation):** use `==` for the verdict and, on mismatch, carry **both** transactions (recorded and produced) in the error for diagnosis. Rationale: `==` is provably correct and minimal (YAGNI); a precise field-by-field "first divergence" walk (Option B) is a strictly-later diagnostic upgrade that does not change the verdict.
+Any difference in the re-derived tree — a wrong contract id, party set, field value, choice flag, or tree shape — fails equality. **Provisional decision (Option A, pending pilot confirmation):** use `==` for the verdict and, on mismatch, carry **both** transactions (recorded and produced) in the error for diagnosis. Rationale: `==` is provably correct and minimal (YAGNI); a precise field-by-field "first divergence" walk (Option B) is a strictly-later diagnostic upgrade that does not change the verdict.
+
+**What the comparison discriminates.** `reinterpret` takes `tx.seed` and `tx.submitters` as *inputs* (it re-runs with them), so the produced transaction copies both — the discriminating power is entirely in `roots`. This is sound: `seed` is nonetheless bound into the result because every content-addressed id is re-derived from it, so a seed that disagrees with the recorded ids fails the `roots` comparison. `submitters`, however, is **not** conformance-checked — a tampered submitter set is an *authorization* concern (Layer 1 checks required authorizers ⊆ requesters) and, in Layer 3, a signature concern; conformance does not and need not detect it.
 
 ## 5. Composition and error type
 
@@ -73,21 +75,26 @@ ConformanceError:
 
 **Layer 1 stays WASM-free** — `altcanton-validation::RejectionReason` is *not* extended; nonconformance lives only here (mirroring Plan A's decision to keep the boundary clean).
 
-**Mapping `reinterpret` failures.** `reinterpret` returns `ExErr` (`Reject(String)` | `Trap(anyhow::Error)`):
-- `Trap` whose message indicates an unregistered module (`ComponentRegistry::get` → `"unknown module: …"`) → `MissingCode`.
-- `Reject` (a `precond`/choice-body rejection during re-run) → `Nonconformant` — the recorded transaction is not a valid interpretation (the code would not have produced it). The reject detail is preserved in the error.
-- Other `Trap` (fuel exhaustion, guest panic, reader backend) → `Interp` — an execution/environment failure, not a conformance verdict.
+**Mapping `reinterpret` failures.** `reinterpret` returns `ExErr` (`Reject(String)` | `Trap(anyhow::Error)`). The mapping must NOT conflate a *conformance verdict* (the code would not produce this) with a *state/operational* condition:
+- `Trap` whose message indicates an unregistered module (`ComponentRegistry::get` → `"unknown module: …"`, raised from `precond`/`party_list_export`/`consuming_of`/`run_choice_body`) → `MissingCode`.
+- `Reject` from a **`precond` or choice-body rejection** (`"precondition failed: …"` / the guest's `Err`) → `Nonconformant` — the code would not have produced this transaction; the reject detail is preserved.
+- `Reject` from **target resolution** (`interp::resolve` → `"contract not found: …"`, i.e. the reader could not resolve a referenced target) → **NOT `Nonconformant`.** A reference to a contract the reader cannot see is a *consistency*/operational matter, not a conformance verdict: either the interpreter lacks a store-backed reader (operational — see §6) or the contract genuinely does not exist, which Layer 1 consistency independently rejects as `inconsistent`. Surface it as `Interp` (operational) rather than a false `Nonconformant`.
+- Other `Trap` (fuel exhaustion, guest panic, reader backend error) → `Interp`.
+
+Distinguishing the two `Reject` sub-cases robustly (rather than by matching the message prefix) is Open Point #3.
 
 ## 6. Code availability
 
-Conformance needs every referenced `code_ref`'s component registered at check time (roots' `code_ref`s and the `code_ref` of any existing contract exercised/fetched). Registry population is the caller's responsibility, exactly as for interpretation (`Interpreter::new(components).with_reader(reader)`). A missing module yields `MissingCode`, **not** a nonconformance rejection — the code needed to *decide* conformance is absent, which is an operational gap, not a verdict about the transaction.
+Conformance needs every referenced `code_ref`'s component registered at check time (roots' `code_ref`s and the `code_ref` of any existing contract exercised/fetched). It also needs the interpreter wired with a **store-backed `ContractReader`** (`Interpreter::new(components).with_reader(Neo4jReader::new(store, handle))`) so that exercises/fetches on pre-existing contracts resolve against committed state; with the default `EmptyReader`, any exercise/fetch of a committed contract fails to resolve. Both are **operational preconditions supplied by the caller**, exactly as for interpretation — a missing module yields `MissingCode` and an unresolvable target yields `Interp` (§5), **not** a nonconformance rejection: the code/state needed to *decide* conformance is absent, which is an operational gap, not a verdict about the transaction.
+
+Because `Neo4jReader` bridges the async store synchronously (`block_in_place` + `Handle::block_on`), conformance that uses it must run under a **multi-thread tokio runtime** (as the existing e2e/reader path already requires).
 
 ## 7. Architecture & dependencies
 
 | Crate | Change |
 |-------|--------|
 | `altcanton-model` | Derive `PartialEq` on `Transaction`/`Action`/`Create`/`Exercise`/`Fetch` (additive). |
-| `altcanton-execution` | New `conformance` module (`check_conformance`, `conformance_and_commit`, `ConformanceError`); new `Interpreter::reinterpret`. `check_conformance` is Layer-1-free; `conformance_and_commit` calls Layer 1, so `altcanton-execution` gains a normal dependency on `altcanton-ledger` (promoting the existing dev-dependency). **No cycle** — `altcanton-ledger` depends on `model`/`validation`/`store`, never on `execution` (verify in the plan). |
+| `altcanton-execution` | New `conformance` module (`check_conformance`, `conformance_and_commit`, `ConformanceError`); new `Interpreter::reinterpret`. `check_conformance` is Layer-1-free; `conformance_and_commit` calls Layer 1, so `altcanton-execution` gains a normal dependency on `altcanton-ledger` (promoting the existing dev-dependency in its Cargo.toml). **No cycle — verified:** `altcanton-ledger`'s `[dependencies]` are exactly `model`/`validation`/`store`, with no reference to `execution`. |
 | `altcanton-validation` / `altcanton-ledger` | Unchanged. `validate_and_commit` is called as-is. |
 | docs | Realize spec §5 (mark conformance implemented); note in `contract-language.md`/theory doc; `CHANGELOG.md`. |
 
@@ -112,5 +119,5 @@ Against real WASM guests (existing `counter`/`iou`/`probes` fixtures); the commi
 
 1. **Comparator — provisional Option A** (`==` + dump-both). Pilot to confirm vs. Option B (structural walk). §4.
 2. **`MissingCode` detection mechanism** — string-match on the `"unknown module"` trap vs. a pre-check that all referenced `code_ref`s are registered before re-interpreting (cleaner, but needs to resolve existing targets' `code_ref` via the reader first). Plan picks one.
-3. **`reinterpret` failure-mapping granularity** — confirm the `Reject → Nonconformant` vs `Trap → Interp` split (§5) is the behavior wanted; in particular whether a `precond` failure on re-run should be `Nonconformant` (chosen) or its own variant.
+3. **`reinterpret` failure classification** — the mapping (§5) must distinguish a code-`Reject` (precond/choice-body → `Nonconformant`) from a resolution-`Reject` (`resolve` "contract not found" → `Interp`, not a verdict). Matching on the reject message prefix is fragile; the plan should decide the robust mechanism — e.g. give `resolve` a distinct `ExErr`/error kind, or have `reinterpret` classify the failure at the call site — rather than string-matching. Also confirm `precond`-failure-on-re-run should be `Nonconformant` (chosen).
 4. **Crate-dependency placement** — `conformance_and_commit` in `altcanton-execution` (execution → ledger dep) vs. a thin composition at the app/demo layer keeping `altcanton-execution` ledger-free. Plan verifies no dependency cycle and picks placement.
