@@ -155,11 +155,23 @@ async fn write_action(
         }
         Action::Exercise(ex) => {
             txn.run(tmp(query(
-                "CREATE (n:Exercised {choice_name:$choice, choice_argument:$arg, \
+                "CREATE (n:Exercised {choice_name:$choice, \
                  offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("choice", ex.choice.clone())
-             .param("arg", serde_json::to_string(&ex.argument).unwrap())))
+            ).param("choice", ex.choice.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+            let fm = altcanton_model::fieldmap::lower(&ex.argument)
+                .map_err(|e| StoreError::Backend(format!("choice argument lowering: {e:?}")))?;
+            // `arg.` prefix guarantees no collision with structural Exercised props
+            // (choice_name/offset/tmp_offset/tmp_idx) — none start with `arg.` — so no
+            // reserved-name guard is needed here (unlike the Create branch).
+            if !fm.0.is_empty() {
+                let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
+                for (k, v) in &fm.0 { props.insert(format!("arg.{k}"), scalar_to_bolt(v)); }
+                txn.run(tmp(query("MATCH (n {tmp_offset:$tmp_offset, tmp_idx:$tmp_idx}) SET n += $props"))
+                    .param("props", props))
+                    .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
             link_target(txn, offset, idx, &ex.target.0).await?;
             if ex.consuming {
                 link_consumes(txn, offset, idx, &ex.target.0).await?;

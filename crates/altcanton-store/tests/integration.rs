@@ -289,3 +289,31 @@ async fn create_payload_field_colliding_with_transient_name_is_rejected() {
         })] };
     assert!(store.commit(&tx).await.is_err());
 }
+
+#[tokio::test]
+async fn exercised_node_has_native_arg_properties() {
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
+    let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-exercise-arg".into()), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })] };
+    let committed = store.commit(&create).await.unwrap();
+    let cid = committed.contract_ids[0].clone();
+
+    let exercise = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise { target: cid, choice: "Transfer".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            argument: json!({"to": "bob", "qty": 3}), consuming: false, consequences: vec![] })] };
+    store.commit(&exercise).await.unwrap();
+
+    // arg.to/arg.qty come back as native typed properties; no choice_argument blob.
+    let mut rows = store.graph.execute(neo4rs::query(
+        "MATCH (e:Exercised {choice_name:'Transfer'}) \
+         RETURN e.`arg.to` AS arg_to, e.`arg.qty` AS arg_qty, e.choice_argument AS blob"
+    )).await.unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<String>("arg_to").unwrap(), "bob");
+    assert_eq!(row.get::<i64>("arg_qty").unwrap(), 3);
+    assert!(row.get::<Option<String>>("blob").unwrap().is_none());
+}
