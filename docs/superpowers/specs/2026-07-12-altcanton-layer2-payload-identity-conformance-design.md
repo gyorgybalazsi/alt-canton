@@ -92,6 +92,8 @@ This is a larger builder/interpreter refactor than a "delete a variant" — the 
 
 ## 5. Conformance Re-Interpretation
 
+**Implemented (2026-07-13).** This section is realized by `altcanton-execution::conformance` (`check_conformance`, `conformance_and_commit`), built on `Interpreter::run_commands`/`reinterpret`. See the Plan B spec `2026-07-13-altcanton-conformance-design.md` for the as-built design (comparator choice, error-mapping details, code-availability preconditions).
+
 ### 5.1 What it checks
 
 Conformance is the ledger-model requirement that every action is a valid interpretation of the contract code (Layer 1 §8). The check **re-runs the WASM** for the transaction's root actions against committed state + the recorded `tx_seed`, and asserts the produced `Transaction` is **structurally equal** to the recorded one — same tree shape, same party-role sets, same field maps, same content-addressed ids. Equality is now well-defined precisely because of §3.3 (canonical field maps) and §4 (deterministic ids).
@@ -147,6 +149,8 @@ This preserves the layer boundary: `altcanton-ledger`'s `validate_and_commit` is
 5. **No Layer 1 regression** — the existing Layer 1 property/example/projection/graph-integrity suite (the current `cargo test --workspace` green baseline) stays green with the new id scheme and native-property storage.
 
 ## 8. Non-Goals
+
+**Implemented (2026-07-13):** conformance re-interpretation (this section's "not signature-based/not consensus" scoping) is now built — see §5's implementation note and `2026-07-13-altcanton-conformance-design.md`.
 
 - Consensus, multi-participant synchronization, global total ordering, conflict resolution (Layer 3).
 - The command/submission layer that will generate `tx_seed` in production (Layer 3/4). This sub-project only threads the seed as an input.
