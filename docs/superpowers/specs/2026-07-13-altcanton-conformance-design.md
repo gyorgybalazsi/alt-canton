@@ -25,19 +25,28 @@ The root action's own *command inputs* are taken as given (a root exercise's `ta
 
 ## 3. Re-interpretation mechanism
 
-A new entry point on the interpreter:
+**A one-session multi-command producer.** Because a faithful multi-root transaction can only exist if its roots were interpreted in one session (shared `seed`, monotonic `create_index`) — and the current `run_create_command`/`run_exercise_command` each start their own session (so their `create_index` restarts at 0) — this sub-project adds a single-session runner:
+
+```
+enum Command { Create { code_ref, args }, Exercise { target, choice, arg }, Fetch { target, actors } }
+Interpreter::run_commands(&self, submitters, seed, commands: &[Command]) -> Result<Transaction, ExErr>
+```
+
+It starts **one** session (`submitters` + `seed`), runs each command in order into the **same builder** via the existing internal fns, then `finish()`:
+
+- `Command::Create` → `do_create(ctx, &code_ref, <args as bytes>)`
+- `Command::Exercise` → `run_exercise(ctx, &target, &choice, arg)`
+- `Command::Fetch` → `do_fetch(ctx, &target, actors)`
+
+`run_create_command`/`run_exercise_command` become thin single-element wrappers over it (behavior unchanged). This is the minimal producer that makes multi-root transactions expressible; the full command-submission surface is Layer 3/4 (out of scope).
+
+**Re-interpretation reuses it.** The conformance entry point:
 
 ```
 Interpreter::reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr>
 ```
 
-It starts one session seeded with `tx.submitters` + `tx.seed`, then walks `tx.roots` in order, re-running each through the existing internal interpreter functions into the **same builder**:
-
-- `Action::Create(c)` → `do_create(ctx, &c.code_ref.0, <c.arguments as bytes>)`
-- `Action::Exercise(ex)` → `run_exercise(ctx, &ex.target.0, &ex.choice, ex.argument.clone())`
-- `Action::Fetch(f)` → `do_fetch(ctx, &f.target.0, f.actors.clone())`
-
-then `finish()` → the produced `Transaction`. These internal fns already operate on a shared `InterpCtx`/`PartialTx`; `reinterpret` composes them under one session (no new one-shot public command API is needed — in particular no `run_fetch_command` is required). Existing contracts referenced by an exercise/fetch target are read through the `ContractReader` port (`Neo4jReader` over the committed store); code is loaded from the `ComponentRegistry`.
+extracts a `Command` from each root of `tx` (`Create`→code_ref/arguments; `Exercise`→target/choice/argument; `Fetch`→target/actors) and calls `run_commands(tx.submitters, tx.seed, &cmds)`. So a transaction produced by `run_commands` is reproduced byte-identically by `reinterpret` (single-root txs from the existing wrappers are the one-command case). Existing contracts referenced by an exercise/fetch target are read through the `ContractReader` port (`Neo4jReader` over the committed store); code is loaded from the `ComponentRegistry`. No `run_fetch_command` is needed — `Command::Fetch` covers root fetches.
 
 ## 4. The comparator
 
@@ -94,7 +103,7 @@ Because `Neo4jReader` bridges the async store synchronously (`block_in_place` + 
 | Crate | Change |
 |-------|--------|
 | `altcanton-model` | Derive `PartialEq` on `Transaction`/`Action`/`Create`/`Exercise`/`Fetch` (additive). |
-| `altcanton-execution` | New `conformance` module (`check_conformance`, `conformance_and_commit`, `ConformanceError`); new `Interpreter::reinterpret`. `check_conformance` is Layer-1-free; `conformance_and_commit` calls Layer 1, so `altcanton-execution` gains a normal dependency on `altcanton-ledger` (promoting the existing dev-dependency in its Cargo.toml). **No cycle — verified:** `altcanton-ledger`'s `[dependencies]` are exactly `model`/`validation`/`store`, with no reference to `execution`. |
+| `altcanton-execution` | New `conformance` module (`check_conformance`, `conformance_and_commit`, `ConformanceError`); new `Interpreter::run_commands` + `Command` (single-session multi-command producer) with `run_create_command`/`run_exercise_command` refactored to thin wrappers; new `Interpreter::reinterpret` (built on `run_commands`). `check_conformance` is Layer-1-free; `conformance_and_commit` calls Layer 1, so `altcanton-execution` gains a normal dependency on `altcanton-ledger` (promoting the existing dev-dependency in its Cargo.toml). **No cycle — verified:** `altcanton-ledger`'s `[dependencies]` are exactly `model`/`validation`/`store`, with no reference to `execution`. |
 | `altcanton-validation` / `altcanton-ledger` | Unchanged. `validate_and_commit` is called as-is. |
 | docs | Realize spec §5 (mark conformance implemented); note in `contract-language.md`/theory doc; `CHANGELOG.md`. |
 
@@ -104,7 +113,7 @@ Against real WASM guests (existing `counter`/`iou`/`probes` fixtures); the commi
 
 1. **Faithful transaction passes.** A transaction built by the interpreter (`run_*_command`) passes `check_conformance`, and `conformance_and_commit` commits it.
 2. **Tampering is rejected `Nonconformant`**, one test per class: a mutated consequence (extra/removed/changed child), a wrong party set (`signatories`/`actors`/`choice_observers`), a wrong `contract_id`, and a wrong field value in `arguments`/`argument`. Each must fail *before* Layer 1 validation (assert the error is `Nonconformant`, and that no commit occurred).
-3. **Multi-root.** A transaction with ≥2 root actions (so `create_index` advances across roots) re-interprets in one session and passes; a version with one root's subtree tampered is rejected. This pins the "one session" requirement.
+3. **Multi-root.** A transaction with ≥2 root actions built via `run_commands` (so `create_index` advances across roots in one session) passes `check_conformance`; a version with one root's subtree tampered is rejected. This pins the "one session" requirement — and is only meaningful because `run_commands` (§3) can *produce* such a transaction.
 4. **`MissingCode`.** A transaction referencing a `code_ref` absent from the registry yields `MissingCode`, distinct from `Nonconformant`.
 5. **No Layer 1 regression.** The existing workspace suite stays green; `altcanton-validation`'s `RejectionReason` is unchanged.
 
@@ -121,3 +130,4 @@ Against real WASM guests (existing `counter`/`iou`/`probes` fixtures); the commi
 2. **`MissingCode` detection mechanism** — string-match on the `"unknown module"` trap vs. a pre-check that all referenced `code_ref`s are registered before re-interpreting (cleaner, but needs to resolve existing targets' `code_ref` via the reader first). Plan picks one.
 3. **`reinterpret` failure classification** — the mapping (§5) must distinguish a code-`Reject` (precond/choice-body → `Nonconformant`) from a resolution-`Reject` (`resolve` "contract not found" → `Interp`, not a verdict). Matching on the reject message prefix is fragile; the plan should decide the robust mechanism — e.g. give `resolve` a distinct `ExErr`/error kind, or have `reinterpret` classify the failure at the call site — rather than string-matching. Also confirm `precond`-failure-on-re-run should be `Nonconformant` (chosen).
 4. **Crate-dependency placement** — `conformance_and_commit` in `altcanton-execution` (execution → ledger dep) vs. a thin composition at the app/demo layer keeping `altcanton-execution` ledger-free. Plan verifies no dependency cycle and picks placement.
+5. **Multi-root scope** — this spec includes `run_commands` + the multi-root conformance path (§3, §8 #3) because the pilot approved multi-root support. If minimizing scope is preferred, the alternative is single-root-only conformance now (all the current interpreter can produce), deferring `run_commands` + multi-root tests to when a multi-command submission layer exists; `reinterpret` would still loop roots (forward-compatible) but go untested for >1 root. Pilot to confirm the chosen (include-now) scope vs. descope.
