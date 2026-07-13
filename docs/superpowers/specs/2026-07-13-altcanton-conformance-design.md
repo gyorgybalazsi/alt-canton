@@ -1,0 +1,116 @@
+# alt-canton — Layer 2 conformance: re-interpretation check (Plan B)
+
+**Status:** In review (drafted 2026-07-13)
+**Scope:** The final piece of the Layer 2 completion sub-project — the **conformance** integrity check (spec §5 of `2026-07-12-altcanton-layer2-payload-identity-conformance-design.md`). Plan A (typed payloads + content-addressed identity) is merged; this builds on it. Consensus / multi-participant synchronization (Layer 3) remains out of scope.
+
+## 1. Purpose
+
+The Daml/Canton ledger model defines a valid shared ledger by three integrity conditions — **consistency**, **conformance**, and **authorization**. Layer 1 enforces consistency and authorization; conformance was deferred. Conformance is the requirement that every action on the ledger is a member of the contract model — i.e. the transaction is the result of a *valid interpretation* of the contract code.
+
+This sub-project adds that check: given a proposed `Transaction`, **re-run the WASM contract code for the transaction's root actions** against the committed state and the transaction's recorded `seed`, and assert the produced transaction equals the recorded one. Because Plan A made contract ids content-addressed (a deterministic function of `seed`, `create_index`, and contents) and payloads canonically encoded, a faithful re-interpretation reproduces a **byte-identical** transaction — which is what makes "equals the recorded one" well-defined.
+
+Why it matters: in a single node, conformance is belt-and-suspenders over interpretation. Its real purpose is **Layer 3**: a participant receiving a transaction from another participant re-interprets it to verify it genuinely came from the contract code, without trusting the sender. This is the mechanism that lets independent participants agree on validity.
+
+## 2. What gets re-interpreted — the roots are the command boundary
+
+There is no stored "command" separate from a transaction's root actions, so conformance treats each **root action as the command** and re-derives everything below and about it from the code:
+
+- **Root `Create`** — re-run recomputes the template's `signatories`/`observers`/`precond` from the code + the create's `arguments`; the check compares them (and the create's content-addressed id) to the recorded values.
+- **Root `Exercise`** — the choice body is re-run against the target contract's arguments, regenerating the entire consequence subtree, the controllers (`ACTED`), choice-observers, and consuming flag; all are compared to the recorded subtree, including every nested create's content-addressed id.
+- **Root `Fetch`** — re-run checks the target and acting parties.
+
+The root action's own *command inputs* are taken as given (a root exercise's `target`/`choice`/`argument`; a root create's `code_ref`/`arguments`); conformance does not second-guess *which* command was submitted — only that the actions are a valid *interpretation* of it. This mirrors Daml's conformance definition.
+
+**Multi-root transactions must re-interpret in one interpreter session.** `create_index` is monotonic *per transaction* (Plan A §4.1), so a transaction with several roots must be re-run through a **single builder with the transaction's `seed`**, `create_index` advancing across all roots in order — otherwise re-derived ids would not match the recorded ones. Re-running roots in separate sessions is incorrect.
+
+## 3. Re-interpretation mechanism
+
+A new entry point on the interpreter:
+
+```
+Interpreter::reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr>
+```
+
+It starts one session seeded with `tx.submitters` + `tx.seed`, then walks `tx.roots` in order, re-running each through the existing internal interpreter functions into the **same builder**:
+
+- `Action::Create(c)` → `do_create(ctx, &c.code_ref.0, <c.arguments as bytes>)`
+- `Action::Exercise(ex)` → `run_exercise(ctx, &ex.target.0, &ex.choice, ex.argument.clone())`
+- `Action::Fetch(f)` → `do_fetch(ctx, &f.target.0, f.actors.clone())`
+
+then `finish()` → the produced `Transaction`. These internal fns already operate on a shared `InterpCtx`/`PartialTx`; `reinterpret` composes them under one session (no new one-shot public command API is needed — in particular no `run_fetch_command` is required). Existing contracts referenced by an exercise/fetch target are read through the `ContractReader` port (`Neo4jReader` over the committed store); code is loaded from the `ComponentRegistry`.
+
+## 4. The comparator
+
+The transaction types (`Transaction`, `Action`, `Create`, `Exercise`, `Fetch`) derive `PartialEq` (additive; `serde_json::Value`, `Seed`, and the `String`-newtype ids already implement it, and `serde_json::Value` compares object keys order-independently). The verdict is:
+
+```
+produced == *tx   // conformant iff byte-equal
+```
+
+Any difference — a wrong contract id, party set, field value, choice flag, or tree shape — fails equality. **Provisional decision (Option A, pending pilot confirmation):** use `==` for the verdict and, on mismatch, carry **both** transactions (recorded and produced) in the error for diagnosis. Rationale: `==` is provably correct and minimal (YAGNI); a precise field-by-field "first divergence" walk (Option B) is a strictly-later diagnostic upgrade that does not change the verdict.
+
+## 5. Composition and error type
+
+Two functions in a new `altcanton-execution::conformance` module:
+
+```
+check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), ConformanceError>
+conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction)
+    -> Result<Committed, ConformanceError>
+```
+
+- `check_conformance` = `reinterpret(tx)` then compare; **pure Layer-2, no Layer-1 dependency**.
+- `conformance_and_commit` = `check_conformance(interp, tx)?` then Layer 1 `validate_and_commit(store, tx)`. Conformance runs **before** Layer 1 validation.
+
+```
+ConformanceError:
+  Nonconformant { recorded: Box<Transaction>, produced: Box<Transaction> }  // §4 mismatch
+  MissingCode(String)          // a referenced code_ref is not registered — can't decide
+  Interp(String)               // re-interpretation trapped (fuel/guest panic/backend) — not a verdict
+  Rejected(Rejection)          // downstream Layer 1 rejection (inconsistent/unauthorized)
+  Store(StoreError)            // backend/commit error
+```
+
+**Layer 1 stays WASM-free** — `altcanton-validation::RejectionReason` is *not* extended; nonconformance lives only here (mirroring Plan A's decision to keep the boundary clean).
+
+**Mapping `reinterpret` failures.** `reinterpret` returns `ExErr` (`Reject(String)` | `Trap(anyhow::Error)`):
+- `Trap` whose message indicates an unregistered module (`ComponentRegistry::get` → `"unknown module: …"`) → `MissingCode`.
+- `Reject` (a `precond`/choice-body rejection during re-run) → `Nonconformant` — the recorded transaction is not a valid interpretation (the code would not have produced it). The reject detail is preserved in the error.
+- Other `Trap` (fuel exhaustion, guest panic, reader backend) → `Interp` — an execution/environment failure, not a conformance verdict.
+
+## 6. Code availability
+
+Conformance needs every referenced `code_ref`'s component registered at check time (roots' `code_ref`s and the `code_ref` of any existing contract exercised/fetched). Registry population is the caller's responsibility, exactly as for interpretation (`Interpreter::new(components).with_reader(reader)`). A missing module yields `MissingCode`, **not** a nonconformance rejection — the code needed to *decide* conformance is absent, which is an operational gap, not a verdict about the transaction.
+
+## 7. Architecture & dependencies
+
+| Crate | Change |
+|-------|--------|
+| `altcanton-model` | Derive `PartialEq` on `Transaction`/`Action`/`Create`/`Exercise`/`Fetch` (additive). |
+| `altcanton-execution` | New `conformance` module (`check_conformance`, `conformance_and_commit`, `ConformanceError`); new `Interpreter::reinterpret`. `check_conformance` is Layer-1-free; `conformance_and_commit` calls Layer 1, so `altcanton-execution` gains a normal dependency on `altcanton-ledger` (promoting the existing dev-dependency). **No cycle** — `altcanton-ledger` depends on `model`/`validation`/`store`, never on `execution` (verify in the plan). |
+| `altcanton-validation` / `altcanton-ledger` | Unchanged. `validate_and_commit` is called as-is. |
+| docs | Realize spec §5 (mark conformance implemented); note in `contract-language.md`/theory doc; `CHANGELOG.md`. |
+
+## 8. Testing / Success criteria (ledger-model conformance, criterion 4)
+
+Against real WASM guests (existing `counter`/`iou`/`probes` fixtures); the commit path needs Docker (Neo4j testcontainer, run `--test-threads=1`).
+
+1. **Faithful transaction passes.** A transaction built by the interpreter (`run_*_command`) passes `check_conformance`, and `conformance_and_commit` commits it.
+2. **Tampering is rejected `Nonconformant`**, one test per class: a mutated consequence (extra/removed/changed child), a wrong party set (`signatories`/`actors`/`choice_observers`), a wrong `contract_id`, and a wrong field value in `arguments`/`argument`. Each must fail *before* Layer 1 validation (assert the error is `Nonconformant`, and that no commit occurred).
+3. **Multi-root.** A transaction with ≥2 root actions (so `create_index` advances across roots) re-interprets in one session and passes; a version with one root's subtree tampered is rejected. This pins the "one session" requirement.
+4. **`MissingCode`.** A transaction referencing a `code_ref` absent from the registry yields `MissingCode`, distinct from `Nonconformant`.
+5. **No Layer 1 regression.** The existing workspace suite stays green; `altcanton-validation`'s `RejectionReason` is unchanged.
+
+## 9. Non-Goals
+
+- Signature-based contract authentication and multi-participant distribution (Layer 3).
+- The submitter/command layer that generates real `seed`s (still the harness; `Seed::ZERO` in tests).
+- A precise field-by-field divergence report (Option B) — deferred unless Layer-3 diagnostics require it (§4).
+- Re-verifying Layer 1's consistency/authorization inside conformance (those remain Layer 1's job, run after).
+
+## 10. Open Points (to resolve in the implementation plan)
+
+1. **Comparator — provisional Option A** (`==` + dump-both). Pilot to confirm vs. Option B (structural walk). §4.
+2. **`MissingCode` detection mechanism** — string-match on the `"unknown module"` trap vs. a pre-check that all referenced `code_ref`s are registered before re-interpreting (cleaner, but needs to resolve existing targets' `code_ref` via the reader first). Plan picks one.
+3. **`reinterpret` failure-mapping granularity** — confirm the `Reject → Nonconformant` vs `Trap → Interp` split (§5) is the behavior wanted; in particular whether a `precond` failure on re-run should be `Nonconformant` (chosen) or its own variant.
+4. **Crate-dependency placement** — `conformance_and_commit` in `altcanton-execution` (execution → ledger dep) vs. a thin composition at the app/demo layer keeping `altcanton-execution` ledger-free. Plan verifies no dependency cycle and picks placement.
