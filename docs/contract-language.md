@@ -219,23 +219,34 @@ logic that runs in the sandbox. Run with `cargo test -p altcanton-contract` (or 
 
 ## Payload rules
 
-A template's fields (and a choice's arguments) must satisfy the rules `altcanton-model::fieldmap::lower`
-enforces when the host lowers your serialized payload for storage — violations are rejected at commit:
+A template's fields (and a choice's arguments) are subject to rules from two different sources: some are
+enforced by the host at commit, others are conventions the author must follow by hand because nothing
+currently checks them.
+
+**Enforced — violating these makes the commit fail:**
 
 - **No floats.** A JSON float, or an integer outside the `i64` range (e.g. a `u64` above `i64::MAX`), is
-  rejected. Amounts must be an `i64` (scaled integer, e.g. cents) or a decimal-**string** (`"12.50"`) —
-  the counter (`n: i64`) and IOU (`amount: i64`) examples already follow this.
-- **Shape is records, lists, scalars, and optionals only.** Nested structs become dotted paths
-  (`meta.ref`); a list of scalars becomes one array-valued property; a list of records becomes indexed
-  paths (`items.0.sku`); `None`/`null` is simply omitted. **No dynamic-key maps** (`HashMap<String, _>`) —
-  every field name must be statically known from the type.
-- **No dots in field names.** A field literally named `foo.bar` would collide with the dotted-path
-  encoding of a nested record and is rejected.
+  rejected by `altcanton-model::fieldmap::lower` (`LoweringError::Float` / `LoweringError::OversizedInt`).
+  Amounts must be an `i64` (scaled integer, e.g. cents) or a decimal-**string** (`"12.50"`) — the counter
+  (`n: i64`) and IOU (`amount: i64`) examples already follow this.
 - **Reserved top-level names.** A top-level *create* field must not be named `contract_id`,
   `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the `Created` node's
   structural properties and the commit rejects it (`crates/altcanton-store/src/commit.rs`). Choice
   arguments don't need this guard: they're stored under an `arg.` prefix, which can't collide with an
   `Exercised` node's structural properties.
+
+**Author conventions — not currently validated by the host.** Violating these doesn't raise an error; it
+silently produces ambiguous or incorrect storage (e.g. a broken round-trip), so treat them as required:
+
+- **Shape is records, lists, scalars, and optionals only.** Nested structs become dotted paths
+  (`meta.ref`); a list of scalars becomes one array-valued property; a list of records becomes indexed
+  paths (`items.0.sku`); `None`/`null` is simply omitted. Dynamic-key maps (`HashMap<String, _>`) are not
+  rejected — `lower` cannot distinguish a map from a struct once both are serialized to JSON — but using
+  one defeats the "field names are statically known from the type" assumption the rest of this scheme
+  relies on, so don't.
+- **No dots in field names.** A field literally named `foo.bar` is *not* rejected — it lowers silently to
+  a leaf keyed `"foo.bar"`, which aliases with the dotted-path encoding of a nested record `{"foo":
+  {"bar": ...}}` and breaks round-trip reconstruction (`fieldmap::to_json`). Avoid dots in field names.
 
 Payloads are stored as **native Neo4j properties** (not a JSON blob) — see `docs/demo-cypher.md` for the
 graph schema and query examples.
@@ -244,10 +255,11 @@ graph schema and query examples.
 
 A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
-string. It's derived from the transaction's `seed`, the create's index within the transaction, the
-`code_ref`, the canonical byte encoding of the field map (`canonical_bytes`), and the sorted signatory and
-observer sets — so two creates with identical data still get distinct ids (different `create_index`), and
-the id can't be forged without reproducing all of its inputs.
+string. It's derived from a fixed domain-separation tag (`altcanton-cid-v1`, hashed first, so contract ids
+can never collide with a hash computed for another purpose), the transaction's `seed`, the create's index
+within the transaction, the `code_ref`, the canonical byte encoding of the field map (`canonical_bytes`),
+and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
+(different `create_index`), and the id can't be forged without reproducing all of its inputs.
 
 ## Current limitations (host/tooling gaps, not language gaps)
 

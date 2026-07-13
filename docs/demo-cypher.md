@@ -20,7 +20,9 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
   Query dotted names with backticks: `` WHERE c.`meta.ref` = "x" ``.
 - `(:Exercised {choice_name, consuming, offset, ...arg-payload})` — a choice exercise. The choice argument
   is stored the same way as a Created payload, but every property is prefixed `arg.` (e.g. `` arg.to ``,
-  `` arg.qty ``) so it can never collide with the node's structural properties.
+  `` arg.qty `` — illustrative names for the `arg.`-prefix scheme; the demo's actual choices use fields
+  like `other`, so a real property looks like `` arg.other ``) so it can never collide with the node's
+  structural properties.
 - `(:Fetched   {offset})` — a fetch action.
 - `(:Transaction {offset, seed})` — one committed transaction. `seed` is the submitter-supplied seed
   (`Seed::ZERO` in this demo) folded into every contract id minted by the transaction.
