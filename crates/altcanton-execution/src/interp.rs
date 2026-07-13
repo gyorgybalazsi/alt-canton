@@ -2,7 +2,7 @@ use crate::builder::PartialTx;
 use crate::host::{fresh_store, ComponentRegistry, Contract, Mode};
 use crate::reader::{ContractReader, ReadError};
 use crate::wire::{parse_ref, split_code_ref};
-use altcanton_model::transaction::{ContractRef, Transaction};
+use altcanton_model::transaction::Transaction;
 use altcanton_model::{CodeRef, ContractId, PartyId};
 use anyhow::anyhow;
 use std::cell::{Cell, RefCell};
@@ -64,31 +64,34 @@ pub fn precond(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8]) -> Result<(
     }
 }
 
-struct Resolved { target: ContractRef, code_ref: CodeRef, arguments: serde_json::Value }
+struct Resolved { target: ContractId, code_ref: CodeRef, arguments: serde_json::Value }
 
 fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     let target = parse_ref(cid);
-    match &target {
-        ContractRef::Local(id) => {
-            let b = ctx.builder.borrow();
-            let lc = b.local(*id).ok_or_else(|| ExErr::Reject(format!("unknown local contract {cid}")))?;
-            Ok(Resolved { target: target.clone(), code_ref: lc.code_ref.clone(), arguments: lc.arguments.clone() })
-        }
-        ContractRef::Existing(id) => match ctx.reader.resolve(id) {
-            Ok(rc) => Ok(Resolved { target: target.clone(), code_ref: rc.code_ref, arguments: rc.arguments }),
-            Err(ReadError::NotFound) => Err(ExErr::Reject(format!("contract not found: {cid}"))),
-            Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
-        },
+    // First try the in-tx table (a contract created earlier in this transaction),
+    // then fall back to the committed store via the reader.
+    let in_tx = {
+        let b = ctx.builder.borrow();
+        b.local(&target).map(|lc| Resolved { target: target.clone(), code_ref: lc.code_ref.clone(), arguments: lc.arguments.clone() })
+    };
+    if let Some(r) = in_tx {
+        return Ok(r);
+    }
+    match ctx.reader.resolve(&target) {
+        Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
+        Err(ReadError::NotFound) => Err(ExErr::Reject(format!("contract not found: {cid}"))),
+        Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
     }
 }
 
-pub fn do_create(ctx: &InterpCtx, code_ref: &str, args: &[u8]) -> Result<altcanton_model::LocalId, ExErr> {
+pub fn do_create(ctx: &InterpCtx, code_ref: &str, args: &[u8]) -> Result<ContractId, ExErr> {
     let value: serde_json::Value = serde_json::from_slice(args)
         .map_err(|e| ExErr::Trap(anyhow!("bad create args json: {e}")))?;
     precond(ctx, code_ref, args)?;
     let sigs = party_list_export(ctx, code_ref, PartyExport::Signatories, args, "", &[])?;
     let obs = party_list_export(ctx, code_ref, PartyExport::Observers, args, "", &[])?;
-    Ok(ctx.builder.borrow_mut().record_create(CodeRef(code_ref.to_string()), value, sigs, obs))
+    ctx.builder.borrow_mut().record_create(CodeRef(code_ref.to_string()), value, sigs, obs)
+        .map_err(|e| ExErr::Reject(format!("bad create args: {e:?}")))
 }
 
 pub fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
@@ -149,8 +152,8 @@ impl Interpreter {
     }
     pub fn with_reader(mut self, reader: Rc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
-    fn start(&self, submitters: Vec<PartyId>) -> (InterpCtx, Rc<RefCell<PartialTx>>) {
-        let builder = Rc::new(RefCell::new(PartialTx::new(submitters)));
+    fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Rc<RefCell<PartialTx>>) {
+        let builder = Rc::new(RefCell::new(PartialTx::new(submitters, seed)));
         builder.borrow_mut().push_frame(); // root frame
         let ctx = InterpCtx { registry: self.registry.clone(), reader: self.reader.clone(),
             builder: builder.clone(), depth: Rc::new(Cell::new(0)) };
@@ -162,14 +165,14 @@ impl Interpreter {
             .map(|c| c.into_inner().finish())
     }
 
-    pub fn run_create_command(&self, submitters: Vec<PartyId>, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters);
+    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
+        let (ctx, builder) = self.start(submitters, seed);
         let bytes = serde_json::to_vec(&args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
         do_create(&ctx, code_ref, &bytes)?;
         Self::finish(ctx, builder)
     }
-    pub fn run_exercise_command(&self, submitters: Vec<PartyId>, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters);
+    pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
+        let (ctx, builder) = self.start(submitters, seed);
         run_exercise(&ctx, target, choice, arg)?;
         Self::finish(ctx, builder)
     }

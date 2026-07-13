@@ -16,7 +16,7 @@ fn ctx() -> InterpCtx {
     InterpCtx {
         registry: Rc::new(reg),
         reader: Rc::new(NoReader),
-        builder: Rc::new(RefCell::new(PartialTx::new(vec![PartyId("alice".into())]))),
+        builder: Rc::new(RefCell::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))),
         depth: Rc::new(Cell::new(0)),
     }
 }

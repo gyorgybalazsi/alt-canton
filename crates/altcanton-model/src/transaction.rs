@@ -1,15 +1,9 @@
-use crate::{CodeRef, ContractId, LocalId, PartyId};
+use crate::{CodeRef, ContractId, PartyId};
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum ContractRef {
-    Existing(ContractId),
-    Local(LocalId),
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Create {
-    pub local_id: LocalId,
+    pub contract_id: ContractId,
     pub code_ref: CodeRef,
     pub signatories: Vec<PartyId>,
     pub observers: Vec<PartyId>,
@@ -18,7 +12,7 @@ pub struct Create {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Exercise {
-    pub target: ContractRef,
+    pub target: ContractId,
     pub choice: String,
     pub actors: Vec<PartyId>,
     pub choice_observers: Vec<PartyId>,
@@ -29,7 +23,7 @@ pub struct Exercise {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fetch {
-    pub target: ContractRef,
+    pub target: ContractId,
     pub actors: Vec<PartyId>,
 }
 
@@ -42,6 +36,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transaction {
+    pub seed: crate::Seed,
     pub submitters: Vec<PartyId>,
     pub roots: Vec<Action>,
 }
@@ -104,12 +99,12 @@ fn visit<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CodeRef, LocalId, PartyId};
+    use crate::{CodeRef, ContractId, PartyId};
     use serde_json::json;
 
     fn create(local: u32) -> Action {
         Action::Create(Create {
-            local_id: LocalId(local),
+            contract_id: ContractId(format!("c{local}")),
             code_ref: CodeRef("mod#Iou".into()),
             signatories: vec![PartyId("alice".into())],
             observers: vec![],
@@ -121,10 +116,11 @@ mod tests {
     fn preorder_visits_roots_then_consequences_depth_first() {
         // root0 = Exercise with two consequences [create(1), create(2)]; root1 = create(3)
         let tx = Transaction {
+            seed: crate::Seed::ZERO,
             submitters: vec![PartyId("alice".into())],
             roots: vec![
                 Action::Exercise(Exercise {
-                    target: ContractRef::Existing(crate::ContractId("0#0".into())),
+                    target: crate::ContractId("0#0".into()),
                     choice: "Do".into(),
                     actors: vec![PartyId("alice".into())],
                     choice_observers: vec![],
@@ -143,10 +139,11 @@ mod tests {
     fn preorder_nodes_carry_parent_and_child_position() {
         // Same shape as above: root0 = Exercise[create(1), create(2)]; root1 = create(3).
         let tx = Transaction {
+            seed: crate::Seed::ZERO,
             submitters: vec![PartyId("alice".into())],
             roots: vec![
                 Action::Exercise(Exercise {
-                    target: ContractRef::Existing(crate::ContractId("0#0".into())),
+                    target: crate::ContractId("0#0".into()),
                     choice: "Do".into(),
                     actors: vec![PartyId("alice".into())],
                     choice_observers: vec![],

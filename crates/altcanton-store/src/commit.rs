@@ -1,14 +1,13 @@
 use crate::Neo4jStore;
-use altcanton_model::transaction::{Action, ContractRef, Transaction};
-use altcanton_model::{ContractId, LocalId, Offset, PartyId};
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, Offset, PartyId};
 use altcanton_validation::StoreError;
 use neo4rs::query;
-use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct Committed {
     pub offset: Offset,
-    pub contract_ids: Vec<(LocalId, ContractId)>,
+    pub contract_ids: Vec<ContractId>,
 }
 
 impl Neo4jStore {
@@ -51,20 +50,14 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
     drop(rows);
 
     // Single preorder walk with parent + child-position context; every step below
-    // (contract_id assignment, node writes, edge wiring) reads from this one vec, so
-    // node ordering can never drift the way two independent traversals could.
+    // (node writes, edge wiring) reads from this one vec, so node ordering can never
+    // drift the way two independent traversals could.
     let nodes = tx.preorder_nodes();
 
-    // 2. Assign contract_ids to Creates by preorder index; build local->global map.
-    let mut local_to_cid: HashMap<u32, String> = HashMap::new();
-    for n in &nodes {
-        if let Action::Create(c) = n.action {
-            local_to_cid.insert(c.local_id.0, format!("{offset}#{}", n.index));
-        }
-    }
-
-    // 3. Create the Transaction node + REQUESTED edges.
-    txn.run(query("CREATE (t:Transaction {offset: $offset})").param("offset", offset))
+    // 2. Create the Transaction node (carrying its seed) + REQUESTED edges. The
+    //    content-addressed contract_ids are already carried on each Create.
+    txn.run(query("CREATE (t:Transaction {offset: $offset, seed: $seed})")
+        .param("offset", offset).param("seed", tx.seed.0.to_vec()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     for s in &tx.submitters {
         txn.run(query(
@@ -77,7 +70,7 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
     // 4. Write each action node + its edges. Each event node is tagged with transient
     // properties `tmp_offset`/`tmp_idx` so later steps can MATCH it within this txn.
     for n in &nodes {
-        write_action(txn, offset, n.index, n.action, &local_to_cid).await?;
+        write_action(txn, offset, n.index, n.action).await?;
     }
     // 5. Wire ACTION (roots) and CONSEQUENCE (children) edges with `index`, driven by
     // the same walk: a root (parent == None) gets an ACTION edge from the Transaction;
@@ -113,9 +106,11 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
         .param("offset", offset))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
-    let mut contract_ids: Vec<(LocalId, ContractId)> = local_to_cid.into_iter()
-        .map(|(l, c)| (LocalId(l), ContractId(c))).collect();
-    contract_ids.sort_by_key(|(l, _)| l.0); // deterministic order (HashMap iteration is not)
+    // Preorder Create ids, in preorder (deterministic by construction).
+    let contract_ids: Vec<ContractId> = nodes.iter().filter_map(|n| match n.action {
+        Action::Create(c) => Some(c.contract_id.clone()),
+        _ => None,
+    }).collect();
     Ok(Committed { offset: Offset(offset), contract_ids })
 }
 
@@ -124,32 +119,62 @@ async fn write_action(
     offset: i64,
     idx: usize,
     action: &Action,
-    local_to_cid: &HashMap<u32, String>,
 ) -> Result<(), StoreError> {
     let tmp = |q: neo4rs::Query| q.param("tmp_offset", offset).param("tmp_idx", idx as i64);
     match action {
         Action::Create(c) => {
-            let cid = &local_to_cid[&c.local_id.0];
+            let cid = c.contract_id.0.clone();
             txn.run(tmp(query(
                 "CREATE (n:Created {contract_id:$cid, template_name:$code, \
-                 create_arguments:$args, offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("cid", cid.clone()).param("code", c.code_ref.0.clone())
-             .param("args", serde_json::to_string(&c.arguments).unwrap())))
+                 offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
+            ).param("cid", cid.clone()).param("code", c.code_ref.0.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+            let fm = altcanton_model::fieldmap::lower(&c.arguments)
+                .map_err(|e| StoreError::Backend(format!("payload lowering: {e:?}")))?;
+            // Reserved-name guard: a top-level payload field named like a structural property
+            // would be silently overwritten by `SET n += $props` (and mis-skipped on read).
+            // `contract_id`/`template_name`/`offset` are the structural props on a committed
+            // Created node; `tmp_offset`/`tmp_idx` are also protected because they're still
+            // present on the node at this point (stripped later in `write_transaction`) and
+            // an overwrite here would break the edge/party MATCH on those keys.
+            for k in fm.0.keys() {
+                if matches!(k.as_str(), "contract_id" | "template_name" | "offset" | "tmp_offset" | "tmp_idx") {
+                    return Err(StoreError::Backend(format!("payload field '{k}' collides with a reserved Created property")));
+                }
+            }
+            if !fm.0.is_empty() {
+                let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
+                for (k, v) in &fm.0 { props.insert(k.clone(), scalar_to_bolt(v)); }
+                txn.run(query("MATCH (n:Created {contract_id:$cid}) SET n += $props")
+                    .param("cid", cid).param("props", props))
+                    .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
             wire_parties(txn, offset, idx, "SIGNATORY", &c.signatories).await?;
             wire_parties(txn, offset, idx, "OBSERVER", &c.observers).await?;
         }
         Action::Exercise(ex) => {
             txn.run(tmp(query(
-                "CREATE (n:Exercised {choice_name:$choice, choice_argument:$arg, \
+                "CREATE (n:Exercised {choice_name:$choice, \
                  offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("choice", ex.choice.clone())
-             .param("arg", serde_json::to_string(&ex.argument).unwrap())))
+            ).param("choice", ex.choice.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-            let cid = resolve(&ex.target, local_to_cid);
-            link_target(txn, offset, idx, &cid).await?;
+
+            let fm = altcanton_model::fieldmap::lower(&ex.argument)
+                .map_err(|e| StoreError::Backend(format!("choice argument lowering: {e:?}")))?;
+            // `arg.` prefix guarantees no collision with structural Exercised props
+            // (choice_name/offset/tmp_offset/tmp_idx) — none start with `arg.` — so no
+            // reserved-name guard is needed here (unlike the Create branch).
+            if !fm.0.is_empty() {
+                let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
+                for (k, v) in &fm.0 { props.insert(format!("arg.{k}"), scalar_to_bolt(v)); }
+                txn.run(tmp(query("MATCH (n {tmp_offset:$tmp_offset, tmp_idx:$tmp_idx}) SET n += $props"))
+                    .param("props", props))
+                    .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+            link_target(txn, offset, idx, &ex.target.0).await?;
             if ex.consuming {
-                link_consumes(txn, offset, idx, &cid).await?;
+                link_consumes(txn, offset, idx, &ex.target.0).await?;
             }
             wire_parties(txn, offset, idx, "ACTED", &ex.actors).await?;
             wire_parties(txn, offset, idx, "CHOICE_OBSERVER", &ex.choice_observers).await?;
@@ -159,19 +184,11 @@ async fn write_action(
                 "CREATE (n:Fetched {offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
             )))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-            let cid = resolve(&f.target, local_to_cid);
-            link_target(txn, offset, idx, &cid).await?;
+            link_target(txn, offset, idx, &f.target.0).await?;
             wire_parties(txn, offset, idx, "ACTED", &f.actors).await?;
         }
     }
     Ok(())
-}
-
-fn resolve(target: &ContractRef, local_to_cid: &HashMap<u32, String>) -> String {
-    match target {
-        ContractRef::Existing(cid) => cid.0.clone(),
-        ContractRef::Local(LocalId(n)) => local_to_cid[n].clone(),
-    }
 }
 
 async fn link_target(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) -> Result<(), StoreError> {
@@ -246,4 +263,18 @@ async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str,
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     }
     Ok(())
+}
+
+fn scalar_to_bolt(s: &altcanton_model::Scalar) -> neo4rs::BoltType {
+    use altcanton_model::Scalar::*;
+    match s {
+        Int(i) => (*i).into(),
+        Bool(b) => (*b).into(),
+        Str(s) => s.clone().into(),
+        List(items) => {
+            // Neo4j arrays are homogeneous scalars; nested lists are not expected in payloads.
+            let vals: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
+            vals.into()
+        }
+    }
 }

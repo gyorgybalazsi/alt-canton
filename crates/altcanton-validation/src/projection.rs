@@ -1,6 +1,6 @@
 use crate::store::{LedgerStore, StoreError};
-use altcanton_model::transaction::{Action, ContractRef, Transaction};
-use altcanton_model::{LocalId, PartyId};
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, PartyId};
 use std::collections::HashMap;
 
 pub struct ProjectedAction {
@@ -40,7 +40,7 @@ fn walk_indexed(
     party: &PartyId,
     ancestor_witnessed: bool,
     store: &dyn LedgerStore,
-    local_sigs: &HashMap<u32, Vec<PartyId>>,
+    local_sigs: &HashMap<String, Vec<PartyId>>,
     counter: &mut usize,
     out: &mut Vec<usize>,
 ) -> Result<(), StoreError> {
@@ -62,7 +62,7 @@ fn walk_indexed(
 fn action_informees(
     action: &Action,
     store: &dyn LedgerStore,
-    local_sigs: &HashMap<u32, Vec<PartyId>>,
+    local_sigs: &HashMap<String, Vec<PartyId>>,
 ) -> Result<Vec<PartyId>, StoreError> {
     Ok(match action {
         Action::Create(c) => dedup([c.signatories.clone(), c.observers.clone()].concat()),
@@ -75,11 +75,11 @@ fn action_informees(
     })
 }
 
-fn index_local_signatories(tx: &Transaction) -> HashMap<u32, Vec<PartyId>> {
-    fn rec(actions: &[Action], out: &mut HashMap<u32, Vec<PartyId>>) {
+fn index_local_signatories(tx: &Transaction) -> HashMap<String, Vec<PartyId>> {
+    fn rec(actions: &[Action], out: &mut HashMap<String, Vec<PartyId>>) {
         for a in actions {
             match a {
-                Action::Create(c) => { out.insert(c.local_id.0, c.signatories.clone()); }
+                Action::Create(c) => { out.insert(c.contract_id.0.clone(), c.signatories.clone()); }
                 Action::Exercise(ex) => rec(&ex.consequences, out),
                 Action::Fetch(_) => {}
             }
@@ -91,14 +91,14 @@ fn index_local_signatories(tx: &Transaction) -> HashMap<u32, Vec<PartyId>> {
 }
 
 fn target_signatories(
-    target: &ContractRef,
+    target: &ContractId,
     store: &dyn LedgerStore,
-    local_sigs: &HashMap<u32, Vec<PartyId>>,
+    local_sigs: &HashMap<String, Vec<PartyId>>,
 ) -> Result<Vec<PartyId>, StoreError> {
-    match target {
-        ContractRef::Local(LocalId(n)) => Ok(local_sigs.get(n).cloned().unwrap_or_default()),
-        ContractRef::Existing(cid) => store.contract_info(cid).map(|i| i.signatories),
+    if let Some(sigs) = local_sigs.get(&target.0) {
+        return Ok(sigs.clone());
     }
+    store.contract_info(target).map(|i| i.signatories)
 }
 
 fn dedup(mut v: Vec<PartyId>) -> Vec<PartyId> {
@@ -111,8 +111,8 @@ fn dedup(mut v: Vec<PartyId>) -> Vec<PartyId> {
 mod tests {
     use super::*;
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
-    use altcanton_model::{CodeRef, ContractId, LocalId, PartyId};
-    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Fetch, Transaction};
+    use altcanton_model::{CodeRef, ContractId, PartyId};
+    use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
     use serde_json::json;
 
     struct EmptyStore;
@@ -125,8 +125,8 @@ mod tests {
 
     #[test]
     fn create_informees_are_its_stakeholders() {
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("alice")], observers: vec![p("carol")], arguments: json!({}) })
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
@@ -140,12 +140,12 @@ mod tests {
     fn witness_of_ancestor_sees_descendant_via_divulgence() {
         // Root exercise on c1 (EmptyStore reports its signatory as bob) by actor alice;
         // its consequence create has signatory CAROL, who is NOT an informee of the root.
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
-                target: ContractRef::Existing(ContractId("c1".into())), choice: "Do".into(),
+                target: ContractId("c1".into()), choice: "Do".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
                 consuming: false,
-                consequences: vec![Action::Create(Create { local_id: LocalId(1),
+                consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()),
                     code_ref: CodeRef("m#T".into()), signatories: vec![p("carol")],
                     observers: vec![], arguments: json!({}) })],
             })
@@ -161,10 +161,10 @@ mod tests {
     #[test]
     fn fetch_informees_are_target_signatories_and_actors() {
         // create local0 (signatory bob), then fetch it with actor alice.
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
-            Action::Fetch(Fetch { target: ContractRef::Local(LocalId(0)), actors: vec![p("alice")] }),
+            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: vec![p("alice")] }),
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
         // index 1 is the fetch; its informees are {bob (target sig), alice (actor)}.
@@ -180,14 +180,14 @@ mod tests {
         // create local0 (signatory bob); exercise it (actor alice, non-consuming) with a
         // consequence that fetches local0 with actor bob. alice is an informee of the
         // exercise but NOT of the fetch (fetch informees = {bob}), yet witnesses it.
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
-            Action::Exercise(Exercise { target: ContractRef::Local(LocalId(0)), choice: "Do".into(),
+            Action::Exercise(Exercise { target: ContractId("c0".into()), choice: "Do".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Fetch(Fetch {
-                    target: ContractRef::Local(LocalId(0)), actors: vec![p("bob")] })] }),
+                    target: ContractId("c0".into()), actors: vec![p("bob")] })] }),
         ] };
         // Preorder: 0 = create, 1 = exercise, 2 = fetch (consequence of 1).
         // alice: not a stakeholder of create(0); informee of exercise(1); witnesses

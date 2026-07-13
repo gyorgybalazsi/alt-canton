@@ -66,7 +66,7 @@ impl Neo4jStore {
             "MATCH (c:Created {contract_id: $cid}) \
              OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
              OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
-             RETURN c.template_name AS code_ref, c.create_arguments AS args, \
+             RETURN c.template_name AS code_ref, properties(c) AS props, \
                     NOT EXISTS { (c)<-[:CONSUMES]-() } AS active, \
                     collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
         ).param("cid", id.0.clone()))
@@ -76,12 +76,40 @@ impl Neo4jStore {
             return Ok(None);
         };
         let code_ref: String = row.get("code_ref").map_err(|e| StoreError::Backend(e.to_string()))?;
-        let args_str: String = row.get("args").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let props: HashMap<String, neo4rs::BoltType> =
+            row.get("props").map_err(|e| StoreError::Backend(e.to_string()))?;
         let active: bool = row.get("active").map_err(|e| StoreError::Backend(e.to_string()))?;
         let signatories: Vec<String> = row.get("sigs").map_err(|e| StoreError::Backend(e.to_string()))?;
         let observers: Vec<String> = row.get("obs").map_err(|e| StoreError::Backend(e.to_string()))?;
-        let arguments = serde_json::from_str(&args_str).map_err(|e| StoreError::Backend(e.to_string()))?;
+
+        let mut fm = std::collections::BTreeMap::new();
+        for (k, v) in props {
+            // skip structural properties that are not payload leaves
+            if matches!(k.as_str(), "contract_id" | "template_name" | "offset" | "tmp_offset" | "tmp_idx") {
+                continue;
+            }
+            if let Some(sc) = bolt_to_scalar(&v) { fm.insert(k, sc); }
+        }
+        let arguments = altcanton_model::fieldmap::to_json(&altcanton_model::fieldmap::FieldMap(fm));
         Ok(Some(ContractRow { code_ref, arguments, signatories, observers, active }))
+    }
+}
+
+/// Reconstruct a payload `Scalar` leaf from a raw Bolt value. Returns `None` for
+/// Bolt types that never appear as payload leaves (e.g. `Null`), so callers can
+/// filter them out of the reconstructed field map.
+fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Scalar> {
+    use altcanton_model::fieldmap::Scalar;
+    use neo4rs::BoltType as B;
+    match v {
+        B::Integer(i) => Some(Scalar::Int(i.value)),
+        B::Boolean(b) => Some(Scalar::Bool(b.value)),
+        B::String(s) => Some(Scalar::Str(s.value.clone())),
+        B::List(l) => {
+            let items: Option<Vec<Scalar>> = l.value.iter().map(bolt_to_scalar).collect();
+            items.map(Scalar::List)
+        }
+        _ => None, // Null / other -> not a payload leaf
     }
 }
 

@@ -11,7 +11,7 @@ fn run(other_id: &str, other_amount: i64) -> altcanton_model::transaction::Trans
     r.insert(other_id, "iou#Iou", json!({"owner":"bob","amount":other_amount}), &["bob"], &[]);
     Interpreter::new(vec![("iou".into(), "tests/fixtures/iou.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
-        .run_exercise_command(vec![PartyId("alice".into())], "1#0", "FetchAndFlag", json!({"other": other_id})).unwrap()
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "FetchAndFlag", json!({"other": other_id})).unwrap()
 }
 
 fn created_amount(tx: &altcanton_model::transaction::Transaction) -> i64 {

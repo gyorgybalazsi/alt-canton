@@ -1,6 +1,5 @@
 use crate::interp;
 use crate::interp::InterpCtx;
-use crate::wire::local_cid;
 use anyhow::anyhow;
 use altcanton_model::PartyId;
 use std::collections::HashMap;
@@ -62,7 +61,7 @@ impl ledger::Host for HostState {
             return Err(wasmtime::Error::msg("create() forbidden in pure/metadata context"));
         }
         match interp::do_create(&self.ctx, &code_ref, &args) {
-            Ok(id) => Ok(local_cid(id)),
+            Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
         }

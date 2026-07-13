@@ -37,10 +37,19 @@ impl LedgerStore for FakeStore {
 
 /// Proptest strategies producing well-formed ledger transactions (§11 #1).
 pub mod generators {
-    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
-    use altcanton_model::{CodeRef, LocalId, PartyId};
+    use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
+    use altcanton_model::{CodeRef, ContractId, PartyId};
     use proptest::prelude::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Synthetic contract ids must be unique across *every* generated transaction, not
+    // just within one: `real_store_generated_transactions_commit` commits many draws to
+    // a store that enforces `contract_id IS UNIQUE` on Created nodes, and every draw's
+    // local counter restarts at 0. A process-global serial namespaces each build() so no
+    // two generated Creates ever share an id. Ids don't affect validity (only their
+    // relative references within a tx do), so shrinking is unaffected.
+    static BUILD_SERIAL: AtomicU64 = AtomicU64::new(0);
 
     /// Shape of one root-level step. `build` turns it into concrete actions, allocating
     /// local ids and only referencing contracts it has already created and not consumed
@@ -66,9 +75,11 @@ pub mod generators {
         ]
     }
 
-    fn create(local: u32, party: &PartyId) -> Action {
+    fn gid(serial: u64, local: u32) -> ContractId { ContractId(format!("g{serial}_{local}")) }
+
+    fn create(serial: u64, local: u32, party: &PartyId) -> Action {
         Action::Create(Create {
-            local_id: LocalId(local),
+            contract_id: gid(serial, local),
             code_ref: CodeRef("m#T".into()),
             signatories: vec![party.clone()],
             observers: vec![],
@@ -77,20 +88,21 @@ pub mod generators {
     }
 
     fn build(party: PartyId, steps: Vec<Step>) -> Transaction {
+        let serial = BUILD_SERIAL.fetch_add(1, Ordering::Relaxed);
         let mut roots = Vec::new();
         let mut next: u32 = 0;
         for step in steps {
             match step {
                 Step::Create => {
-                    roots.push(create(next, &party));
+                    roots.push(create(serial, next, &party));
                     next += 1;
                 }
                 Step::CreateThenConsume => {
                     let l = next;
                     next += 1;
-                    roots.push(create(l, &party));
+                    roots.push(create(serial, l, &party));
                     roots.push(Action::Exercise(Exercise {
-                        target: ContractRef::Local(LocalId(l)),
+                        target: gid(serial, l),
                         choice: "Archive".into(),
                         actors: vec![party.clone()],
                         choice_observers: vec![],
@@ -103,20 +115,20 @@ pub mod generators {
                     let parent = next;
                     let child = next + 1;
                     next += 2;
-                    roots.push(create(parent, &party));
+                    roots.push(create(serial, parent, &party));
                     roots.push(Action::Exercise(Exercise {
-                        target: ContractRef::Local(LocalId(parent)),
+                        target: gid(serial, parent),
                         choice: "Do".into(),
                         actors: vec![party.clone()],
                         choice_observers: vec![],
                         argument: json!({}),
                         consuming: false,
-                        consequences: vec![create(child, &party)],
+                        consequences: vec![create(serial, child, &party)],
                     }));
                 }
             }
         }
-        Transaction { submitters: vec![party], roots }
+        Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![party], roots }
     }
 
     /// A `Strategy` yielding well-formed `Transaction`s over a small party set:
@@ -135,7 +147,7 @@ mod props {
     use super::*;
     use crate::generators::arb_valid_transaction;
     use altcanton_model::transaction::{Action, Create, Transaction};
-    use altcanton_model::{CodeRef, LocalId};
+    use altcanton_model::{CodeRef, ContractId};
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -144,9 +156,10 @@ mod props {
         fn create_only_tx_by_single_signatory_is_valid(party in "[a-z]{1,6}") {
             let store = FakeStore::new();
             let tx = Transaction {
+                seed: altcanton_model::Seed::ZERO,
                 submitters: vec![PartyId(party.clone())],
                 roots: vec![Action::Create(Create {
-                    local_id: LocalId(0),
+                    contract_id: ContractId("g0".into()),
                     code_ref: CodeRef("m#T".into()),
                     signatories: vec![PartyId(party)],
                     observers: vec![],
@@ -194,8 +207,8 @@ mod props {
 
 pub mod fixtures {
     use super::*;
-    use altcanton_model::{CodeRef, LocalId};
-    use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Transaction};
+    use altcanton_model::CodeRef;
+    use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
     use serde_json::json;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -203,10 +216,10 @@ pub mod fixtures {
 
     fn p(s: &str) -> PartyId { PartyId(s.into()) }
     fn create(local: u32, sigs: &[&str]) -> Action {
-        Action::Create(Create { local_id: LocalId(local), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId(format!("c{local}")), code_ref: CodeRef("m#T".into()),
             signatories: sigs.iter().map(|s| p(s)).collect(), observers: vec![], arguments: json!({}) })
     }
-    fn consume(target: ContractRef, actor: &str) -> Action {
+    fn consume(target: ContractId, actor: &str) -> Action {
         Action::Exercise(Exercise { target, choice: "Archive".into(), actors: vec![p(actor)],
             choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })
     }
@@ -215,15 +228,15 @@ pub mod fixtures {
     pub fn valid_examples() -> Vec<(&'static str, Transaction, FakeStore)> {
         let mut v = Vec::new();
         // 1. Simple create by its signatory.
-        v.push(("create", Transaction { submitters: vec![p("alice")], roots: vec![create(0, &["alice"])] }, FakeStore::new()));
+        v.push(("create", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![create(0, &["alice"])] }, FakeStore::new()));
         // 2. Archive an existing active contract by its signatory.
         let mut s = FakeStore::new();
         s.insert_active("c1", &["alice"], &[]);
-        v.push(("archive-existing", Transaction { submitters: vec![p("alice")],
-            roots: vec![consume(ContractRef::Existing(ContractId("c1".into())), "alice")] }, s));
+        v.push(("archive-existing", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
+            roots: vec![consume(ContractId("c1".into()), "alice")] }, s));
         // 3. Create then consume within the same transaction.
-        v.push(("create-then-consume", Transaction { submitters: vec![p("alice")],
-            roots: vec![create(0, &["alice"]), consume(ContractRef::Local(LocalId(0)), "alice")] }, FakeStore::new()));
+        v.push(("create-then-consume", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
+            roots: vec![create(0, &["alice"]), consume(ContractId("c0".into()), "alice")] }, FakeStore::new()));
         v
     }
 
@@ -231,18 +244,18 @@ pub mod fixtures {
     pub fn invalid_examples() -> Vec<(&'static str, Transaction, FakeStore, RejectionKind)> {
         let mut v = Vec::new();
         // 1. Exercise on a non-existent contract -> inconsistent.
-        v.push(("exercise-missing", Transaction { submitters: vec![p("alice")],
-            roots: vec![consume(ContractRef::Existing(ContractId("nope".into())), "alice")] },
+        v.push(("exercise-missing", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
+            roots: vec![consume(ContractId("nope".into()), "alice")] },
             FakeStore::new(), RejectionKind::Inconsistent));
         // 2. Create whose signatory did not authorize -> unauthorized.
-        v.push(("create-unauthorized", Transaction { submitters: vec![p("alice")],
+        v.push(("create-unauthorized", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
             roots: vec![create(0, &["bob"])] }, FakeStore::new(), RejectionKind::Unauthorized));
         // 3. Double consume within a transaction -> inconsistent.
         let mut s = FakeStore::new();
         s.insert_active("c1", &["alice"], &[]);
-        v.push(("double-consume", Transaction { submitters: vec![p("alice")], roots: vec![
-            consume(ContractRef::Existing(ContractId("c1".into())), "alice"),
-            consume(ContractRef::Existing(ContractId("c1".into())), "alice"),
+        v.push(("double-consume", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            consume(ContractId("c1".into()), "alice"),
+            consume(ContractId("c1".into()), "alice"),
         ] }, s, RejectionKind::Inconsistent));
         v
     }
