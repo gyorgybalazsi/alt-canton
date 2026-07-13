@@ -550,7 +550,7 @@ pub fn derive_contract_id(
     put_parties(&mut h, signatories);
     put_parties(&mut h, observers);
     let digest = h.finalize();
-    ContractId(hex(&digest))
+    ContractId(hex(digest.as_slice()))
 }
 
 fn put_lp(h: &mut Sha256, b: &[u8]) { h.update((b.len() as u32).to_be_bytes()); h.update(b); }
@@ -621,7 +621,7 @@ pub struct Transaction {
 - [ ] **Step 2: Fix the builder and interpreter to thread a seed**
 
 In `crates/altcanton-execution/src/builder.rs`:
-- Add a `seed: PartyId`-style field: change `PartialTx` to hold `seed: altcanton_model::Seed`, and `new`:
+- Add a `seed: altcanton_model::Seed` field to `PartialTx`, and change `new`:
 
 ```rust
 pub fn new(submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> Self {
@@ -791,7 +791,7 @@ In `crates/altcanton-validation/src/consistency.rs` (`check_consistency` walks p
 - **Rewrite this file's `mod tests`:** helper `create(local: u32)` → `create(n: u32)` producing `contract_id: ContractId(format!("c{n}"))`; `ex_consuming`/`fetch` take `ContractId`; every `ContractRef::Existing(ContractId("c1".into()))` → `ContractId("c1".into())`; every `ContractRef::Local(LocalId(k))` → the matching create's id `ContractId(format!("c{k}"))` (e.g. `accepts_create_then_exercise_within_transaction`: `create(0)` then `ex_consuming(ContractId("c0".into()))`; `rejects_exercise_before_local_create_in_preorder`: `ex_consuming(ContractId("c5".into()))` then `create(5)`). Add `seed: Seed::ZERO` to each `Transaction` literal (done in Task 5, but new/edited literals need it too).
 
 In `crates/altcanton-validation/src/authorization.rs`:
-- Replace `local_sigs: HashMap<u32, Vec<PartyId>>` and `index_local_signatories` (keyed by `c.local_id.0`) with `intx_sigs: HashMap<String, Vec<PartyId>>` keyed by `c.contract_id.0`.
+- Replace `local_sigs: HashMap<u32, Vec<PartyId>>` and `index_local_signatories` (keyed by `c.local_id.0`) with `intx_sigs: HashMap<String, Vec<PartyId>>` keyed by `c.contract_id.0`. **Keep the recursive walk** — `index_local_signatories` descends into `Exercise.consequences`, so nested creates are indexed too (a later exercise may target a contract created inside an earlier exercise's tree); only the key changes from `local_id.0` to `contract_id.0`.
 - `target_signatories(target: &ContractId, store, intx_sigs)`: if `intx_sigs` has `target.0`, return those; else `store.contract_info(target).map(|i| i.signatories)` (unchanged Cypher path).
 - Delete the `ContractRef`/`LocalId` imports.
 - **Rewrite this file's `mod tests`:** `Create { local_id: LocalId(k), .. }` → `Create { contract_id: ContractId(format!("c{k}")), .. }`; `ContractRef::Existing(ContractId("c1".into()))` → `ContractId("c1".into())`.
@@ -819,6 +819,13 @@ Update all remaining literals (`rg -n "ContractRef|LocalId|local_id" crates`): `
 - `integration.rs:109,152,188` `.contract_ids[0].1.clone()` → `.contract_ids[0].clone()`.
 - `integration.rs:204` builds `HashMap<u32, String>` "by local" from `contract_ids.iter()` — there is no `LocalId` anymore. Rework that test to reference created contracts by their position in `contract_ids` (preorder-create order) instead of a local index, or by the `contract_id` the input transaction assigned. Inspect the test (`sed -n '180,215p' crates/altcanton-store/tests/integration.rs`) and rewrite the lookup to a `Vec<ContractId>` index.
 - `crates/altcanton-ledger/tests/end_to_end.rs:16,37` `.contract_ids[0].1.clone()` → `.contract_ids[0].clone()`.
+
+**`altcanton-testkit` — generator + fixture *logic*, not just literals.** `crates/altcanton-testkit/src/lib.rs` wires create-then-use via a `LocalId` counter; that machinery must move to **synthetic unique `ContractId` strings** (these transactions go only to `validate`/`check_consistency` with a `FakeStore`, never through the builder/commit, so they need *consistent unique* ids, not real hashes):
+- `generators::create(local: u32, party)` → set `contract_id: ContractId(format!("g{local}"))` (drop `local_id`).
+- `generators::build`: keep the `next: u32` allocation as the uniqueness source; every `ContractRef::Local(LocalId(l))` target → `ContractId(format!("g{l}"))`; the returned `Transaction` gets `seed: altcanton_model::Seed::ZERO`.
+- `fixtures::create(local, sigs)` → `contract_id: ContractId(format!("c{local}"))`; `fixtures::consume(target: ContractRef, ..)` → `consume(target: ContractId, ..)`; each `ContractRef::Local(LocalId(0))` → `ContractId("c0".into())`, each `ContractRef::Existing(ContractId("c1"))` → `ContractId("c1".into())`; add `seed: Seed::ZERO` to every fixture `Transaction`.
+- `mod props` inline test `create_only_tx_by_single_signatory_is_valid` literal: `local_id: LocalId(0)` → `contract_id: ContractId("g0".into())`, add `seed`.
+- Drop `LocalId`/`ContractRef` from the `generators`, `fixtures`, and `props` imports. (These are the property + example-conformance tests behind §7 criterion 5 and the ledger-model example suite — they must stay green.)
 
 - [ ] **Step 9: Build + test workspace**
 
