@@ -136,7 +136,7 @@ fn unknown_module_is_missing_module() {
 - [ ] **Step 2: Run test, verify it fails**
 
 Run: `cargo test -p altcanton-execution --test error_kinds 2>&1 | tail -20`
-Expected: FAIL — `ExErr::MissingModule` does not exist (compile error), or (if you stub the variant first) the error is currently `ExErr::Trap`.
+Expected: FAIL — the test doesn't compile because `ExErr::MissingModule` doesn't exist yet (a compile-fail is a valid RED for this variant-introducing task).
 
 - [ ] **Step 3: Add the variants + a `component` helper + reroute `resolve`**
 
@@ -177,7 +177,7 @@ In `crates/altcanton-execution/src/host.rs`, the `create`, `fetch`, and `exercis
 - `fetch` and `exercise` (a not-found target is guest-recoverable, as before; a missing module traps):
 ```rust
     Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
-    Err(interp::ExErr::MissingModule(m)) => Err(host_trap(anyhow::anyhow!("unknown module: {m}"))),
+    Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
 ```
 
 (Match the existing arm ordering/style in each method.)
