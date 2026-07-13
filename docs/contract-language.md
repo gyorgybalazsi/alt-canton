@@ -1,9 +1,12 @@
 # Writing smart contracts for alt-canton (the contract language)
 
 > **Keep this current.** This document describes the contract-author surface defined by the
-> `altcanton-contract` crate (`crates/altcanton-contract/src/lib.rs`). Whenever the `Template`,
-> `Choice`, or `Ledger` traits, the typed helpers (`create`/`fetch`/`exercise`), or the guest
-> plumbing pattern change, update this doc to match. It is the reference contract authors read.
+> `altcanton-contract` crate (`crates/altcanton-contract/src/lib.rs`), plus the payload/identity rules
+> enforced by `altcanton-model` (`crates/altcanton-model/src/fieldmap.rs`, `src/ids.rs`) and
+> `altcanton-store` (`crates/altcanton-store/src/commit.rs`). Whenever the `Template`, `Choice`, or
+> `Ledger` traits, the typed helpers (`create`/`fetch`/`exercise`), the guest plumbing pattern, the
+> payload lowering/shape rules, or contract-id derivation change, update this doc to match. It is the
+> reference contract authors read.
 
 ## What "the language" is
 
@@ -214,10 +217,40 @@ fn bump_increments() {
 This is the same `run_choice::<C>` the WASM host calls, so a green native test exercises the identical
 logic that runs in the sandbox. Run with `cargo test -p altcanton-contract` (or your guest's crate).
 
+## Payload rules
+
+A template's fields (and a choice's arguments) must satisfy the rules `altcanton-model::fieldmap::lower`
+enforces when the host lowers your serialized payload for storage — violations are rejected at commit:
+
+- **No floats.** A JSON float, or an integer outside the `i64` range (e.g. a `u64` above `i64::MAX`), is
+  rejected. Amounts must be an `i64` (scaled integer, e.g. cents) or a decimal-**string** (`"12.50"`) —
+  the counter (`n: i64`) and IOU (`amount: i64`) examples already follow this.
+- **Shape is records, lists, scalars, and optionals only.** Nested structs become dotted paths
+  (`meta.ref`); a list of scalars becomes one array-valued property; a list of records becomes indexed
+  paths (`items.0.sku`); `None`/`null` is simply omitted. **No dynamic-key maps** (`HashMap<String, _>`) —
+  every field name must be statically known from the type.
+- **No dots in field names.** A field literally named `foo.bar` would collide with the dotted-path
+  encoding of a nested record and is rejected.
+- **Reserved top-level names.** A top-level *create* field must not be named `contract_id`,
+  `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the `Created` node's
+  structural properties and the commit rejects it (`crates/altcanton-store/src/commit.rs`). Choice
+  arguments don't need this guard: they're stored under an `arg.` prefix, which can't collide with an
+  `Exercised` node's structural properties.
+
+Payloads are stored as **native Neo4j properties** (not a JSON blob) — see `docs/demo-cypher.md` for the
+graph schema and query examples.
+
+## Contract identity
+
+A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
+hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
+string. It's derived from the transaction's `seed`, the create's index within the transaction, the
+`code_ref`, the canonical byte encoding of the field map (`canonical_bytes`), and the sorted signatory and
+observer sets — so two creates with identical data still get distinct ids (different `create_index`), and
+the id can't be forged without reproducing all of its inputs.
+
 ## Current limitations (host/tooling gaps, not language gaps)
 
-- **Payloads cross the boundary as opaque JSON.** No canonical encoding or content-addressed
-  `contract_id`s yet (contract ids are `"{offset}#{index}"`). Planned in the next Layer 2 sub-project.
 - **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
 - **Guest dispatch is hand-written.** Deriving it from the type definitions is future codegen.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
@@ -226,15 +259,20 @@ logic that runs in the sandbox. Run with `cargo test -p altcanton-contract` (or 
 
 ## Keeping this current
 
-Update this document when any of these change in `crates/altcanton-contract/src/lib.rs`:
+Update this document when any of these change:
 
-- the `Template` / `Choice` / `Ledger` trait method sets or signatures;
-- the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
+- in `crates/altcanton-contract/src/lib.rs`: the `Template` / `Choice` / `Ledger` trait method sets or
+  signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`);
 - the guest crate structure (bindings + `HostLedger` + dispatch `match`), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run recipes;
-- any of the "Current limitations" being lifted (e.g. canonical serialization landing, codegen, keys).
+- in `crates/altcanton-model/src/fieldmap.rs`: the payload number/shape rules (`lower`) or the native
+  storage encoding (`canonical_bytes`, `to_json`);
+- in `crates/altcanton-model/src/ids.rs`: the `derive_contract_id` inputs/algorithm;
+- in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names or the `arg.`
+  choice-argument prefix;
+- any of the "Current limitations" being lifted (e.g. codegen, keys).
 
 Authoritative sources: the spec `docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md`
 and the code above.
