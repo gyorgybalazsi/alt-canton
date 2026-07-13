@@ -377,7 +377,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes: `Interpreter::reinterpret`, `ExErr` (Tasks 2/4); `Transaction`.
 - Produces:
-  - `pub enum ConformanceError { Nonconformant { recorded: Box<Transaction>, produced: Box<Transaction> }, NonconformantReject(String), MissingCode(String), Interp(String), Rejected(altcanton_ledger::LedgerError-derived), Store(...) }` — the last two are used only by Task 6; Task 5 defines the enum with all variants and produces only the first four.
+  - `pub enum ConformanceError { Nonconformant { recorded: Box<Transaction>, produced: Box<Transaction> }, NonconformantReject(String), MissingCode(String), Interp(String), Rejected(altcanton_validation::Rejection), Store(altcanton_validation::StoreError) }` — the last two are used only by Task 6; Task 5 defines the enum with all variants and produces only the first four. Both reference `altcanton-validation` (already a normal dependency of `altcanton-execution`), so Task 5 needs **no** `altcanton-ledger` dependency — the enum and `check_conformance` are Layer-1-free. The `altcanton-ledger` dependency is added in Task 6, where `conformance_and_commit` actually calls it.
   - `pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), ConformanceError>`
 
 **Note (refines spec §5):** a re-interpretation that *rejects* (`ExErr::Reject`, from a precond/choice-body) has no produced tree to show, so it maps to a distinct `NonconformantReject(String)` (still a nonconformance — the code would not produce this), whereas a re-interpretation that *succeeds but differs* maps to `Nonconformant { recorded, produced }`.
@@ -453,6 +453,27 @@ fn multi_root_tampered_subtree_is_nonconformant() {
 }
 
 #[test]
+fn faithful_exercise_conformant_but_tampered_consequence_not() {
+    use altcanton_model::transaction::Action;
+    // An existing committed counter, exposed via the in-memory reader.
+    let mut reader = InMemoryContracts::new();
+    reader.insert("existing", "counter#Counter", json!({"owner":"alice","count":5}), &["alice"], &[]);
+    let interp = counter_interp_with(reader);
+    // Increment is consuming and creates a successor Counter{count+1} as its consequence.
+    let mut tx = interp.run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "existing", "Increment", json!(null)).unwrap();
+    assert!(check_conformance(&interp, &tx).is_ok(), "faithful exercise re-interprets identically");
+    // Tamper the consequence create's arguments; re-running Increment yields count 6, not 999.
+    if let Action::Exercise(ex) = &mut tx.roots[0] {
+        if let Action::Create(c) = &mut ex.consequences[0] {
+            c.arguments = json!({"owner":"alice","count":999});
+        }
+    }
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })),
+        "a mutated consequence subtree must be nonconformant");
+}
+
+#[test]
 fn missing_code_is_missing_code() {
     let empty = Interpreter::new(vec![]).unwrap(); // no components registered
     // Build a tx with a create referencing an unregistered module (hand-built; ids irrelevant).
@@ -495,9 +516,9 @@ pub enum ConformanceError {
     MissingCode(String),
     /// An operational failure during re-interpretation (unresolvable target, trap, backend).
     Interp(String),
-    /// Downstream Layer 1 rejection (used by `conformance_and_commit`).
-    Rejected(altcanton_ledger::LedgerError),
-    /// Backend/commit error (used by `conformance_and_commit`).
+    /// Downstream Layer 1 validation rejection (produced only by `conformance_and_commit`).
+    Rejected(altcanton_validation::Rejection),
+    /// Backend/commit error (produced only by `conformance_and_commit`).
     Store(altcanton_validation::StoreError),
 }
 
@@ -529,21 +550,17 @@ Add to `crates/altcanton-execution/src/lib.rs`:
 pub mod conformance;
 ```
 
-The `Rejected`/`Store` variants reference `altcanton_ledger`/`altcanton_validation`; `altcanton-validation` is already a dependency, and `altcanton-ledger` is promoted to a normal dependency in Task 6. **If Task 5 is committed before Task 6's Cargo.toml change, the `altcanton_ledger::LedgerError` reference won't compile** — so either (a) do Task 6's one-line Cargo.toml promotion as the first step here, or (b) define `Rejected`/`Store` in Task 6. Chosen: promote the dependency now (it's a dev-dep already, so no new external crate), as Step 3b:
-
-- [ ] **Step 3b: Promote the `altcanton-ledger` dependency**
-
-In `crates/altcanton-execution/Cargo.toml`, move `altcanton-ledger = { path = "../altcanton-ledger" }` from `[dev-dependencies]` to `[dependencies]`. (No cycle: `altcanton-ledger` depends only on model/validation/store.) Run `cargo build -p altcanton-execution 2>&1 | tail -5` to confirm it resolves.
+The `Rejected`/`Store` variants reference `altcanton_validation::{Rejection, StoreError}` — `altcanton-validation` is already a normal dependency of `altcanton-execution`, so Task 5 compiles with **no** new dependency and `check_conformance`/`ConformanceError` stay Layer-1-free. (The `altcanton-ledger` dependency is added in Task 6, the only place `validate_and_commit`/`LedgerError` are used.)
 
 - [ ] **Step 4: Run tests, verify they pass**
 
 Run: `cargo test -p altcanton-execution --test conformance 2>&1 | tail -25`
-Expected: PASS (6 tests: faithful, tampered-field, tampered-signatory, wrong-id, multi-root, missing-code). These use `InMemoryContracts`/no reader — **no Docker, no tokio**.
+Expected: PASS (7 tests: faithful-create, tampered-field, tampered-signatory, wrong-id, multi-root, faithful-exercise+tampered-consequence, missing-code). These use `InMemoryContracts`/no reader — **no Docker, no tokio**.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/altcanton-execution/src/conformance.rs crates/altcanton-execution/src/lib.rs crates/altcanton-execution/Cargo.toml crates/altcanton-execution/tests/conformance.rs
+git add crates/altcanton-execution/src/conformance.rs crates/altcanton-execution/src/lib.rs crates/altcanton-execution/tests/conformance.rs
 git commit -m "feat(execution): check_conformance + ConformanceError (re-interpret and compare)
 
 Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
@@ -554,14 +571,18 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 ## Task 6: `conformance_and_commit` (+ Docker-backed test)
 
 **Files:**
-- Modify: `crates/altcanton-execution/src/conformance.rs`
+- Modify: `crates/altcanton-execution/src/conformance.rs`, `crates/altcanton-execution/Cargo.toml`
 - Test: `crates/altcanton-execution/tests/conformance_commit.rs`
 
 **Interfaces:**
 - Consumes: `check_conformance` (Task 5); `altcanton_ledger::{validate_and_commit, LedgerError}`; `altcanton_store::{Neo4jStore, Committed}`.
 - Produces: `pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction) -> Result<Committed, ConformanceError>` — conformance check, then Layer 1 `validate_and_commit`. Commits the input `tx` (equal to `produced`).
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Promote the `altcanton-ledger` dependency**
+
+In `crates/altcanton-execution/Cargo.toml`, move `altcanton-ledger = { path = "../altcanton-ledger" }` from `[dev-dependencies]` to `[dependencies]`. **No cycle** — `altcanton-ledger`'s `[dependencies]` are exactly `model`/`validation`/`store` (verified), with no reference to `execution`. Run `cargo build -p altcanton-execution 2>&1 | tail -5` — Expected: builds.
+
+- [ ] **Step 2: Write the failing test**
 
 Create `crates/altcanton-execution/tests/conformance_commit.rs` (mirror `e2e.rs`'s testcontainer + `Neo4jReader` wiring: `Rc<Neo4jStore>`, `tokio::runtime::Handle::current()`, `#[tokio::test(flavor = "multi_thread")]`):
 
@@ -596,12 +617,12 @@ async fn conformance_and_commit_rejects_tampered_before_commit() {
 
 (Copy the exact container/store/`Neo4jReader` construction from `crates/altcanton-execution/tests/e2e.rs`.)
 
-- [ ] **Step 2: Run test, verify it fails**
+- [ ] **Step 3: Run test, verify it fails**
 
 Run: `cargo test -p altcanton-execution --test conformance_commit -- --test-threads=1 2>&1 | tail -20`
 Expected: FAIL — `conformance_and_commit` does not exist. Requires Docker.
 
-- [ ] **Step 3: Implement**
+- [ ] **Step 4: Implement**
 
 Add to `crates/altcanton-execution/src/conformance.rs`:
 
@@ -615,23 +636,23 @@ use altcanton_store::{Committed, Neo4jStore};
 pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
     check_conformance(interp, tx)?;
     validate_and_commit(store, tx).await.map_err(|e| match e {
-        LedgerError::Rejected(_) => ConformanceError::Rejected(e),
+        LedgerError::Rejected(r) => ConformanceError::Rejected(r),
         LedgerError::Store(s) => ConformanceError::Store(s),
     })
 }
 ```
 
-(If matching `LedgerError` by value while also moving it is awkward, restructure to `match e { LedgerError::Rejected(_) => ConformanceError::Rejected(e), ... }` — `e` is consumed in the arm; adjust if the borrow checker requires cloning the inner `Rejection` instead. `Rejection` derives `Clone`.)
+(`LedgerError::Rejected(Rejection)` and `LedgerError::Store(StoreError)` bind their inner value directly into the matching `ConformanceError` variant — no move-after-match, no clone needed.)
 
-- [ ] **Step 4: Run tests, verify they pass**
+- [ ] **Step 5: Run tests, verify they pass**
 
 Run: `cargo test -p altcanton-execution --test conformance_commit -- --test-threads=1 2>&1 | tail -20`
 Expected: PASS (2 tests). Requires Docker; on a transient `PortNotExposed` testcontainer flake, re-run.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add crates/altcanton-execution/src/conformance.rs crates/altcanton-execution/tests/conformance_commit.rs
+git add crates/altcanton-execution/src/conformance.rs crates/altcanton-execution/Cargo.toml crates/altcanton-execution/tests/conformance_commit.rs
 git commit -m "feat(execution): conformance_and_commit (conformance check then Layer 1 commit)
 
 Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
