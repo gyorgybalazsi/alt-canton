@@ -148,6 +148,12 @@ impl ContractReader for EmptyReader {
     fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
 }
 
+pub enum Command {
+    Create { code_ref: String, args: serde_json::Value },
+    Exercise { target: String, choice: String, arg: serde_json::Value },
+    Fetch { target: String, actors: Vec<PartyId> },
+}
+
 pub struct Interpreter { registry: Rc<ComponentRegistry>, reader: Rc<dyn ContractReader> }
 
 impl Interpreter {
@@ -169,15 +175,29 @@ impl Interpreter {
             .map(|c| c.into_inner().finish())
     }
 
-    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
+    pub fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
         let (ctx, builder) = self.start(submitters, seed);
-        let bytes = serde_json::to_vec(&args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
-        do_create(&ctx, code_ref, &bytes)?;
+        for cmd in commands {
+            match cmd {
+                Command::Create { code_ref, args } => {
+                    let bytes = serde_json::to_vec(args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
+                    do_create(&ctx, code_ref, &bytes)?;
+                }
+                Command::Exercise { target, choice, arg } => {
+                    run_exercise(&ctx, target, choice, arg.clone())?;
+                }
+                Command::Fetch { target, actors } => {
+                    do_fetch(&ctx, target, actors.clone())?;
+                }
+            }
+        }
         Self::finish(ctx, builder)
     }
+
+    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
+        self.run_commands(submitters, seed, &[Command::Create { code_ref: code_ref.to_string(), args }])
+    }
     pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters, seed);
-        run_exercise(&ctx, target, choice, arg)?;
-        Self::finish(ctx, builder)
+        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), choice: choice.to_string(), arg }])
     }
 }
