@@ -1,0 +1,183 @@
+use altcanton_execution::conformance::{check_conformance, ConformanceError};
+use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use serde_json::json;
+use std::rc::Rc;
+
+fn counter_interp() -> Interpreter {
+    Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
+}
+
+fn counter_interp_with(reader: InMemoryContracts) -> Interpreter {
+    counter_interp().with_reader(Rc::new(reader))
+}
+
+#[test]
+fn run_commands_multi_root_shares_create_index() {
+    // Two root creates in ONE session get distinct content-addressed ids
+    // (create_index 0 and 1) — not two id-0 creates.
+    let tx = counter_interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
+        Command::Create { code_ref: "counter#Counter".into(), args: json!({"owner":"alice","count":0}) },
+        Command::Create { code_ref: "counter#Counter".into(), args: json!({"owner":"alice","count":0}) },
+    ]).unwrap();
+    assert_eq!(tx.roots.len(), 2);
+    let ids: Vec<String> = tx.roots.iter().map(|a| match a {
+        altcanton_model::transaction::Action::Create(c) => c.contract_id.0.clone(),
+        _ => panic!("expected create"),
+    }).collect();
+    assert_ne!(ids[0], ids[1], "identical creates in one tx must get distinct ids via create_index");
+}
+
+#[test]
+fn reinterpret_reproduces_a_faithful_tx() {
+    let interp = counter_interp();
+    let tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    let again = interp.reinterpret(&tx).unwrap();
+    assert_eq!(again, tx, "re-interpreting a faithful tx reproduces it byte-identically");
+}
+
+#[test]
+fn faithful_create_is_conformant() {
+    let interp = counter_interp();
+    let tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    assert!(check_conformance(&interp, &tx).is_ok());
+}
+
+#[test]
+fn tampered_create_field_is_nonconformant() {
+    let interp = counter_interp();
+    let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    // Mutate the recorded create's argument; the recorded id no longer matches re-derivation.
+    if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
+        c.arguments = json!({"owner":"alice","count":999});
+    }
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })));
+}
+
+#[test]
+fn tampered_signatory_is_nonconformant() {
+    let interp = counter_interp();
+    let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
+        c.signatories = vec![PartyId("bob".into())]; // code computes [alice]
+    }
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })));
+}
+
+#[test]
+fn wrong_contract_id_is_nonconformant() {
+    let interp = counter_interp();
+    let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
+        c.contract_id = altcanton_model::ContractId("deadbeef".into());
+    }
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })));
+}
+
+#[test]
+fn multi_root_tampered_subtree_is_nonconformant() {
+    let interp = counter_interp();
+    let mut tx = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
+        Command::Create { code_ref: "counter#Counter".into(), args: json!({"owner":"alice","count":0}) },
+        Command::Create { code_ref: "counter#Counter".into(), args: json!({"owner":"alice","count":1}) },
+    ]).unwrap();
+    assert!(check_conformance(&interp, &tx).is_ok()); // faithful multi-root passes
+    if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[1] {
+        c.arguments = json!({"owner":"alice","count":7});
+    }
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })));
+}
+
+#[test]
+fn faithful_exercise_conformant_but_tampered_consequence_not() {
+    use altcanton_model::transaction::Action;
+    // An existing committed counter, exposed via the in-memory reader.
+    let mut reader = InMemoryContracts::new();
+    reader.insert("existing", "counter#Counter", json!({"owner":"alice","count":5}), &["alice"], &[]);
+    let interp = counter_interp_with(reader);
+    // Increment is consuming and creates a successor Counter{count+1} as its consequence.
+    let mut tx = interp.run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "existing", "Increment", json!(null)).unwrap();
+    assert!(check_conformance(&interp, &tx).is_ok(), "faithful exercise re-interprets identically");
+    // Tamper the consequence create's arguments; re-running Increment yields count 6, not 999.
+    if let Action::Exercise(ex) = &mut tx.roots[0] {
+        if let Action::Create(c) = &mut ex.consequences[0] {
+            c.arguments = json!({"owner":"alice","count":999});
+        }
+    }
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })),
+        "a mutated consequence subtree must be nonconformant");
+}
+
+#[test]
+fn missing_code_is_missing_code() {
+    let empty = Interpreter::new(vec![]).unwrap(); // no components registered
+    // Build a tx with a create referencing an unregistered module (hand-built; ids irrelevant).
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![altcanton_model::transaction::Action::Create(altcanton_model::transaction::Create {
+            contract_id: altcanton_model::ContractId("x".into()),
+            code_ref: altcanton_model::CodeRef("counter#Counter".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![],
+            arguments: json!({"owner":"alice","count":0}),
+        })],
+    };
+    assert!(matches!(check_conformance(&empty, &tx), Err(ConformanceError::MissingCode(_))));
+}
+
+// NonconformantReject: a hand-built create with count:-1 bypasses the builder's precond;
+// on re-interpretation the counter precond ("count must be >= 0") rejects, which is a
+// nonconformance (the code would not produce this tx).
+#[test]
+fn precond_failing_reinterpret_is_nonconformant_reject() {
+    let interp = counter_interp();
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("x".into()),
+            code_ref: CodeRef("counter#Counter".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![],
+            arguments: json!({"owner":"alice","count":-1}),
+        })],
+    };
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::NonconformantReject(_))));
+}
+
+// Interp (operational, NOT a verdict): an exercise whose target is not resolvable by the
+// reader (default EmptyReader) fails re-interpretation with NotFound -> ConformanceError::Interp.
+#[test]
+fn unresolvable_target_is_interp_error() {
+    let interp = counter_interp();
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("ghost".into()), choice: "Increment".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            argument: json!(null), consuming: true, consequences: vec![],
+        })],
+    };
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Interp(_))));
+}
+
+// Root Fetch reinterpret path: a faithful fetch of a committed contract (via the reader)
+// re-interprets identically and is conformant.
+#[test]
+fn faithful_fetch_root_is_conformant() {
+    let mut reader = InMemoryContracts::new();
+    reader.insert("fc", "counter#Counter", json!({"owner":"alice","count":3}), &["alice"], &[]);
+    let interp = counter_interp_with(reader);
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Fetch(Fetch {
+            target: ContractId("fc".into()), actors: vec![PartyId("alice".into())],
+        })],
+    };
+    assert!(check_conformance(&interp, &tx).is_ok(), "faithful fetch re-interprets identically");
+}

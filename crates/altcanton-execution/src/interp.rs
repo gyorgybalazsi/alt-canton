@@ -11,13 +11,17 @@ use std::rc::Rc;
 pub const MAX_DEPTH: u32 = 100;
 
 #[derive(Debug)]
-pub enum ExErr { Reject(String), Trap(anyhow::Error) }
+pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String) }
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error` (no longer a type
 // alias), so bindgen-generated call results (`wasmtime::Result<T>`) need an explicit conversion
 // before they fit into `ExErr::Trap(anyhow::Error)`. The "anyhow" feature (on by default) provides
 // `From<wasmtime::Error> for anyhow::Error`.
 fn trap(e: wasmtime::Error) -> ExErr { ExErr::Trap(e.into()) }
+
+fn component<'a>(ctx: &'a InterpCtx, module: &str) -> Result<&'a wasmtime::component::Component, ExErr> {
+    ctx.registry.get(module).map_err(|_| ExErr::MissingModule(module.to_string()))
+}
 
 #[derive(Clone)]
 pub struct InterpCtx {
@@ -33,7 +37,7 @@ pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
     contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<Vec<PartyId>, ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     let raw = match which {
@@ -47,7 +51,7 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
 
 pub fn consuming_of(ctx: &InterpCtx, code_ref: &str, choice: &str) -> Result<bool, ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     b.call_consuming(&mut store, template, choice).map_err(trap)
@@ -55,7 +59,7 @@ pub fn consuming_of(ctx: &InterpCtx, code_ref: &str, choice: &str) -> Result<boo
 
 pub fn precond(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8]) -> Result<(), ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_precond(&mut store, template, contract_arg).map_err(trap)? {
@@ -79,7 +83,7 @@ fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
     match ctx.reader.resolve(&target) {
         Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
-        Err(ReadError::NotFound) => Err(ExErr::Reject(format!("contract not found: {cid}"))),
+        Err(ReadError::NotFound) => Err(ExErr::NotFound(cid.to_string())),
         Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
     }
 }
@@ -130,7 +134,7 @@ pub fn run_exercise(ctx: &InterpCtx, cid: &str, choice: &str, arg: serde_json::V
 fn run_choice_body(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8],
     choice: &str, choice_arg: &[u8], actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
     let (module, template) = split_code_ref(code_ref);
-    let comp = ctx.registry.get(module).map_err(ExErr::Trap)?;
+    let comp = component(ctx, module)?;
     let mut store = fresh_store(ctx, Mode::Update, actors);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_exercise_choice(&mut store, template, contract_arg, choice, choice_arg).map_err(trap)? {
@@ -142,6 +146,12 @@ fn run_choice_body(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8],
 struct EmptyReader;
 impl ContractReader for EmptyReader {
     fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
+}
+
+pub enum Command {
+    Create { code_ref: String, args: serde_json::Value },
+    Exercise { target: String, choice: String, arg: serde_json::Value },
+    Fetch { target: String, actors: Vec<PartyId> },
 }
 
 pub struct Interpreter { registry: Rc<ComponentRegistry>, reader: Rc<dyn ContractReader> }
@@ -165,15 +175,49 @@ impl Interpreter {
             .map(|c| c.into_inner().finish())
     }
 
-    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
+    pub fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
         let (ctx, builder) = self.start(submitters, seed);
-        let bytes = serde_json::to_vec(&args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
-        do_create(&ctx, code_ref, &bytes)?;
+        for cmd in commands {
+            match cmd {
+                Command::Create { code_ref, args } => {
+                    let bytes = serde_json::to_vec(args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
+                    do_create(&ctx, code_ref, &bytes)?;
+                }
+                Command::Exercise { target, choice, arg } => {
+                    run_exercise(&ctx, target, choice, arg.clone())?;
+                }
+                Command::Fetch { target, actors } => {
+                    do_fetch(&ctx, target, actors.clone())?;
+                }
+            }
+        }
         Self::finish(ctx, builder)
     }
+
+    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
+        self.run_commands(submitters, seed, &[Command::Create { code_ref: code_ref.to_string(), args }])
+    }
     pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters, seed);
-        run_exercise(&ctx, target, choice, arg)?;
-        Self::finish(ctx, builder)
+        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), choice: choice.to_string(), arg }])
+    }
+
+    /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
+    /// `Create`, `target`/`choice`/`argument` for `Exercise`, `target`/`actors` for `Fetch` —
+    /// through `run_commands`. The recorded consequences, party sets (signatories/observers/
+    /// controllers/choice-observers), ids, and consuming flag are **re-derived** by re-running the
+    /// contract code; none of them are reused from `tx`.
+    ///
+    /// `tx.submitters` and `tx.seed` are **trusted inputs copied through, not re-validated**:
+    /// submitter authorization is Layer 1's concern, not this function's; a self-consistent change
+    /// to `seed` just produces a legitimately different (re-derived) transaction, and `seed` is
+    /// otherwise bound into the result via the content-addressed ids it feeds.
+    pub fn reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr> {
+        use altcanton_model::transaction::Action;
+        let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
+            Action::Create(c) => Command::Create { code_ref: c.code_ref.0.clone(), args: c.arguments.clone() },
+            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), choice: ex.choice.clone(), arg: ex.argument.clone() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.clone() },
+        }).collect();
+        self.run_commands(tx.submitters.clone(), tx.seed, &cmds)
     }
 }
