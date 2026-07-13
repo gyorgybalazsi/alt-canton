@@ -1,8 +1,8 @@
 use altcanton_execution::conformance::{check_conformance, ConformanceError};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
-use altcanton_model::transaction::Transaction;
-use altcanton_model::{PartyId, Seed};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use serde_json::json;
 use std::rc::Rc;
 
@@ -130,4 +130,54 @@ fn missing_code_is_missing_code() {
         })],
     };
     assert!(matches!(check_conformance(&empty, &tx), Err(ConformanceError::MissingCode(_))));
+}
+
+// NonconformantReject: a hand-built create with count:-1 bypasses the builder's precond;
+// on re-interpretation the counter precond ("count must be >= 0") rejects, which is a
+// nonconformance (the code would not produce this tx).
+#[test]
+fn precond_failing_reinterpret_is_nonconformant_reject() {
+    let interp = counter_interp();
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("x".into()),
+            code_ref: CodeRef("counter#Counter".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![],
+            arguments: json!({"owner":"alice","count":-1}),
+        })],
+    };
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::NonconformantReject(_))));
+}
+
+// Interp (operational, NOT a verdict): an exercise whose target is not resolvable by the
+// reader (default EmptyReader) fails re-interpretation with NotFound -> ConformanceError::Interp.
+#[test]
+fn unresolvable_target_is_interp_error() {
+    let interp = counter_interp();
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("ghost".into()), choice: "Increment".into(),
+            actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            argument: json!(null), consuming: true, consequences: vec![],
+        })],
+    };
+    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Interp(_))));
+}
+
+// Root Fetch reinterpret path: a faithful fetch of a committed contract (via the reader)
+// re-interprets identically and is conformant.
+#[test]
+fn faithful_fetch_root_is_conformant() {
+    let mut reader = InMemoryContracts::new();
+    reader.insert("fc", "counter#Counter", json!({"owner":"alice","count":3}), &["alice"], &[]);
+    let interp = counter_interp_with(reader);
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Fetch(Fetch {
+            target: ContractId("fc".into()), actors: vec![PartyId("alice".into())],
+        })],
+    };
+    assert!(check_conformance(&interp, &tx).is_ok(), "faithful fetch re-interprets identically");
 }
