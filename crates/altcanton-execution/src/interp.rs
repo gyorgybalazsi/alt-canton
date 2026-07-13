@@ -200,4 +200,14 @@ impl Interpreter {
     pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
         self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), choice: choice.to_string(), arg }])
     }
+
+    pub fn reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr> {
+        use altcanton_model::transaction::Action;
+        let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
+            Action::Create(c) => Command::Create { code_ref: c.code_ref.0.clone(), args: c.arguments.clone() },
+            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), choice: ex.choice.clone(), arg: ex.argument.clone() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.clone() },
+        }).collect();
+        self.run_commands(tx.submitters.clone(), tx.seed, &cmds)
+    }
 }

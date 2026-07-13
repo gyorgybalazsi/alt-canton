@@ -21,3 +21,12 @@ fn run_commands_multi_root_shares_create_index() {
     }).collect();
     assert_ne!(ids[0], ids[1], "identical creates in one tx must get distinct ids via create_index");
 }
+
+#[test]
+fn reinterpret_reproduces_a_faithful_tx() {
+    let interp = counter_interp();
+    let tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    let again = interp.reinterpret(&tx).unwrap();
+    assert_eq!(again, tx, "re-interpreting a faithful tx reproduces it byte-identically");
+}
