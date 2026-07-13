@@ -123,12 +123,30 @@ async fn write_action(
     let tmp = |q: neo4rs::Query| q.param("tmp_offset", offset).param("tmp_idx", idx as i64);
     match action {
         Action::Create(c) => {
+            let cid = c.contract_id.0.clone();
             txn.run(tmp(query(
                 "CREATE (n:Created {contract_id:$cid, template_name:$code, \
-                 create_arguments:$args, offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("cid", c.contract_id.0.clone()).param("code", c.code_ref.0.clone())
-             .param("args", serde_json::to_string(&c.arguments).unwrap())))
+                 offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
+            ).param("cid", cid.clone()).param("code", c.code_ref.0.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+            let fm = altcanton_model::fieldmap::lower(&c.arguments)
+                .map_err(|e| StoreError::Backend(format!("payload lowering: {e:?}")))?;
+            // Reserved-name guard: a top-level payload field named like a structural property
+            // would be silently overwritten by `SET n += $props` (and mis-skipped on read). These
+            // three are the only structural props on a committed Created node.
+            for k in fm.0.keys() {
+                if matches!(k.as_str(), "contract_id" | "template_name" | "offset") {
+                    return Err(StoreError::Backend(format!("payload field '{k}' collides with a reserved Created property")));
+                }
+            }
+            if !fm.0.is_empty() {
+                let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
+                for (k, v) in &fm.0 { props.insert(k.clone(), scalar_to_bolt(v)); }
+                txn.run(query("MATCH (n:Created {contract_id:$cid}) SET n += $props")
+                    .param("cid", cid).param("props", props))
+                    .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
             wire_parties(txn, offset, idx, "SIGNATORY", &c.signatories).await?;
             wire_parties(txn, offset, idx, "OBSERVER", &c.observers).await?;
         }
@@ -230,4 +248,18 @@ async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str,
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     }
     Ok(())
+}
+
+fn scalar_to_bolt(s: &altcanton_model::Scalar) -> neo4rs::BoltType {
+    use altcanton_model::Scalar::*;
+    match s {
+        Int(i) => (*i).into(),
+        Bool(b) => (*b).into(),
+        Str(s) => s.clone().into(),
+        List(items) => {
+            // Neo4j arrays are homogeneous scalars; nested lists are not expected in payloads.
+            let vals: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
+            vals.into()
+        }
+    }
 }
