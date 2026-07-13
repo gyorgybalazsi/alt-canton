@@ -24,14 +24,14 @@ async fn create_then_increment_commits_against_neo4j() {
     let interp = || Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
 
     // 1. create a Counter and commit it
-    let create_tx = interp().run_create_command(vec![PartyId("alice".into())], "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    let create_tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
     let committed = validate_and_commit(&store, &create_tx).await.unwrap();
     let (_local, cid): (_, ContractId) = committed.contract_ids[0].clone();
 
     // 2. increment the committed Counter, reading it back from Neo4j, and commit
     let reader = Rc::new(Neo4jReader::new(store.clone(), tokio::runtime::Handle::current()));
     let inc_tx = interp().with_reader(reader)
-        .run_exercise_command(vec![PartyId("alice".into())], &cid.0, "Increment", json!(null)).unwrap();
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, &cid.0, "Increment", json!(null)).unwrap();
     let committed2 = validate_and_commit(&store, &inc_tx).await.unwrap();
     assert_eq!(committed2.contract_ids.len(), 1); // the successor Counter{count:1}
 }

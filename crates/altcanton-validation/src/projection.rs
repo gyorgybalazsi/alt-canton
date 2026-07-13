@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn create_informees_are_its_stakeholders() {
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("alice")], observers: vec![p("carol")], arguments: json!({}) })
         ] };
@@ -140,7 +140,7 @@ mod tests {
     fn witness_of_ancestor_sees_descendant_via_divulgence() {
         // Root exercise on c1 (EmptyStore reports its signatory as bob) by actor alice;
         // its consequence create has signatory CAROL, who is NOT an informee of the root.
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractRef::Existing(ContractId("c1".into())), choice: "Do".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn fetch_informees_are_target_signatories_and_actors() {
         // create local0 (signatory bob), then fetch it with actor alice.
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
             Action::Fetch(Fetch { target: ContractRef::Local(LocalId(0)), actors: vec![p("alice")] }),
@@ -180,7 +180,7 @@ mod tests {
         // create local0 (signatory bob); exercise it (actor alice, non-consuming) with a
         // consequence that fetches local0 with actor bob. alice is an informee of the
         // exercise but NOT of the fetch (fetch informees = {bob}), yet witnesses it.
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
             Action::Exercise(Exercise { target: ContractRef::Local(LocalId(0)), choice: "Do".into(),

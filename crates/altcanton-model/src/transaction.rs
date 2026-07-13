@@ -42,6 +42,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transaction {
+    pub seed: crate::Seed,
     pub submitters: Vec<PartyId>,
     pub roots: Vec<Action>,
 }
@@ -121,6 +122,7 @@ mod tests {
     fn preorder_visits_roots_then_consequences_depth_first() {
         // root0 = Exercise with two consequences [create(1), create(2)]; root1 = create(3)
         let tx = Transaction {
+            seed: crate::Seed::ZERO,
             submitters: vec![PartyId("alice".into())],
             roots: vec![
                 Action::Exercise(Exercise {
@@ -143,6 +145,7 @@ mod tests {
     fn preorder_nodes_carry_parent_and_child_position() {
         // Same shape as above: root0 = Exercise[create(1), create(2)]; root1 = create(3).
         let tx = Transaction {
+            seed: crate::Seed::ZERO,
             submitters: vec![PartyId("alice".into())],
             roots: vec![
                 Action::Exercise(Exercise {

@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn accepts_create_authorized_by_submitter_signatory() {
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("alice")], observers: vec![], arguments: json!({}) })
         ] };
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn rejects_create_whose_signatory_did_not_authorize() {
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
                 signatories: vec![p("bob")], observers: vec![], arguments: json!({}) })
         ] };
@@ -126,7 +126,7 @@ mod tests {
         // Exercise on existing c1 (signatory bob) by actor alice; consequence creates a
         // contract whose signatory is bob — authorized because scope now includes bob.
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractRef::Existing(ContractId("c1".into())), choice: "Do".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn rejects_exercise_whose_actor_did_not_authorize() {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractRef::Existing(ContractId("c1".into())), choice: "Do".into(),
                 actors: vec![p("carol")], choice_observers: vec![], argument: json!({}),
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn accepts_fetch_whose_actor_is_a_requester() {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractRef::Existing(ContractId("c1".into())),
                 actors: vec![p("alice")] })
         ] };
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn rejects_fetch_whose_actor_did_not_authorize() {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
-        let tx = Transaction { submitters: vec![p("alice")], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractRef::Existing(ContractId("c1".into())),
                 actors: vec![p("carol")] })
         ] };

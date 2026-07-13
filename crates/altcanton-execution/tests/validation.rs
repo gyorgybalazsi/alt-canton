@@ -15,6 +15,6 @@ fn counter_increment_validates() {
     r2.insert("7#0", "counter#Counter", json!({"owner":"alice","count":4}), &["alice"], &[]);
     let tx = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
         .with_reader(Rc::new(r2))
-        .run_exercise_command(vec![PartyId("alice".into())], "7#0", "Increment", json!(null)).unwrap();
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "7#0", "Increment", json!(null)).unwrap();
     validate(&tx, &store).expect("interpreter output must be a valid Layer 1 transaction");
 }

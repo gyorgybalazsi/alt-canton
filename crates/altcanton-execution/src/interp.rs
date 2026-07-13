@@ -149,8 +149,8 @@ impl Interpreter {
     }
     pub fn with_reader(mut self, reader: Rc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
-    fn start(&self, submitters: Vec<PartyId>) -> (InterpCtx, Rc<RefCell<PartialTx>>) {
-        let builder = Rc::new(RefCell::new(PartialTx::new(submitters)));
+    fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Rc<RefCell<PartialTx>>) {
+        let builder = Rc::new(RefCell::new(PartialTx::new(submitters, seed)));
         builder.borrow_mut().push_frame(); // root frame
         let ctx = InterpCtx { registry: self.registry.clone(), reader: self.reader.clone(),
             builder: builder.clone(), depth: Rc::new(Cell::new(0)) };
@@ -162,14 +162,14 @@ impl Interpreter {
             .map(|c| c.into_inner().finish())
     }
 
-    pub fn run_create_command(&self, submitters: Vec<PartyId>, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters);
+    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
+        let (ctx, builder) = self.start(submitters, seed);
         let bytes = serde_json::to_vec(&args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
         do_create(&ctx, code_ref, &bytes)?;
         Self::finish(ctx, builder)
     }
-    pub fn run_exercise_command(&self, submitters: Vec<PartyId>, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters);
+    pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
+        let (ctx, builder) = self.start(submitters, seed);
         run_exercise(&ctx, target, choice, arg)?;
         Self::finish(ctx, builder)
     }

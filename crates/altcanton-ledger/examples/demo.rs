@@ -34,6 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // tx1 — Alice creates an Iou (signatory alice, observer bob).
     let tx1 = Transaction {
+        seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Create(Create {
             local_id: LocalId(0),
@@ -52,6 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // tx2 — Alice exercises a non-consuming `AddInterest` on the Iou (choice observer
     // bob); its consequence creates a Receipt. Shows CONSEQUENCE + CHOICE_OBSERVER.
     let tx2 = Transaction {
+        seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Exercise(Exercise {
             target: ContractRef::Existing(iou.clone()),
@@ -79,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // tx3 — Alice fetches the Iou. Shows a Fetched node + TARGET + ACTED (divulgence).
     let tx3 = Transaction {
+        seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Fetch(Fetch {
             target: ContractRef::Existing(iou.clone()),
@@ -92,6 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // tx4 — Alice archives the Iou (consuming exercise). Shows CONSUMES.
     let tx4 = Transaction {
+        seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Exercise(Exercise {
             target: ContractRef::Existing(iou.clone()),

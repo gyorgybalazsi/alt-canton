@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn accepts_consuming_exercise_on_active_existing_contract() {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
-        let tx = Transaction { submitters: vec![PartyId("a".into())],
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![ex_consuming(ContractRef::Existing(ContractId("c1".into())))] };
         assert!(check_consistency(&tx, &store).is_ok());
     }
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn rejects_exercise_on_unknown_contract() {
         let store = MapStore(HashMap::new());
-        let tx = Transaction { submitters: vec![PartyId("a".into())],
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![ex_consuming(ContractRef::Existing(ContractId("missing".into())))] };
         assert!(matches!(check_consistency(&tx, &store),
             Err(Rejection { reason: RejectionReason::Inconsistent(_) })));
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn rejects_exercise_on_archived_contract() {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Archived)]));
-        let tx = Transaction { submitters: vec![PartyId("a".into())],
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![ex_consuming(ContractRef::Existing(ContractId("c1".into())))] };
         assert!(check_consistency(&tx, &store).is_err());
     }
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn rejects_double_consume_within_transaction() {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
-        let tx = Transaction { submitters: vec![PartyId("a".into())], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())], roots: vec![
             ex_consuming(ContractRef::Existing(ContractId("c1".into()))),
             ex_consuming(ContractRef::Existing(ContractId("c1".into()))),
         ] };
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn accepts_create_then_exercise_within_transaction() {
         let store = MapStore(HashMap::new());
-        let tx = Transaction { submitters: vec![PartyId("a".into())], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())], roots: vec![
             create(0),
             ex_consuming(ContractRef::Local(LocalId(0))),
         ] };
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn rejects_exercise_before_local_create_in_preorder() {
         let store = MapStore(HashMap::new());
-        let tx = Transaction { submitters: vec![PartyId("a".into())], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())], roots: vec![
             ex_consuming(ContractRef::Local(LocalId(5))), // references a create that does not precede it
             create(5),
         ] };
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn accepts_fetch_on_active_existing_contract() {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
-        let tx = Transaction { submitters: vec![PartyId("a".into())],
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![fetch(ContractRef::Existing(ContractId("c1".into())))] };
         assert!(check_consistency(&tx, &store).is_ok());
     }
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn rejects_fetch_on_archived_contract() {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Archived)]));
-        let tx = Transaction { submitters: vec![PartyId("a".into())],
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![fetch(ContractRef::Existing(ContractId("c1".into())))] };
         assert!(check_consistency(&tx, &store).is_err());
     }
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn rejects_fetch_on_unknown_contract() {
         let store = MapStore(HashMap::new());
-        let tx = Transaction { submitters: vec![PartyId("a".into())],
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![fetch(ContractRef::Existing(ContractId("missing".into())))] };
         assert!(check_consistency(&tx, &store).is_err());
     }
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn accepts_fetch_then_consume_of_same_contract() {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
-        let tx = Transaction { submitters: vec![PartyId("a".into())], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())], roots: vec![
             fetch(ContractRef::Existing(ContractId("c1".into()))),
             ex_consuming(ContractRef::Existing(ContractId("c1".into()))),
         ] };

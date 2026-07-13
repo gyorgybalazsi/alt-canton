@@ -12,14 +12,15 @@ pub struct LocalContract {
 
 pub struct PartialTx {
     submitters: Vec<PartyId>,
+    seed: altcanton_model::Seed,
     frames: Vec<Vec<Action>>,
     next_local: u32,
     locals: HashMap<u32, LocalContract>,
 }
 
 impl PartialTx {
-    pub fn new(submitters: Vec<PartyId>) -> Self {
-        Self { submitters, frames: Vec::new(), next_local: 0, locals: HashMap::new() }
+    pub fn new(submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> Self {
+        Self { submitters, seed, frames: Vec::new(), next_local: 0, locals: HashMap::new() }
     }
     pub fn push_frame(&mut self) { self.frames.push(Vec::new()); }
     pub fn pop_frame(&mut self) -> Vec<Action> { self.frames.pop().expect("frame underflow") }
@@ -48,7 +49,7 @@ impl PartialTx {
     pub fn local(&self, id: LocalId) -> Option<&LocalContract> { self.locals.get(&id.0) }
     pub fn finish(mut self) -> Transaction {
         assert_eq!(self.frames.len(), 1, "finish requires exactly the root frame");
-        Transaction { submitters: self.submitters, roots: self.frames.pop().unwrap() }
+        Transaction { seed: self.seed, submitters: self.submitters, roots: self.frames.pop().unwrap() }
     }
 }
 
@@ -61,7 +62,7 @@ mod tests {
 
     #[test]
     fn root_create_becomes_a_root_action() {
-        let mut b = PartialTx::new(vec![p("alice")]);
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
         let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":0}), vec![p("alice")], vec![]);
         assert_eq!(id, LocalId(0));
@@ -72,7 +73,7 @@ mod tests {
 
     #[test]
     fn nested_frame_nests_consequences() {
-        let mut b = PartialTx::new(vec![p("alice")]);
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();                       // root
         b.push_frame();                       // exercise body
         b.record_create(CodeRef("counter#Counter".into()), json!({"n":1}), vec![p("alice")], vec![]);
@@ -89,7 +90,7 @@ mod tests {
 
     #[test]
     fn local_lookup_returns_recorded_contract() {
-        let mut b = PartialTx::new(vec![p("alice")]);
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
         let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":5}), vec![p("bob")], vec![p("alice")]);
         let lc = b.local(id).unwrap();

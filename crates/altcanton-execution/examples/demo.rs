@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 1. Alice creates a Counter{owner: alice, count: 0} and commits it.
     let create_tx = interp
-        .run_create_command(vec![party("alice")], "counter#Counter", json!({"owner": "alice", "count": 0}))
+        .run_create_command(vec![party("alice")], altcanton_model::Seed::ZERO, "counter#Counter", json!({"owner": "alice", "count": 0}))
         .map_err(|e| anyhow!("run_create_command(Counter): {e:?}"))?;
     let committed = validate_and_commit(&store, &create_tx)
         .await
@@ -71,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
     interp = interp.with_reader(reader.clone());
 
     let inc_tx = interp
-        .run_exercise_command(vec![party("alice")], &counter_cid.0, "Increment", json!(null))
+        .run_exercise_command(vec![party("alice")], altcanton_model::Seed::ZERO, &counter_cid.0, "Increment", json!(null))
         .map_err(|e| anyhow!("run_exercise_command(Increment): {e:?}"))?;
     let committed2 = validate_and_commit(&store, &inc_tx)
         .await
@@ -84,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 1. Create two Ious: alice's (amount 10) and bob's (amount 50).
     let iou1_tx = interp
-        .run_create_command(vec![party("alice")], "iou#Iou", json!({"owner": "alice", "amount": 10}))
+        .run_create_command(vec![party("alice")], altcanton_model::Seed::ZERO, "iou#Iou", json!({"owner": "alice", "amount": 10}))
         .map_err(|e| anyhow!("run_create_command(Iou alice): {e:?}"))?;
     let iou1_committed = validate_and_commit(&store, &iou1_tx)
         .await
@@ -93,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
     println!("  created Iou{{owner: alice, amount: 10}} -> {}", iou1_cid.0);
 
     let iou2_tx = interp
-        .run_create_command(vec![party("bob")], "iou#Iou", json!({"owner": "bob", "amount": 50}))
+        .run_create_command(vec![party("bob")], altcanton_model::Seed::ZERO, "iou#Iou", json!({"owner": "bob", "amount": 50}))
         .map_err(|e| anyhow!("run_create_command(Iou bob): {e:?}"))?;
     let iou2_committed = validate_and_commit(&store, &iou2_tx)
         .await
@@ -105,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
     //    The guest fetches `other` from Neo4j and creates a new Iou whose amount
     //    is 999 iff other.amount (50) > me.amount (10) -- which it is.
     let flag_tx = interp
-        .run_exercise_command(vec![party("alice")], &iou1_cid.0, "FetchAndFlag", json!({"other": iou2_cid.0}))
+        .run_exercise_command(vec![party("alice")], altcanton_model::Seed::ZERO, &iou1_cid.0, "FetchAndFlag", json!({"other": iou2_cid.0}))
         .map_err(|e| anyhow!("run_exercise_command(FetchAndFlag): {e:?}"))?;
     let flag_committed = validate_and_commit(&store, &flag_tx)
         .await

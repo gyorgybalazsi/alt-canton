@@ -116,7 +116,7 @@ pub mod generators {
                 }
             }
         }
-        Transaction { submitters: vec![party], roots }
+        Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![party], roots }
     }
 
     /// A `Strategy` yielding well-formed `Transaction`s over a small party set:
@@ -144,6 +144,7 @@ mod props {
         fn create_only_tx_by_single_signatory_is_valid(party in "[a-z]{1,6}") {
             let store = FakeStore::new();
             let tx = Transaction {
+                seed: altcanton_model::Seed::ZERO,
                 submitters: vec![PartyId(party.clone())],
                 roots: vec![Action::Create(Create {
                     local_id: LocalId(0),
@@ -215,14 +216,14 @@ pub mod fixtures {
     pub fn valid_examples() -> Vec<(&'static str, Transaction, FakeStore)> {
         let mut v = Vec::new();
         // 1. Simple create by its signatory.
-        v.push(("create", Transaction { submitters: vec![p("alice")], roots: vec![create(0, &["alice"])] }, FakeStore::new()));
+        v.push(("create", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![create(0, &["alice"])] }, FakeStore::new()));
         // 2. Archive an existing active contract by its signatory.
         let mut s = FakeStore::new();
         s.insert_active("c1", &["alice"], &[]);
-        v.push(("archive-existing", Transaction { submitters: vec![p("alice")],
+        v.push(("archive-existing", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
             roots: vec![consume(ContractRef::Existing(ContractId("c1".into())), "alice")] }, s));
         // 3. Create then consume within the same transaction.
-        v.push(("create-then-consume", Transaction { submitters: vec![p("alice")],
+        v.push(("create-then-consume", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
             roots: vec![create(0, &["alice"]), consume(ContractRef::Local(LocalId(0)), "alice")] }, FakeStore::new()));
         v
     }
@@ -231,16 +232,16 @@ pub mod fixtures {
     pub fn invalid_examples() -> Vec<(&'static str, Transaction, FakeStore, RejectionKind)> {
         let mut v = Vec::new();
         // 1. Exercise on a non-existent contract -> inconsistent.
-        v.push(("exercise-missing", Transaction { submitters: vec![p("alice")],
+        v.push(("exercise-missing", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
             roots: vec![consume(ContractRef::Existing(ContractId("nope".into())), "alice")] },
             FakeStore::new(), RejectionKind::Inconsistent));
         // 2. Create whose signatory did not authorize -> unauthorized.
-        v.push(("create-unauthorized", Transaction { submitters: vec![p("alice")],
+        v.push(("create-unauthorized", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")],
             roots: vec![create(0, &["bob"])] }, FakeStore::new(), RejectionKind::Unauthorized));
         // 3. Double consume within a transaction -> inconsistent.
         let mut s = FakeStore::new();
         s.insert_active("c1", &["alice"], &[]);
-        v.push(("double-consume", Transaction { submitters: vec![p("alice")], roots: vec![
+        v.push(("double-consume", Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             consume(ContractRef::Existing(ContractId("c1".into())), "alice"),
             consume(ContractRef::Existing(ContractId("c1".into())), "alice"),
         ] }, s, RejectionKind::Inconsistent));

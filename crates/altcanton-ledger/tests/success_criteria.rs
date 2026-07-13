@@ -15,7 +15,7 @@ async fn graph_integrity_after_commit() {
     let sig = |p: &str| vec![PartyId(p.into())];
 
     // 1. A plain create.
-    let create_a = Transaction { submitters: sig("alice"), roots: vec![
+    let create_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
             signatories: sig("alice"), observers: vec![], arguments: json!({}) })
     ] };
@@ -23,7 +23,7 @@ async fn graph_integrity_after_commit() {
 
     // 2. Archive it in a *separate* transaction — this is the cross-transaction causal
     //    edge (the archiving tx depends on the earlier creating tx).
-    let archive_a = Transaction { submitters: sig("alice"), roots: vec![
+    let archive_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Exercise(Exercise { target: ContractRef::Existing(cid_a), choice: "Archive".into(),
             actors: sig("alice"), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
@@ -31,7 +31,7 @@ async fn graph_integrity_after_commit() {
     validate_and_commit(&store, &archive_a).await.unwrap();
 
     // 3. A self-contained create-then-consume.
-    let create_then_consume = Transaction { submitters: sig("alice"), roots: vec![
+    let create_then_consume = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
             signatories: sig("alice"), observers: vec![], arguments: json!({}) }),
         Action::Exercise(Exercise { target: ContractRef::Local(LocalId(0)), choice: "Archive".into(),
@@ -93,7 +93,7 @@ fn projection_round_trip_divulgence() {
 
     let mut store = FakeStore::new();
     store.insert_active("c1", &["bob"], &[]); // c1's signatory is bob
-    let tx = Transaction { submitters: vec![PartyId("alice".into())], roots: vec![
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: ContractRef::Existing(ContractId("c1".into())),
             choice: "Do".into(), actors: vec![PartyId("alice".into())], choice_observers: vec![],
             argument: json!({}), consuming: false,
@@ -117,7 +117,7 @@ async fn real_store_create_only_invariant() {
 
     let (_c, store) = common::start().await;
     for party in ["a", "alice", "z9z"] {
-        let tx = Transaction { submitters: vec![PartyId(party.into())], roots: vec![
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId(party.into())], roots: vec![
             Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
                 signatories: vec![PartyId(party.into())], observers: vec![], arguments: json!({}) })
         ] };

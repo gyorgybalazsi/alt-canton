@@ -9,7 +9,7 @@ fn tick() -> altcanton_model::transaction::Transaction {
     r.insert("1#0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
-        .run_exercise_command(vec![PartyId("alice".into())], "1#0", "Tick", json!(null)).unwrap()
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", json!(null)).unwrap()
 }
 
 #[test]

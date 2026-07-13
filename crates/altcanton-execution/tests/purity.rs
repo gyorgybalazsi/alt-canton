@@ -16,7 +16,7 @@ fn impure_signatories_traps() {
     let reg = ComponentRegistry::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
     let ctx = InterpCtx {
         registry: Rc::new(reg), reader: Rc::new(NoReader),
-        builder: Rc::new(RefCell::new(PartialTx::new(vec![PartyId("alice".into())]))),
+        builder: Rc::new(RefCell::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))),
         depth: Rc::new(Cell::new(0)),
     };
     let args = serde_json::to_vec(&serde_json::json!({"owner":"alice","seq":0})).unwrap();
