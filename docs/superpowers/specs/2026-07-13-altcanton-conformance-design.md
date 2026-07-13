@@ -28,9 +28,15 @@ The root action's own *command inputs* are taken as given (a root exercise's `ta
 **A one-session multi-command producer.** Because a faithful multi-root transaction can only exist if its roots were interpreted in one session (shared `seed`, monotonic `create_index`) — and the current `run_create_command`/`run_exercise_command` each start their own session (so their `create_index` restarts at 0) — this sub-project adds a single-session runner:
 
 ```
-enum Command { Create { code_ref, args }, Exercise { target, choice, arg }, Fetch { target, actors } }
-Interpreter::run_commands(&self, submitters, seed, commands: &[Command]) -> Result<Transaction, ExErr>
+enum Command {
+    Create   { code_ref: String, args: serde_json::Value },
+    Exercise { target: String, choice: String, arg: serde_json::Value },
+    Fetch    { target: String, actors: Vec<PartyId> },
+}
+Interpreter::run_commands(&self, submitters: Vec<PartyId>, seed: Seed, commands: &[Command]) -> Result<Transaction, ExErr>
 ```
+
+(`args`/`arg` are `serde_json::Value` for caller ergonomics — matching today's `run_create_command`/`run_exercise_command`; `run_commands` serializes to bytes for `do_create`. `target` is the `ContractId` string.)
 
 It starts **one** session (`submitters` + `seed`), runs each command in order into the **same builder** via the existing internal fns, then `finish()`:
 
@@ -46,7 +52,7 @@ It starts **one** session (`submitters` + `seed`), runs each command in order in
 Interpreter::reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr>
 ```
 
-extracts a `Command` from each root of `tx` (`Create`→code_ref/arguments; `Exercise`→target/choice/argument; `Fetch`→target/actors) and calls `run_commands(tx.submitters, tx.seed, &cmds)`. So a transaction produced by `run_commands` is reproduced byte-identically by `reinterpret` (single-root txs from the existing wrappers are the one-command case). Existing contracts referenced by an exercise/fetch target are read through the `ContractReader` port (`Neo4jReader` over the committed store); code is loaded from the `ComponentRegistry`. No `run_fetch_command` is needed — `Command::Fetch` covers root fetches.
+extracts a `Command` from each root of `tx` using only its **command inputs** (`Create`→code_ref/arguments; `Exercise`→target/choice/argument; `Fetch`→target/actors) — a root exercise's recorded `consequences` are deliberately *not* inputs; they are re-derived by re-running the choice body and then compared — and calls `run_commands(tx.submitters, tx.seed, &cmds)`. So a transaction produced by `run_commands` is reproduced byte-identically by `reinterpret` (single-root txs from the existing wrappers are the one-command case). Existing contracts referenced by an exercise/fetch target are read through the `ContractReader` port (`Neo4jReader` over the committed store); code is loaded from the `ComponentRegistry`. No `run_fetch_command` is needed — `Command::Fetch` covers root fetches.
 
 ## 4. The comparator
 
@@ -71,7 +77,7 @@ conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transactio
 ```
 
 - `check_conformance` = `reinterpret(tx)` then compare; **pure Layer-2, no Layer-1 dependency**.
-- `conformance_and_commit` = `check_conformance(interp, tx)?` then Layer 1 `validate_and_commit(store, tx)`. Conformance runs **before** Layer 1 validation.
+- `conformance_and_commit` = `check_conformance(interp, tx)?` then Layer 1 `validate_and_commit(store, tx)`. Conformance runs **before** Layer 1 validation. It commits the input `tx`; since conformance passing means `produced == tx`, committing either is equivalent.
 
 ```
 ConformanceError:
