@@ -1,6 +1,6 @@
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
-use altcanton_model::transaction::{Action, ContractRef};
+use altcanton_model::transaction::Action;
 use altcanton_model::PartyId;
 use serde_json::json;
 use std::rc::Rc;
@@ -30,7 +30,7 @@ fn increment_yields_consuming_exercise_with_create_consequence() {
         Action::Exercise(ex) => {
             assert!(ex.consuming);
             assert_eq!(ex.actors, vec![PartyId("alice".into())]);
-            assert_eq!(ex.target, ContractRef::Existing(altcanton_model::ContractId("7#0".into())));
+            assert_eq!(ex.target, altcanton_model::ContractId("7#0".into()));
             assert_eq!(ex.consequences.len(), 1);
             match &ex.consequences[0] {
                 Action::Create(c) => assert_eq!(c.arguments, json!({"owner":"alice","count":5})),

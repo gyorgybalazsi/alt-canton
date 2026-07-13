@@ -26,7 +26,7 @@ async fn create_then_increment_commits_against_neo4j() {
     // 1. create a Counter and commit it
     let create_tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
     let committed = validate_and_commit(&store, &create_tx).await.unwrap();
-    let (_local, cid): (_, ContractId) = committed.contract_ids[0].clone();
+    let cid: ContractId = committed.contract_ids[0].clone();
 
     // 2. increment the committed Counter, reading it back from Neo4j, and commit
     let reader = Rc::new(Neo4jReader::new(store.clone(), tokio::runtime::Handle::current()));

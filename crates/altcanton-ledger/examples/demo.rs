@@ -12,8 +12,8 @@
 //! The ledger is append-only, so re-running mints fresh contracts each time.
 
 use altcanton_ledger::validate_and_commit;
-use altcanton_model::transaction::{Action, ContractRef, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, LocalId, PartyId};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::{CodeRef, ContractId, PartyId};
 use altcanton_store::Neo4jStore;
 use serde_json::json;
 use std::env;
@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Create(Create {
-            local_id: LocalId(0),
+            contract_id: ContractId("c0".into()),
             code_ref: CodeRef("demo#Iou".into()),
             signatories: vec![party("alice")],
             observers: vec![party("bob")],
@@ -47,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let c1 = validate_and_commit(&store, &tx1)
         .await
         .map_err(|e| format!("tx1 (create Iou): {e:?}"))?;
-    let iou: ContractId = c1.contract_ids[0].1.clone();
+    let iou: ContractId = c1.contract_ids[0].clone();
     println!("tx1 @ offset {}: created Iou {}", c1.offset.0, iou.0);
 
     // tx2 — Alice exercises a non-consuming `AddInterest` on the Iou (choice observer
@@ -56,14 +56,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Exercise(Exercise {
-            target: ContractRef::Existing(iou.clone()),
+            target: iou.clone(),
             choice: "AddInterest".into(),
             actors: vec![party("alice")],
             choice_observers: vec![party("bob")],
             argument: json!({ "rate_bps": 500 }),
             consuming: false,
             consequences: vec![Action::Create(Create {
-                local_id: LocalId(1),
+                contract_id: ContractId("c1".into()),
                 code_ref: CodeRef("demo#Receipt".into()),
                 signatories: vec![party("alice")],
                 observers: vec![],
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("tx2 (AddInterest): {e:?}"))?;
     println!(
         "tx2 @ offset {}: non-consuming exercise, created Receipt {}",
-        c2.offset.0, c2.contract_ids[0].1.0
+        c2.offset.0, c2.contract_ids[0].0
     );
 
     // tx3 — Alice fetches the Iou. Shows a Fetched node + TARGET + ACTED (divulgence).
@@ -84,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Fetch(Fetch {
-            target: ContractRef::Existing(iou.clone()),
+            target: iou.clone(),
             actors: vec![party("alice")],
         })],
     };
@@ -98,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
         roots: vec![Action::Exercise(Exercise {
-            target: ContractRef::Existing(iou.clone()),
+            target: iou.clone(),
             choice: "Archive".into(),
             actors: vec![party("alice")],
             choice_observers: vec![],

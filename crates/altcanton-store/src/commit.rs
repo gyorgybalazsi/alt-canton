@@ -1,14 +1,13 @@
 use crate::Neo4jStore;
-use altcanton_model::transaction::{Action, ContractRef, Transaction};
-use altcanton_model::{ContractId, LocalId, Offset, PartyId};
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, Offset, PartyId};
 use altcanton_validation::StoreError;
 use neo4rs::query;
-use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct Committed {
     pub offset: Offset,
-    pub contract_ids: Vec<(LocalId, ContractId)>,
+    pub contract_ids: Vec<ContractId>,
 }
 
 impl Neo4jStore {
@@ -51,20 +50,14 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
     drop(rows);
 
     // Single preorder walk with parent + child-position context; every step below
-    // (contract_id assignment, node writes, edge wiring) reads from this one vec, so
-    // node ordering can never drift the way two independent traversals could.
+    // (node writes, edge wiring) reads from this one vec, so node ordering can never
+    // drift the way two independent traversals could.
     let nodes = tx.preorder_nodes();
 
-    // 2. Assign contract_ids to Creates by preorder index; build local->global map.
-    let mut local_to_cid: HashMap<u32, String> = HashMap::new();
-    for n in &nodes {
-        if let Action::Create(c) = n.action {
-            local_to_cid.insert(c.local_id.0, format!("{offset}#{}", n.index));
-        }
-    }
-
-    // 3. Create the Transaction node + REQUESTED edges.
-    txn.run(query("CREATE (t:Transaction {offset: $offset})").param("offset", offset))
+    // 2. Create the Transaction node (carrying its seed) + REQUESTED edges. The
+    //    content-addressed contract_ids are already carried on each Create.
+    txn.run(query("CREATE (t:Transaction {offset: $offset, seed: $seed})")
+        .param("offset", offset).param("seed", tx.seed.0.to_vec()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     for s in &tx.submitters {
         txn.run(query(
@@ -77,7 +70,7 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
     // 4. Write each action node + its edges. Each event node is tagged with transient
     // properties `tmp_offset`/`tmp_idx` so later steps can MATCH it within this txn.
     for n in &nodes {
-        write_action(txn, offset, n.index, n.action, &local_to_cid).await?;
+        write_action(txn, offset, n.index, n.action).await?;
     }
     // 5. Wire ACTION (roots) and CONSEQUENCE (children) edges with `index`, driven by
     // the same walk: a root (parent == None) gets an ACTION edge from the Transaction;
@@ -113,9 +106,11 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
         .param("offset", offset))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
-    let mut contract_ids: Vec<(LocalId, ContractId)> = local_to_cid.into_iter()
-        .map(|(l, c)| (LocalId(l), ContractId(c))).collect();
-    contract_ids.sort_by_key(|(l, _)| l.0); // deterministic order (HashMap iteration is not)
+    // Preorder Create ids, in preorder (deterministic by construction).
+    let contract_ids: Vec<ContractId> = nodes.iter().filter_map(|n| match n.action {
+        Action::Create(c) => Some(c.contract_id.clone()),
+        _ => None,
+    }).collect();
     Ok(Committed { offset: Offset(offset), contract_ids })
 }
 
@@ -124,16 +119,14 @@ async fn write_action(
     offset: i64,
     idx: usize,
     action: &Action,
-    local_to_cid: &HashMap<u32, String>,
 ) -> Result<(), StoreError> {
     let tmp = |q: neo4rs::Query| q.param("tmp_offset", offset).param("tmp_idx", idx as i64);
     match action {
         Action::Create(c) => {
-            let cid = &local_to_cid[&c.local_id.0];
             txn.run(tmp(query(
                 "CREATE (n:Created {contract_id:$cid, template_name:$code, \
                  create_arguments:$args, offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("cid", cid.clone()).param("code", c.code_ref.0.clone())
+            ).param("cid", c.contract_id.0.clone()).param("code", c.code_ref.0.clone())
              .param("args", serde_json::to_string(&c.arguments).unwrap())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
             wire_parties(txn, offset, idx, "SIGNATORY", &c.signatories).await?;
@@ -146,10 +139,9 @@ async fn write_action(
             ).param("choice", ex.choice.clone())
              .param("arg", serde_json::to_string(&ex.argument).unwrap())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-            let cid = resolve(&ex.target, local_to_cid);
-            link_target(txn, offset, idx, &cid).await?;
+            link_target(txn, offset, idx, &ex.target.0).await?;
             if ex.consuming {
-                link_consumes(txn, offset, idx, &cid).await?;
+                link_consumes(txn, offset, idx, &ex.target.0).await?;
             }
             wire_parties(txn, offset, idx, "ACTED", &ex.actors).await?;
             wire_parties(txn, offset, idx, "CHOICE_OBSERVER", &ex.choice_observers).await?;
@@ -159,19 +151,11 @@ async fn write_action(
                 "CREATE (n:Fetched {offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
             )))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-            let cid = resolve(&f.target, local_to_cid);
-            link_target(txn, offset, idx, &cid).await?;
+            link_target(txn, offset, idx, &f.target.0).await?;
             wire_parties(txn, offset, idx, "ACTED", &f.actors).await?;
         }
     }
     Ok(())
-}
-
-fn resolve(target: &ContractRef, local_to_cid: &HashMap<u32, String>) -> String {
-    match target {
-        ContractRef::Existing(cid) => cid.0.clone(),
-        ContractRef::Local(LocalId(n)) => local_to_cid[n].clone(),
-    }
 }
 
 async fn link_target(txn: &mut neo4rs::Txn, offset: i64, idx: usize, cid: &str) -> Result<(), StoreError> {

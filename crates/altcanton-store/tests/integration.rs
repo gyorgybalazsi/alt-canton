@@ -53,7 +53,7 @@ async fn reads_active_and_archived_and_unknown() {
                vec![altcanton_model::PartyId("alice".into())]);
 }
 
-use altcanton_model::{CodeRef, LocalId, PartyId};
+use altcanton_model::{CodeRef, PartyId};
 use altcanton_model::transaction::{Action, Create, Transaction};
 use serde_json::json;
 
@@ -62,12 +62,12 @@ async fn commit_create_then_read_active() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({"x":1}) })
     ] };
     let committed = store.commit(&tx).await.unwrap();
     assert_eq!(committed.contract_ids.len(), 1);
-    let (_local, cid) = &committed.contract_ids[0];
+    let cid = &committed.contract_ids[0];
     let info = store.contract_info_async(cid).await.unwrap();
     assert_eq!(info.status, ContractStatus::Active);
     assert_eq!(info.signatories, vec![PartyId("alice".into())]);
@@ -78,12 +78,12 @@ async fn resolve_contract_returns_code_ref_and_arguments() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![PartyId("bob".into())],
             arguments: json!({"x": 1}) })
     ] };
     let committed = store.commit(&tx).await.unwrap();
-    let (_local, cid) = &committed.contract_ids[0];
+    let cid = &committed.contract_ids[0];
 
     let row = store.resolve_contract(cid).await.unwrap().unwrap();
     assert_eq!(row.code_ref, "m#T");
@@ -102,17 +102,17 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     store.bootstrap().await.unwrap();
     // Create c, then commit two separate archiving transactions on it.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
     ] };
     let committed = store.commit(&create).await.unwrap();
-    let cid = committed.contract_ids[0].1.clone();
+    let cid = committed.contract_ids[0].clone();
 
     let archive = |cid: altcanton_model::ContractId| Transaction {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
-            target: altcanton_model::transaction::ContractRef::Existing(cid),
+            target: cid,
             choice: "Archive".into(), actors: vec![PartyId("alice".into())],
             choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })],
     };
@@ -127,13 +127,13 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // correctness is established by code review of the explicit commit-or-rollback
     // branch in `Neo4jStore::commit()`, not by this assertion.
     let another = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
     ] };
     assert!(store.commit(&another).await.is_ok());
 }
 
-use altcanton_model::transaction::{ContractRef, Exercise, Fetch};
+use altcanton_model::transaction::{Exercise, Fetch};
 
 // I1: commit() must re-check that a TARGET's Created is active *inside the commit txn*,
 // not merely at snapshot time. A non-consuming exercise or a fetch whose target was
@@ -147,12 +147,12 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
 
     // Create c, then archive it via a consuming exercise.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
     ] };
-    let cid = store.commit(&create).await.unwrap().contract_ids[0].1.clone();
+    let cid = store.commit(&create).await.unwrap().contract_ids[0].clone();
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Exercise(Exercise { target: ContractRef::Existing(cid.clone()), choice: "Archive".into(),
+        Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
             actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
@@ -160,7 +160,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
 
     // A non-consuming exercise on the now-archived contract must be rejected by commit().
     let nonconsuming = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Exercise(Exercise { target: ContractRef::Existing(cid.clone()), choice: "Peek".into(),
+        Action::Exercise(Exercise { target: cid.clone(), choice: "Peek".into(),
             actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
             consuming: false, consequences: vec![] })
     ] };
@@ -168,7 +168,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
 
     // A fetch on the archived contract must likewise be rejected by commit().
     let fetch = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Fetch(Fetch { target: ContractRef::Existing(cid), actors: vec![PartyId("alice".into())] })
+        Action::Fetch(Fetch { target: cid, actors: vec![PartyId("alice".into())] })
     ] };
     assert!(store.commit(&fetch).await.is_err());
 }
@@ -183,29 +183,28 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
 
     // Seed an active target c0 for the root exercise.
     let seed = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { local_id: LocalId(0), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
     ] };
-    let c0 = store.commit(&seed).await.unwrap().contract_ids[0].1.clone();
+    let c0 = store.commit(&seed).await.unwrap().contract_ids[0].clone();
 
     // Root = non-consuming Exercise on c0 with two Create consequences (local 1, local 2).
     // Preorder indices: 0 = Exercise, 1 = create(1), 2 = create(2).
-    let child = |local: u32| Action::Create(Create { local_id: LocalId(local),
+    let child = |local: u32| Action::Create(Create { contract_id: ContractId(format!("c{local}")),
         code_ref: CodeRef("m#T".into()), signatories: vec![PartyId("alice".into())],
         observers: vec![], arguments: json!({}) });
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Exercise(Exercise { target: ContractRef::Existing(c0), choice: "Do".into(),
+        Action::Exercise(Exercise { target: c0, choice: "Do".into(),
             actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
             consuming: false, consequences: vec![child(1), child(2)] })
     ] };
     let committed = store.commit(&tx).await.unwrap();
     let offset = committed.offset.0;
 
-    // contract_ids follow preorder: local 1 -> {offset}#1, local 2 -> {offset}#2.
-    let by_local: std::collections::HashMap<u32, String> = committed.contract_ids.iter()
-        .map(|(l, c)| (l.0, c.0.clone())).collect();
-    assert_eq!(by_local[&1], format!("{offset}#1"));
-    assert_eq!(by_local[&2], format!("{offset}#2"));
+    // contract_ids follow preorder over Creates: index 0 = child(1), index 1 = child(2),
+    // carrying the ids supplied on the input transaction.
+    assert_eq!(committed.contract_ids[0].0, "c1");
+    assert_eq!(committed.contract_ids[1].0, "c2");
 
     // The Exercised node (this txn's root) has two CONSEQUENCE edges to the two Created
     // children, ordered by `index` 0,1 and pointing at the preorder-matching contract_ids.
@@ -220,7 +219,7 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
         got.push((idx, cid));
     }
     assert_eq!(got, vec![
-        (0, format!("{offset}#1")),
-        (1, format!("{offset}#2")),
+        (0, "c1".to_string()),
+        (1, "c2".to_string()),
     ]);
 }

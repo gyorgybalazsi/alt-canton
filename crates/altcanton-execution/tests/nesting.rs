@@ -18,7 +18,7 @@ fn nested_exercise_builds_subtree_and_threads_result() {
             assert_eq!(outer.consequences.len(), 1);
             match &outer.consequences[0] {
                 Action::Exercise(inner) => {
-                    assert_eq!(inner.target, altcanton_model::transaction::ContractRef::Existing(altcanton_model::ContractId("6#0".into())));
+                    assert_eq!(inner.target, altcanton_model::ContractId("6#0".into()));
                     match &inner.consequences[0] { Action::Create(c) => assert_eq!(c.arguments["count"], 41), _ => panic!() }
                 }
                 _ => panic!("expected nested exercise"),

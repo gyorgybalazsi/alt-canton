@@ -17,10 +17,6 @@ string_id!(CodeRef);
 #[serde(transparent)]
 pub struct Offset(pub i64);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct LocalId(pub u32);
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Seed(pub [u8; 32]);
 
