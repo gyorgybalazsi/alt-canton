@@ -110,6 +110,35 @@ fn insert(node: &mut Value, segs: &[&str], leaf: Value) {
     }
 }
 
+/// Deterministic byte encoding of a field map. Leaves are already sorted by the
+/// `BTreeMap`. Every variable-length field is length-prefixed (u32 big-endian),
+/// so distinct maps never produce equal bytes.
+pub fn canonical_bytes(fm: &FieldMap) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_u32(&mut out, fm.0.len() as u32);
+    for (path, scalar) in &fm.0 {
+        put_bytes(&mut out, path.as_bytes());
+        put_scalar(&mut out, scalar);
+    }
+    out
+}
+
+fn put_u32(out: &mut Vec<u8>, n: u32) { out.extend_from_slice(&n.to_be_bytes()); }
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) { put_u32(out, b.len() as u32); out.extend_from_slice(b); }
+
+fn put_scalar(out: &mut Vec<u8>, s: &Scalar) {
+    match s {
+        Scalar::Int(i) => { out.push(0x01); out.extend_from_slice(&i.to_be_bytes()); }
+        Scalar::Bool(b) => { out.push(0x02); out.push(*b as u8); }
+        Scalar::Str(s) => { out.push(0x03); put_bytes(out, s.as_bytes()); }
+        Scalar::List(items) => {
+            out.push(0x04);
+            put_u32(out, items.len() as u32);
+            for it in items { put_scalar(out, it); }
+        }
+    }
+}
+
 #[cfg(test)]
 mod lower_tests {
     use super::*;
@@ -179,4 +208,39 @@ mod invert_tests {
     #[test] fn rt_record_array() { roundtrip(json!({"items": [{"sku": "p"}, {"sku": "q"}]})); }
     #[test] fn rt_empty_scalar_array() { roundtrip(json!({"tags": []})); }
     #[test] fn rt_mixed() { roundtrip(json!({"a": 1, "b": {"c": ["x", "y"]}, "d": [{"e": 2}]})); }
+}
+
+#[cfg(test)]
+mod canon_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn key_order_is_irrelevant_to_bytes() {
+        let a = canonical_bytes(&lower(&json!({"x": 1, "y": 2})).unwrap());
+        let b = canonical_bytes(&lower(&json!({"y": 2, "x": 1})).unwrap());
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn distinct_values_differ() {
+        let a = canonical_bytes(&lower(&json!({"x": 1})).unwrap());
+        let b = canonical_bytes(&lower(&json!({"x": 2})).unwrap());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn int_and_string_do_not_alias() {
+        let a = canonical_bytes(&lower(&json!({"x": 1})).unwrap());
+        let b = canonical_bytes(&lower(&json!({"x": "1"})).unwrap());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn framing_prevents_boundary_collision() {
+        // {"a":"b","c":"d"} must not equal {"ab":"","cd":""}-style reshuffles.
+        let a = canonical_bytes(&lower(&json!({"a": "bc"})).unwrap());
+        let b = canonical_bytes(&lower(&json!({"ab": "c"})).unwrap());
+        assert_ne!(a, b);
+    }
 }
