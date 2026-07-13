@@ -1,5 +1,7 @@
 use crate::interp::{ExErr, Interpreter};
+use altcanton_ledger::{validate_and_commit, LedgerError};
 use altcanton_model::transaction::Transaction;
+use altcanton_store::{Committed, Neo4jStore};
 
 #[derive(Debug)]
 pub enum ConformanceError {
@@ -37,4 +39,15 @@ pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), C
         Err(ExErr::Reject(m)) => Err(ConformanceError::NonconformantReject(m)),
         Err(ExErr::Trap(e)) => Err(ConformanceError::Interp(format!("{e:#}"))),
     }
+}
+
+/// Conformance check (§5) composed above Layer 1: on a conformant transaction,
+/// commit it via Layer 1 `validate_and_commit`. Commits the input `tx` (which,
+/// conformance having passed, equals the re-interpreted transaction).
+pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
+    check_conformance(interp, tx)?;
+    validate_and_commit(store, tx).await.map_err(|e| match e {
+        LedgerError::Rejected(r) => ConformanceError::Rejected(r),
+        LedgerError::Store(s) => ConformanceError::Store(s),
+    })
 }
