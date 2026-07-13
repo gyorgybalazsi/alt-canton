@@ -265,3 +265,16 @@ async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
         })] };
     assert!(store.commit(&tx).await.is_err());
 }
+
+#[tokio::test]
+async fn create_payload_field_colliding_with_transient_name_is_rejected() {
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-reserved-tmp".into()), code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())], observers: vec![],
+            arguments: serde_json::json!({"tmp_offset": 7}), // collides with the transient `tmp_offset`
+        })] };
+    assert!(store.commit(&tx).await.is_err());
+}

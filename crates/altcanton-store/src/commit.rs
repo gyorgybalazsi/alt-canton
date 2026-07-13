@@ -133,10 +133,13 @@ async fn write_action(
             let fm = altcanton_model::fieldmap::lower(&c.arguments)
                 .map_err(|e| StoreError::Backend(format!("payload lowering: {e:?}")))?;
             // Reserved-name guard: a top-level payload field named like a structural property
-            // would be silently overwritten by `SET n += $props` (and mis-skipped on read). These
-            // three are the only structural props on a committed Created node.
+            // would be silently overwritten by `SET n += $props` (and mis-skipped on read).
+            // `contract_id`/`template_name`/`offset` are the structural props on a committed
+            // Created node; `tmp_offset`/`tmp_idx` are also protected because they're still
+            // present on the node at this point (stripped later in `write_transaction`) and
+            // an overwrite here would break the edge/party MATCH on those keys.
             for k in fm.0.keys() {
-                if matches!(k.as_str(), "contract_id" | "template_name" | "offset") {
+                if matches!(k.as_str(), "contract_id" | "template_name" | "offset" | "tmp_offset" | "tmp_idx") {
                     return Err(StoreError::Backend(format!("payload field '{k}' collides with a reserved Created property")));
                 }
             }
