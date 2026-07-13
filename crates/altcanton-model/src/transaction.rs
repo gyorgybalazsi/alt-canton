@@ -1,7 +1,7 @@
 use crate::{CodeRef, ContractId, PartyId};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Create {
     pub contract_id: ContractId,
     pub code_ref: CodeRef,
@@ -10,7 +10,7 @@ pub struct Create {
     pub arguments: serde_json::Value,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Exercise {
     pub target: ContractId,
     pub choice: String,
@@ -21,20 +21,20 @@ pub struct Exercise {
     pub consequences: Vec<Action>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fetch {
     pub target: ContractId,
     pub actors: Vec<PartyId>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Action {
     Create(Create),
     Exercise(Exercise),
     Fetch(Fetch),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transaction {
     pub seed: crate::Seed,
     pub submitters: Vec<PartyId>,
@@ -166,5 +166,18 @@ mod tests {
                 (3, None, 1),    // root1 create, second root
             ]
         );
+    }
+
+    #[test]
+    fn transactions_compare_by_value() {
+        let mk = || Transaction {
+            seed: crate::Seed::ZERO,
+            submitters: vec![PartyId("alice".into())],
+            roots: vec![create(0)],
+        };
+        assert_eq!(mk(), mk());
+        let mut different = mk();
+        different.submitters = vec![PartyId("bob".into())];
+        assert_ne!(mk(), different);
     }
 }
