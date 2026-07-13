@@ -91,13 +91,15 @@ fn scalar_to_json(s: &Scalar) -> Value {
     }
 }
 
-fn is_index(seg: &str) -> bool { !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) }
+fn as_index(seg: &str) -> Option<usize> {
+    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    seg.parse().ok()
+}
 
 fn insert(node: &mut Value, segs: &[&str], leaf: Value) {
     let seg = segs[0];
     let last = segs.len() == 1;
-    if is_index(seg) {
-        let idx: usize = seg.parse().unwrap();
+    if let Some(idx) = as_index(seg) {
         if !node.is_array() { *node = Value::Array(Vec::new()); }
         let arr = node.as_array_mut().unwrap();
         while arr.len() <= idx { arr.push(Value::Null); }
@@ -208,6 +210,12 @@ mod invert_tests {
     #[test] fn rt_record_array() { roundtrip(json!({"items": [{"sku": "p"}, {"sku": "q"}]})); }
     #[test] fn rt_empty_scalar_array() { roundtrip(json!({"tags": []})); }
     #[test] fn rt_mixed() { roundtrip(json!({"a": 1, "b": {"c": ["x", "y"]}, "d": [{"e": 2}]})); }
+
+    #[test]
+    fn to_json_falls_back_to_object_key_on_oversized_numeric_segment() {
+        let fm = FieldMap(BTreeMap::from([("99999999999999999999999999999999".to_string(), Scalar::Int(1))]));
+        assert_eq!(to_json(&fm), json!({"99999999999999999999999999999999": 1}));
+    }
 }
 
 #[cfg(test)]
