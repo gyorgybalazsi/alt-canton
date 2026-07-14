@@ -114,6 +114,7 @@ dependencies = [
 name = "altcanton-sync"
 version = "0.1.0"
 dependencies = [
+ "altcanton-participant",
  "altcanton-proto",
  "tokio",
  "tokio-stream",
