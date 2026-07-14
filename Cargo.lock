@@ -78,6 +78,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "altcanton-participant"
+version = "0.1.0"
+dependencies = [
+ "altcanton-proto",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
 name = "altcanton-proto"
 version = "0.1.0"
 dependencies = [
