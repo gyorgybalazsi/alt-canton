@@ -83,6 +83,14 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 // a subscriber whose bounded channel is Full, or that has hung up
                 // (Closed), is dropped and logged — it cannot stall the global
                 // order (§7). Global assignment stays gap-free regardless.
+                //
+                // Reaping is submit-driven: a hung/disconnected subscriber is
+                // removed only when a later Submit try-sends to it and observes
+                // Full/Closed. With no submit traffic, dropped subscribers linger
+                // in `subs`. That is acceptable for 3a (any submit bounds it, and
+                // the expected workload submits); independent liveness — reaping
+                // on stream-drop or on a timer, plus the broader subscriber
+                // lifecycle — is a 3b concern (per the Layer 3 decomposition).
                 subs.retain(|s| match s.tx.try_send(msg.clone()) {
                     Ok(()) => true,
                     Err(_) => {
