@@ -102,6 +102,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "altcanton-sync"
+version = "0.1.0"
+dependencies = [
+ "altcanton-proto",
+ "tokio",
+]
+
+[[package]]
 name = "altcanton-testkit"
 version = "0.1.0"
 dependencies = [

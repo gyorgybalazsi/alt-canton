@@ -1,0 +1,12 @@
+[package]
+name = "altcanton-sync"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+altcanton-proto = { path = "../altcanton-proto" }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
