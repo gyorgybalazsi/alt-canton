@@ -20,7 +20,7 @@ This operationalizes the DA theory's load-bearing result (§1): *G is consistent
 Layer 3 decomposes into 3a → 3b → 3c → 3d (see the Layer 3 handover). **3b's chosen scope shifts the 3b/3c line** and this spec adopts that shift:
 
 - Because 3b validates **full Layer-1 consistency** on each projection and **applies in `sequence` order**, a transaction whose target is already archived (a losing double-spend) fails validation and is rejected. **"First-sequenced consumer wins" therefore emerges per-participant inside 3b** — the mechanism that was tentatively assigned to 3c.
-- **3c consequently narrows.** What remains genuinely separate is the **cross-participant** story: a single global commit/reject **verdict** when different participants, seeing different subsets, must agree. That is the mediator's job and folds into **3d** (confirmation protocol + mediator). 3c may collapse into 3d, or be re-tasked to the submission/authoring path (a Layer-2-execution → submit producer). This spec does not decide 3c's fate; it only records that 3b subsumes the consistency-driven conflict resolution. **[DECISION TO CONFIRM — §12.1]**
+- **3c consequently narrows.** What remains genuinely separate is the **cross-participant** story: a single global commit/reject **verdict** when different participants, seeing different subsets, must agree. That is the mediator's job and folds into **3d** (confirmation protocol + mediator). 3c may collapse into 3d, or be re-tasked to the submission/authoring path (a Layer-2-execution → submit producer). This spec does not decide 3c's fate; it only records that 3b subsumes the consistency-driven conflict resolution. **[CONFIRMED by pilot 2026-07-14.]**
 
 **Single synchronizer, still.** The one sequencer's total order remains the ordering authority; **vector clocks stay deferred** (needed only for multiple synchronizers / reassignment — the end-goal multi-domain layer, after 3d).
 
@@ -109,8 +109,8 @@ For each `SequencedMessage` in `sequence` order, a participant P (hosting party-
 
 ## 12. Open points (to resolve in the plan / at review)
 
-1. **3b/3c boundary [confirm]** — this spec adopts *3b subsumes consistency-driven conflict resolution (first-sequenced-wins), 3c narrows toward 3d*. Confirm, or scope 3b's validation to authorization + well-formedness only and leave all conflict resolution to 3c.
-2. **Authorization-on-projection [confirm]** — this spec treats 3b authorization as local/best-effort with global soundness deferred to 3d's mediator (§6). Confirm this framing.
+1. **3b/3c boundary [CONFIRMED 2026-07-14]** — 3b subsumes consistency-driven conflict resolution (first-sequenced-wins), 3c narrows toward 3d. Settled.
+2. **Authorization-on-projection [CONFIRMED 2026-07-14]** — 3b authorization is local/best-effort; global soundness deferred to 3d's mediator (§6). Settled.
 3. **Proto `Transaction` schema** — exact message shapes and the typed field-map value encoding (mirror `altcanton-model::fieldmap`'s value types: string / i64 / bool / nested map / list).
 4. **Codec location** — `altcanton-proto` gains an `altcanton-model` dependency and hosts the `From`/`TryFrom` conversions. Confirm (vs. a separate codec module in `altcanton-view`).
 5. **Projected-sub-DAG write path** — reuse `altcanton-store`'s commit primitives (node/edge writers) for the projection, or a dedicated projection-writer in `altcanton-view` that shares the schema module. Pick the DRY-but-clean option.
