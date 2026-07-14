@@ -16,7 +16,7 @@ This sub-project (3a) stands up that multi-process substrate and proves the sync
 Layer 3 (multi-participant + synchronizer) is too large for one spec; it decomposes into ordered sub-projects, each its own spec→plan→implementation cycle:
 
 - **3a — Node + transport + per-participant-store *seam* + total-ordered sequencing** — *this spec*.
-- **3b — Partial per-participant views (projection as stored state).** Each participant stores only its parties' projection; establishes the per-participant storage tech (Neo4j-per-participant vs in-memory — **decided in 3b, deferred from 3a**) and the §1 projection-consistency + stakeholder-completeness invariants.
+- **3b — Partial per-participant views (projection as stored state).** Each participant stores only its parties' projection; introduces the per-participant **store port *and* its tech** (Neo4j-per-participant vs in-memory — the whole storage concern is **deferred from 3a to 3b**, where it first has a consumer) and the §1 projection-consistency + stakeholder-completeness invariants.
 - **3c — Sequenced commit ordering + conflict resolution.** The synchronizer's total order drives commit order; double-spend among competing requests resolves by order (first-sequenced consumer wins).
 - **3d — Confirmation protocol + mediator.** The Canton transaction flow: a confirmation request is sequenced and delivered to informee participants; each validates its projection (Layer 1 rules + Layer 2 conformance on its view) and confirms; the mediator aggregates per the confirmation policy and emits the commit/reject verdict.
 
@@ -55,15 +55,20 @@ message SequencedMessage{ uint64 sequence = 1; string sender = 2; bytes payload 
 |-------|----------------|------|
 | `altcanton-proto` | The `.proto` + generated gRPC/`prost` types; the shared wire contract. `tonic-build` in `build.rs`. | lib |
 | `altcanton-sync` | Synchronizer node: a `tonic` server implementing `Sequencer` — assigns a monotonic global sequence number, appends to an in-memory sequenced log, and fans each message out to all open subscriber streams **in sequence order**. | lib + `main.rs` binary |
-| `altcanton-participant` | Participant node: connects to the synchronizer, `Submit`s, and consumes the `Subscribe` stream. Defines a `ParticipantStore` **port trait** with a trivial/no-op impl (real storage is 3b). | lib + `main.rs` binary |
+| `altcanton-participant` | Participant node: connects to the synchronizer, `Submit`s, and consumes the `Subscribe` stream (logging the ordered messages it receives). A pure transport client in 3a — **no store**. | lib + `main.rs` binary |
 
-Config: nodes take CLI args (a small `clap`-free arg parse or `std::env`): synchronizer — `--listen <addr>`; participant — `--id <node-id> --parties <p1,p2,...> --synchronizer <addr>`.
+**No store seam in 3a.** The participant does not read or write any ledger state in 3a, so it carries no storage abstraction — introducing a `ParticipantStore` port with a no-op impl now would be an abstraction with no consumer (YAGNI). Per-participant storage (the port *and* its tech choice) is introduced in **3b**, where it gains a real consumer.
+
+Config: nodes take CLI args (via `std::env`/a tiny parser): synchronizer — `--listen <addr>`; participant — `--id <node-id> --parties <p1,p2,...> --synchronizer <addr>`. (`--parties` is carried now for node identity/wiring but unused by 3a's logic; it becomes meaningful in 3b/3d.)
 
 ## 6. Sequencing semantics (the core guarantee)
 
-- **Total order:** all submissions are assigned a strictly increasing `sequence` (starting at 0 or 1, monotonic, **gap-free**) by a single serialization point (an actor task / `Mutex` over the log + subscriber set). There is exactly one global order.
-- **Broadcast:** every open subscriber receives every sequenced message, in `sequence` order, with no reordering per subscriber.
-- **Determinism:** given the same set + arrival order of submissions, the assigned order is deterministic (the serialization point processes submissions in the order it receives them; concurrency is resolved at that single point).
+The core guarantee 3a proves is **total-order agreement**, not run-to-run determinism:
+
+- **One global order (agreement):** a single serialization point (an actor task over an mpsc, or a `Mutex` over the log + subscriber set) assigns every submission a **strictly increasing, gap-free** `sequence`. Because that point is the only writer, there is exactly one global order, and **all subscribers observe that same order identically**.
+- **Broadcast:** every open subscriber receives every message sequenced while it is subscribed, in `sequence` order, with no per-subscriber reordering. The **sender also receives its own submission** on its own subscribe stream if subscribed (the sequencer delivers to all recipients, Canton-style).
+- **"Gap-free" is a property of the global assignment**, not of any one subscriber's view: sequence numbers have no holes globally; a subscriber that connects late sees a **contiguous suffix** (from its subscribe point onward), never a replay of earlier messages (live-only — Open Point #3).
+- **What is *not* guaranteed:** the *specific* global order across runs. Which of two concurrently-submitted messages gets the lower `sequence` depends on their arrival order at the serialization point (network + scheduling), which is nondeterministic. The guarantee is that whatever order is chosen, every subscriber sees *that* order — not that a given pair of submissions always lands in the same relative order. (Tests must therefore assert *agreement* between subscribers, and control arrival order themselves if they need a specific order.)
 - 3a does **not** deduplicate, validate, persist, or gate submissions — every submission is sequenced and delivered.
 
 ## 7. Error handling
@@ -73,11 +78,11 @@ Config: nodes take CLI args (a small `clap`-free arg parse or `std::env`): synch
 
 ## 8. Success criteria (3a)
 
-1. **Total-order agreement:** with the synchronizer up and two participant clients subscribed, when both submit, **both subscriber streams observe the identical total order** of all submissions.
+1. **Total-order agreement:** with the synchronizer up and two participant clients **subscribed first** (before any submit — 3a is live-only, so late subscribers would legitimately see a different suffix), when both then submit, **both subscriber streams observe the identical total order** of all submissions. The test asserts the two received sequences are *equal*, not that they match a pre-chosen order (§6).
 2. **Monotonic, gap-free sequencing:** assigned `sequence` numbers are strictly increasing and contiguous; `Submit` returns the same `sequence` the message is delivered under.
 3. **Full broadcast:** every submitted message is delivered to every subscriber connected at submit time.
 4. **Slow-subscriber isolation:** a subscriber that stops reading does not stall sequencing or delivery to other subscribers (it is dropped, others proceed).
-5. **Real process boundary:** the above is exercised over actual gRPC (localhost), not an in-process shortcut — the integration test starts the `tonic` server and connects real clients.
+5. **Real gRPC boundary (not a function-call shortcut):** the integration test starts the `tonic` server and connects real gRPC clients over localhost — the sequencing/broadcast is exercised through the actual wire contract (§4), not by calling a Rust function directly. (Server and clients run as tasks in one test process; that they *also* build as **separate binaries** is criterion 6 — the test does not spawn OS processes.)
 6. **Builds as independent binaries:** `altcanton-sync` and `altcanton-participant` produce runnable binaries that connect over the configured address.
 
 ## 9. New dependencies
@@ -90,7 +95,7 @@ Config: nodes take CLI args (a small `clap`-free arg parse or `std::env`): synch
 
 ## 11. Non-Goals (3a — later sub-projects or out of scope)
 
-- Any ledger validation, commit, or per-participant ledger **storage** (3b); the store is a seam only.
+- Any ledger validation, commit, or per-participant ledger **storage** (3b) — 3a has no store at all, not even a seam.
 - Sequenced **commit ordering** and **conflict resolution** (3c).
 - **Confirmation protocol / mediator** (3d).
 - Persistence/durability of the sequencer log (in-memory in 3a).
