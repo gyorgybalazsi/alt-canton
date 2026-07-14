@@ -15,7 +15,7 @@ This sub-project (3a) stands up that multi-process substrate and proves the sync
 
 Layer 3 (multi-participant + synchronizer) is too large for one spec; it decomposes into ordered sub-projects, each its own spec→plan→implementation cycle:
 
-- **3a — Node + transport + per-participant-store *seam* + total-ordered sequencing** — *this spec*.
+- **3a — Node + transport skeleton + total-ordered sequencing** (no storage — see §5) — *this spec*.
 - **3b — Partial per-participant views (projection as stored state).** Each participant stores only its parties' projection; introduces the per-participant **store port *and* its tech** (Neo4j-per-participant vs in-memory — the whole storage concern is **deferred from 3a to 3b**, where it first has a consumer) and the §1 projection-consistency + stakeholder-completeness invariants.
 - **3c — Sequenced commit ordering + conflict resolution.** The synchronizer's total order drives commit order; double-spend among competing requests resolves by order (first-sequenced consumer wins).
 - **3d — Confirmation protocol + mediator.** The Canton transaction flow: a confirmation request is sequenced and delivered to informee participants; each validates its projection (Layer 1 rules + Layer 2 conformance on its view) and confirms; the mediator aggregates per the confirmation policy and emits the commit/reject verdict.
@@ -25,7 +25,7 @@ Layer 3 (multi-participant + synchronizer) is too large for one spec; it decompo
 ## 3. Deployment topology
 
 - **Synchronizer process** (×1): a binary running a gRPC server. In Canton the synchronizer hosts the **sequencer** (total ordering + delivery) and the **mediator** (confirmation aggregation). 3a implements **only the sequencer**; the mediator is 3d. Whether sequencer and mediator are ultimately separate processes is a 3d decision — in 3a the synchronizer is one process exposing the sequencer service.
-- **Participant processes** (×N): binaries that connect to the synchronizer as gRPC clients — submit requests and subscribe to the ordered delivery stream. Each owns a store *handle* behind a port trait (trivial/empty impl in 3a).
+- **Participant processes** (×N): binaries that connect to the synchronizer as gRPC clients — submit requests and subscribe to the ordered delivery stream. Pure transport clients in 3a (no ledger state; see §5).
 
 Transport: **gRPC via `tonic`/`prost`, local and minimal** — no TLS, no authentication, no service discovery, no reconnect/retry policy beyond surfacing gRPC errors. Plaintext localhost. The focus is the ledger protocol; the transport is real but not production-hardened.
 
@@ -54,7 +54,7 @@ message SequencedMessage{ uint64 sequence = 1; string sender = 2; bytes payload 
 | Crate | Responsibility | Kind |
 |-------|----------------|------|
 | `altcanton-proto` | The `.proto` + generated gRPC/`prost` types; the shared wire contract. `tonic-build` in `build.rs`. | lib |
-| `altcanton-sync` | Synchronizer node: a `tonic` server implementing `Sequencer` — assigns a monotonic global sequence number, appends to an in-memory sequenced log, and fans each message out to all open subscriber streams **in sequence order**. | lib + `main.rs` binary |
+| `altcanton-sync` | Synchronizer node: a `tonic` server implementing `Sequencer` — assigns a monotonic global sequence number (from a counter) and fans each message out to all open subscriber streams **in sequence order**. **No payload log/retention in 3a** — a live subscriber receives messages sequenced after it registers; retention for replay/from-offset arrives with durability (3b+). | lib + `main.rs` binary |
 | `altcanton-participant` | Participant node: connects to the synchronizer, `Submit`s, and consumes the `Subscribe` stream (logging the ordered messages it receives). A pure transport client in 3a — **no store**. | lib + `main.rs` binary |
 
 **No store seam in 3a.** The participant does not read or write any ledger state in 3a, so it carries no storage abstraction — introducing a `ParticipantStore` port with a no-op impl now would be an abstraction with no consumer (YAGNI). Per-participant storage (the port *and* its tech choice) is introduced in **3b**, where it gains a real consumer.
@@ -65,8 +65,9 @@ Config: nodes take CLI args (via `std::env`/a tiny parser): synchronizer — `--
 
 The core guarantee 3a proves is **total-order agreement**, not run-to-run determinism:
 
-- **One global order (agreement):** a single serialization point (an actor task over an mpsc, or a `Mutex` over the log + subscriber set) assigns every submission a **strictly increasing, gap-free** `sequence`. Because that point is the only writer, there is exactly one global order, and **all subscribers observe that same order identically**.
+- **One global order (agreement):** a single serialization point (an actor task over an mpsc, or a `Mutex` over a monotonic counter + the subscriber set) assigns every submission a **strictly increasing, gap-free** `sequence`. Because that point is the only writer, there is exactly one global order, and **all subscribers observe that same order identically**.
 - **Broadcast:** every open subscriber receives every message sequenced while it is subscribed, in `sequence` order, with no per-subscriber reordering. The **sender also receives its own submission** on its own subscribe stream if subscribed (the sequencer delivers to all recipients, Canton-style).
+- **Registration-before-response (defines "connected"):** the `Subscribe` handler registers the subscriber's delivery channel at the serialization point **before** it returns the response stream to the client. So once a client's `Subscribe` call has returned, it is guaranteed registered and will receive every message sequenced *after* that point — this is precisely what lets a client reliably **subscribe, then submit** (criterion 1) with no lost-message race. "A subscriber connected at submit/sequence time" means "its `Subscribe` response has returned."
 - **"Gap-free" is a property of the global assignment**, not of any one subscriber's view: sequence numbers have no holes globally; a subscriber that connects late sees a **contiguous suffix** (from its subscribe point onward), never a replay of earlier messages (live-only — Open Point #3).
 - **What is *not* guaranteed:** the *specific* global order across runs. Which of two concurrently-submitted messages gets the lower `sequence` depends on their arrival order at the serialization point (network + scheduling), which is nondeterministic. The guarantee is that whatever order is chosen, every subscriber sees *that* order — not that a given pair of submissions always lands in the same relative order. (Tests must therefore assert *agreement* between subscribers, and control arrival order themselves if they need a specific order.)
 - 3a does **not** deduplicate, validate, persist, or gate submissions — every submission is sequenced and delivered.
@@ -106,5 +107,5 @@ The core guarantee 3a proves is **total-order agreement**, not run-to-run determ
 
 1. **`protoc` provisioning** — rely on a system `protoc`, or vendor via `protoc-bin-vendored` / `prost-build`'s bundled compiler, so `cargo build` is self-contained on the dev/CI toolchain. Plan picks one.
 2. **Async runtime shape** — `tokio` multi-thread (already a workspace dep) for both binaries; confirm the sequencer serialization point is an actor task (mpsc) vs. a `tokio::sync::Mutex` over shared state. Plan picks the simpler correct one.
-3. **Subscriber registration timing** — whether `Subscribe` replays nothing (live-only, 3a) vs. from a requested offset; 3a is live-only (from-offset resume belongs with durable storage, 3b+). Confirm the "connected at submit time" wording in success criterion 3 is the intended guarantee.
+3. **Live-only delivery (decided; confirm)** — `Subscribe` delivers only messages sequenced after registration (no replay / no from-offset); "connected" is defined by the registration-before-response rule (§6). From-offset resume belongs with durable retention (3b+). This is settled for 3a; flagged only so the plan makes the live-only choice explicit in tests.
 4. **Node identity** — a plain string id in 3a (`sender`/`subscriber`); richer identity (keys, party hosting maps) arrives with 3b/3d.
