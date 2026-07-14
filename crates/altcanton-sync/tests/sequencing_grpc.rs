@@ -79,3 +79,27 @@ async fn two_subscribers_observe_identical_order_over_grpc() {
         (0..6).collect::<Vec<u64>>()
     );
 }
+
+#[tokio::test]
+async fn participant_client_submit_delivered_over_grpc() {
+    let addr = start_server().await;
+
+    // A subscriber via the generated client.
+    let mut ca = SequencerClient::connect(addr.clone()).await.unwrap();
+    let mut a = ca
+        .subscribe(SubscribeRequest { subscriber: "A".into() })
+        .await
+        .unwrap()
+        .into_inner();
+
+    // A participant submits via the participant crate's submit helper — exercises
+    // the participant Submit path over real gRPC (spec §5).
+    let mut pc = participant::connect(addr.clone()).await.unwrap();
+    let seq = participant::submit(&mut pc, "P".into(), vec![42]).await.unwrap();
+    assert_eq!(seq, 0);
+
+    let m = a.message().await.unwrap().unwrap();
+    assert_eq!(m.sequence, 0);
+    assert_eq!(m.sender, "P");
+    assert_eq!(m.payload, vec![42]);
+}
