@@ -1,0 +1,105 @@
+use altcanton_participant::client as participant;
+use altcanton_proto::{
+    SequencedMessage, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest,
+};
+use altcanton_sync::{SequencerHandle, SequencerService};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::Server;
+
+async fn start_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let svc = SequencerService::new(handle);
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SequencerServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn two_subscribers_observe_identical_order_over_grpc() {
+    let addr = start_server().await;
+
+    // Subscriber A via the generated client; subscriber B via the participant
+    // crate's connect (so the participant client path is exercised over the wire).
+    let mut ca = SequencerClient::connect(addr.clone()).await.unwrap();
+    let mut cb = participant::connect(addr.clone()).await.unwrap();
+
+    // Both subscribe BEFORE any submit (live-only). Registration-before-response
+    // guarantees each Subscribe call returns only once registered, so no submit
+    // is missed.
+    let mut a = ca
+        .subscribe(SubscribeRequest { subscriber: "A".into() })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut b = cb
+        .subscribe(SubscribeRequest { subscriber: "B".into() })
+        .await
+        .unwrap()
+        .into_inner();
+
+    // Submit 6 messages from a separate client.
+    let mut cs = SequencerClient::connect(addr.clone()).await.unwrap();
+    for i in 0..6u8 {
+        let resp = cs
+            .submit(SubmitRequest { sender: "S".into(), payload: vec![i] })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(resp.sequence, i as u64); // criterion 2: monotonic gap-free
+    }
+
+    // Drain 6 from each subscriber.
+    let mut va = Vec::new();
+    let mut vb = Vec::new();
+    for _ in 0..6 {
+        va.push(a.message().await.unwrap().unwrap());
+    }
+    for _ in 0..6 {
+        vb.push(b.message().await.unwrap().unwrap());
+    }
+
+    // Criterion 1: both subscribers observe the identical total order (agreement).
+    let key = |m: &SequencedMessage| (m.sequence, m.sender.clone(), m.payload.clone());
+    assert_eq!(
+        va.iter().map(key).collect::<Vec<_>>(),
+        vb.iter().map(key).collect::<Vec<_>>(),
+        "both subscribers must observe the identical total order"
+    );
+    // Criteria 2 + 3: gap-free 0..6, every submission delivered to every subscriber.
+    assert_eq!(
+        va.iter().map(|m| m.sequence).collect::<Vec<_>>(),
+        (0..6).collect::<Vec<u64>>()
+    );
+}
+
+#[tokio::test]
+async fn participant_client_submit_delivered_over_grpc() {
+    let addr = start_server().await;
+
+    // A subscriber via the generated client.
+    let mut ca = SequencerClient::connect(addr.clone()).await.unwrap();
+    let mut a = ca
+        .subscribe(SubscribeRequest { subscriber: "A".into() })
+        .await
+        .unwrap()
+        .into_inner();
+
+    // A participant submits via the participant crate's submit helper — exercises
+    // the participant Submit path over real gRPC (spec §5).
+    let mut pc = participant::connect(addr.clone()).await.unwrap();
+    let seq = participant::submit(&mut pc, "P".into(), vec![42]).await.unwrap();
+    assert_eq!(seq, 0);
+
+    let m = a.message().await.unwrap().unwrap();
+    assert_eq!(m.sequence, 0);
+    assert_eq!(m.sender, "P");
+    assert_eq!(m.payload, vec![42]);
+}
