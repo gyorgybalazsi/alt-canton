@@ -1,0 +1,13 @@
+//! The Layer 3 sequencer wire contract (gRPC / prost), generated from
+//! `proto/sequencer.proto` at build time. See `altcanton-sync` (server) and
+//! `altcanton-participant` (client).
+
+pub mod sequencer {
+    tonic::include_proto!("altcanton.sequencer");
+}
+
+pub use sequencer::{
+    sequencer_client::SequencerClient,
+    sequencer_server::{Sequencer, SequencerServer},
+    SequencedMessage, SubmitRequest, SubmitResponse, SubscribeRequest,
+};
