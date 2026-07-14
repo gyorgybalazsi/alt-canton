@@ -503,6 +503,7 @@ Create `crates/altcanton-sync/src/config.rs`:
 //! Note the asymmetry with the participant's `--synchronizer`, which is an
 //! `http://host:port` URI (a tonic client endpoint).
 
+#[derive(Debug)]
 pub struct SyncConfig {
     pub listen: String,
 }
@@ -819,6 +820,7 @@ Create `crates/altcanton-participant/src/config.rs`:
 //! it is treated as **optional** here (defaults to empty); it becomes
 //! load-bearing in 3b/3d.
 
+#[derive(Debug)]
 pub struct ParticipantConfig {
     pub id: String,
     pub parties: Vec<String>,
