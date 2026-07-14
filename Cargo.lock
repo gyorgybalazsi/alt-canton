@@ -107,6 +107,8 @@ version = "0.1.0"
 dependencies = [
  "altcanton-proto",
  "tokio",
+ "tokio-stream",
+ "tonic",
 ]
 
 [[package]]
