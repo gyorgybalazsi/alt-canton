@@ -72,6 +72,10 @@ For each `SequencedMessage` in `sequence` order, a participant P (hosting party-
 
 **Honesty note on authorization over a partial view [§12.2].** Per-participant validation is inherently *partial*: P validates only what it witnesses. **Consistency** decomposes cleanly per the §1 theorem, so 3b's consistency verdict is sound locally and globally. **Authorization** does not fully decompose — P may not see every authorizer/contract needed to judge global authorization. So in 3b, authorization is a **local, best-effort** check (what P can verify from its view); **global authorization soundness is completed by the confirmation/mediator aggregation in 3d**, exactly as in Canton (each informee confirms its part; the mediator aggregates per the confirmation policy). 3b does not claim a global authorization verdict.
 
+**The projection is a pruned sub-forest, not necessarily a single-rooted tree [§12.8].** DA projection keeps the actions P is a stakeholder-informee of with *induced* edges, so P can witness a nested action without its ancestor, and can reference a contract whose creation it never saw. The Layer-1 validators were written for a full transaction against a complete store, so the plan must define (a) how the projection is represented for validation (a sub-`Transaction` / action-set), and (b) their behavior when an ancestor or a referenced contract's info is absent from P's view — treat absent contract-info as `Unknown` and validate **best-effort**, consistent with the local framing above. Consistency stays *sound* for contracts P is a **signatory** of, because stakeholder-completeness guarantees P saw their full history (create through archival).
+
+**Sole-writer simplification.** Each participant is the **only** writer of its own store and applies transactions **strictly serially in delivery order** (= `sequence` order, since 3a delivers gap-free in order). Nothing can mutate P's store between its validate-read and its apply-write, so 3b needs **none** of Layer-1's cross-transaction target-active re-lock (`_lock`) — that window cannot occur here.
+
 ## 7. Error handling
 
 - **Undecodable payload** (not a valid `Transaction`) → log + skip. 3b is not the wire's gatekeeper; the sequencer already delivered it, and 3a guarantees the same bytes to all subscribers.
@@ -85,9 +89,10 @@ For each `SequencedMessage` in `sequence` order, a participant P (hosting party-
 2. **Projection correctness**: for a transaction and a hosted-party set, a participant's stored sub-graph equals `projP(tx)` — no events it should not witness (privacy), all events it should (completeness for its parties).
 3. **Projection-consistency**: feeding a *consistent* transaction stream yields a consistent per-participant store for **every** participant (the §1 ⇐ direction, operationalized) — verified via each store's own reachability/consistency.
 4. **Stakeholder-completeness**: every **signatory** of a contract sees **every** action on it — a signatory's store reflects the create and the later archival; a non-stakeholder participant's store never does (privacy holds).
-5. **First-sequenced-wins**: two competing consuming transactions → at the participants that witness the target, the first-sequenced applies and the second is rejected (target already archived).
-6. **Union = virtual ledger**: the union of all participants' stored projections reconstructs the full consistent transaction set (modulo projection).
-7. **Real end-to-end**: the integration test runs the real `tonic` sequencer + N participant nodes **each with its own Neo4j store** (Docker), submits a multi-party scenario, and asserts 2–6 against the live per-participant stores.
+5. **First-sequenced-wins (consistency rejection)**: two competing consuming transactions → at the participants that witness the target, the first-sequenced applies and the second is rejected (target already archived).
+6. **Local authorization rejection**: a transaction carrying an action that a participant can *fully* judge (P is a signatory of the affected contract, so it holds the full info) but whose required authorizers are absent is **rejected** by that participant and not applied — exercising the authorization half of the validate/reject scope (§6).
+7. **Union = virtual ledger**: the union of all participants' stored projections reconstructs the full consistent transaction set (modulo projection).
+8. **Real end-to-end**: the integration test runs the real `tonic` sequencer + N participant nodes **each with its own Neo4j store** (Docker), submits a multi-party scenario, and asserts 2–7 against the live per-participant stores.
 
 ## 9. Dependencies & testing
 
@@ -104,6 +109,7 @@ For each `SequencedMessage` in `sequence` order, a participant P (hosting party-
 - **Global authorization soundness** across participants (3d, via the mediator) — see §6 honesty note.
 - **In-memory per-participant store** — the store tech decision is **Neo4j-per-participant** (behind a port); an in-memory impl is not built in 3b.
 - **A production transaction-authoring path** (Layer-2 execution producing the `Transaction` and submitting it). 3b tests build transactions via `altcanton-testkit` and submit the encoded bytes; wiring execution → submit is later.
+- **Durable replay / from-offset resume** — still deferred (as in 3a; delivery is live-only). **Consequence:** a participant's projection is complete only for transactions sequenced **after it subscribes** — a late-joining participant has an incomplete view. So the invariants below (§8.3/§8.4) hold **relative to the live window**; 3b's tests subscribe all participants before any submit. Durable catch-up / snapshot bootstrap is a later concern.
 - **Multi-domain / multiple synchronizers / contract reassignment / vector clocks** — the end-goal topology, a future layer after 3d.
 - **Subscriber lifecycle / reaping** beyond what 3a documented (still deferred), and the 3a `Arc<SequencedMessage>` fan-out optimization (now worthwhile since payloads carry real transactions) — fold into the plan opportunistically, not a 3b requirement.
 
@@ -111,8 +117,9 @@ For each `SequencedMessage` in `sequence` order, a participant P (hosting party-
 
 1. **3b/3c boundary [CONFIRMED 2026-07-14]** — 3b subsumes consistency-driven conflict resolution (first-sequenced-wins), 3c narrows toward 3d. Settled.
 2. **Authorization-on-projection [CONFIRMED 2026-07-14]** — 3b authorization is local/best-effort; global soundness deferred to 3d's mediator (§6). Settled.
-3. **Proto `Transaction` schema** — exact message shapes and the typed field-map value encoding (mirror `altcanton-model::fieldmap`'s value types: string / i64 / bool / nested map / list).
+3. **Proto `Transaction` schema** — exact message shapes and the typed field-map value encoding (mirror `altcanton-model::fieldmap`'s value types: string / i64 / bool / nested map / list). Also: content-addressed `contract_id`s are **carried explicitly** in the proto (the submitter already derived them) and trusted in 3b — NOT re-derived (re-derivation/authentication is conformance, deferred to 3d). The codec round-trip (§8.1) must therefore preserve them exactly.
 4. **Codec location** — `altcanton-proto` gains an `altcanton-model` dependency and hosts the `From`/`TryFrom` conversions. Confirm (vs. a separate codec module in `altcanton-view`).
-5. **Projected-sub-DAG write path** — reuse `altcanton-store`'s commit primitives (node/edge writers) for the projection, or a dedicated projection-writer in `altcanton-view` that shares the schema module. Pick the DRY-but-clean option.
+5. **Projected-sub-DAG write path** — reuse `altcanton-store`'s commit primitives (node/edge writers) for the projection, or a dedicated projection-writer in `altcanton-view` that shares the schema module. Pick the DRY-but-clean option. Note the sole-writer simplification (§6): the participant is the only, serial writer of its store, so the write path need **not** carry Layer-1's target-active `_lock` re-check.
 6. **Participant Neo4j config** — CLI/config shape for a participant's own store connection (uri/user/pass), and how the multi-participant test wires each participant to its own container.
 7. **Participant store watermark** — how P records "applied through `sequence` N" (a `Counter`-style node vs. per-event `sequence` property) and how that interacts with the reused Layer-1 `offset` counter.
+8. **Projection representation for validation** — how a (possibly pruned, multi-rooted) projection is represented as an input the Layer-1 validators accept (a sub-`Transaction`/action-set), and their behavior when an ancestor or referenced contract's info is absent from P's view (absent → `Unknown`, best-effort — see §6). Also: does the projection compute directly from the decoded `Transaction` + hosted parties (reusing `altcanton-validation::projection`), and is a party-witnessed *sub-tree* extracted or just the *set* of witnessed actions?
