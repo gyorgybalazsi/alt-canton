@@ -322,6 +322,7 @@ git commit -m "feat(proto): add Transaction wire message + model<->proto codec"
 ### Task 2: `altcanton-validation` — `Unknown`-tolerant consistency + root authorization
 
 **Files:**
+- Modify: `crates/altcanton-validation/Cargo.toml` (add `altcanton-testkit` dev-dep for the test)
 - Modify: `crates/altcanton-validation/src/consistency.rs` (factor an `Unknown`-tolerant variant)
 - Create: `crates/altcanton-validation/src/partial.rs` (root-only authorization for partial views)
 - Modify: `crates/altcanton-validation/src/lib.rs` (export the two new fns)
@@ -407,10 +408,18 @@ fn root_authorization_accepts_signatory_submitter() {
 }
 ```
 
+- [ ] **Step 1b: Add the `altcanton-testkit` dev-dependency**
+
+The test uses `altcanton_testkit::FakeStore`. Add to `crates/altcanton-validation/Cargo.toml` under `[dev-dependencies]` (a dev-dep cycle validation→testkit→validation, which Cargo permits — dev-deps don't participate in the build-graph cycle check):
+
+```toml
+altcanton-testkit = { path = "../altcanton-testkit" }
+```
+
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `cargo test -p altcanton-validation --test partial_view`
-Expected: FAIL to compile — `check_consistency_tolerant`/`check_root_authorization` do not exist.
+Expected: FAIL to compile — `check_consistency_tolerant`/`check_root_authorization` do not exist (the `altcanton_testkit` import now resolves).
 
 - [ ] **Step 3: Factor the tolerant consistency check**
 
@@ -490,7 +499,7 @@ pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use partial::check_root_authorization;
 ```
 
-(Keep existing exports. If `consistency` is currently a private `mod`, make the `pub use` line reference the now-exported fns; `check_consistency` was already exported — keep a single export path.)
+(Keep existing exports. `check_consistency` is NOT currently re-exported at the crate root — `validate()` calls it by path — so this `pub use` is purely additive; ensure a single export path for it.)
 
 - [ ] **Step 6: Run the tests**
 
@@ -500,7 +509,7 @@ Expected: PASS — the 5 new tests plus all pre-existing validation tests (the s
 - [ ] **Step 7: Commit**
 
 ```bash
-git add Cargo.lock crates/altcanton-validation/src/consistency.rs crates/altcanton-validation/src/partial.rs crates/altcanton-validation/src/lib.rs crates/altcanton-validation/tests/partial_view.rs
+git add Cargo.lock crates/altcanton-validation/Cargo.toml crates/altcanton-validation/src/consistency.rs crates/altcanton-validation/src/partial.rs crates/altcanton-validation/src/lib.rs crates/altcanton-validation/tests/partial_view.rs
 git commit -m "feat(validation): Unknown-tolerant consistency + root-only authorization for partial views"
 ```
 
@@ -686,7 +695,7 @@ git commit -m "feat(view): altcanton-view crate — per-participant Neo4j store 
 Create `crates/altcanton-view/tests/pipeline.rs`:
 
 ```rust
-use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
@@ -697,6 +706,13 @@ async fn start() -> (impl Sized, ParticipantStore) {
     let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
+}
+
+async fn count_rel(store: &ParticipantStore, rel: &str) -> i64 {
+    let mut r = store.inner.graph
+        .execute(neo4rs::query(&format!("MATCH ()-[x:{rel}]->() RETURN count(x) AS c")))
+        .await.unwrap();
+    r.next().await.unwrap().unwrap().get::<i64>("c").unwrap()
 }
 
 fn create_tx(cid: &str, sig: &str) -> Transaction {
@@ -758,6 +774,40 @@ async fn root_unauthorized_is_rejected() {
     let mut tx = create_tx("c0", "alice");
     tx.submitters = vec![PartyId("bob".into())];
     assert!(matches!(apply_sequenced(&store, 0, &tx, &alice).await.unwrap(), ApplyOutcome::Rejected(_)));
+}
+
+#[tokio::test]
+async fn divulged_targets_stored_without_edges() {
+    // carol is a choice-observer of a root exercise (so she witnesses it), whose
+    // consequence fetches a contract carol is NOT a stakeholder of. carol holds
+    // neither target -> both are Unknown in her snapshot -> tolerated + applied,
+    // and the witnessed event nodes are stored WITHOUT TARGET/CONSUMES edges.
+    let (_c, store) = start().await;
+    let carol = [PartyId("carol".into())];
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("dan".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("A".into()),          // carol does not hold A
+            choice: "Look".into(),
+            actors: vec![PartyId("dan".into())],
+            choice_observers: vec![PartyId("carol".into())], // carol witnesses this exercise
+            argument: serde_json::json!({}),
+            consuming: false,
+            consequences: vec![Action::Fetch(Fetch {
+                target: ContractId("c0".into()),      // carol does not hold c0 (witnessed via divulgence)
+                actors: vec![PartyId("dan".into())],
+            })],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, 0, &tx, &carol).await.unwrap(), ApplyOutcome::Applied));
+    // Both witnessed events stored, but no target/consumes edges (divulged, unheld).
+    let mut n = store.inner.graph
+        .execute(neo4rs::query("MATCH (x) WHERE x:Exercised OR x:Fetched RETURN count(x) AS c"))
+        .await.unwrap();
+    assert_eq!(n.next().await.unwrap().unwrap().get::<i64>("c").unwrap(), 2);
+    assert_eq!(count_rel(&store, "TARGET").await, 0);
+    assert_eq!(count_rel(&store, "CONSUMES").await, 0);
 }
 ```
 
@@ -876,6 +926,10 @@ async fn write_projection(
     let s = seq as i64;
     let mut txn = store.inner.graph.start_txn().await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
+    // neo4rs 0.8 `Txn` does NOT roll back on drop (see commit.rs): run the body in
+    // an inner future, then commit on Ok / rollback on Err. (Body indented flat
+    // below for readability; it lives inside this async block.)
+    let result: Result<(), StoreError> = async {
     let nodes = tx.preorder_nodes();
     // 1. create the witnessed event nodes with transient markers
     for n in &nodes {
@@ -928,7 +982,12 @@ async fn write_projection(
         .map_err(|e| StoreError::Backend(e.to_string()))?;
     txn.run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $s").param("s", s)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;
-    txn.commit().await.map_err(|e| StoreError::Backend(e.to_string()))
+    Ok(())
+    }.await;
+    match result {
+        Ok(()) => txn.commit().await.map_err(|e| StoreError::Backend(e.to_string())),
+        Err(e) => { let _ = txn.rollback().await; Err(e) }
+    }
 }
 ```
 
@@ -964,16 +1023,24 @@ async fn link_target_if_held(
 }
 
 /// Lower `args` to a field-map and SET them as node properties (keys prefixed by
-/// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write.
+/// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
+/// build one props map and `SET n += $props` (Cypher has no reliable dynamic
+/// single-key SET; the map form is what `commit.rs` uses and is known to work).
 async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
+    const RESERVED: &[&str] = &["contract_id", "template_name", "choice_name", "seq", "tmp_seq", "tmp_idx"];
     let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(format!("{:?}", e)))?;
+    if fm.0.is_empty() { return Ok(()); }
+    let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
     for (k, scalar) in fm.0.iter() {
         let key = format!("{prefix}{k}");
-        txn.run(query("MATCH (n {tmp_seq:$s, tmp_idx:$i}) SET n[$k] = $v")
-            .param("s", s).param("i", idx as i64).param("k", key)
-            .param("v", scalar_to_bolt(scalar)))
-            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        if RESERVED.contains(&key.as_str()) {
+            return Err(StoreError::Backend(format!("payload key `{key}` collides with a structural property")));
+        }
+        props.insert(key, scalar_to_bolt(scalar));
     }
+    txn.run(query("MATCH (n {tmp_seq:$s, tmp_idx:$i}) SET n += $props")
+        .param("s", s).param("i", idx as i64).param("props", props))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     Ok(())
 }
 
@@ -991,7 +1058,7 @@ fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> neo4rs::BoltType {
 }
 ```
 
-> Implementer note: `link_target_if_held` treats **both** Active and Archived as "held" for edge-linking, but the *reject* decision (consuming an Archived contract) already happened in `check_consistency_tolerant` before we get here — so a consuming exercise that reached apply only ever targets an Active contract P holds. Verify `neo4rs`'s `Txn` API names (`start_txn`, `run`, `commit`) against the version in `commit.rs`; mirror exactly what `altcanton-store::commit` uses (it is the source of truth for the `Txn` pattern and `SET n += $props`/`SET n[$k]` — if `SET n[$k]` dynamic-key syntax is unsupported by the driver, reuse `commit.rs`'s `SET n += $props` map approach instead).
+> Implementer note: `link_target_if_held` treats **both** Active and Archived as "held" for edge-linking, but the *reject* decision (consuming an Archived contract) already happened in `check_consistency_tolerant` before we get here — so a consuming exercise that reached apply only ever targets an Active contract P holds. **`commit.rs` is the source of truth for the `neo4rs` `Txn` surface** — verify `start_txn`/`run`/`commit`/`rollback` names, the `query(...).param(...)` calls, and the `SET n += $props` map form (incl. how `scalar_to_bolt` / the props `HashMap<String, BoltType>` is built) against it and mirror exactly. The property-write above uses the map form (no dynamic single-key SET).
 
 - [ ] **Step 4: Export pipeline items**
 
@@ -1008,7 +1075,7 @@ pub use store::ParticipantStore;
 - [ ] **Step 5: Run the pipeline tests**
 
 Run: `cargo test -p altcanton-view --test pipeline -- --test-threads=1`
-Expected: PASS (3 tests) — create-then-archive with first-sequenced-wins rejection; non-stakeholder stores nothing; root-unauthorized rejected. Requires Docker. Iterate the Cypher against the live DB if a query errors (this is the one task where the exact `neo4rs` query surface must be verified live — mirror `altcanton-store::commit`).
+Expected: PASS (4 tests) — create-then-archive with first-sequenced-wins rejection; non-stakeholder stores nothing; root-unauthorized rejected; divulged targets stored without edges. Requires Docker. Iterate the Cypher against the live DB if a query errors (this is the one task where the exact `neo4rs` query surface must be verified live — mirror `altcanton-store::commit`).
 
 - [ ] **Step 6: Commit**
 
@@ -1176,7 +1243,7 @@ git commit -m "feat(participant): subscribe->decode->apply loop with drain+seria
 ### Task 6: End-to-end multi-participant test (real sequencer + per-participant Neo4j)
 
 **Files:**
-- Create: `crates/altcanton-view/tests/e2e_multi_participant.rs` (dev-deps: add `altcanton-sync`, `altcanton-proto`, `altcanton-participant`, `tokio-stream`, `tonic` to `altcanton-view` `[dev-dependencies]`)
+- Create: `crates/altcanton-view/tests/e2e_multi_participant.rs` (dev-deps: add `altcanton-sync`, `altcanton-proto`, `tokio-stream`, `tonic` to `altcanton-view` `[dev-dependencies]` — the test drives `apply_sequenced` directly, so `altcanton-participant` is not needed)
 - Modify: `crates/altcanton-view/Cargo.toml`
 
 **Interfaces:**
