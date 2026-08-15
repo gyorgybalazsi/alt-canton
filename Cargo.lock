@@ -145,6 +145,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "altcanton-view"
+version = "0.1.0"
+dependencies = [
+ "altcanton-model",
+ "altcanton-store",
+ "altcanton-validation",
+ "neo4rs",
+ "serde_json",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+]
+
+[[package]]
 name = "ambient-authority"
 version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
