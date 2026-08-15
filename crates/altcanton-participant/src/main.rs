@@ -16,6 +16,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // validate and apply. `run::subscribe_and_apply` owns the subscription, so
     // `--submit` applies only to the 3a transport path below.
     if let Some(uri) = cfg.store_uri.clone() {
+        // The view projects to the hosted parties. With none, the node witnesses
+        // nothing, stores nothing, and still looks healthy — so refuse instead.
+        if cfg.parties.is_empty() {
+            return Err("--parties is required with --store-uri: it is the set the view projects to".into());
+        }
         let parties: Vec<altcanton_model::PartyId> =
             cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
         let store = altcanton_view::ParticipantStore::connect(
@@ -25,7 +30,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
         store.bootstrap().await?;
-        return run::subscribe_and_apply(c, store, cfg.id.clone(), parties).await;
+        return run::subscribe_and_apply(c, store, cfg.id.clone(), parties)
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { e });
     }
 
     // 3a behaviour: subscribe first (live-only), so the node observes its own

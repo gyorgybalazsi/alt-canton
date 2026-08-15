@@ -11,6 +11,13 @@ altcanton-view = { path = "../altcanton-view" }
 tokio = { workspace = true }
 tonic = { workspace = true }
 
+[dev-dependencies]
+altcanton-sync = { path = "../altcanton-sync" }
+tokio-stream = { workspace = true }
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true }
+serde_json = { workspace = true }
+
 [[bin]]
 name = "altcanton-participant"
 path = "src/main.rs"

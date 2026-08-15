@@ -6,16 +6,20 @@
 use altcanton_model::PartyId;
 use altcanton_proto::{codec, SequencerClient, SubscribeRequest};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
+use tokio::sync::mpsc::error::TrySendError;
 use tonic::transport::Channel;
 
 const QUEUE: usize = 1024;
+
+// `Send + Sync` so callers can spawn the loop onto another task.
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub async fn subscribe_and_apply(
     mut client: SequencerClient<Channel>,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), BoxError> {
     let mut stream = client
         .subscribe(SubscribeRequest { subscriber: id.clone() })
         .await?
@@ -23,29 +27,52 @@ pub async fn subscribe_and_apply(
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
 
-    // Serial worker: apply in arrival (sequence) order.
-    let worker = tokio::spawn(async move {
+    // Serial worker: apply in arrival (sequence) order. It returns early only
+    // when a store write fails.
+    let mut worker = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             match codec::decode_bytes(&msg.payload) {
                 Ok(txn) => match apply_sequenced(&store, msg.sequence, &txn, &parties).await {
                     Ok(ApplyOutcome::Applied) => println!("[{}] applied seq={}", id, msg.sequence),
                     Ok(ApplyOutcome::Skipped) => {}
                     Ok(ApplyOutcome::Rejected(r)) => eprintln!("[{}] rejected seq={}: {}", id, msg.sequence, r),
-                    Err(e) => eprintln!("[{}] store error seq={}: {:?}", id, msg.sequence, e),
+                    // A store failure leaves this sequence unapplied and the
+                    // watermark unmoved. Delivery is live-only, so nothing
+                    // redelivers it, and the next success would advance the
+                    // watermark past it. Stop rather than lose it in silence.
+                    Err(e) => return Err(format!("[{}] store error at seq {}: {:?}", id, msg.sequence, e)),
                 },
+                // The sequencer hands every subscriber the same bytes, so an
+                // undecodable payload is the sender's problem, not this node's.
                 Err(e) => eprintln!("[{}] undecodable payload seq={}: {}", id, msg.sequence, e),
             }
         }
+        Ok(())
     });
 
-    // Drain the stream promptly; if the local queue is full, that is an error
-    // (durable catch-up is deferred), not silent loss.
-    while let Some(msg) = stream.message().await? {
-        if tx.try_send(msg).is_err() {
-            return Err("participant apply queue overrun".into());
+    // Drain the stream promptly. Watch the worker at the same time, so a failed
+    // apply stops the node now instead of waiting for the next message to arrive.
+    loop {
+        tokio::select! {
+            incoming = stream.message() => match incoming? {
+                Some(msg) => match tx.try_send(msg) {
+                    Ok(()) => {}
+                    // Durable catch-up is deferred, so a full queue is an error
+                    // rather than silent loss.
+                    Err(TrySendError::Full(_)) => return Err("participant apply queue overrun".into()),
+                    // The worker is gone; await it below for the real cause.
+                    Err(TrySendError::Closed(_)) => break,
+                },
+                None => break,
+            },
+            finished = &mut worker => {
+                finished?.map_err(|e| -> BoxError { e.into() })?;
+                return Ok(());
+            }
         }
     }
+
     drop(tx);
-    worker.await?;
+    worker.await?.map_err(|e| -> BoxError { e.into() })?;
     Ok(())
 }
