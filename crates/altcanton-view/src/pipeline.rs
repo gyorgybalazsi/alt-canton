@@ -1,0 +1,229 @@
+//! The per-sequenced-transaction pipeline: referenced-existing -> snapshot ->
+//! project -> validate (tolerant consistency + root authz) -> apply-or-reject,
+//! materializing only the witnessed sub-DAG into P's own store.
+
+use crate::store::ParticipantStore;
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, PartyId};
+use altcanton_validation::projection::projection_for;
+use altcanton_validation::{
+    check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, StoreError,
+};
+use neo4rs::query;
+use std::collections::BTreeSet;
+
+pub enum ApplyOutcome {
+    Applied,
+    Skipped,
+    Rejected(String),
+}
+
+/// Structural (store-free) set of contract ids the tx references but does not
+/// create in-tx — the ids to prefetch. Mirrors altcanton-ledger::referenced_existing.
+fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
+    let created: BTreeSet<String> = tx.preorder().iter().filter_map(|(_, a)| match a {
+        Action::Create(c) => Some(c.contract_id.0.clone()),
+        _ => None,
+    }).collect();
+    let mut ids = Vec::new();
+    for (_i, a) in tx.preorder() {
+        let target = match a {
+            Action::Exercise(ex) => Some(&ex.target),
+            Action::Fetch(f) => Some(&f.target),
+            Action::Create(_) => None,
+        };
+        if let Some(cid) = target {
+            if !created.contains(&cid.0) {
+                ids.push(cid.clone());
+            }
+        }
+    }
+    ids
+}
+
+pub async fn apply_sequenced(
+    store: &ParticipantStore,
+    seq: u64,
+    tx: &Transaction,
+    parties: &[PartyId],
+) -> Result<ApplyOutcome, StoreError> {
+    // Idempotency / ordering (watermark).
+    if (seq as i64) <= store.applied_seq().await? {
+        return Ok(ApplyOutcome::Skipped);
+    }
+
+    // Prefetch snapshot of externally-referenced contracts.
+    let snapshot = store.snapshot_for(&referenced_existing(tx)).await?;
+
+    // Project: union of witnessed preorder indices over hosted parties.
+    let mut witnessed: BTreeSet<usize> = BTreeSet::new();
+    for p in parties {
+        for idx in projection_for(p, tx, &snapshot)? {
+            witnessed.insert(idx);
+        }
+    }
+    if witnessed.is_empty() {
+        set_applied(store, seq).await?; // record progress even for no-op
+        return Ok(ApplyOutcome::Skipped);
+    }
+
+    // Validate against the partial snapshot (tolerant consistency + root authz).
+    if let Err(r) = check_root_authorization(tx) {
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+    }
+    if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+    }
+
+    // Apply: materialize the witnessed sub-DAG.
+    write_projection(store, seq, tx, &witnessed, &snapshot).await?;
+    Ok(ApplyOutcome::Applied)
+}
+
+/// Advance the watermark. The counter holds the *next expected* sequence, so it
+/// stores `seq + 1` (see the store module docs for why it never goes negative).
+async fn set_applied(store: &ParticipantStore, seq: u64) -> Result<(), StoreError> {
+    store
+        .inner
+        .graph
+        .run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $v").param("v", seq as i64 + 1))
+        .await
+        .map_err(|e| StoreError::Backend(e.to_string()))
+}
+
+async fn write_projection(
+    store: &ParticipantStore,
+    seq: u64,
+    tx: &Transaction,
+    witnessed: &BTreeSet<usize>,
+    snapshot: &altcanton_store::SnapshotStore,
+) -> Result<(), StoreError> {
+    let s = seq as i64;
+    let mut txn = store.inner.graph.start_txn().await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+    // neo4rs 0.8 `Txn` does NOT roll back on drop (see commit.rs): run the body in
+    // an inner future, then commit on Ok / rollback on Err.
+    let result: Result<(), StoreError> = async {
+    let nodes = tx.preorder_nodes();
+    // 1. create the witnessed event nodes with transient markers
+    for n in &nodes {
+        if !witnessed.contains(&n.index) { continue; }
+        match n.action {
+            Action::Create(c) => {
+                txn.run(query(
+                    "CREATE (n:Created {contract_id:$cid, template_name:$code, seq:$s, tmp_seq:$s, tmp_idx:$i})"
+                ).param("cid", c.contract_id.0.clone()).param("code", c.code_ref.0.clone())
+                 .param("s", s).param("i", n.index as i64)).await
+                 .map_err(|e| StoreError::Backend(e.to_string()))?;
+                write_props(&mut txn, s, n.index, "", &c.arguments).await?;
+                wire_parties(&mut txn, s, n.index, "SIGNATORY", &c.signatories).await?;
+                wire_parties(&mut txn, s, n.index, "OBSERVER", &c.observers).await?;
+            }
+            Action::Exercise(e) => {
+                txn.run(query(
+                    "CREATE (n:Exercised {choice_name:$ch, seq:$s, tmp_seq:$s, tmp_idx:$i})"
+                ).param("ch", e.choice.clone()).param("s", s).param("i", n.index as i64)).await
+                 .map_err(|er| StoreError::Backend(er.to_string()))?;
+                write_props(&mut txn, s, n.index, "arg.", &e.argument).await?;
+                wire_parties(&mut txn, s, n.index, "ACTED", &e.actors).await?;
+                wire_parties(&mut txn, s, n.index, "CHOICE_OBSERVER", &e.choice_observers).await?;
+                link_target_if_held(&mut txn, s, n.index, &e.target, e.consuming, snapshot).await?;
+            }
+            Action::Fetch(f) => {
+                txn.run(query("CREATE (n:Fetched {seq:$s, tmp_seq:$s, tmp_idx:$i})")
+                    .param("s", s).param("i", n.index as i64)).await
+                    .map_err(|er| StoreError::Backend(er.to_string()))?;
+                wire_parties(&mut txn, s, n.index, "ACTED", &f.actors).await?;
+                link_target_if_held(&mut txn, s, n.index, &f.target, false, snapshot).await?;
+            }
+        }
+    }
+    // 2. wire CONSEQUENCE edges between witnessed parent/child (ACTION roots omitted
+    //    — no per-participant Transaction node in 3b)
+    for n in &nodes {
+        if !witnessed.contains(&n.index) { continue; }
+        if let Some(parent) = n.parent {
+            if witnessed.contains(&parent) {
+                txn.run(query(
+                    "MATCH (p {tmp_seq:$s, tmp_idx:$pi}), (c {tmp_seq:$s, tmp_idx:$ci}) MERGE (p)-[:CONSEQUENCE {index:$pos}]->(c)"
+                ).param("s", s).param("pi", parent as i64).param("ci", n.index as i64).param("pos", n.child_pos as i64))
+                 .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+        }
+    }
+    // 3. strip transient markers, set watermark (next expected sequence)
+    txn.run(query("MATCH (n {tmp_seq:$s}) REMOVE n.tmp_seq, n.tmp_idx").param("s", s)).await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    txn.run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $next").param("next", s + 1)).await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    Ok(())
+    }.await;
+    match result {
+        Ok(()) => txn.commit().await.map_err(|e| StoreError::Backend(e.to_string())),
+        Err(e) => { let _ = txn.rollback().await; Err(e) }
+    }
+}
+
+async fn wire_parties(txn: &mut neo4rs::Txn, s: i64, idx: usize, rel: &str, parties: &[PartyId]) -> Result<(), StoreError> {
+    for p in parties {
+        txn.run(query(&format!(
+            "MATCH (n {{tmp_seq:$s, tmp_idx:$i}}) MERGE (pa:Party {{party_id:$pid}}) MERGE (n)-[:{rel}]->(pa)"
+        )).param("s", s).param("i", idx as i64).param("pid", p.0.clone()))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Archive/link the target only if P holds it (snapshot says Active/Archived).
+/// Divulged (Unknown) targets are not in P's graph, so the edge is omitted.
+async fn link_target_if_held(
+    txn: &mut neo4rs::Txn, s: i64, idx: usize, target: &ContractId, consuming: bool, snapshot: &altcanton_store::SnapshotStore,
+) -> Result<(), StoreError> {
+    let held = matches!(snapshot.contract_info(target)?.status, ContractStatus::Active | ContractStatus::Archived);
+    if !held { return Ok(()); } // divulged target — omit edge
+    txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_seq:$s, tmp_idx:$i}) MERGE (n)-[:TARGET]->(c)")
+        .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    if consuming {
+        txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_seq:$s, tmp_idx:$i}) MERGE (n)-[:CONSUMES]->(c)")
+            .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
+            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Lower `args` to a field-map and SET them as node properties (keys prefixed by
+/// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
+/// build one props map and `SET n += $props`.
+async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
+    const RESERVED: &[&str] = &["contract_id", "template_name", "choice_name", "seq", "tmp_seq", "tmp_idx"];
+    let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(format!("{:?}", e)))?;
+    if fm.0.is_empty() { return Ok(()); }
+    let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
+    for (k, scalar) in fm.0.iter() {
+        let key = format!("{prefix}{k}");
+        if RESERVED.contains(&key.as_str()) {
+            return Err(StoreError::Backend(format!("payload key `{key}` collides with a structural property")));
+        }
+        props.insert(key, scalar_to_bolt(scalar));
+    }
+    txn.run(query("MATCH (n {tmp_seq:$s, tmp_idx:$i}) SET n += $props")
+        .param("s", s).param("i", idx as i64).param("props", props))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    Ok(())
+}
+
+fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> neo4rs::BoltType {
+    use altcanton_model::fieldmap::Scalar;
+    match s {
+        Scalar::Int(i) => neo4rs::BoltType::from(*i),
+        Scalar::Bool(b) => neo4rs::BoltType::from(*b),
+        Scalar::Str(x) => neo4rs::BoltType::from(x.clone()),
+        Scalar::List(items) => {
+            let v: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
+            neo4rs::BoltType::from(v)
+        }
+    }
+}
