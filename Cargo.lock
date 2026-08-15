@@ -81,7 +81,9 @@ dependencies = [
 name = "altcanton-participant"
 version = "0.1.0"
 dependencies = [
+ "altcanton-model",
  "altcanton-proto",
+ "altcanton-view",
  "tokio",
  "tonic",
 ]

@@ -6,6 +6,8 @@ rust-version.workspace = true
 
 [dependencies]
 altcanton-proto = { path = "../altcanton-proto" }
+altcanton-model = { path = "../altcanton-model" }
+altcanton-view = { path = "../altcanton-view" }
 tokio = { workspace = true }
 tonic = { workspace = true }
 
