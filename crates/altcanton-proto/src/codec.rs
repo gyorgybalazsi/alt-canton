@@ -1,11 +1,46 @@
 //! Model <-> proto conversion for the wire `Transaction`. Contract arguments are
 //! carried as the lowered field-map (dotted keys), which round-trips through
-//! `altcanton_model::fieldmap::{lower, to_json}`.
+//! `altcanton_model::fieldmap::{lower, to_json}`. One exception: `lower` reads a
+//! JSON null as an absent optional and drops the leaf, so a null payload field
+//! does not come back.
+//!
+//! Decoding takes bytes straight off the sequencer stream, so every message here
+//! is untrusted. proto3 makes each `oneof` and each message field optional on the
+//! wire, and it cannot constrain the length of `bytes`. Decoding therefore
+//! reports a `CodecError` instead of trusting the sender.
 
 use crate::transaction as tx;
 use altcanton_model::fieldmap::{self, FieldMap, LoweringError, Scalar};
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+
+/// Why a wire `Transaction` could not become a model `Transaction`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum CodecError {
+    /// The bytes are not a well-formed protobuf message.
+    Decode(prost::DecodeError),
+    /// `seed` must be exactly 32 bytes. Carries the length that arrived.
+    BadSeedLength(usize),
+    /// A `oneof` or message field the model requires was not set. Carries the
+    /// field's path, for example `Action.kind`.
+    MissingField(&'static str),
+}
+
+impl std::fmt::Display for CodecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CodecError::Decode(e) => write!(f, "malformed protobuf: {e}"),
+            CodecError::BadSeedLength(n) => write!(f, "seed is {n} bytes, expected 32"),
+            CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
+        }
+    }
+}
+
+impl std::error::Error for CodecError {}
+
+impl From<prost::DecodeError> for CodecError {
+    fn from(e: prost::DecodeError) -> Self { CodecError::Decode(e) }
+}
 
 fn ps(v: &[PartyId]) -> Vec<String> { v.iter().map(|p| p.0.clone()).collect() }
 fn sp(v: &[String]) -> Vec<PartyId> { v.iter().map(|s| PartyId(s.clone())).collect() }
@@ -22,13 +57,15 @@ fn scalar_to_proto(s: &Scalar) -> tx::Value {
     tx::Value { v: Some(v) }
 }
 
-fn proto_to_scalar(v: &tx::Value) -> Scalar {
-    match v.v.as_ref().expect("value set") {
+fn proto_to_scalar(v: &tx::Value) -> Result<Scalar, CodecError> {
+    Ok(match v.v.as_ref().ok_or(CodecError::MissingField("Value.v"))? {
         tx::value::V::Int(i) => Scalar::Int(*i),
         tx::value::V::Bool(b) => Scalar::Bool(*b),
         tx::value::V::Str(s) => Scalar::Str(s.clone()),
-        tx::value::V::List(l) => Scalar::List(l.items.iter().map(proto_to_scalar).collect()),
-    }
+        tx::value::V::List(l) => {
+            Scalar::List(l.items.iter().map(proto_to_scalar).collect::<Result<_, _>>()?)
+        }
+    })
 }
 
 fn args_to_proto(v: &serde_json::Value) -> Result<Vec<tx::FieldEntry>, LoweringError> {
@@ -38,12 +75,13 @@ fn args_to_proto(v: &serde_json::Value) -> Result<Vec<tx::FieldEntry>, LoweringE
         .collect())
 }
 
-fn proto_to_args(entries: &[tx::FieldEntry]) -> serde_json::Value {
+fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<serde_json::Value, CodecError> {
     let mut m = std::collections::BTreeMap::new();
     for e in entries {
-        m.insert(e.key.clone(), proto_to_scalar(e.value.as_ref().expect("value set")));
+        let v = e.value.as_ref().ok_or(CodecError::MissingField("FieldEntry.value"))?;
+        m.insert(e.key.clone(), proto_to_scalar(v)?);
     }
-    fieldmap::to_json(&FieldMap(m))
+    Ok(fieldmap::to_json(&FieldMap(m)))
 }
 
 fn action_to_proto(a: &Action) -> Result<tx::Action, LoweringError> {
@@ -72,29 +110,29 @@ fn action_to_proto(a: &Action) -> Result<tx::Action, LoweringError> {
     Ok(tx::Action { kind: Some(kind) })
 }
 
-fn proto_to_action(a: &tx::Action) -> Action {
-    match a.kind.as_ref().expect("kind set") {
+fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
+    Ok(match a.kind.as_ref().ok_or(CodecError::MissingField("Action.kind"))? {
         tx::action::Kind::Create(c) => Action::Create(Create {
             contract_id: ContractId(c.contract_id.clone()),
             code_ref: CodeRef(c.code_ref.clone()),
             signatories: sp(&c.signatories),
             observers: sp(&c.observers),
-            arguments: proto_to_args(&c.arguments),
+            arguments: proto_to_args(&c.arguments)?,
         }),
         tx::action::Kind::Exercise(e) => Action::Exercise(Exercise {
             target: ContractId(e.target.clone()),
             choice: e.choice.clone(),
             actors: sp(&e.actors),
             choice_observers: sp(&e.choice_observers),
-            argument: proto_to_args(&e.argument),
+            argument: proto_to_args(&e.argument)?,
             consuming: e.consuming,
-            consequences: e.consequences.iter().map(proto_to_action).collect(),
+            consequences: e.consequences.iter().map(proto_to_action).collect::<Result<_, _>>()?,
         }),
         tx::action::Kind::Fetch(f) => Action::Fetch(Fetch {
             target: ContractId(f.target.clone()),
             actors: sp(&f.actors),
         }),
-    }
+    })
 }
 
 pub fn encode(t: &Transaction) -> Result<tx::Transaction, LoweringError> {
@@ -105,17 +143,21 @@ pub fn encode(t: &Transaction) -> Result<tx::Transaction, LoweringError> {
     })
 }
 
-pub fn decode(p: &tx::Transaction) -> Transaction {
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&p.seed);
-    Transaction { seed: Seed(seed), submitters: sp(&p.submitters), roots: p.roots.iter().map(proto_to_action).collect() }
+pub fn decode(p: &tx::Transaction) -> Result<Transaction, CodecError> {
+    let seed: [u8; 32] = p.seed.as_slice().try_into()
+        .map_err(|_| CodecError::BadSeedLength(p.seed.len()))?;
+    Ok(Transaction {
+        seed: Seed(seed),
+        submitters: sp(&p.submitters),
+        roots: p.roots.iter().map(proto_to_action).collect::<Result<_, _>>()?,
+    })
 }
 
 pub fn encode_bytes(t: &Transaction) -> Result<Vec<u8>, LoweringError> {
     use prost::Message;
     Ok(encode(t)?.encode_to_vec())
 }
-pub fn decode_bytes(b: &[u8]) -> Result<Transaction, prost::DecodeError> {
+pub fn decode_bytes(b: &[u8]) -> Result<Transaction, CodecError> {
     use prost::Message;
-    Ok(decode(&tx::Transaction::decode(b)?))
+    decode(&tx::Transaction::decode(b)?)
 }

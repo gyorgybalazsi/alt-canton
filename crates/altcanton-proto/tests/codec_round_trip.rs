@@ -1,6 +1,8 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
-use altcanton_proto::codec::{decode_bytes, encode_bytes};
+use altcanton_proto::codec::{decode_bytes, encode_bytes, CodecError};
+use altcanton_proto::transaction as pb;
+use prost::Message;
 use serde_json::json;
 
 #[test]
@@ -48,4 +50,96 @@ fn empty_args_round_trip() {
         })],
     };
     assert_eq!(t, decode_bytes(&encode_bytes(&t).unwrap()).unwrap());
+}
+
+// Everything below decodes bytes a peer could put on the wire. The sequencer
+// hands the payload over untouched, so a malformed message must produce an
+// error the participant can log, never a panic that kills its apply worker.
+
+#[test]
+fn wrong_length_seed_is_an_error() {
+    let bad = pb::Transaction { seed: vec![0u8; 7], submitters: vec![], roots: vec![] };
+    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::BadSeedLength(7))));
+}
+
+#[test]
+fn unset_seed_is_an_error() {
+    // proto3 leaves an unset bytes field empty rather than absent.
+    let bad = pb::Transaction { seed: vec![], submitters: vec![], roots: vec![] };
+    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::BadSeedLength(0))));
+}
+
+#[test]
+fn action_without_a_kind_is_an_error() {
+    let bad = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec![],
+        roots: vec![pb::Action { kind: None }],
+    };
+    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::MissingField("Action.kind"))));
+}
+
+#[test]
+fn field_entry_without_a_value_is_an_error() {
+    let bad = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec![],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: "m#T".into(),
+                signatories: vec![],
+                observers: vec![],
+                arguments: vec![pb::FieldEntry { key: "amount".into(), value: None }],
+            })),
+        }],
+    };
+    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::MissingField("FieldEntry.value"))));
+}
+
+#[test]
+fn value_without_a_variant_is_an_error() {
+    let bad = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec![],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: "m#T".into(),
+                signatories: vec![],
+                observers: vec![],
+                arguments: vec![pb::FieldEntry {
+                    key: "amount".into(),
+                    value: Some(pb::Value { v: None }),
+                }],
+            })),
+        }],
+    };
+    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::MissingField("Value.v"))));
+}
+
+#[test]
+fn truncated_bytes_are_a_decode_error() {
+    assert!(matches!(decode_bytes(&[0xff, 0xff, 0xff]), Err(CodecError::Decode(_))));
+}
+
+// A null payload field does not survive the trip. `fieldmap::lower` treats null
+// as an absent optional and drops the leaf, so the codec cannot restore it. The
+// arguments round-trip, the nulls do not.
+#[test]
+fn null_payload_fields_are_dropped_not_preserved() {
+    let t = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("c0".into()),
+            code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId("alice".into())],
+            observers: vec![],
+            arguments: json!({"kept": 1, "dropped": null}),
+        })],
+    };
+    let back = decode_bytes(&encode_bytes(&t).unwrap()).unwrap();
+    let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.arguments, json!({"kept": 1}));
 }

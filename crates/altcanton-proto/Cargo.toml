@@ -11,6 +11,9 @@ tonic-prost = { workspace = true }
 altcanton-model = { path = "../altcanton-model" }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+prost = { workspace = true }
+
 [build-dependencies]
 tonic-prost-build = { workspace = true }
 protoc-bin-vendored = { workspace = true }

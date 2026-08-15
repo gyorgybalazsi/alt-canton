@@ -83,8 +83,13 @@ version = "0.1.0"
 dependencies = [
  "altcanton-model",
  "altcanton-proto",
+ "altcanton-sync",
  "altcanton-view",
+ "serde_json",
+ "testcontainers",
+ "testcontainers-modules",
  "tokio",
+ "tokio-stream",
  "tonic",
 ]
 
