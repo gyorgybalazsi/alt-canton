@@ -1,0 +1,121 @@
+//! Model <-> proto conversion for the wire `Transaction`. Contract arguments are
+//! carried as the lowered field-map (dotted keys), which round-trips through
+//! `altcanton_model::fieldmap::{lower, to_json}`.
+
+use crate::transaction as tx;
+use altcanton_model::fieldmap::{self, FieldMap, LoweringError, Scalar};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+
+fn ps(v: &[PartyId]) -> Vec<String> { v.iter().map(|p| p.0.clone()).collect() }
+fn sp(v: &[String]) -> Vec<PartyId> { v.iter().map(|s| PartyId(s.clone())).collect() }
+
+fn scalar_to_proto(s: &Scalar) -> tx::Value {
+    let v = match s {
+        Scalar::Int(i) => tx::value::V::Int(*i),
+        Scalar::Bool(b) => tx::value::V::Bool(*b),
+        Scalar::Str(s) => tx::value::V::Str(s.clone()),
+        Scalar::List(items) => {
+            tx::value::V::List(tx::ValueList { items: items.iter().map(scalar_to_proto).collect() })
+        }
+    };
+    tx::Value { v: Some(v) }
+}
+
+fn proto_to_scalar(v: &tx::Value) -> Scalar {
+    match v.v.as_ref().expect("value set") {
+        tx::value::V::Int(i) => Scalar::Int(*i),
+        tx::value::V::Bool(b) => Scalar::Bool(*b),
+        tx::value::V::Str(s) => Scalar::Str(s.clone()),
+        tx::value::V::List(l) => Scalar::List(l.items.iter().map(proto_to_scalar).collect()),
+    }
+}
+
+fn args_to_proto(v: &serde_json::Value) -> Result<Vec<tx::FieldEntry>, LoweringError> {
+    let fm = fieldmap::lower(v)?;
+    Ok(fm.0.iter()
+        .map(|(k, s)| tx::FieldEntry { key: k.clone(), value: Some(scalar_to_proto(s)) })
+        .collect())
+}
+
+fn proto_to_args(entries: &[tx::FieldEntry]) -> serde_json::Value {
+    let mut m = std::collections::BTreeMap::new();
+    for e in entries {
+        m.insert(e.key.clone(), proto_to_scalar(e.value.as_ref().expect("value set")));
+    }
+    fieldmap::to_json(&FieldMap(m))
+}
+
+fn action_to_proto(a: &Action) -> Result<tx::Action, LoweringError> {
+    let kind = match a {
+        Action::Create(c) => tx::action::Kind::Create(tx::Create {
+            contract_id: c.contract_id.0.clone(),
+            code_ref: c.code_ref.0.clone(),
+            signatories: ps(&c.signatories),
+            observers: ps(&c.observers),
+            arguments: args_to_proto(&c.arguments)?,
+        }),
+        Action::Exercise(e) => tx::action::Kind::Exercise(tx::Exercise {
+            target: e.target.0.clone(),
+            choice: e.choice.clone(),
+            actors: ps(&e.actors),
+            choice_observers: ps(&e.choice_observers),
+            argument: args_to_proto(&e.argument)?,
+            consuming: e.consuming,
+            consequences: e.consequences.iter().map(action_to_proto).collect::<Result<_, _>>()?,
+        }),
+        Action::Fetch(f) => tx::action::Kind::Fetch(tx::Fetch {
+            target: f.target.0.clone(),
+            actors: ps(&f.actors),
+        }),
+    };
+    Ok(tx::Action { kind: Some(kind) })
+}
+
+fn proto_to_action(a: &tx::Action) -> Action {
+    match a.kind.as_ref().expect("kind set") {
+        tx::action::Kind::Create(c) => Action::Create(Create {
+            contract_id: ContractId(c.contract_id.clone()),
+            code_ref: CodeRef(c.code_ref.clone()),
+            signatories: sp(&c.signatories),
+            observers: sp(&c.observers),
+            arguments: proto_to_args(&c.arguments),
+        }),
+        tx::action::Kind::Exercise(e) => Action::Exercise(Exercise {
+            target: ContractId(e.target.clone()),
+            choice: e.choice.clone(),
+            actors: sp(&e.actors),
+            choice_observers: sp(&e.choice_observers),
+            argument: proto_to_args(&e.argument),
+            consuming: e.consuming,
+            consequences: e.consequences.iter().map(proto_to_action).collect(),
+        }),
+        tx::action::Kind::Fetch(f) => Action::Fetch(Fetch {
+            target: ContractId(f.target.clone()),
+            actors: sp(&f.actors),
+        }),
+    }
+}
+
+pub fn encode(t: &Transaction) -> Result<tx::Transaction, LoweringError> {
+    Ok(tx::Transaction {
+        seed: t.seed.0.to_vec(),
+        submitters: ps(&t.submitters),
+        roots: t.roots.iter().map(action_to_proto).collect::<Result<_, _>>()?,
+    })
+}
+
+pub fn decode(p: &tx::Transaction) -> Transaction {
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&p.seed);
+    Transaction { seed: Seed(seed), submitters: sp(&p.submitters), roots: p.roots.iter().map(proto_to_action).collect() }
+}
+
+pub fn encode_bytes(t: &Transaction) -> Result<Vec<u8>, LoweringError> {
+    use prost::Message;
+    Ok(encode(t)?.encode_to_vec())
+}
+pub fn decode_bytes(b: &[u8]) -> Result<Transaction, prost::DecodeError> {
+    use prost::Message;
+    Ok(decode(&tx::Transaction::decode(b)?))
+}

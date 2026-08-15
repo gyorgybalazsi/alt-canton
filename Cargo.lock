@@ -90,8 +90,10 @@ dependencies = [
 name = "altcanton-proto"
 version = "0.1.0"
 dependencies = [
+ "altcanton-model",
  "prost",
  "protoc-bin-vendored",
+ "serde_json",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

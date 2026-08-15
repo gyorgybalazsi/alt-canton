@@ -6,6 +6,12 @@ pub mod sequencer {
     tonic::include_proto!("altcanton.sequencer");
 }
 
+pub mod transaction {
+    tonic::include_proto!("altcanton.transaction");
+}
+
+pub mod codec;
+
 pub use sequencer::{
     sequencer_client::SequencerClient,
     sequencer_server::{Sequencer, SequencerServer},
