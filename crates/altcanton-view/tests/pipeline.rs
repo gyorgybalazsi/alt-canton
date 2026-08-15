@@ -112,3 +112,67 @@ async fn divulged_targets_stored_without_edges() {
     assert_eq!(count_rel(&store, "TARGET").await, 0);
     assert_eq!(count_rel(&store, "CONSUMES").await, 0);
 }
+
+fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
+    Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId(sig.into())],
+        roots: vec![
+            Action::Create(Create {
+                contract_id: ContractId(cid.into()),
+                code_ref: CodeRef("m#T".into()),
+                signatories: vec![PartyId(sig.into())],
+                observers: vec![],
+                arguments: serde_json::json!({"v": 1}),
+            }),
+            Action::Exercise(Exercise {
+                target: ContractId(cid.into()),
+                choice: "Archive".into(),
+                actors: vec![PartyId(sig.into())],
+                choice_observers: vec![],
+                argument: serde_json::json!({}),
+                consuming: true,
+                consequences: vec![],
+            }),
+        ],
+    }
+}
+
+/// A transaction may create a contract and consume it in the same tree, and
+/// Layer 1 accepts that. The target is not in the snapshot, because the snapshot
+/// only prefetches contracts the transaction does not create. The participant
+/// must still record the archival, or its copy stays active forever and it will
+/// accept a later transaction that every other participant rejects.
+#[tokio::test]
+async fn contract_created_and_consumed_in_one_transaction_is_archived() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    assert!(matches!(
+        apply_sequenced(&store, 0, &create_then_consume_tx("c1", "alice"), &alice).await.unwrap(),
+        ApplyOutcome::Applied
+    ));
+    assert_eq!(count_rel(&store, "CONSUMES").await, 1);
+    assert_eq!(count_rel(&store, "TARGET").await, 1);
+
+    // The contract is gone, so consuming it again is rejected.
+    assert!(matches!(
+        apply_sequenced(&store, 1, &archive_tx("c1", "alice"), &alice).await.unwrap(),
+        ApplyOutcome::Rejected(_)
+    ));
+}
+
+/// A participant's store keeps the Layer-1 node shape, so Layer-2 readers work
+/// against it unchanged. `resolve_contract` must rebuild exactly the payload the
+/// transaction carried, with no structural property leaking in as a field.
+#[tokio::test]
+async fn stored_contract_reads_back_with_its_payload_intact() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+
+    let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
+    assert_eq!(row.arguments, serde_json::json!({"v": 1}));
+    assert_eq!(row.code_ref, "m#T");
+    assert_eq!(row.signatories, vec!["alice".to_string()]);
+    assert!(row.active);
+}

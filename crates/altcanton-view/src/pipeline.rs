@@ -1,6 +1,12 @@
 //! The per-sequenced-transaction pipeline: referenced-existing -> snapshot ->
 //! project -> validate (tolerant consistency + root authz) -> apply-or-reject,
 //! materializing only the witnessed sub-DAG into P's own store.
+//!
+//! Event nodes carry the same structural properties Layer 1 writes, and the
+//! sequence goes in `offset`. Both name the event's position in that store's
+//! ordered history, so one vocabulary serves both layers and
+//! `altcanton_store`'s readers skip the structural keys when they rebuild a
+//! contract's payload.
 
 use crate::store::ParticipantStore;
 use altcanton_model::transaction::{Action, Transaction};
@@ -107,13 +113,24 @@ async fn write_projection(
     // an inner future, then commit on Ok / rollback on Err.
     let result: Result<(), StoreError> = async {
     let nodes = tx.preorder_nodes();
+    // Contracts this transaction creates and P witnesses. They are absent from
+    // the snapshot, because the snapshot only prefetches ids the transaction does
+    // not create, but P does hold them once this write lands — so an action
+    // targeting one of them gets its edges like any other held contract.
+    let created_here: std::collections::HashSet<String> = nodes.iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Create(c) => Some(c.contract_id.0.clone()),
+            _ => None,
+        })
+        .collect();
     // 1. create the witnessed event nodes with transient markers
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
         match n.action {
             Action::Create(c) => {
                 txn.run(query(
-                    "CREATE (n:Created {contract_id:$cid, template_name:$code, seq:$s, tmp_seq:$s, tmp_idx:$i})"
+                    "CREATE (n:Created {contract_id:$cid, template_name:$code, offset:$s, tmp_offset:$s, tmp_idx:$i})"
                 ).param("cid", c.contract_id.0.clone()).param("code", c.code_ref.0.clone())
                  .param("s", s).param("i", n.index as i64)).await
                  .map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -123,20 +140,20 @@ async fn write_projection(
             }
             Action::Exercise(e) => {
                 txn.run(query(
-                    "CREATE (n:Exercised {choice_name:$ch, seq:$s, tmp_seq:$s, tmp_idx:$i})"
+                    "CREATE (n:Exercised {choice_name:$ch, offset:$s, tmp_offset:$s, tmp_idx:$i})"
                 ).param("ch", e.choice.clone()).param("s", s).param("i", n.index as i64)).await
                  .map_err(|er| StoreError::Backend(er.to_string()))?;
                 write_props(&mut txn, s, n.index, "arg.", &e.argument).await?;
                 wire_parties(&mut txn, s, n.index, "ACTED", &e.actors).await?;
                 wire_parties(&mut txn, s, n.index, "CHOICE_OBSERVER", &e.choice_observers).await?;
-                link_target_if_held(&mut txn, s, n.index, &e.target, e.consuming, snapshot).await?;
+                link_target_if_held(&mut txn, s, n.index, &e.target, e.consuming, snapshot, &created_here).await?;
             }
             Action::Fetch(f) => {
-                txn.run(query("CREATE (n:Fetched {seq:$s, tmp_seq:$s, tmp_idx:$i})")
+                txn.run(query("CREATE (n:Fetched {offset:$s, tmp_offset:$s, tmp_idx:$i})")
                     .param("s", s).param("i", n.index as i64)).await
                     .map_err(|er| StoreError::Backend(er.to_string()))?;
                 wire_parties(&mut txn, s, n.index, "ACTED", &f.actors).await?;
-                link_target_if_held(&mut txn, s, n.index, &f.target, false, snapshot).await?;
+                link_target_if_held(&mut txn, s, n.index, &f.target, false, snapshot, &created_here).await?;
             }
         }
     }
@@ -147,14 +164,14 @@ async fn write_projection(
         if let Some(parent) = n.parent {
             if witnessed.contains(&parent) {
                 txn.run(query(
-                    "MATCH (p {tmp_seq:$s, tmp_idx:$pi}), (c {tmp_seq:$s, tmp_idx:$ci}) MERGE (p)-[:CONSEQUENCE {index:$pos}]->(c)"
+                    "MATCH (p {tmp_offset:$s, tmp_idx:$pi}), (c {tmp_offset:$s, tmp_idx:$ci}) MERGE (p)-[:CONSEQUENCE {index:$pos}]->(c)"
                 ).param("s", s).param("pi", parent as i64).param("ci", n.index as i64).param("pos", n.child_pos as i64))
                  .await.map_err(|e| StoreError::Backend(e.to_string()))?;
             }
         }
     }
     // 3. strip transient markers, set watermark (next expected sequence)
-    txn.run(query("MATCH (n {tmp_seq:$s}) REMOVE n.tmp_seq, n.tmp_idx").param("s", s)).await
+    txn.run(query("MATCH (n {tmp_offset:$s}) REMOVE n.tmp_offset, n.tmp_idx").param("s", s)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;
     txn.run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $next").param("next", s + 1)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -169,25 +186,28 @@ async fn write_projection(
 async fn wire_parties(txn: &mut neo4rs::Txn, s: i64, idx: usize, rel: &str, parties: &[PartyId]) -> Result<(), StoreError> {
     for p in parties {
         txn.run(query(&format!(
-            "MATCH (n {{tmp_seq:$s, tmp_idx:$i}}) MERGE (pa:Party {{party_id:$pid}}) MERGE (n)-[:{rel}]->(pa)"
+            "MATCH (n {{tmp_offset:$s, tmp_idx:$i}}) MERGE (pa:Party {{party_id:$pid}}) MERGE (n)-[:{rel}]->(pa)"
         )).param("s", s).param("i", idx as i64).param("pid", p.0.clone()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     }
     Ok(())
 }
 
-/// Archive/link the target only if P holds it (snapshot says Active/Archived).
-/// Divulged (Unknown) targets are not in P's graph, so the edge is omitted.
+/// Archive/link the target only if P holds it: the snapshot says Active or
+/// Archived, or this transaction creates it and P witnesses that create.
+/// Divulged targets are not in P's graph, so the edge is omitted.
 async fn link_target_if_held(
-    txn: &mut neo4rs::Txn, s: i64, idx: usize, target: &ContractId, consuming: bool, snapshot: &altcanton_store::SnapshotStore,
+    txn: &mut neo4rs::Txn, s: i64, idx: usize, target: &ContractId, consuming: bool,
+    snapshot: &altcanton_store::SnapshotStore, created_here: &std::collections::HashSet<String>,
 ) -> Result<(), StoreError> {
-    let held = matches!(snapshot.contract_info(target)?.status, ContractStatus::Active | ContractStatus::Archived);
+    let held = created_here.contains(&target.0)
+        || matches!(snapshot.contract_info(target)?.status, ContractStatus::Active | ContractStatus::Archived);
     if !held { return Ok(()); } // divulged target — omit edge
-    txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_seq:$s, tmp_idx:$i}) MERGE (n)-[:TARGET]->(c)")
+    txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_offset:$s, tmp_idx:$i}) MERGE (n)-[:TARGET]->(c)")
         .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     if consuming {
-        txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_seq:$s, tmp_idx:$i}) MERGE (n)-[:CONSUMES]->(c)")
+        txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_offset:$s, tmp_idx:$i}) MERGE (n)-[:CONSUMES]->(c)")
             .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     }
@@ -198,7 +218,7 @@ async fn link_target_if_held(
 /// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
 /// build one props map and `SET n += $props`.
 async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
-    const RESERVED: &[&str] = &["contract_id", "template_name", "choice_name", "seq", "tmp_seq", "tmp_idx"];
+    const RESERVED: &[&str] = &["contract_id", "template_name", "choice_name", "offset", "tmp_offset", "tmp_idx"];
     let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(format!("{:?}", e)))?;
     if fm.0.is_empty() { return Ok(()); }
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
@@ -209,7 +229,7 @@ async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, ar
         }
         props.insert(key, scalar_to_bolt(scalar));
     }
-    txn.run(query("MATCH (n {tmp_seq:$s, tmp_idx:$i}) SET n += $props")
+    txn.run(query("MATCH (n {tmp_offset:$s, tmp_idx:$i}) SET n += $props")
         .param("s", s).param("i", idx as i64).param("props", props))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     Ok(())
