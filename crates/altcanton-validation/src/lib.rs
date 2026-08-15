@@ -1,10 +1,13 @@
 pub mod authorization;
 pub mod consistency;
 pub mod error;
+pub mod partial;
 pub mod projection;
 pub mod store;
 
+pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use error::{Rejection, RejectionReason};
+pub use partial::check_root_authorization;
 pub use store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 
 use altcanton_model::transaction::Transaction;

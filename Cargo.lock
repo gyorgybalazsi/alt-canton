@@ -138,6 +138,7 @@ name = "altcanton-validation"
 version = "0.1.0"
 dependencies = [
  "altcanton-model",
+ "altcanton-testkit",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
