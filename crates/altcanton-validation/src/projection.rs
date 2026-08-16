@@ -9,9 +9,15 @@ pub struct ProjectedAction {
 }
 
 /// Informee set per action (§7.3): create -> stakeholders; exercise ->
-/// signatories(target) ∪ actors ∪ choice_observers; fetch -> signatories(target) ∪ actors.
+/// signatories(target) ∪ actors ∪ choice_observers, and for a **consuming**
+/// exercise also observers(target); fetch -> signatories(target) ∪ actors.
+///
+/// A consuming exercise ends the contract's life, so every stakeholder sees it.
+/// Without that an observer would hold the contract active for ever, and the
+/// union of the participants' projections would contain one contract both
+/// active and archived — which is not a ledger.
 pub fn informees(tx: &Transaction, store: &dyn LedgerStore) -> Result<Vec<ProjectedAction>, StoreError> {
-    let local_sigs = index_local_signatories(tx);
+    let local_sigs = index_local_stakeholders(tx);
     let mut out = Vec::new();
     for (idx, action) in tx.preorder() {
         out.push(ProjectedAction {
@@ -26,7 +32,7 @@ pub fn informees(tx: &Transaction, store: &dyn LedgerStore) -> Result<Vec<Projec
 /// an ancestor in the tree. Divulgence arises here (§7.3). Uses the *same* preorder
 /// indexing as `informees` (an explicit shared counter over the depth-first walk).
 pub fn projection_for(party: &PartyId, tx: &Transaction, store: &dyn LedgerStore) -> Result<Vec<usize>, StoreError> {
-    let local_sigs = index_local_signatories(tx);
+    let local_sigs = index_local_stakeholders(tx);
     let mut counter = 0usize;
     let mut out = Vec::new();
     for root in &tx.roots {
@@ -40,7 +46,7 @@ fn walk_indexed(
     party: &PartyId,
     ancestor_witnessed: bool,
     store: &dyn LedgerStore,
-    local_sigs: &HashMap<String, Vec<PartyId>>,
+    local_sigs: &LocalIndex,
     counter: &mut usize,
     out: &mut Vec<usize>,
 ) -> Result<(), StoreError> {
@@ -62,24 +68,43 @@ fn walk_indexed(
 fn action_informees(
     action: &Action,
     store: &dyn LedgerStore,
-    local_sigs: &HashMap<String, Vec<PartyId>>,
+    local_sigs: &LocalIndex,
 ) -> Result<Vec<PartyId>, StoreError> {
     Ok(match action {
         Action::Create(c) => dedup([c.signatories.clone(), c.observers.clone()].concat()),
         Action::Fetch(f) => dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.clone()].concat()),
-        Action::Exercise(ex) => dedup([
-            target_signatories(&ex.target, store, local_sigs)?,
-            ex.actors.clone(),
-            ex.choice_observers.clone(),
-        ].concat()),
+        Action::Exercise(ex) => {
+            let mut parties = target_signatories(&ex.target, store, local_sigs)?;
+            if ex.consuming {
+                parties.extend(target_observers(&ex.target, store, local_sigs)?);
+            }
+            parties.extend(ex.actors.clone());
+            parties.extend(ex.choice_observers.clone());
+            dedup(parties)
+        }
     })
 }
 
-fn index_local_signatories(tx: &Transaction) -> HashMap<String, Vec<PartyId>> {
-    fn rec(actions: &[Action], out: &mut HashMap<String, Vec<PartyId>>) {
+/// Stakeholders of a contract, as recorded on its create.
+struct LocalStakeholders {
+    signatories: Vec<PartyId>,
+    observers: Vec<PartyId>,
+}
+
+/// Contracts this transaction creates, so an action targeting one resolves its
+/// stakeholders without asking the store — the store has never heard of it.
+type LocalIndex = HashMap<String, LocalStakeholders>;
+
+fn index_local_stakeholders(tx: &Transaction) -> LocalIndex {
+    fn rec(actions: &[Action], out: &mut LocalIndex) {
         for a in actions {
             match a {
-                Action::Create(c) => { out.insert(c.contract_id.0.clone(), c.signatories.clone()); }
+                Action::Create(c) => {
+                    out.insert(c.contract_id.0.clone(), LocalStakeholders {
+                        signatories: c.signatories.clone(),
+                        observers: c.observers.clone(),
+                    });
+                }
                 Action::Exercise(ex) => rec(&ex.consequences, out),
                 Action::Fetch(_) => {}
             }
@@ -93,12 +118,23 @@ fn index_local_signatories(tx: &Transaction) -> HashMap<String, Vec<PartyId>> {
 fn target_signatories(
     target: &ContractId,
     store: &dyn LedgerStore,
-    local_sigs: &HashMap<String, Vec<PartyId>>,
+    local: &LocalIndex,
 ) -> Result<Vec<PartyId>, StoreError> {
-    if let Some(sigs) = local_sigs.get(&target.0) {
-        return Ok(sigs.clone());
+    if let Some(s) = local.get(&target.0) {
+        return Ok(s.signatories.clone());
     }
     store.contract_info(target).map(|i| i.signatories)
+}
+
+fn target_observers(
+    target: &ContractId,
+    store: &dyn LedgerStore,
+    local: &LocalIndex,
+) -> Result<Vec<PartyId>, StoreError> {
+    if let Some(s) = local.get(&target.0) {
+        return Ok(s.observers.clone());
+    }
+    store.contract_info(target).map(|i| i.observers)
 }
 
 fn dedup(mut v: Vec<PartyId>) -> Vec<PartyId> {
@@ -134,6 +170,48 @@ mod tests {
         let mut got = inf[0].informees.clone();
         got.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(got, vec![p("alice"), p("carol")]);
+    }
+
+    // A consuming exercise ends the contract's life, so every stakeholder must
+    // see it — signatories and observers alike (§7.3). Otherwise an observer
+    // holds the contract active for ever and the union of the participants'
+    // projections contains it both active and archived.
+    #[test]
+    fn consuming_exercise_informs_the_targets_observers() {
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+                signatories: vec![p("alice")], observers: vec![p("bob")], arguments: json!({}) }),
+            Action::Exercise(Exercise {
+                target: ContractId("c0".into()), choice: "Archive".into(),
+                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                consuming: true, consequences: vec![],
+            }),
+        ] };
+        let inf = informees(&tx, &EmptyStore).unwrap();
+        let mut got = inf[1].informees.clone();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, vec![p("alice"), p("bob")]);
+        // And so the observer witnesses the archival.
+        assert_eq!(projection_for(&p("bob"), &tx, &EmptyStore).unwrap(), vec![0, 1]);
+    }
+
+    // A non-consuming exercise leaves the contract alive, so an observer learns
+    // nothing from it and is not an informee.
+    #[test]
+    fn non_consuming_exercise_does_not_inform_the_targets_observers() {
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+                signatories: vec![p("alice")], observers: vec![p("bob")], arguments: json!({}) }),
+            Action::Exercise(Exercise {
+                target: ContractId("c0".into()), choice: "Touch".into(),
+                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                consuming: false, consequences: vec![],
+            }),
+        ] };
+        let inf = informees(&tx, &EmptyStore).unwrap();
+        assert_eq!(inf[1].informees, vec![p("alice")]);
+        // bob witnesses the create only.
+        assert_eq!(projection_for(&p("bob"), &tx, &EmptyStore).unwrap(), vec![0]);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! End-to-end proof of the 3b claim: the ledger is the union of per-participant
-//! projections. One real tonic sequencer orders two transactions; two
+//! projections. One real tonic sequencer orders four transactions; two
 //! participants, each with its OWN Neo4j database, apply what their parties
-//! witness. The two stores end up holding different graphs, and neither holds
-//! the whole ledger.
+//! witness. The two stores end up holding different graphs, neither holds the
+//! whole ledger, and no contract is active in one store and archived in the
+//! other.
 
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
@@ -94,12 +95,26 @@ fn create_c0() -> Transaction {
     }
 }
 
-fn archive_c0() -> Transaction {
+fn create_c1_private() -> Transaction {
+    Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("c1".into()),
+            code_ref: CodeRef("m#Private".into()),
+            signatories: vec![PartyId("alice".into())],
+            observers: vec![],
+            arguments: serde_json::json!({"amount": 7}),
+        })],
+    }
+}
+
+fn archive(cid: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(Exercise {
-            target: ContractId("c0".into()),
+            target: ContractId(cid.into()),
             choice: "Archive".into(),
             actors: vec![PartyId("alice".into())],
             choice_observers: vec![],
@@ -127,10 +142,15 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
         .subscribe(SubscribeRequest { subscriber: "bob-node".into() })
         .await.unwrap().into_inner();
 
-    // A third client submits: create c0 (alice signs, bob observes), then alice
-    // archives it. The sequencer assigns 0 and 1.
+    // A third client submits four transactions. c0 is shared: alice signs it and
+    // bob observes it. c1 is alice's alone. Both are then archived.
     let mut submitter = SequencerClient::connect(addr).await.unwrap();
-    for (expected, tx) in [(0u64, create_c0()), (1u64, archive_c0())] {
+    for (expected, tx) in [
+        (0u64, create_c0()),
+        (1u64, create_c1_private()),
+        (2u64, archive("c0")),
+        (3u64, archive("c1")),
+    ] {
         let resp = submitter.submit(SubmitRequest {
             sender: "submitter".into(),
             payload: codec::encode_bytes(&tx).unwrap(),
@@ -138,29 +158,36 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
         assert_eq!(resp.sequence, expected);
     }
 
-    drain_and_apply(&mut alice_stream, &alice_store, &[PartyId("alice".into())], 2).await;
-    drain_and_apply(&mut bob_stream, &bob_store, &[PartyId("bob".into())], 2).await;
+    drain_and_apply(&mut alice_stream, &alice_store, &[PartyId("alice".into())], 4).await;
+    drain_and_apply(&mut bob_stream, &bob_store, &[PartyId("bob".into())], 4).await;
 
-    // Stakeholder-completeness: alice signs c0, so she sees its whole history —
-    // the create and the archival. Her copy is archived.
+    // Stakeholder-completeness. Alice signs both contracts and sees the whole
+    // history of each, so both of her copies are archived.
     assert_eq!(status(&alice_store, "c0").await, Some(false));
+    assert_eq!(status(&alice_store, "c1").await, Some(false));
 
-    // Projection correctness and privacy: bob observes c0, so he sees the create.
-    // An exercise informs the target's signatories, its actors and its choice
-    // observers. Bob is none of those, so he never sees the archival and his copy
-    // stays active. The two participants genuinely disagree about c0's state,
-    // which is what a partial view means.
-    assert_eq!(status(&bob_store, "c0").await, Some(true));
-    assert_eq!(count_label(&bob_store, "Exercised").await, 0);
-    assert_eq!(count_label(&alice_store, "Exercised").await, 1);
+    // Bob observes c0, and a consuming exercise informs the target's
+    // stakeholders — signatories and observers alike. So bob sees c0's create
+    // and its archival, and his copy agrees with alice's. Without that rule he
+    // would hold c0 active for ever and the union below would contain one
+    // contract in two states.
+    assert_eq!(status(&bob_store, "c0").await, Some(false));
+    assert_eq!(count_label(&bob_store, "Exercised").await, 1);
 
-    // Union = the virtual ledger. Every action of the stream is witnessed by
-    // someone: the create by both, the archival by alice. Adding the two stores
-    // together reconstructs both actions, and neither store holds them alone.
-    assert_eq!(count_label(&alice_store, "Created").await, 1);
+    // Privacy. Bob is not a stakeholder of c1, so he sees neither its creation
+    // nor its archival, and the two stores genuinely differ.
+    assert_eq!(status(&bob_store, "c1").await, None);
+    assert_eq!(count_label(&alice_store, "Created").await, 2);
+    assert_eq!(count_label(&alice_store, "Exercised").await, 2);
     assert_eq!(count_label(&bob_store, "Created").await, 1);
 
+    // Union = the virtual ledger. Every action is witnessed by someone, so the
+    // two stores together reconstruct all four transactions, and neither holds
+    // them alone. No contract is active in one store and archived in the other.
+    assert_eq!(count_label(&alice_store, "Transaction").await, 4);
+    assert_eq!(count_label(&bob_store, "Transaction").await, 2);
+
     // Both participants processed the same ordered stream to the same point.
-    assert_eq!(alice_store.applied_seq().await.unwrap(), 1);
-    assert_eq!(bob_store.applied_seq().await.unwrap(), 1);
+    assert_eq!(alice_store.applied_seq().await.unwrap(), 3);
+    assert_eq!(bob_store.applied_seq().await.unwrap(), 3);
 }

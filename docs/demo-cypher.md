@@ -221,9 +221,10 @@ RETURN c.contract_id AS contract, c.template_name AS template,
 ORDER BY c.offset
 ```
 
-Alice holds `c0` archived, `c1` archived, and `c2` active. Bob holds `c0` **active**, because an exercise informs
-the target's signatories, its actors, and its choice observers — and bob is none of those for the
-archival. Bob has no `c1` at all. Both hold `c2`: alice signs it, and bob gets it by divulgence,
+Alice holds `c0` archived, `c1` archived, and `c2` active. Bob agrees that `c0` is archived: he
+observes it, and a consuming exercise informs the target's stakeholders — signatories and observers
+alike — so he sees the whole life of a contract he is a stakeholder of. He has no `c1` at all, and
+that is where the two stores differ. Both hold `c2`: alice signs it, and bob gets it by divulgence,
 because he witnessed the exercise that created it. Bob therefore holds a contract he is not a
 stakeholder of, which is what divulgence means.
 
@@ -259,8 +260,9 @@ RETURN t.offset AS seq, a.index AS action_index, labels(root)[0] AS root_kind,
 ORDER BY seq, action_index
 ```
 
-Alice returns four rows and bob two, because bob witnessed nothing of the last two transactions.
-Both show `Reveal` at seq 2 creating `c2`. Alice's `Reveal` also has `TARGET` and `CONSUMES` edges to
+Alice returns four rows and bob three: bob witnessed nothing of the create at seq 1, and the
+transaction at seq 4 was rejected by both, so it left no node in either store. Both show `Reveal` at
+seq 2 creating `c2`. Alice's `Reveal` also has `TARGET` and `CONSUMES` edges to
 `c1`; bob's has neither, because he does not hold `c1`.
 
 ```cypher

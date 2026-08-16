@@ -21,8 +21,9 @@
 //! only the process boundary is simulated.
 //!
 //! The five transactions below make the whole of 3b visible in the browser:
-//! the two stores diverge, bob ends up holding an event node that points at no
-//! contract, and alice rejects a double spend with no coordinator involved.
+//! the two stores hold different graphs, bob ends up holding an event node that
+//! points at no contract, and both participants reject a double spend with no
+//! coordinator between them.
 //! Each participant groups its own slice under a Transaction node of its own,
 //! so bob witnesses fewer transactions than alice and the graph says so.
 
@@ -103,8 +104,9 @@ fn scenario() -> Vec<(&'static str, Transaction)> {
             },
         ),
         (
-            "archive c0 — an exercise informs the target's signatories, its actors \
-             and its choice observers, and bob is none of those, so the two stores diverge",
+            "archive c0 — a consuming exercise informs the target's stakeholders, \
+             signatories and observers alike, so bob sees the archival of a contract \
+             he observes and the two copies agree",
             Transaction {
                 seed: Seed::ZERO,
                 submitters: vec![party("alice")],
@@ -120,8 +122,9 @@ fn scenario() -> Vec<(&'static str, Transaction)> {
             },
         ),
         (
-            "archive c0 again — alice already holds it archived and rejects it, \
-             which is first-sequenced-wins with no coordinator involved",
+            "archive c0 again — both hold it archived, so both reject it. \
+             That is first-sequenced-wins, agreed on by two participants \
+             with no coordinator between them",
             Transaction {
                 seed: Seed::ZERO,
                 submitters: vec![party("alice")],
@@ -230,9 +233,10 @@ fn guide_html(who: &str) -> String {
         slide(
             "Contracts held",
             "Every contract this participant stores, and whether it is still active. Compare the \
-             answer with the other participant's. They disagree about c0, because only alice \
-             witnesses its archival. Alice holds c1 archived; bob never saw c1 at all. Both hold \
-             c2, which the Reveal exercise created — bob only through divulgence.",
+             answer with the other participant's. Both agree that c0 is archived: bob observes \
+             it, and a consuming exercise informs the target's stakeholders. They differ on c1, \
+             which bob never saw at all. Both hold c2, which the Reveal exercise created — bob \
+             only through divulgence.",
             "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
         ),
         slide(
@@ -441,7 +445,7 @@ async fn main() -> Result<(), BoxError> {
     describe(&bob_store, "bob").await?;
 
     println!();
-    println!("The two stores disagree about c0, and neither holds the whole ledger.");
+    println!("The two stores hold different graphs, and neither holds the whole ledger.");
     println!("Browse alice at http://localhost:7474 and bob at http://localhost:7475");
     println!("(neo4j/password; in bob's browser connect to neo4j://localhost:7688).");
     println!("Each browser plays its own guide on connect, with the queries ready to click.");

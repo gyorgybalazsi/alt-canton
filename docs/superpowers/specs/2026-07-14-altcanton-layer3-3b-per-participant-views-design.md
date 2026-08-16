@@ -55,6 +55,21 @@ A **port (trait)** — call it `ParticipantView` — with (all `async`, since Ne
 
 The **Neo4j-per-participant** implementation reuses `altcanton-store`'s connection + schema + write primitives and its `snapshot_for`/`contract_info_async` reads. Each participant process owns its **own** Neo4j database (its own connection). There is **no shared graph** across participants — the whole point of Layer 3. Because the participant is the **sole serial writer** of its store (§6), no re-read/lock is needed between snapshot and apply.
 
+**Amendment (2026-08-17): a consuming exercise informs the target's observers.** As first built,
+`projection.rs` made the informees of an exercise `signatories(target) ∪ actors ∪ choice-observers`,
+and §8.4 accepted the consequence: an *observer* of a contract never learned it was archived, so its
+Active status could be stale for ever. That is weaker than the DA ledger model, which makes the
+target's **stakeholders** — signatories ∪ observers — informees of a *consuming* exercise, precisely
+so every stakeholder sees a contract's whole life. The weaker rule also broke this spec's headline
+claim: if one participant holds a contract active and another holds it archived, the union of the
+projections contains that contract in two states, and a union like that is not a ledger. A consuming
+exercise now informs the target's observers as well. A non-consuming one does not — it leaves the
+contract alive, so an observer learns nothing from it. This is a **Layer 1** change: it is the
+ledger model's rule, not a Layer 3 workaround. Consequences: stakeholder-completeness (§8.4) now
+holds for observers as well as signatories, and the divergence note in §6 narrows — every
+stakeholder of a contested contract now witnesses the conflict and rejects the loser alike, so
+participants disagree only about transactions they witness merely in part.
+
 **Amendment (2026-08-16): a per-participant `Transaction` node.** As first built, a participant
 stored only event nodes and their induced edges, with no transaction node — the reasoning being that
 a transaction node stands for the whole transaction, which the participant did not witness. In
