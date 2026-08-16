@@ -167,8 +167,10 @@ witness. Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7
 <http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
 `neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
 
-**You do not have to paste these.** Each browser plays its own guide as soon as it connects, with
-every query below as a clickable block. Click one to run it, and click the star to keep it in
+**You do not have to paste these.** Each browser applies this demo's stylesheet and plays its own
+guide as soon as it connects. Nodes get readable captions — a contract shows its id, an exercise its
+choice name, a party its name — instead of being grey circles, and every query below arrives as a
+clickable block. Click one to run it, and click the star to keep it in
 Favourites. The demo serves the guides from <http://localhost:8474>, so leave it running while you
 browse; each container points at its own guide through `browser.post_connect_cmd`. If the demo is
 not running, the browser reports that it could not fetch the guide, and the queries below still
@@ -177,6 +179,12 @@ work by hand.
 Favourites themselves live in the browser's localStorage, which no server can write, and
 `localhost:7474` and `localhost:7475` are separate origins with separate Favourites. The guide is
 how the queries get to you; starring is how they stay.
+
+Reapply the styling by hand with `:style http://localhost:8474/demo.grass`, and drop it with
+`:style reset`. GraSS selects on labels and properties only, so an archived contract cannot be
+coloured differently from an active one: archival is an incoming `CONSUMES` edge here, not a
+property. Neo4j Bloom would style on more, but it needs the Enterprise image and a license, which
+`just demo-layer3-up` deliberately does not require.
 
 > **Keep this current.** These queries target the projection written by
 > `crates/altcanton-view/src/pipeline.rs`, and the demo in

@@ -9,6 +9,10 @@
 //!    set the connect URL to `neo4j://localhost:7688`, because the browser
 //!    defaults to port 7687, which is alice's database.
 //!
+//! Each browser applies this demo's stylesheet and plays its own guide as soon
+//! as it connects, so nodes carry readable captions instead of being grey
+//! circles, and the queries arrive ready to click.
+//!
 //! Override the connections with env vars: ALICE_STORE_URI, BOB_STORE_URI,
 //! STORE_USER, STORE_PASSWORD.
 //!
@@ -145,6 +149,62 @@ fn slide(title: &str, text: &str, cypher: &str) -> String {
     )
 }
 
+/// A Neo4j Browser stylesheet (GraSS), applied automatically alongside the
+/// guide. Without it every node is an unlabelled grey circle and you have to
+/// click one to learn what it is. GraSS selects on labels and properties only,
+/// so an archived contract cannot be styled apart from an active one — archival
+/// is an incoming CONSUMES edge here, not a property.
+fn stylesheet() -> &'static str {
+    r#"node {
+  diameter: 50px;
+  color: #A5ABB6;
+  border-color: #9AA1AC;
+  border-width: 2px;
+  text-color-internal: #FFFFFF;
+  font-size: 10px;
+}
+relationship {
+  color: #A5ABB6;
+  shaft-width: 1px;
+  font-size: 8px;
+  padding: 3px;
+  text-color-external: #000000;
+  text-color-internal: #FFFFFF;
+  caption: "<type>";
+}
+node.Created {
+  color: #68BDF6;
+  border-color: #5CA8DB;
+  diameter: 65px;
+  caption: "{contract_id}";
+}
+node.Exercised {
+  color: #FFC454;
+  border-color: #D7A013;
+  diameter: 55px;
+  caption: "{choice_name}";
+}
+node.Fetched {
+  color: #6DCE9E;
+  border-color: #60B58B;
+  diameter: 55px;
+  caption: "fetch";
+}
+node.Party {
+  color: #C990C0;
+  border-color: #B261A5;
+  diameter: 50px;
+  caption: "{party_id}";
+}
+node.Counter {
+  color: #D9D9D9;
+  border-color: #BDBDBD;
+  diameter: 30px;
+  caption: "{name}";
+}
+"#
+}
+
 /// The guide Neo4j Browser plays when it connects to this participant's store.
 fn guide_html(who: &str) -> String {
     let other = if who == "alice" { "bob" } else { "alice" };
@@ -221,14 +281,18 @@ async fn serve_guides(port: u16) -> Result<(), BoxError> {
                 let mut parts = req.split_whitespace();
                 let method = parts.next().unwrap_or("GET");
                 let path = parts.next().unwrap_or("/");
-                let body = match path {
-                    "/alice.html" => guide_html("alice"),
-                    "/bob.html" => guide_html("bob"),
-                    _ => "<p>Try /alice.html or /bob.html</p>".to_string(),
+                let (body, content_type) = match path {
+                    "/alice.html" => (guide_html("alice"), "text/html; charset=utf-8"),
+                    "/bob.html" => (guide_html("bob"), "text/html; charset=utf-8"),
+                    "/demo.grass" => (stylesheet().to_string(), "text/plain; charset=utf-8"),
+                    _ => (
+                        "<p>Try /alice.html, /bob.html or /demo.grass</p>".to_string(),
+                        "text/html; charset=utf-8",
+                    ),
                 };
                 let body = if method == "OPTIONS" { String::new() } else { body };
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
                      Content-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n\
                      Access-Control-Allow-Methods: GET, OPTIONS\r\n\
                      Access-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n{}",
@@ -317,6 +381,7 @@ async fn main() -> Result<(), BoxError> {
     serve_guides(guide_port).await?;
 
     println!("guides:        http://localhost:{guide_port}/alice.html and /bob.html");
+    println!("stylesheet:    http://localhost:{guide_port}/demo.grass");
     println!("alice's store: {alice_uri}");
     println!("bob's store:   {bob_uri}");
     let alice_store = ParticipantStore::connect(&alice_uri, &user, &pass).await?;
