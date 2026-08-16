@@ -111,6 +111,9 @@ async fn divulged_targets_stored_without_edges() {
     assert_eq!(n.next().await.unwrap().unwrap().get::<i64>("c").unwrap(), 2);
     assert_eq!(count_rel(&store, "TARGET").await, 0);
     assert_eq!(count_rel(&store, "CONSUMES").await, 0);
+    // Both nodes are witnessed, so the tree edge between them survives the
+    // projection: the fetch is stored as a consequence of the exercise.
+    assert_eq!(count_rel(&store, "CONSEQUENCE").await, 1);
 }
 
 fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {

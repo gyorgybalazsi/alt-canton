@@ -73,8 +73,9 @@ fn scenario() -> Vec<(&'static str, Transaction)> {
             },
         ),
         (
-            "exercise Reveal on c1 — bob is a choice observer but holds no c1, \
-             so his copy of the event points at nothing",
+            "exercise Reveal on c1 — it consumes c1 and creates c2 as a consequence. \
+             Bob is a choice observer, so he witnesses the exercise and, by divulgence, \
+             c2 as well — even though he holds no c1 for the event to point at",
             Transaction {
                 seed: Seed::ZERO,
                 submitters: vec![party("alice")],
@@ -84,8 +85,14 @@ fn scenario() -> Vec<(&'static str, Transaction)> {
                     actors: vec![party("alice")],
                     choice_observers: vec![party("bob")],
                     argument: serde_json::json!({"note": "look at this"}),
-                    consuming: false,
-                    consequences: vec![],
+                    consuming: true,
+                    consequences: vec![Action::Create(Create {
+                        contract_id: ContractId("c2".into()),
+                        code_ref: CodeRef("demo#Revealed".into()),
+                        signatories: vec![party("alice")],
+                        observers: vec![],
+                        arguments: serde_json::json!({"amount": 7, "revealed": true}),
+                    })],
                 })],
             },
         ),
@@ -155,16 +162,29 @@ fn guide_html(who: &str) -> String {
         slide(
             "Contracts held",
             "Every contract this participant stores, and whether it is still active. Compare the \
-             answer with the other participant's: they disagree about c0, because only alice \
-             witnesses its archival.",
+             answer with the other participant's. They disagree about c0, because only alice \
+             witnesses its archival. Alice holds c1 archived; bob never saw c1 at all. Both hold \
+             c2, which the Reveal exercise created — bob only through divulgence.",
             "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
         ),
         slide(
             "Divulged events",
             "An event that points at no contract is correct, not corruption. The participant \
              witnessed an action on a contract it is not a stakeholder of, so it keeps the event \
-             and stores no contract it was never told about. Empty for alice, one row for bob.",
+             and stores no contract it was never told about. Empty for alice, one row for bob: \
+             the Reveal exercise, whose target c1 bob never saw.",
             "MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }\nRETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties",
+        ),
+        slide(
+            "Transaction structure",
+            "Nothing separates one transaction from the next in this graph, because a participant \
+             stores a pruned sub-forest with no transaction node of its own. Only the offset \
+             orders the events. A CONSEQUENCE edge is the one piece of tree structure that \
+             survives, and it appears only between two events the participant witnessed. Here it \
+             joins the Reveal exercise to the contract it created. Bob has this edge too: he \
+             witnessed the exercise, so divulgence gave him its consequence, a contract he is not \
+             a stakeholder of.",
+            "MATCH (x:Exercised)-[r:CONSEQUENCE]->(child)\nRETURN x.choice_name AS choice, x.offset AS seq, r.index AS child_index,\n       labels(child)[0] AS child_kind, child.contract_id AS created",
         ),
         slide(
             "Who sees what",
@@ -260,7 +280,7 @@ async fn count(store: &ParticipantStore, cypher: &str) -> Result<i64, BoxError> 
 
 async fn describe(store: &ParticipantStore, name: &str) -> Result<(), BoxError> {
     println!("\n{name}'s store");
-    for cid in ["c0", "c1"] {
+    for cid in ["c0", "c1", "c2"] {
         match store.inner.resolve_contract(&ContractId(cid.into())).await? {
             Some(row) => println!(
                 "  {cid}  {}  {}  signatories={:?} observers={:?}  {}",
@@ -279,7 +299,9 @@ async fn describe(store: &ParticipantStore, name: &str) -> Result<(), BoxError> 
         "MATCH (n:Exercised) WHERE NOT EXISTS { (n)-[:TARGET]->() } RETURN count(n) AS c",
     )
     .await?;
+    let tree = count(store, "MATCH ()-[r:CONSEQUENCE]->() RETURN count(r) AS c").await?;
     println!("  exercise events: {events}, of which {dangling} point at no contract");
+    println!("  consequence edges: {tree}");
     println!("  applied through seq {}", store.applied_seq().await?);
     Ok(())
 }

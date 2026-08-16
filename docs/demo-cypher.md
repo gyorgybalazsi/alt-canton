@@ -213,9 +213,11 @@ RETURN c.contract_id AS contract, c.template_name AS template,
 ORDER BY c.offset
 ```
 
-Alice holds `c0` archived and `c1` active. Bob holds `c0` **active**, because an exercise informs
+Alice holds `c0` archived, `c1` archived, and `c2` active. Bob holds `c0` **active**, because an exercise informs
 the target's signatories, its actors, and its choice observers — and bob is none of those for the
-archival. Bob has no `c1` at all.
+archival. Bob has no `c1` at all. Both hold `c2`: alice signs it, and bob gets it by divulgence,
+because he witnessed the exercise that created it. Bob therefore holds a contract he is not a
+stakeholder of, which is what divulgence means.
 
 ```cypher
 // Divulged events: witnessed, but pointing at no contract in this store.
@@ -223,7 +225,27 @@ MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }
 RETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties
 ```
 
-Empty for alice. One row for bob, the `Reveal` exercise.
+Empty for alice. One row for bob, the `Reveal` exercise, whose target `c1` he never saw.
+
+## Transaction structure
+
+Nothing in this graph separates one transaction from the next, because a participant stores a pruned
+sub-forest with no transaction node of its own. Five transactions produce one picture, and only
+`offset` orders the events. Reading a parent-child relationship into two events that merely sit next
+to each other is the easiest mistake to make here.
+
+`CONSEQUENCE` is the one piece of tree structure that survives projection, and it joins two events
+**only when the participant witnessed both**.
+
+```cypher
+// Exercises and what they created as consequences.
+MATCH (x:Exercised)-[r:CONSEQUENCE]->(child)
+RETURN x.choice_name AS choice, x.offset AS seq, r.index AS child_index,
+       labels(child)[0] AS child_kind, child.contract_id AS created
+```
+
+Both stores return one row: `Reveal` created `c2`. Alice's `Reveal` also has `TARGET` and `CONSUMES`
+edges to `c1`; bob's has neither, because he does not hold `c1`.
 
 ```cypher
 // How far this participant has applied the ordered stream.
@@ -241,7 +263,8 @@ OPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Counter
 RETURN n, r, m
 ```
 
-Alice's graph is connected. Bob's has a floating `Exercised` node — see above.
+Alice's graph is connected. Bob's `Reveal` reaches `c2` through its `CONSEQUENCE` edge but touches
+no target, so that pair hangs off the rest of his graph — see "Divulged events" above.
 
 ## Reset between runs
 
