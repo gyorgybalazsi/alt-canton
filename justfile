@@ -3,6 +3,9 @@
 neo4j_image := "neo4j:5"
 neo4j_name := "altcanton-neo4j"
 neo4j_auth := "neo4j/password"
+# Layer 3 gives every participant its own database, so the demo needs two.
+neo4j_alice := "altcanton-neo4j-alice"
+neo4j_bob := "altcanton-neo4j-bob"
 
 # List available recipes
 default:
@@ -44,6 +47,38 @@ demo-layer2-up: neo4j
     done
     just build-contracts
     cargo run -p altcanton-execution --example demo
+
+# Start the two per-participant Neo4j databases for the Layer 3 demo.
+# alice: browser http://localhost:7474, bolt neo4j://localhost:7687
+# bob:   browser http://localhost:7475, bolt neo4j://localhost:7688
+# Stop `just neo4j` first — alice reuses its ports.
+neo4j-layer3:
+    docker run -d --rm --name {{neo4j_alice}} \
+      -p 7474:7474 -p 7687:7687 \
+      -e NEO4J_AUTH={{neo4j_auth}} {{neo4j_image}}
+    docker run -d --rm --name {{neo4j_bob}} \
+      -p 7475:7474 -p 7688:7687 \
+      -e NEO4J_AUTH={{neo4j_auth}} {{neo4j_image}}
+
+# Stop the two databases started by `just neo4j-layer3`
+neo4j-layer3-stop:
+    -docker rm -f {{neo4j_alice}}
+    -docker rm -f {{neo4j_bob}}
+
+# Run the Layer 3 demo against already-running databases (see `just neo4j-layer3`)
+demo-layer3:
+    cargo run -p altcanton-participant --example demo_layer3
+
+# One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo
+demo-layer3-up: neo4j-layer3
+    @echo "Waiting for both Neo4j databases to accept connections..."
+    @for i in $(seq 1 40); do \
+        if docker exec {{neo4j_alice}} cypher-shell -u neo4j -p password 'RETURN 1' >/dev/null 2>&1 \
+        && docker exec {{neo4j_bob}} cypher-shell -u neo4j -p password 'RETURN 1' >/dev/null 2>&1; \
+        then echo "ready"; break; fi; \
+        sleep 3; \
+    done
+    cargo run -p altcanton-participant --example demo_layer3
 
 # Run the full workspace test suite (needs Docker for the integration tests)
 test:

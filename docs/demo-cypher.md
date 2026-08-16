@@ -156,3 +156,87 @@ The ledger is append-only, so re-running the demo mints fresh contracts each tim
 ```cypher
 MATCH (n) DETACH DELETE n
 ```
+
+---
+
+# Layer 3: participant stores
+
+Everything above describes the single graph Layers 1 and 2 write. From Layer 3 (3b) there is no
+single graph. Each participant owns its own database and stores only the sub-DAG its parties
+witness. Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
+<http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
+`neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
+
+> **Keep this current.** These queries target the projection written by
+> `crates/altcanton-view/src/pipeline.rs`, and the demo in
+> `crates/altcanton-participant/examples/demo_layer3.rs`.
+
+## How a participant store differs
+
+Event nodes, party nodes, and their `TARGET`/`CONSUMES`/`CONSEQUENCE`/role edges look exactly as
+documented above, and carry the same `offset` property. Four things differ:
+
+| | Layer 1/2 store | Participant store |
+|---|---|---|
+| `(:Transaction)`, `[:REQUESTED]`, `[:ACTION]` | present | **absent** — a participant stores a pruned sub-forest, with no transaction node of its own |
+| `(:Counter)` | `{name:'offset'}`, the offset allocator | `{name:'applied_seq'}`, holding the **next expected** sequence — so `0` means nothing applied yet |
+| `[:TARGET]` / `[:CONSUMES]` | always written | written **only when this participant holds the target** |
+| `_lock` | written during commit | never — the participant is the sole serial writer of its own store |
+
+**An event node that points at no contract is correct, not corruption.** A participant witnesses an
+action on a contract it is not a stakeholder of — divulgence — and it must not store a contract it
+was never told about. So it keeps the event and omits the edge. In the demo, bob is a choice
+observer on `Reveal`, whose target `c1` he does not hold.
+
+## The two views side by side
+
+Run this in **both** browsers. The results differ, and that is the whole point.
+
+```cypher
+// Every contract this participant holds, and whether it is still active.
+MATCH (c:Created)
+RETURN c.contract_id AS contract, c.template_name AS template,
+       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,
+       c{.*} AS properties
+ORDER BY c.offset
+```
+
+Alice holds `c0` archived and `c1` active. Bob holds `c0` **active**, because an exercise informs
+the target's signatories, its actors, and its choice observers — and bob is none of those for the
+archival. Bob has no `c1` at all.
+
+```cypher
+// Divulged events: witnessed, but pointing at no contract in this store.
+MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }
+RETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties
+```
+
+Empty for alice. One row for bob, the `Reveal` exercise.
+
+```cypher
+// How far this participant has applied the ordered stream.
+// The counter holds the NEXT expected sequence, so subtract one.
+MATCH (c:Counter {name:'applied_seq'}) RETURN c.value - 1 AS applied_through
+```
+
+Both report 4. Bob applied every message, but witnessed nothing in three of them.
+
+## The whole picture (visual)
+
+```cypher
+MATCH (n) WHERE NOT n:Counter
+OPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Counter
+RETURN n, r, m
+```
+
+Alice's graph is connected. Bob's has a floating `Exercised` node — see above.
+
+## Reset between runs
+
+Each participant has its own database, so clear **both**:
+
+```cypher
+MATCH (n) DETACH DELETE n
+```
+
+Or drop the containers with `just neo4j-layer3-stop`.

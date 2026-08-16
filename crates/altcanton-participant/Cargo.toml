@@ -17,6 +17,7 @@ tokio-stream = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 serde_json = { workspace = true }
+neo4rs = { workspace = true }
 
 [[bin]]
 name = "altcanton-participant"

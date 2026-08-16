@@ -85,6 +85,7 @@ dependencies = [
  "altcanton-proto",
  "altcanton-sync",
  "altcanton-view",
+ "neo4rs",
  "serde_json",
  "testcontainers",
  "testcontainers-modules",
