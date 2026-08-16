@@ -23,6 +23,8 @@
 //! The five transactions below make the whole of 3b visible in the browser:
 //! the two stores diverge, bob ends up holding an event node that points at no
 //! contract, and alice rejects a double spend with no coordinator involved.
+//! Each participant groups its own slice under a Transaction node of its own,
+//! so bob witnesses fewer transactions than alice and the graph says so.
 
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
@@ -196,6 +198,12 @@ node.Party {
   diameter: 50px;
   caption: "{party_id}";
 }
+node.Transaction {
+  color: #F79767;
+  border-color: #F36924;
+  diameter: 60px;
+  caption: "tx @{offset}";
+}
 node.Counter {
   color: #D9D9D9;
   border-color: #BDBDBD;
@@ -237,14 +245,14 @@ fn guide_html(who: &str) -> String {
         ),
         slide(
             "Transaction structure",
-            "Nothing separates one transaction from the next in this graph, because a participant \
-             stores a pruned sub-forest with no transaction node of its own. Only the offset \
-             orders the events. A CONSEQUENCE edge is the one piece of tree structure that \
-             survives, and it appears only between two events the participant witnessed. Here it \
-             joins the Reveal exercise to the contract it created. Bob has this edge too: he \
-             witnessed the exercise, so divulgence gave him its consequence, a contract he is not \
-             a stakeholder of.",
-            "MATCH (x:Exercised)-[r:CONSEQUENCE]->(child)\nRETURN x.choice_name AS choice, x.offset AS seq, r.index AS child_index,\n       labels(child)[0] AS child_kind, child.contract_id AS created",
+            "Each Transaction node groups one participant's slice of one transaction, and holds \
+             nothing else. An ACTION edge points at a root of that slice, and its index says where \
+             the action sat in the original transaction, so pruning never renumbers it. A \
+             CONSEQUENCE edge joins two events the participant witnessed. Here it joins the Reveal \
+             exercise to the contract it created. Bob has that edge too: he witnessed the \
+             exercise, so divulgence gave him its consequence, a contract he is not a stakeholder \
+             of.",
+            "MATCH (t:Transaction)-[a:ACTION]->(root)\nOPTIONAL MATCH (root)-[c:CONSEQUENCE]->(child)\nRETURN t.offset AS seq, a.index AS action_index, labels(root)[0] AS root_kind,\n       coalesce(root.contract_id, root.choice_name) AS root_is,\n       child.contract_id AS consequence\nORDER BY seq, action_index",
         ),
         slide(
             "Who sees what",
@@ -366,6 +374,8 @@ async fn describe(store: &ParticipantStore, name: &str) -> Result<(), BoxError> 
     let tree = count(store, "MATCH ()-[r:CONSEQUENCE]->() RETURN count(r) AS c").await?;
     println!("  exercise events: {events}, of which {dangling} point at no contract");
     println!("  consequence edges: {tree}");
+    let txs = count(store, "MATCH (t:Transaction) RETURN count(t) AS c").await?;
+    println!("  transactions witnessed: {txs} of 5");
     println!("  applied through seq {}", store.applied_seq().await?);
     Ok(())
 }

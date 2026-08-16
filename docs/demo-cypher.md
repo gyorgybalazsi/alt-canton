@@ -198,7 +198,7 @@ documented above, and carry the same `offset` property. Four things differ:
 
 | | Layer 1/2 store | Participant store |
 |---|---|---|
-| `(:Transaction)`, `[:REQUESTED]`, `[:ACTION]` | present | **absent** — a participant stores a pruned sub-forest, with no transaction node of its own |
+| `(:Transaction)`, `[:REQUESTED]`, `[:ACTION]` | one node per committed transaction, its `ACTION` edges pointing at the transaction's real roots | one node per **applied** transaction, holding only what this participant witnessed. Its `ACTION` edges point at the roots of the pruned sub-forest, which are not always the real roots. A transaction the participant witnessed nothing of leaves no node at all |
 | `(:Counter)` | `{name:'offset'}`, the offset allocator | `{name:'applied_seq'}`, holding the **next expected** sequence — so `0` means nothing applied yet |
 | `[:TARGET]` / `[:CONSUMES]` | always written | written **only when this participant holds the target** |
 | `_lock` | written during commit | never — the participant is the sole serial writer of its own store |
@@ -237,23 +237,38 @@ Empty for alice. One row for bob, the `Reveal` exercise, whose target `c1` he ne
 
 ## Transaction structure
 
-Nothing in this graph separates one transaction from the next, because a participant stores a pruned
-sub-forest with no transaction node of its own. Five transactions produce one picture, and only
-`offset` orders the events. Reading a parent-child relationship into two events that merely sit next
-to each other is the easiest mistake to make here.
+Each `Transaction` node groups one participant's slice of one transaction and holds nothing else.
+Its `offset` is the global sequence the sequencer assigned. A participant that witnessed nothing of
+a transaction stores no node for it, so counting these nodes counts what a participant actually saw.
 
-`CONSEQUENCE` is the one piece of tree structure that survives projection, and it joins two events
-**only when the participant witnessed both**.
+Two edge types carry the tree, and they mean different things:
+
+- `ACTION` points at a **root of the pruned sub-forest** — a witnessed event whose parent this
+  participant did not witness. Its `index` is the action's preorder position in the *original*
+  transaction. Pruning never renumbers it, so an `index` of 1 on a lone root tells you the
+  participant is holding a nested action whose parent it never saw.
+- `CONSEQUENCE` joins two events **the participant witnessed both of**.
 
 ```cypher
-// Exercises and what they created as consequences.
-MATCH (x:Exercised)-[r:CONSEQUENCE]->(child)
-RETURN x.choice_name AS choice, x.offset AS seq, r.index AS child_index,
-       labels(child)[0] AS child_kind, child.contract_id AS created
+// This participant's slice of each transaction: its roots and their consequences.
+MATCH (t:Transaction)-[a:ACTION]->(root)
+OPTIONAL MATCH (root)-[c:CONSEQUENCE]->(child)
+RETURN t.offset AS seq, a.index AS action_index, labels(root)[0] AS root_kind,
+       coalesce(root.contract_id, root.choice_name) AS root_is,
+       child.contract_id AS consequence
+ORDER BY seq, action_index
 ```
 
-Both stores return one row: `Reveal` created `c2`. Alice's `Reveal` also has `TARGET` and `CONSUMES`
-edges to `c1`; bob's has neither, because he does not hold `c1`.
+Alice returns four rows and bob two, because bob witnessed nothing of the last two transactions.
+Both show `Reveal` at seq 2 creating `c2`. Alice's `Reveal` also has `TARGET` and `CONSUMES` edges to
+`c1`; bob's has neither, because he does not hold `c1`.
+
+```cypher
+// Who asked for each transaction. Root authorization is judged against these parties.
+MATCH (p:Party)-[:REQUESTED]->(t:Transaction)
+RETURN t.offset AS seq, collect(p.party_id) AS submitters
+ORDER BY seq
+```
 
 ```cypher
 // How far this participant has applied the ordered stream.

@@ -7,6 +7,13 @@
 //! ordered history, so one vocabulary serves both layers and
 //! `altcanton_store`'s readers skip the structural keys when they rebuild a
 //! contract's payload.
+//!
+//! Each applied transaction also gets a `Transaction` node of its own, holding
+//! only what this participant witnessed of it. Without one, events from
+//! different transactions sit side by side with nothing to tell them apart, and
+//! a reader infers structure that is not there. Its `ACTION` edges point at the
+//! roots of the pruned sub-forest, which are not always the transaction's real
+//! roots — see the tree-wiring step below.
 
 use crate::store::ParticipantStore;
 use altcanton_model::transaction::{Action, Transaction};
@@ -124,7 +131,14 @@ async fn write_projection(
             _ => None,
         })
         .collect();
-    // 1. create the witnessed event nodes with transient markers
+    // 1. the participant's own node for this transaction. It groups this
+    //    participant's slice and nothing more: the events below are only the
+    //    witnessed ones. `offset` is the global sequence, which identifies the
+    //    transaction in this store.
+    txn.run(query("CREATE (t:Transaction {offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})")
+        .param("s", s).param("seed", tx.seed.0.to_vec())).await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    // 2. create the witnessed event nodes with transient markers
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
         match n.action {
@@ -157,10 +171,21 @@ async fn write_projection(
             }
         }
     }
-    // 2. wire CONSEQUENCE edges between witnessed parent/child (ACTION roots omitted
-    //    — no per-participant Transaction node in 3b)
+    // 3. wire the tree. A CONSEQUENCE edge joins two witnessed events. A node
+    //    whose parent this participant did not witness is a root of the pruned
+    //    sub-forest, so the Transaction node points at it with an ACTION edge
+    //    whose `index` is the action's preorder position in the ORIGINAL
+    //    transaction — pruning must not renumber where an action really sat.
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
+        let parent_witnessed = n.parent.is_some_and(|p| witnessed.contains(&p));
+        if !parent_witnessed {
+            txn.run(query(
+                "MATCH (t:Transaction {tmp_offset:$s, tmp_tx:true}), (n {tmp_offset:$s, tmp_idx:$i}) \
+                 MERGE (t)-[:ACTION {index:$i}]->(n)"
+            ).param("s", s).param("i", n.index as i64))
+             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
         if let Some(parent) = n.parent {
             if witnessed.contains(&parent) {
                 txn.run(query(
@@ -170,8 +195,17 @@ async fn write_projection(
             }
         }
     }
-    // 3. strip transient markers, set watermark (next expected sequence)
-    txn.run(query("MATCH (n {tmp_offset:$s}) REMOVE n.tmp_offset, n.tmp_idx").param("s", s)).await
+    // 4. record who asked for the transaction. Root authorization is judged
+    //    against the submitters, so the graph should say who they were.
+    for p in &tx.submitters {
+        txn.run(query(
+            "MATCH (t:Transaction {tmp_offset:$s, tmp_tx:true}) \
+             MERGE (pa:Party {party_id:$pid}) MERGE (pa)-[:REQUESTED]->(t)"
+        ).param("s", s).param("pid", p.0.clone()))
+         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+    // 5. strip transient markers, set watermark (next expected sequence)
+    txn.run(query("MATCH (n {tmp_offset:$s}) REMOVE n.tmp_offset, n.tmp_idx, n.tmp_tx").param("s", s)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;
     txn.run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $next").param("next", s + 1)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;

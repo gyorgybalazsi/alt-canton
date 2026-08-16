@@ -179,3 +179,80 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
 }
+
+async fn count_label(store: &ParticipantStore, label: &str) -> i64 {
+    let mut r = store.inner.graph
+        .execute(neo4rs::query(&format!("MATCH (n:{label}) RETURN count(n) AS c")))
+        .await.unwrap();
+    r.next().await.unwrap().unwrap().get::<i64>("c").unwrap()
+}
+
+/// A participant groups its slice under a Transaction node of its own, so events
+/// from different transactions are told apart in the graph. The node holds only
+/// what this participant witnessed.
+#[tokio::test]
+async fn each_applied_transaction_gets_its_own_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, 1, &archive_tx("c0", "alice"), &alice).await.unwrap();
+
+    assert_eq!(count_label(&store, "Transaction").await, 2);
+    // One ACTION edge per transaction: each has a single witnessed root.
+    assert_eq!(count_rel(&store, "ACTION").await, 2);
+    // The submitter is recorded, because root authorization is judged against it.
+    assert_eq!(count_rel(&store, "REQUESTED").await, 2);
+
+    let mut r = store.inner.graph
+        .execute(neo4rs::query(
+            "MATCH (t:Transaction)-[a:ACTION]->(n) RETURN t.offset AS seq, a.index AS idx, labels(n)[0] AS kind ORDER BY seq"))
+        .await.unwrap();
+    let mut rows = Vec::new();
+    while let Some(row) = r.next().await.unwrap() {
+        rows.push((row.get::<i64>("seq").unwrap(), row.get::<i64>("idx").unwrap(), row.get::<String>("kind").unwrap()));
+    }
+    assert_eq!(rows, vec![(0, 0, "Created".to_string()), (1, 0, "Exercised".to_string())]);
+}
+
+/// A participant that witnesses only a nested action stores that action as a
+/// root of its own sub-forest. The ACTION edge records where the action really
+/// sat in the transaction, not where it sits after pruning.
+#[tokio::test]
+async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
+    let (_c, store) = start().await;
+    let bob = [PartyId("bob".into())];
+    // alice exercises on her own contract; the consequence creates a contract bob
+    // signs. Bob is not an informee of the exercise, so he witnesses index 1 only.
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("A".into()),
+            choice: "Split".into(),
+            actors: vec![PartyId("alice".into())],
+            choice_observers: vec![],
+            argument: serde_json::json!({}),
+            consuming: false,
+            consequences: vec![Action::Create(Create {
+                contract_id: ContractId("c9".into()),
+                code_ref: CodeRef("m#T".into()),
+                signatories: vec![PartyId("bob".into())],
+                observers: vec![],
+                arguments: serde_json::json!({}),
+            })],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, 0, &tx, &bob).await.unwrap(), ApplyOutcome::Applied));
+
+    // Bob stored the create and not the exercise above it.
+    assert_eq!(count_label(&store, "Created").await, 1);
+    assert_eq!(count_label(&store, "Exercised").await, 0);
+    assert_eq!(count_rel(&store, "CONSEQUENCE").await, 0);
+
+    let mut r = store.inner.graph
+        .execute(neo4rs::query("MATCH (t:Transaction)-[a:ACTION]->(n:Created) RETURN a.index AS idx, n.contract_id AS cid"))
+        .await.unwrap();
+    let row = r.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<i64>("idx").unwrap(), 1, "the create sat at preorder index 1");
+    assert_eq!(row.get::<String>("cid").unwrap(), "c9");
+}

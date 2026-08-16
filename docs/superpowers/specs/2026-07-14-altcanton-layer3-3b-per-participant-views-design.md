@@ -55,6 +55,22 @@ A **port (trait)** — call it `ParticipantView` — with (all `async`, since Ne
 
 The **Neo4j-per-participant** implementation reuses `altcanton-store`'s connection + schema + write primitives and its `snapshot_for`/`contract_info_async` reads. Each participant process owns its **own** Neo4j database (its own connection). There is **no shared graph** across participants — the whole point of Layer 3. Because the participant is the **sole serial writer** of its store (§6), no re-read/lock is needed between snapshot and apply.
 
+**Amendment (2026-08-16): a per-participant `Transaction` node.** As first built, a participant
+stored only event nodes and their induced edges, with no transaction node — the reasoning being that
+a transaction node stands for the whole transaction, which the participant did not witness. In
+practice that made a store unreadable: events from different transactions sit side by side with
+nothing to separate them, and a reader infers a parent-child relationship that does not exist. Each
+**applied** transaction now gets a `Transaction {offset, seed}` node holding **only this
+participant's slice**. Its `ACTION` edges point at the roots of the *pruned sub-forest* — every
+witnessed action whose parent this participant did not witness — and each edge's `index` is the
+action's preorder position in the **original** transaction, so pruning never renumbers where an
+action really sat. Submitters get `REQUESTED` edges, because root authorization is judged against
+them. A transaction the participant witnessed nothing of, or rejected, stores no node at all, so
+counting these nodes counts what the participant actually saw. This keeps the node shape identical
+to Layer 1's, so `altcanton-store`'s readers work against either store. **3d supersedes the identity
+question**: once the mediator gives a transaction a global identity, that identity belongs on this
+node, and `offset` (the sequencer's sequence) becomes the local name for it.
+
 **What the store materializes (graph-native — the reason we chose Neo4j over a flat map):** the participant's **projected sub-DAG** — exactly the events its parties witness, their `TARGET`/`CONSUMES`/`CONSEQUENCE` edges, and the party-role edges — so **causality is answerable by reachability over the participant's own subgraph**, per-participant, just as Layer 1 did over the single graph.
 
 ## 6. Project → validate → apply (per sequenced transaction, in order)
