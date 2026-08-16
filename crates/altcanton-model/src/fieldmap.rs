@@ -10,6 +10,21 @@ pub struct FieldMap(pub BTreeMap<String, Scalar>);
 #[derive(Clone, PartialEq, Debug)]
 pub enum LoweringError { Float(String), OversizedInt(String) }
 
+impl std::fmt::Display for LoweringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoweringError::Float(path) => {
+                write!(f, "payload field `{path}` is a float; payloads carry only integers")
+            }
+            LoweringError::OversizedInt(path) => {
+                write!(f, "payload field `{path}` does not fit in an i64")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoweringError {}
+
 /// Lower a payload JSON value to a sorted field map (§3.1). Records nest via
 /// dotted paths; scalar arrays are a single `List` leaf; arrays of non-scalars
 /// use indexed paths (`items.0.sku`). Floats and out-of-`i64`-range integers are
@@ -191,6 +206,16 @@ mod lower_tests {
     fn oversized_uint_is_rejected() {
         let big = json!({"x": u64::MAX});
         assert_eq!(lower(&big), Err(LoweringError::OversizedInt("x".into())));
+    }
+
+    // Callers propagate this with `?` into a boxed error, so it has to be a real
+    // error and its message has to name the offending field.
+    #[test]
+    fn lowering_error_reports_the_field_and_boxes_as_an_error() {
+        let err = lower(&json!({"price": 1.5})).unwrap_err();
+        assert!(err.to_string().contains("price"), "message was: {err}");
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(err);
+        assert!(boxed.to_string().contains("float"));
     }
 }
 

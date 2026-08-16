@@ -219,7 +219,7 @@ async fn link_target_if_held(
 /// build one props map and `SET n += $props`.
 async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
     const RESERVED: &[&str] = &["contract_id", "template_name", "choice_name", "offset", "tmp_offset", "tmp_idx"];
-    let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(format!("{:?}", e)))?;
+    let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(e.to_string()))?;
     if fm.0.is_empty() { return Ok(()); }
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
     for (k, scalar) in fm.0.iter() {

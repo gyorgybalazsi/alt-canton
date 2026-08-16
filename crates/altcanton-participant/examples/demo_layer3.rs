@@ -225,12 +225,7 @@ async fn main() -> Result<(), BoxError> {
     for (seq, (what, tx)) in scenario().into_iter().enumerate() {
         println!("seq {seq}: {what}");
         submitter
-            // `LoweringError` does not implement `std::error::Error`, so `?` cannot
-            // convert it on its own.
-            .submit(SubmitRequest {
-                sender: "demo".into(),
-                payload: codec::encode_bytes(&tx).map_err(|e| format!("encode: {e:?}"))?,
-            })
+            .submit(SubmitRequest { sender: "demo".into(), payload: codec::encode_bytes(&tx)? })
             .await?;
     }
 
