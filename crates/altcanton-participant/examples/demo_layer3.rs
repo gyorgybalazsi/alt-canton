@@ -29,7 +29,7 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use altcanton_participant::client;
-use altcanton_participant::run::subscribe_and_apply;
+use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
@@ -402,22 +402,27 @@ async fn main() -> Result<(), BoxError> {
     let addr = start_sequencer().await?;
     println!("sequencer: {addr}\n");
 
-    // Each participant runs the same loop the binary runs. It subscribes inside
-    // the task, and delivery is live-only, so the submissions below must wait for
-    // both subscriptions to register. `wait_for` catches it if they did not.
-    let alice_loop = tokio::spawn(subscribe_and_apply(
-        client::connect(addr.clone()).await?,
+    // Each participant runs the same loop the binary runs. Subscribe here rather
+    // than inside the spawned task: the sequencer registers before it answers,
+    // so once these return every submission below is delivered. Delivery is
+    // live-only, so a message missed while a subscription was still registering
+    // would be gone, and sleeping and hoping is a race.
+    let mut alice_client = client::connect(addr.clone()).await?;
+    let mut bob_client = client::connect(addr.clone()).await?;
+    let alice_stream = run::subscribe(&mut alice_client, "alice-node").await?;
+    let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
+    let alice_loop = tokio::spawn(run::apply_stream(
+        alice_stream,
         ParticipantStore::connect(&alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
     ));
-    let bob_loop = tokio::spawn(subscribe_and_apply(
-        client::connect(addr.clone()).await?,
+    let bob_loop = tokio::spawn(run::apply_stream(
+        bob_stream,
         ParticipantStore::connect(&bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
     ));
-    tokio::time::sleep(Duration::from_millis(750)).await;
 
     let mut submitter = client::connect(addr).await?;
     for (seq, (what, tx)) in scenario().into_iter().enumerate() {

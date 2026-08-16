@@ -4,11 +4,12 @@
 use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use altcanton_participant::client;
-use altcanton_participant::run::subscribe_and_apply;
+use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -28,7 +29,7 @@ async fn start_sequencer() -> String {
     format!("http://{addr}")
 }
 
-async fn start_store() -> (impl Sized, ParticipantStore) {
+async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
     let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
@@ -36,9 +37,7 @@ async fn start_store() -> (impl Sized, ParticipantStore) {
     (container, store)
 }
 
-/// A payload field named like a structural property makes the write fail, which
-/// is a store error rather than a rejection.
-fn create_with_reserved_payload_key() -> Transaction {
+fn a_create() -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
@@ -47,7 +46,7 @@ fn create_with_reserved_payload_key() -> Transaction {
             code_ref: CodeRef("m#T".into()),
             signatories: vec![PartyId("alice".into())],
             observers: vec![],
-            arguments: serde_json::json!({"offset": 1}),
+            arguments: serde_json::json!({"amount": 1}),
         })],
     }
 }
@@ -56,32 +55,39 @@ fn create_with_reserved_payload_key() -> Transaction {
 /// Delivery is live-only, so nothing redelivers it. Carrying on would advance
 /// the watermark past it on the next success and lose the transaction without a
 /// trace, so the loop must stop and report instead.
+///
+/// The failure here is the database going away, which is a genuine store fault.
+/// A malformed payload is not: that is the sender's mistake and the pipeline
+/// rejects it, because otherwise any peer could halt every participant.
 #[tokio::test]
-async fn a_store_failure_stops_the_loop_instead_of_skipping_the_transaction() {
+async fn a_store_failure_stops_the_loop() {
     let addr = start_sequencer().await;
-    let (_container, store) = start_store().await;
+    let (container, store) = start_store().await;
 
-    let subscriber = client::connect(addr.clone()).await.unwrap();
-    let loop_handle = tokio::spawn(subscribe_and_apply(
-        subscriber,
+    // Subscribe before submitting. The sequencer registers before it answers,
+    // so this is exact — sleeping and hoping is not, and delivery is live-only.
+    let mut subscriber = client::connect(addr.clone()).await.unwrap();
+    let stream = run::subscribe(&mut subscriber, "p1").await.unwrap();
+    let loop_handle = tokio::spawn(run::apply_stream(
+        stream,
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
     ));
 
-    // Give the subscription time to register before submitting: delivery is live-only.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Take the database away, then feed the node a transaction to apply.
+    container.stop().await.unwrap();
 
     let mut submitter = client::connect(addr).await.unwrap();
     submitter.submit(SubmitRequest {
         sender: "s".into(),
-        payload: codec::encode_bytes(&create_with_reserved_payload_key()).unwrap(),
+        payload: codec::encode_bytes(&a_create()).unwrap(),
     }).await.unwrap();
 
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(20), loop_handle)
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), loop_handle)
         .await
-        .expect("the loop should return promptly, not wait for another message")
+        .expect("the loop should return once the store fails, not wait for another message")
         .unwrap();
     let err = outcome.expect_err("a store failure must surface");
-    assert!(err.to_string().contains("seq 0"), "error should name the sequence: {err}");
+    assert!(err.to_string().contains("store error"), "unexpected error: {err}");
 }

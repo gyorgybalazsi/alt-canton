@@ -21,6 +21,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if cfg.parties.is_empty() {
             return Err("--parties is required with --store-uri: it is the set the view projects to".into());
         }
+        // The view path owns the subscription and never returns, so it cannot
+        // also submit. Say so rather than accepting the flag and ignoring it.
+        if cfg.submit.is_some() {
+            return Err("--submit is not supported with --store-uri: a node applying the stream cannot also submit".into());
+        }
         let parties: Vec<altcanton_model::PartyId> =
             cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
         let store = altcanton_view::ParticipantStore::connect(

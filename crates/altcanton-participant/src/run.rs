@@ -14,17 +14,38 @@ const QUEUE: usize = 1024;
 // `Send + Sync` so callers can spawn the loop onto another task.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Register as a subscriber. The sequencer registers before it answers, so a
+/// message submitted after this returns is delivered. Callers that must not miss
+/// a message subscribe with this first, then spawn [`apply_stream`] — waiting a
+/// fixed time instead is a race, because delivery is live-only and a message
+/// missed is a message gone.
+pub async fn subscribe(
+    client: &mut SequencerClient<Channel>,
+    id: &str,
+) -> Result<tonic::Streaming<altcanton_proto::SequencedMessage>, BoxError> {
+    Ok(client
+        .subscribe(SubscribeRequest { subscriber: id.to_string() })
+        .await?
+        .into_inner())
+}
+
 pub async fn subscribe_and_apply(
     mut client: SequencerClient<Channel>,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
 ) -> Result<(), BoxError> {
-    let mut stream = client
-        .subscribe(SubscribeRequest { subscriber: id.clone() })
-        .await?
-        .into_inner();
+    let stream = subscribe(&mut client, &id).await?;
+    apply_stream(stream, store, id, parties).await
+}
 
+/// Drain an already-registered subscription and apply each message in order.
+pub async fn apply_stream(
+    mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
+    store: ParticipantStore,
+    id: String,
+    parties: Vec<PartyId>,
+) -> Result<(), BoxError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
 
     // Serial worker: apply in arrival (sequence) order. It returns early only
