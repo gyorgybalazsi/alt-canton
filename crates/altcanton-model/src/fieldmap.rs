@@ -106,9 +106,17 @@ fn scalar_to_json(s: &Scalar) -> Value {
     }
 }
 
+/// Largest array index `to_json` will rebuild. `lower` only ever emits indices
+/// below the array's real length, so any payload this code produced stays well
+/// under it. The bound matters for field maps that arrive from elsewhere: a
+/// dotted key is just a string, and rebuilding `{"9999999999": 1}` as an array
+/// would allocate ten billion nulls. Allocation failure aborts the process
+/// without unwinding, so no error path can catch it — the bound is the defence.
+const MAX_ARRAY_INDEX: usize = 65_535;
+
 fn as_index(seg: &str) -> Option<usize> {
     if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    seg.parse().ok()
+    seg.parse().ok().filter(|i| *i <= MAX_ARRAY_INDEX)
 }
 
 fn insert(node: &mut Value, segs: &[&str], leaf: Value) {
@@ -240,6 +248,25 @@ mod invert_tests {
     fn to_json_falls_back_to_object_key_on_oversized_numeric_segment() {
         let fm = FieldMap(BTreeMap::from([("99999999999999999999999999999999".to_string(), Scalar::Int(1))]));
         assert_eq!(to_json(&fm), json!({"99999999999999999999999999999999": 1}));
+    }
+
+    // A field map can arrive from outside this process, where a dotted key is
+    // just a string. Rebuilding a huge numeric segment as an array would try to
+    // allocate that many nulls, and allocation failure aborts without unwinding,
+    // so nothing could catch it. Anything past the bound is an object key.
+    #[test]
+    fn to_json_does_not_build_a_huge_array_from_a_large_numeric_segment() {
+        let fm = FieldMap(BTreeMap::from([("9999999999".to_string(), Scalar::Int(1))]));
+        assert_eq!(to_json(&fm), json!({"9999999999": 1}));
+    }
+
+    #[test]
+    fn to_json_still_builds_arrays_at_ordinary_indices() {
+        let fm = FieldMap(BTreeMap::from([
+            ("items.0.sku".to_string(), Scalar::Str("a".into())),
+            ("items.1.sku".to_string(), Scalar::Str("b".into())),
+        ]));
+        assert_eq!(to_json(&fm), json!({"items": [{"sku": "a"}, {"sku": "b"}]}));
     }
 }
 

@@ -14,6 +14,15 @@ use altcanton_store::{Neo4jStore, SnapshotStore};
 use altcanton_validation::StoreError;
 use neo4rs::query;
 
+/// A participant's own store.
+///
+/// **One process owns one store.** The write path leans on that: it applies
+/// strictly in sequence order and drops Layer 1's target-active re-lock, because
+/// nothing can change the store between its read and its write. Two processes
+/// pointed at the same database break that assumption — two archivals of one
+/// contract could both land, since `CONSUMES` is written with a plain `MERGE`
+/// and no active-check. Nothing enforces the rule today; running one participant
+/// per database is the operator's job.
 pub struct ParticipantStore {
     pub inner: Neo4jStore,
 }
@@ -39,11 +48,17 @@ impl ParticipantStore {
 
     /// The last sequence applied, or -1 when nothing is applied yet. Reads the
     /// stored next-expected value and subtracts one (see the module docs).
+    ///
+    /// This only ever reads. A `MERGE` here would write-lock the singleton
+    /// counter node, which `apply_sequenced` holds for the length of its write
+    /// transaction, so every progress read would block behind an apply — and a
+    /// rollback that failed to land would block them for good. `bootstrap`
+    /// creates the node; an absent one reads as "nothing applied".
     pub async fn applied_seq(&self) -> Result<i64, StoreError> {
         let mut rows = self
             .inner
             .graph
-            .execute(query("MERGE (c:Counter {name:'applied_seq'}) ON CREATE SET c.value = 0 RETURN c.value AS v"))
+            .execute(query("MATCH (c:Counter {name:'applied_seq'}) RETURN c.value AS v"))
             .await
             .map_err(|e| StoreError::Backend(e.to_string()))?;
         let row = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))?;

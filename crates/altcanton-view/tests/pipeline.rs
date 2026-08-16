@@ -256,3 +256,85 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
     assert_eq!(row.get::<i64>("idx").unwrap(), 1, "the create sat at preorder index 1");
     assert_eq!(row.get::<String>("cid").unwrap(), "c9");
 }
+
+fn create_with_payload(cid: &str, sig: &str, args: serde_json::Value) -> Transaction {
+    Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId(sig.into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId(cid.into()),
+            code_ref: CodeRef("m#T".into()),
+            signatories: vec![PartyId(sig.into())],
+            observers: vec![],
+            arguments: args,
+        })],
+    }
+}
+
+/// A payload field named like a structural property is the sender's mistake, so
+/// it rejects the transaction. Left to the write path it would surface as a
+/// store error, and a store error stops the node — one peer could then halt
+/// every participant with a single badly named field.
+#[tokio::test]
+async fn payload_field_colliding_with_a_structural_property_is_rejected() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    for key in ["offset", "contract_id", "template_name", "tmp_tx", "tmp_offset"] {
+        let tx = create_with_payload("cx", "alice", serde_json::json!({key: 1}));
+        let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+        assert!(
+            matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
+            "payload key `{key}` should reject, not error"
+        );
+        // The store advanced past it and stored nothing.
+        assert_eq!(count_label(&store, "Created").await, 0);
+        store.inner.graph
+            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 0"))
+            .await.unwrap();
+    }
+}
+
+/// Contract ids arrive from the wire as arbitrary strings and nothing re-derives
+/// them, so a peer can reuse one. That must reject: writing it would violate the
+/// uniqueness constraint, and the resulting store error would stop the node.
+#[tokio::test]
+async fn a_contract_id_this_store_already_holds_is_rejected() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    assert!(matches!(
+        apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap(),
+        ApplyOutcome::Applied
+    ));
+    assert!(matches!(
+        apply_sequenced(&store, 1, &create_tx("c0", "alice"), &alice).await.unwrap(),
+        ApplyOutcome::Rejected(_)
+    ));
+    assert_eq!(count_label(&store, "Created").await, 1);
+}
+
+/// Delivery is live-only with no catch-up, so a hole in the sequence is
+/// unrecoverable. Advancing the watermark over it would claim progress the
+/// participant never made and skip everything before the hole for good.
+#[tokio::test]
+async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+
+    let err = apply_sequenced(&store, 5, &create_tx("c5", "alice"), &alice).await.unwrap_err();
+    assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
+    assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+}
+
+/// A participant that subscribes to a running network starts part-way through.
+/// That is a known limitation, not a gap it could have avoided.
+#[tokio::test]
+async fn a_fresh_store_may_start_part_way_through_the_stream() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    assert!(matches!(
+        apply_sequenced(&store, 7, &create_tx("c7", "alice"), &alice).await.unwrap(),
+        ApplyOutcome::Applied
+    ));
+    assert_eq!(store.applied_seq().await.unwrap(), 7);
+}

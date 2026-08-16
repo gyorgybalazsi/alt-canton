@@ -25,6 +25,15 @@ use altcanton_validation::{
 use neo4rs::query;
 use std::collections::BTreeSet;
 
+/// Structural properties an event node carries. A payload field with one of
+/// these names would overwrite it, so it is rejected rather than written.
+/// `tmp_*` are transient markers this module strips before commit; a payload
+/// field named after one would be stripped with them and vanish in silence.
+const RESERVED: &[&str] = &[
+    "contract_id", "template_name", "choice_name", "offset", "tmp_offset", "tmp_idx", "tmp_tx",
+];
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ApplyOutcome {
     Applied,
     Skipped,
@@ -54,6 +63,41 @@ fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
     ids
 }
 
+/// Contract ids this transaction creates and P witnesses.
+fn witnessed_creates(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Vec<ContractId> {
+    tx.preorder_nodes().iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Create(c) => Some(c.contract_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Payload faults the sender caused: a field that collides with a structural
+/// property, or a value the field map cannot carry. These must reject the
+/// transaction. Left to the write path they would surface as store errors, and
+/// a store error stops the node — so any peer could halt the network with one
+/// badly named field.
+fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), String> {
+    for n in tx.preorder_nodes() {
+        if !witnessed.contains(&n.index) { continue; }
+        let (args, prefix) = match n.action {
+            Action::Create(c) => (&c.arguments, ""),
+            Action::Exercise(e) => (&e.argument, "arg."),
+            Action::Fetch(_) => continue,
+        };
+        let fm = altcanton_model::fieldmap::lower(args).map_err(|e| e.to_string())?;
+        for k in fm.0.keys() {
+            let key = format!("{prefix}{k}");
+            if RESERVED.contains(&key.as_str()) {
+                return Err(format!("payload field `{key}` collides with a structural property"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn apply_sequenced(
     store: &ParticipantStore,
     seq: u64,
@@ -61,8 +105,22 @@ pub async fn apply_sequenced(
     parties: &[PartyId],
 ) -> Result<ApplyOutcome, StoreError> {
     // Idempotency / ordering (watermark).
-    if (seq as i64) <= store.applied_seq().await? {
+    let applied = store.applied_seq().await?;
+    if (seq as i64) <= applied {
         return Ok(ApplyOutcome::Skipped);
+    }
+    // A gap means this participant missed messages it can never get back:
+    // delivery is live-only and there is no catch-up. Advancing the watermark
+    // over the hole would claim progress it never made, and everything before
+    // the hole would then be skipped for good. A fresh store is exempt, because
+    // a participant that subscribes to a running network legitimately starts
+    // part-way through (spec section 11).
+    if applied >= 0 && seq as i64 > applied + 1 {
+        return Err(StoreError::Backend(format!(
+            "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
+            applied + 1,
+            seq as i64 - 1,
+        )));
     }
 
     // Prefetch snapshot of externally-referenced contracts.
@@ -88,6 +146,22 @@ pub async fn apply_sequenced(
     if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+    }
+    if let Err(r) = check_payloads(tx, &witnessed) {
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(r));
+    }
+    // Contract ids arrive from the wire as arbitrary strings, and nothing
+    // re-derives them here — that is conformance work, deferred to 3d. An id
+    // this store already holds would violate the uniqueness constraint at write
+    // time, which would stop the node, so reject it instead.
+    let creates = witnessed_creates(tx, &witnessed);
+    let held = store.snapshot_for(&creates).await?;
+    for cid in &creates {
+        if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
+            set_applied(store, seq).await?;
+            return Ok(ApplyOutcome::Rejected(format!("contract {} already exists in this store", cid.0)));
+        }
     }
 
     // Apply: materialize the witnessed sub-DAG.
@@ -252,7 +326,6 @@ async fn link_target_if_held(
 /// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
 /// build one props map and `SET n += $props`.
 async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
-    const RESERVED: &[&str] = &["contract_id", "template_name", "choice_name", "offset", "tmp_offset", "tmp_idx"];
     let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(e.to_string()))?;
     if fm.0.is_empty() { return Ok(()); }
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
