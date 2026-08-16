@@ -167,9 +167,21 @@ witness. Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7
 <http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
 `neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
 
+**You do not have to paste these.** Each browser plays its own guide as soon as it connects, with
+every query below as a clickable block. Click one to run it, and click the star to keep it in
+Favourites. The demo serves the guides from <http://localhost:8474>, so leave it running while you
+browse; each container points at its own guide through `browser.post_connect_cmd`. If the demo is
+not running, the browser reports that it could not fetch the guide, and the queries below still
+work by hand.
+
+Favourites themselves live in the browser's localStorage, which no server can write, and
+`localhost:7474` and `localhost:7475` are separate origins with separate Favourites. The guide is
+how the queries get to you; starring is how they stay.
+
 > **Keep this current.** These queries target the projection written by
 > `crates/altcanton-view/src/pipeline.rs`, and the demo in
-> `crates/altcanton-participant/examples/demo_layer3.rs`.
+> `crates/altcanton-participant/examples/demo_layer3.rs`, which serves the same queries as guide
+> slides. Change one, change the other.
 
 ## How a participant store differs
 
@@ -240,3 +252,16 @@ MATCH (n) DETACH DELETE n
 ```
 
 Or drop the containers with `just neo4j-layer3-stop`.
+
+## Who sees what
+
+```cypher
+// Party roles this participant recorded. It only ever stores roles on events it witnessed.
+MATCH (n)-[r:SIGNATORY|OBSERVER|ACTED|CHOICE_OBSERVER]->(p:Party)
+RETURN labels(n)[0] AS node, coalesce(n.contract_id, n.choice_name) AS what,
+       type(r) AS role, p.party_id AS party
+ORDER BY what, role
+```
+
+Bob's store records that bob is a choice observer on `Reveal` and an observer on `c0`. It records
+alice as `c0`'s signatory, because a participant must know who signed a contract it holds.

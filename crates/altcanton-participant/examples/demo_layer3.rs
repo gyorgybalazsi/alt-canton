@@ -28,6 +28,7 @@ use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -125,6 +126,102 @@ fn scenario() -> Vec<(&'static str, Transaction)> {
     ]
 }
 
+/// One slide of a Neo4j Browser guide. A `runnable` block is clickable in the
+/// guide pane, which is how the queries reach the browser: favourites live in
+/// the browser's own localStorage and no server can write them.
+fn slide(title: &str, text: &str, cypher: &str) -> String {
+    format!(
+        "<slide class=\"row-fluid\"><div class=\"col-sm-12\">\
+         <h3>{title}</h3><p>{text}</p>\
+         <pre class=\"pre-scrollable code runnable\">{cypher}</pre>\
+         </div></slide>"
+    )
+}
+
+/// The guide Neo4j Browser plays when it connects to this participant's store.
+fn guide_html(who: &str) -> String {
+    let other = if who == "alice" { "bob" } else { "alice" };
+    let slides = [
+        slide(
+            &format!("{who}'s ledger"),
+            &format!(
+                "This database holds only what {who}'s parties witness. {other} has a different \
+                 database with a different graph. Neither holds the whole ledger — the ledger is \
+                 the two of them added together. Click a query to run it, and star it to keep it \
+                 in Favourites."
+            ),
+            "MATCH (n) WHERE NOT n:Counter\nOPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Counter\nRETURN n, r, m",
+        ),
+        slide(
+            "Contracts held",
+            "Every contract this participant stores, and whether it is still active. Compare the \
+             answer with the other participant's: they disagree about c0, because only alice \
+             witnesses its archival.",
+            "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
+        ),
+        slide(
+            "Divulged events",
+            "An event that points at no contract is correct, not corruption. The participant \
+             witnessed an action on a contract it is not a stakeholder of, so it keeps the event \
+             and stores no contract it was never told about. Empty for alice, one row for bob.",
+            "MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }\nRETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties",
+        ),
+        slide(
+            "Who sees what",
+            "The party roles this participant recorded. A participant only ever stores roles on \
+             events it witnessed.",
+            "MATCH (n)-[r:SIGNATORY|OBSERVER|ACTED|CHOICE_OBSERVER]->(p:Party)\nRETURN labels(n)[0] AS node, coalesce(n.contract_id, n.choice_name) AS what,\n       type(r) AS role, p.party_id AS party\nORDER BY what, role",
+        ),
+        slide(
+            "Progress through the stream",
+            "The counter holds the next expected sequence, so subtract one. Both participants \
+             reach 4. Bob applied every message but witnessed nothing in three of them.",
+            "MATCH (c:Counter {name:'applied_seq'}) RETURN c.value - 1 AS applied_through",
+        ),
+    ]
+    .concat();
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{who}'s ledger</title></head>\
+         <body><article class=\"guide\"><carousel class=\"deck container-fluid\">{slides}</carousel>\
+         </article></body></html>"
+    )
+}
+
+/// Serve the guides to the browser. The page lives on a different origin from
+/// Neo4j Browser, so every response carries CORS headers, for OPTIONS as well
+/// as GET.
+async fn serve_guides(port: u16) -> Result<(), BoxError> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else { return };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut parts = req.split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+                let body = match path {
+                    "/alice.html" => guide_html("alice"),
+                    "/bob.html" => guide_html("bob"),
+                    _ => "<p>Try /alice.html or /bob.html</p>".to_string(),
+                };
+                let body = if method == "OPTIONS" { String::new() } else { body };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                     Content-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n\
+                     Access-Control-Allow-Methods: GET, OPTIONS\r\n\
+                     Access-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    Ok(())
+}
+
 async fn start_sequencer() -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -194,6 +291,10 @@ async fn main() -> Result<(), BoxError> {
     let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
     let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
 
+    let guide_port: u16 = std::env::var("GUIDE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8474);
+    serve_guides(guide_port).await?;
+
+    println!("guides:        http://localhost:{guide_port}/alice.html and /bob.html");
     println!("alice's store: {alice_uri}");
     println!("bob's store:   {bob_uri}");
     let alice_store = ParticipantStore::connect(&alice_uri, &user, &pass).await?;
@@ -241,6 +342,10 @@ async fn main() -> Result<(), BoxError> {
     println!("The two stores disagree about c0, and neither holds the whole ledger.");
     println!("Browse alice at http://localhost:7474 and bob at http://localhost:7475");
     println!("(neo4j/password; in bob's browser connect to neo4j://localhost:7688).");
-    println!("Queries to paste: docs/demo-cypher.md, section \"Layer 3: participant stores\".");
-    Ok(())
+    println!("Each browser plays its own guide on connect, with the queries ready to click.");
+    println!("The guides are served from http://localhost:{guide_port}, so leave this running.");
+    println!("Press Ctrl-C to stop. The databases outlive it; `just neo4j-layer3-stop` clears them.");
+    loop {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
 }

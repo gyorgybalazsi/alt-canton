@@ -6,6 +6,8 @@ neo4j_auth := "neo4j/password"
 # Layer 3 gives every participant its own database, so the demo needs two.
 neo4j_alice := "altcanton-neo4j-alice"
 neo4j_bob := "altcanton-neo4j-bob"
+# The demo serves each browser its own guide from this port.
+guide_port := "8474"
 
 # List available recipes
 default:
@@ -55,10 +57,16 @@ demo-layer2-up: neo4j
 neo4j-layer3:
     docker run -d --rm --name {{neo4j_alice}} \
       -p 7474:7474 -p 7687:7687 \
-      -e NEO4J_AUTH={{neo4j_auth}} {{neo4j_image}}
+      -e NEO4J_AUTH={{neo4j_auth}} \
+      -e NEO4J_browser_post__connect__cmd="play http://localhost:{{guide_port}}/alice.html" \
+      -e NEO4J_browser_remote__content__hostname__whitelist="http://localhost:{{guide_port}}" \
+      {{neo4j_image}}
     docker run -d --rm --name {{neo4j_bob}} \
       -p 7475:7474 -p 7688:7687 \
-      -e NEO4J_AUTH={{neo4j_auth}} {{neo4j_image}}
+      -e NEO4J_AUTH={{neo4j_auth}} \
+      -e NEO4J_browser_post__connect__cmd="play http://localhost:{{guide_port}}/bob.html" \
+      -e NEO4J_browser_remote__content__hostname__whitelist="http://localhost:{{guide_port}}" \
+      {{neo4j_image}}
 
 # Stop the two databases started by `just neo4j-layer3`
 neo4j-layer3-stop:
