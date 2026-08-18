@@ -73,7 +73,8 @@ neo4j-layer3-stop:
     -docker rm -f {{neo4j_alice}}
     -docker rm -f {{neo4j_bob}}
 
-# Run the Layer 3 demo against already-running databases (see `just neo4j-layer3`)
+# Run the Layer 3 demo against already-running databases (see `just neo4j-layer3`),
+# with the guest contract fixtures already built (see `just build-contracts`)
 demo-layer3:
     cargo run -p altcanton-participant --example demo_layer3
 
@@ -86,6 +87,7 @@ demo-layer3-up: neo4j-layer3
         then echo "ready"; break; fi; \
         sleep 3; \
     done
+    just build-contracts
     cargo run -p altcanton-participant --example demo_layer3
 
 # Run the full workspace test suite (needs Docker for the integration tests)
@@ -106,3 +108,5 @@ build-contracts:
     cp example-contracts/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
     cd example-contracts/probes && cargo component build --release
     cp example-contracts/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
+    cd example-contracts/disclosure && cargo component build --release
+    cp example-contracts/disclosure/target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm

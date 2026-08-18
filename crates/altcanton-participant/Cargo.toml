@@ -13,6 +13,8 @@ tonic = { workspace = true }
 
 [dev-dependencies]
 altcanton-sync = { path = "../altcanton-sync" }
+# The Layer 3 demo authors its transactions by running the example contracts.
+altcanton-execution = { path = "../altcanton-execution" }
 tokio-stream = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }

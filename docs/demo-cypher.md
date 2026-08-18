@@ -163,7 +163,12 @@ MATCH (n) DETACH DELETE n
 
 Everything above describes the single graph Layers 1 and 2 write. From Layer 3 (3b) there is no
 single graph. Each participant owns its own database and stores only the sub-DAG its parties
-witness. Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
+witness. The demo's transactions come from real contracts: `example-contracts/disclosure` defines a
+`Shared` template with an observer, a `Private` one without, and a `Reveal` choice that consumes the
+private contract and creates a `Revealed` one. The submitter runs them in WASM through the Layer 2
+interpreter, so the party sets and the content-addressed ids are the contracts' own work.
+
+Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
 <http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
 `neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
 
@@ -206,7 +211,7 @@ documented above, and carry the same `offset` property. Four things differ:
 **An event node that points at no contract is correct, not corruption.** A participant witnesses an
 action on a contract it is not a stakeholder of — divulgence — and it must not store a contract it
 was never told about. So it keeps the event and omits the edge. In the demo, bob is a choice
-observer on `Reveal`, whose target `c1` he does not hold.
+observer on `Reveal`, whose target — the `Private` contract — he does not hold.
 
 ## The two views side by side
 
@@ -221,12 +226,15 @@ RETURN c.contract_id AS contract, c.template_name AS template,
 ORDER BY c.offset
 ```
 
-Alice holds `c0` archived, `c1` archived, and `c2` active. Bob agrees that `c0` is archived: he
-observes it, and a consuming exercise informs the target's stakeholders — signatories and observers
-alike — so he sees the whole life of a contract he is a stakeholder of. He has no `c1` at all, and
-that is where the two stores differ. Both hold `c2`: alice signs it, and bob gets it by divulgence,
-because he witnessed the exercise that created it. Bob therefore holds a contract he is not a
-stakeholder of, which is what divulgence means.
+Alice holds `Shared` archived, `Private` archived, and `Revealed` active. Bob agrees that
+`Shared` is archived: he watches it, and a consuming exercise informs the target's stakeholders —
+signatories and observers alike — so he sees the whole life of a contract he is a stakeholder of. He
+has no `Private` at all, and that is where the two stores differ. Both hold `Revealed`: alice signs
+it, and bob gets it by divulgence, because he witnessed the exercise that created it. Bob therefore
+holds a contract he is not a stakeholder of, which is what divulgence means.
+
+Contract ids are content-addressed, so they are 64 hex characters rather than names. Query by
+template when you want a specific contract: `` MATCH (c:Created {template_name:'disclosure#Shared'}) ``.
 
 ```cypher
 // Divulged events: witnessed, but pointing at no contract in this store.
@@ -234,7 +242,8 @@ MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }
 RETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties
 ```
 
-Empty for alice. One row for bob, the `Reveal` exercise, whose target `c1` he never saw.
+Empty for alice. One row for bob, the `Reveal` exercise, whose target — the `Private` contract —
+he never saw.
 
 ## Transaction structure
 
@@ -262,8 +271,8 @@ ORDER BY seq, action_index
 
 Alice returns four rows and bob three: bob witnessed nothing of the create at seq 1, and the
 transaction at seq 4 was rejected by both, so it left no node in either store. Both show `Reveal` at
-seq 2 creating `c2`. Alice's `Reveal` also has `TARGET` and `CONSUMES` edges to
-`c1`; bob's has neither, because he does not hold `c1`.
+seq 2 creating the `Revealed` contract. Alice's `Reveal` also has `TARGET` and `CONSUMES` edges
+to the `Private` contract; bob's has neither, because he never held it.
 
 ```cypher
 // Who asked for each transaction. Root authorization is judged against these parties.
@@ -288,8 +297,9 @@ OPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Counter
 RETURN n, r, m
 ```
 
-Alice's graph is connected. Bob's `Reveal` reaches `c2` through its `CONSEQUENCE` edge but touches
-no target, so that pair hangs off the rest of his graph — see "Divulged events" above.
+Alice's graph is connected. Bob's `Reveal` reaches the `Revealed` contract through its
+`CONSEQUENCE` edge but touches no target, so that pair hangs off the rest of his graph — see
+"Divulged events" above.
 
 ## Reset between runs
 
@@ -311,5 +321,6 @@ RETURN labels(n)[0] AS node, coalesce(n.contract_id, n.choice_name) AS what,
 ORDER BY what, role
 ```
 
-Bob's store records that bob is a choice observer on `Reveal` and an observer on `c0`. It records
-alice as `c0`'s signatory, because a participant must know who signed a contract it holds.
+Bob's store records that bob is a choice observer on `Reveal` and an observer on the `Shared`
+contract. It records alice as its signatory, because a participant must know who signed a contract it
+holds. Every one of those party sets came from the contract code, not from the demo.

@@ -55,6 +55,17 @@ A **port (trait)** — call it `ParticipantView` — with (all `async`, since Ne
 
 The **Neo4j-per-participant** implementation reuses `altcanton-store`'s connection + schema + write primitives and its `snapshot_for`/`contract_info_async` reads. Each participant process owns its **own** Neo4j database (its own connection). There is **no shared graph** across participants — the whole point of Layer 3. Because the participant is the **sole serial writer** of its store (§6), no re-read/lock is needed between snapshot and apply.
 
+**Amendment (2026-08-18): the demo authors through Layer 2 execution.** §11 lists a production
+transaction-authoring path as a non-goal, and it stays one — no participant authors anything, and
+the tests still build transactions directly. The **demo** now does author through the Layer 2
+interpreter: its submitter runs the `disclosure` example contracts in WASM against an in-memory
+reader and submits the transactions they produce. The reason is that the demo is the one place
+anybody looks at this system, and showing fabricated `code_ref` strings and `"c0"` contract ids
+there teaches the wrong shape. It now shows the settled contract structure — `Template` and `Choice`
+with party sets the contract computes, and content-addressed ids. The submitter needs no store: it
+is the only author, so an in-memory map of what it created is complete by construction. That is what
+keeps this short of the production path, which needs a submitter that reads committed state.
+
 **Amendment (2026-08-17): a consuming exercise informs the target's observers.** As first built,
 `projection.rs` made the informees of an exercise `signatories(target) ∪ actors ∪ choice-observers`,
 and §8.4 accepted the consequence: an *observer* of a contract never learned it was archived, so its

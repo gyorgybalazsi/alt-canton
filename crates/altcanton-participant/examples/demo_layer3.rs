@@ -26,14 +26,23 @@
 //! coordinator between them.
 //! Each participant groups its own slice under a Transaction node of its own,
 //! so bob witnesses fewer transactions than alice and the graph says so.
+//!
+//! The submitter authors every transaction by running the `disclosure` example
+//! contracts in WASM through the Layer 2 interpreter, so the party sets, the
+//! consuming flags and the content-addressed ids are all the contracts' own
+//! work rather than this file's. Run `just build-contracts` first, or use
+//! `just demo-layer3-up`, which does it for you.
 
-use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, PartyId, Seed};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
+use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -48,98 +57,142 @@ fn party(s: &str) -> PartyId {
     PartyId(s.into())
 }
 
-/// The scenario, in submission order. Each entry is (what it shows, the transaction).
-fn scenario() -> Vec<(&'static str, Transaction)> {
-    vec![
-        (
-            "create c0 — alice signs, bob observes, so both store it",
-            Transaction {
-                seed: Seed::ZERO,
-                submitters: vec![party("alice")],
-                roots: vec![Action::Create(Create {
-                    contract_id: ContractId("c0".into()),
-                    code_ref: CodeRef("demo#Shared".into()),
-                    signatories: vec![party("alice")],
-                    observers: vec![party("bob")],
-                    arguments: serde_json::json!({"amount": 100, "memo": "shared"}),
-                })],
-            },
-        ),
-        (
-            "create c1 — alice alone, so bob never sees it",
-            Transaction {
-                seed: Seed::ZERO,
-                submitters: vec![party("alice")],
-                roots: vec![Action::Create(Create {
-                    contract_id: ContractId("c1".into()),
-                    code_ref: CodeRef("demo#Private".into()),
-                    signatories: vec![party("alice")],
-                    observers: vec![],
-                    arguments: serde_json::json!({"amount": 7}),
-                })],
-            },
-        ),
-        (
-            "exercise Reveal on c1 — it consumes c1 and creates c2 as a consequence. \
-             Bob is a choice observer, so he witnesses the exercise and, by divulgence, \
-             c2 as well — even though he holds no c1 for the event to point at",
-            Transaction {
-                seed: Seed::ZERO,
-                submitters: vec![party("alice")],
-                roots: vec![Action::Exercise(Exercise {
-                    target: ContractId("c1".into()),
-                    choice: "Reveal".into(),
-                    actors: vec![party("alice")],
-                    choice_observers: vec![party("bob")],
-                    argument: serde_json::json!({"note": "look at this"}),
-                    consuming: true,
-                    consequences: vec![Action::Create(Create {
-                        contract_id: ContractId("c2".into()),
-                        code_ref: CodeRef("demo#Revealed".into()),
-                        signatories: vec![party("alice")],
-                        observers: vec![],
-                        arguments: serde_json::json!({"amount": 7, "revealed": true}),
-                    })],
-                })],
-            },
-        ),
-        (
-            "archive c0 — a consuming exercise informs the target's stakeholders, \
-             signatories and observers alike, so bob sees the archival of a contract \
-             he observes and the two copies agree",
-            Transaction {
-                seed: Seed::ZERO,
-                submitters: vec![party("alice")],
-                roots: vec![Action::Exercise(Exercise {
-                    target: ContractId("c0".into()),
-                    choice: "Archive".into(),
-                    actors: vec![party("alice")],
-                    choice_observers: vec![],
-                    argument: serde_json::json!({}),
-                    consuming: true,
-                    consequences: vec![],
-                })],
-            },
-        ),
-        (
-            "archive c0 again — both hold it archived, so both reject it. \
-             That is first-sequenced-wins, agreed on by two participants \
-             with no coordinator between them",
-            Transaction {
-                seed: Seed::ZERO,
-                submitters: vec![party("alice")],
-                roots: vec![Action::Exercise(Exercise {
-                    target: ContractId("c0".into()),
-                    choice: "Archive".into(),
-                    actors: vec![party("alice")],
-                    choice_observers: vec![],
-                    argument: serde_json::json!({}),
-                    consuming: true,
-                    consequences: vec![],
-                })],
-            },
-        ),
-    ]
+/// A contract the submitter has authored. It keeps them so a later command can
+/// resolve its target: the submitter is the only author here, so this list is a
+/// complete picture of what it has created.
+struct Authored {
+    id: String,
+    code_ref: String,
+    args: serde_json::Value,
+    signatories: Vec<String>,
+    observers: Vec<String>,
+}
+
+/// What the demo submits, and the contract ids the contracts got.
+struct Scenario {
+    steps: Vec<(String, Transaction)>,
+    contracts: Vec<(&'static str, String)>,
+}
+
+fn wasm_path() -> String {
+    format!(
+        "{}/../altcanton-execution/tests/fixtures/disclosure.wasm",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// Run commands through the interpreter against what the submitter has authored
+/// so far, and return the transaction the contract code produced. Party sets,
+/// the consuming flag and the content-addressed ids all come from the contracts,
+/// not from this file.
+fn author(known: &[Authored], seed: u8, commands: &[Command]) -> Result<Transaction, BoxError> {
+    let mut reader = InMemoryContracts::new();
+    for c in known {
+        let sigs: Vec<&str> = c.signatories.iter().map(|s| s.as_str()).collect();
+        let obs: Vec<&str> = c.observers.iter().map(|s| s.as_str()).collect();
+        reader.insert(&c.id, &c.code_ref, c.args.clone(), &sigs, &obs);
+    }
+    let interp = Interpreter::new(vec![("disclosure".into(), wasm_path().into())])?
+        .with_reader(Rc::new(reader));
+    interp
+        .run_commands(vec![party("alice")], Seed([seed; 32]), commands)
+        .map_err(|e| format!("interpreter: {e:?}").into())
+}
+
+fn record(tx: &Transaction, known: &mut Vec<Authored>) {
+    for (_, action) in tx.preorder() {
+        if let Action::Create(c) = action {
+            known.push(Authored {
+                id: c.contract_id.0.clone(),
+                code_ref: c.code_ref.0.clone(),
+                args: c.arguments.clone(),
+                signatories: c.signatories.iter().map(|p| p.0.clone()).collect(),
+                observers: c.observers.iter().map(|p| p.0.clone()).collect(),
+            });
+        }
+    }
+}
+
+/// The scenario, in submission order. Every transaction is produced by running
+/// the `disclosure` contracts in WASM, so the party sets and ids below are the
+/// contracts' own work.
+fn scenario() -> Result<Scenario, BoxError> {
+    let mut known: Vec<Authored> = Vec::new();
+    let mut steps: Vec<(String, Transaction)> = Vec::new();
+
+    let shared_tx = author(&known, 0, &[Command::Create {
+        code_ref: "disclosure#Shared".into(),
+        args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
+    }])?;
+    record(&shared_tx, &mut known);
+    let shared = known.last().expect("Shared was created").id.clone();
+    steps.push((
+        "create a Shared contract — alice signs it and bob watches, so both store it".into(),
+        shared_tx,
+    ));
+
+    let private_tx = author(&known, 1, &[Command::Create {
+        code_ref: "disclosure#Private".into(),
+        args: serde_json::json!({"owner": "alice", "amount": 7}),
+    }])?;
+    record(&private_tx, &mut known);
+    let private = known.last().expect("Private was created").id.clone();
+    steps.push((
+        "create a Private contract — alice alone, so bob never sees it".into(),
+        private_tx,
+    ));
+
+    let reveal_tx = author(&known, 2, &[Command::Exercise {
+        target: private.clone(),
+        choice: "Reveal".into(),
+        arg: serde_json::json!({"to": "bob"}),
+    }])?;
+    record(&reveal_tx, &mut known);
+    let revealed = known.last().expect("Reveal created a Revealed").id.clone();
+    steps.push((
+        "exercise Reveal on the Private contract — it consumes that contract and \
+         creates a Revealed one. Bob is a choice observer, so he witnesses the \
+         exercise and, by divulgence, the contract it creates — even though he \
+         holds neither of them"
+            .into(),
+        reveal_tx,
+    ));
+
+    let archive_tx = author(&known, 3, &[Command::Exercise {
+        target: shared.clone(),
+        choice: "Archive".into(),
+        // `Archive` is a unit struct, so its argument is null rather than {}.
+        arg: serde_json::json!(null),
+    }])?;
+    steps.push((
+        "archive the Shared contract — a consuming exercise informs the target's \
+         stakeholders, signatories and observers alike, so bob sees the archival \
+         of a contract he watches and the two copies agree"
+            .into(),
+        archive_tx,
+    ));
+
+    // The submitter never learned that its own archival committed, so it still
+    // believes the contract is live and archives it a second time. That is a
+    // real double spend from a stale view, not a synthetic one.
+    let replay_tx = author(&known, 4, &[Command::Exercise {
+        target: shared.clone(),
+        choice: "Archive".into(),
+        // `Archive` is a unit struct, so its argument is null rather than {}.
+        arg: serde_json::json!(null),
+    }])?;
+    steps.push((
+        "archive it again from a stale view — both participants hold it archived, \
+         so both reject it. That is first-sequenced-wins, agreed on by two \
+         participants with no coordinator between them"
+            .into(),
+        replay_tx,
+    ));
+
+    Ok(Scenario {
+        steps,
+        contracts: vec![("Shared", shared), ("Private", private), ("Revealed", revealed)],
+    })
 }
 
 /// One slide of a Neo4j Browser guide. A `runnable` block is clickable in the
@@ -181,7 +234,9 @@ node.Created {
   color: #68BDF6;
   border-color: #5CA8DB;
   diameter: 65px;
-  caption: "{contract_id}";
+  /* Ids are content-addressed, so 64 hex characters — the template says more
+     at a glance, and clicking the node shows the id. */
+  caption: "{template_name}";
 }
 node.Exercised {
   color: #FFC454;
@@ -233,10 +288,11 @@ fn guide_html(who: &str) -> String {
         slide(
             "Contracts held",
             "Every contract this participant stores, and whether it is still active. Compare the \
-             answer with the other participant's. Both agree that c0 is archived: bob observes \
-             it, and a consuming exercise informs the target's stakeholders. They differ on c1, \
-             which bob never saw at all. Both hold c2, which the Reveal exercise created — bob \
-             only through divulgence.",
+             answer with the other participant's. Both agree the Shared contract is archived: \
+             bob watches it, and a consuming exercise informs the target's stakeholders. They \
+             differ on the Private contract, which bob never saw at all. Both hold the Revealed \
+             one, which the Reveal exercise created — bob only through divulgence. The ids are \
+             content-addressed, so they are SHA-256 of what the contract holds.",
             "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
         ),
         slide(
@@ -244,7 +300,7 @@ fn guide_html(who: &str) -> String {
             "An event that points at no contract is correct, not corruption. The participant \
              witnessed an action on a contract it is not a stakeholder of, so it keeps the event \
              and stores no contract it was never told about. Empty for alice, one row for bob: \
-             the Reveal exercise, whose target c1 bob never saw.",
+             the Reveal exercise, whose target — the Private contract — bob never saw.",
             "MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }\nRETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties",
         ),
         slide(
@@ -354,19 +410,25 @@ async fn count(store: &ParticipantStore, cypher: &str) -> Result<i64, BoxError> 
     Ok(rows.next().await?.ok_or("query returned no row")?.get::<i64>("c")?)
 }
 
-async fn describe(store: &ParticipantStore, name: &str) -> Result<(), BoxError> {
+async fn describe(
+    store: &ParticipantStore,
+    name: &str,
+    contracts: &[(&str, String)],
+) -> Result<(), BoxError> {
     println!("\n{name}'s store");
-    for cid in ["c0", "c1", "c2"] {
-        match store.inner.resolve_contract(&ContractId(cid.into())).await? {
+    for (label, cid) in contracts {
+        // Ids are content-addressed, so show a readable prefix rather than 64 hex chars.
+        let short = &cid[..12.min(cid.len())];
+        match store.inner.resolve_contract(&ContractId(cid.clone())).await? {
             Some(row) => println!(
-                "  {cid}  {}  {}  signatories={:?} observers={:?}  {}",
+                "  {label:<9} {short}…  {}  {}  signatories={:?} observers={:?}  {}",
                 row.code_ref,
                 if row.active { "active  " } else { "archived" },
                 row.signatories,
                 row.observers,
                 row.arguments,
             ),
-            None => println!("  {cid}  not held — {name} never witnessed its creation"),
+            None => println!("  {label:<9} {short}…  not held — {name} never witnessed its creation"),
         }
     }
     let events = count(store, "MATCH (n:Exercised) RETURN count(n) AS c").await?;
@@ -428,11 +490,15 @@ async fn main() -> Result<(), BoxError> {
         vec![party("bob")],
     ));
 
+    // Author every transaction by running the contracts, before anything async:
+    // the interpreter is single-threaded, and this keeps it off the async path.
+    let scenario = scenario()?;
+
     let mut submitter = client::connect(addr).await?;
-    for (seq, (what, tx)) in scenario().into_iter().enumerate() {
+    for (seq, (what, tx)) in scenario.steps.iter().enumerate() {
         println!("seq {seq}: {what}");
         submitter
-            .submit(SubmitRequest { sender: "demo".into(), payload: codec::encode_bytes(&tx)? })
+            .submit(SubmitRequest { sender: "demo".into(), payload: codec::encode_bytes(tx)? })
             .await?;
     }
 
@@ -441,8 +507,8 @@ async fn main() -> Result<(), BoxError> {
     alice_loop.abort();
     bob_loop.abort();
 
-    describe(&alice_store, "alice").await?;
-    describe(&bob_store, "bob").await?;
+    describe(&alice_store, "alice", &scenario.contracts).await?;
+    describe(&bob_store, "bob", &scenario.contracts).await?;
 
     println!();
     println!("The two stores hold different graphs, and neither holds the whole ledger.");

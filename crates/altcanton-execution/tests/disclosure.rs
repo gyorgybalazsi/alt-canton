@@ -1,0 +1,100 @@
+//! The `disclosure` guest, whose contracts declare an observer. The other
+//! example contracts declare none, so the `observers` export and the
+//! stakeholder half of projection had no end-to-end coverage before this.
+
+use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{PartyId, Seed};
+use std::rc::Rc;
+
+fn party(s: &str) -> PartyId { PartyId(s.into()) }
+
+fn interp(reader: InMemoryContracts) -> Interpreter {
+    Interpreter::new(vec![("disclosure".into(), "tests/fixtures/disclosure.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(reader))
+}
+
+fn create_shared() -> Transaction {
+    interp(InMemoryContracts::new())
+        .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
+            code_ref: "disclosure#Shared".into(),
+            args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
+        }])
+        .unwrap()
+}
+
+#[test]
+fn a_shared_contract_declares_its_watcher_as_an_observer() {
+    let tx = create_shared();
+    let Action::Create(c) = &tx.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.signatories, vec![party("alice")]);
+    assert_eq!(c.observers, vec![party("bob")]);
+}
+
+#[test]
+fn owner_and_watcher_must_differ() {
+    let err = interp(InMemoryContracts::new())
+        .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
+            code_ref: "disclosure#Shared".into(),
+            args: serde_json::json!({"owner": "alice", "watcher": "alice", "amount": 1}),
+        }])
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("must differ"), "got: {err:?}");
+}
+
+#[test]
+fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
+    let created = create_shared();
+    let Action::Create(c) = &created.roots[0] else { panic!("expected a create") };
+
+    let mut reader = InMemoryContracts::new();
+    reader.insert(&c.contract_id.0, &c.code_ref.0, c.arguments.clone(), &["alice"], &["bob"]);
+    let tx = interp(reader)
+        .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
+            target: c.contract_id.0.clone(),
+            choice: "Archive".into(),
+            arg: serde_json::json!(null),
+        }])
+        .unwrap();
+
+    let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise") };
+    assert!(e.consuming);
+    assert_eq!(e.actors, vec![party("alice")]);
+    assert!(e.consequences.is_empty());
+}
+
+/// The whole point of `Reveal`: a party that is a stakeholder of neither contract
+/// witnesses the exercise as a choice observer, and so learns of the contract it
+/// creates. That is divulgence, and it is what the Layer 3 demo shows.
+#[test]
+fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
+    let created = interp(InMemoryContracts::new())
+        .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
+            code_ref: "disclosure#Private".into(),
+            args: serde_json::json!({"owner": "alice", "amount": 7}),
+        }])
+        .unwrap();
+    let Action::Create(c) = &created.roots[0] else { panic!("expected a create") };
+    assert!(c.observers.is_empty(), "a private contract has no observers");
+
+    let mut reader = InMemoryContracts::new();
+    reader.insert(&c.contract_id.0, &c.code_ref.0, c.arguments.clone(), &["alice"], &[]);
+    let tx = interp(reader)
+        .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
+            target: c.contract_id.0.clone(),
+            choice: "Reveal".into(),
+            arg: serde_json::json!({"to": "bob"}),
+        }])
+        .unwrap();
+
+    let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise") };
+    assert!(e.consuming);
+    assert_eq!(e.choice_observers, vec![party("bob")]);
+    assert_eq!(e.consequences.len(), 1);
+    let Action::Create(child) = &e.consequences[0] else { panic!("expected a create consequence") };
+    assert_eq!(child.code_ref.0, "disclosure#Revealed");
+    assert_eq!(child.signatories, vec![party("alice")]);
+    assert!(child.observers.is_empty(), "bob holds it only by divulgence, not as a stakeholder");
+}
