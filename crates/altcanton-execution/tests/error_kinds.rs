@@ -1,4 +1,4 @@
-use altcanton_execution::interp::{Interpreter, ExErr};
+use altcanton_execution::interp::{Command, Interpreter, ExErr};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{PartyId, Seed};
 use serde_json::json;
@@ -59,6 +59,31 @@ fn a_guest_omitting_its_controllers_arm_is_rejected() {
         ExErr::Reject(msg) => assert!(
             msg.contains("Controllers"),
             "message should name the export, got: {msg}"
+        ),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_fetch_command_with_no_actor_is_rejected() {
+    // `do_fetch` resolves the target before checking actors, so give it a
+    // target the reader can resolve — the rejection under test is the actor
+    // check, not an unresolvable target.
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_commands(
+            vec![PartyId("alice".into())],
+            altcanton_model::Seed::ZERO,
+            &[Command::Fetch { target: "t0".into(), actors: vec![] }],
+        )
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert!(
+            msg.contains("actor"),
+            "message should name the fault, got: {msg}"
         ),
         other => panic!("expected Reject, got {other:?}"),
     }
