@@ -88,7 +88,9 @@ impl<T> AsRef<[T]> for NonEmpty<T> { ... }
 
 **`Deref` does not cover `.clone()`.** Method resolution finds the inherent `NonEmpty::clone` before it derefs, so `c.signatories.clone()` yields a `NonEmpty<PartyId>` rather than a `Vec<PartyId>`.
 
-Grep finds twelve `signatories.clone()` or `actors.clone()` calls. Seven sit on a value whose type this change moves; the other five clone an unrelated `Vec<PartyId>`, such as `HostState.current_actors`. Two of the seven fail to compile outright:
+Grep finds twelve `signatories.clone()` or `actors.clone()` calls. **Eight need editing and fail to compile until they are.** The other four are safe: three clone a value this change does not touch, such as `HostState.current_actors` and `ResolvedContract.signatories`, and one feeds `parties.extend(..)`, which `IntoIterator` satisfies.
+
+Two of the eight fail in a way worth showing, because the error names arrays rather than party sets:
 
 ```rust
 // projection.rs:74 and :75 — an array literal needs one element type
@@ -210,6 +212,7 @@ For the same reason, these keep `Vec<PartyId>` and convert at the boundary with 
 - `target_signatories` in both `authorization.rs` and `projection.rs` — each merges an in-transaction lookup with a store lookup, and the store half may be empty
 - `intx_sigs: HashMap<String, Vec<PartyId>>` (`authorization.rs`)
 - `LocalStakeholders.signatories` (`projection.rs`)
+- `LocalContract.signatories` and `ResolvedContract.signatories` (`builder.rs`, `reader.rs`) — caches of a create's recorded set and of a store read
 - `Command::Fetch.actors` (`interp.rs:154`) — a replay command, reconstructed from a recorded action
 
 The interpreter side needs the same line drawn, because `required_parties` returns `NonEmpty` and that value then flows onward. It stops at the sandbox. `do_fetch`, `run_choice_body`, and `fresh_store` keep `actors: Vec<PartyId>`, and the call sites convert with `.to_vec()`. `HostState.current_actors` is context handed to the guest, not a required-authorizer set, so it carries no non-empty obligation and should not pretend to.
