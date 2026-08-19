@@ -1,5 +1,5 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::{decode_bytes, encode_bytes, CodecError};
 use altcanton_proto::transaction as pb;
 use prost::Message;
@@ -14,7 +14,7 @@ fn round_trip_nested_args_and_consequences() {
             Action::Create(Create {
                 contract_id: ContractId("c0".into()),
                 code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId("alice".into())],
+                signatories: NonEmpty::one(PartyId("alice".into())),
                 observers: vec![PartyId("bob".into())],
                 arguments: json!({"amount": 10, "nested": {"flag": true, "tags": ["a","b"]}}),
             }),
@@ -44,7 +44,7 @@ fn empty_args_round_trip() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: json!({}),
         })],
@@ -88,7 +88,7 @@ fn field_entry_without_a_value_is_an_error() {
             kind: Some(pb::action::Kind::Create(pb::Create {
                 contract_id: "c0".into(),
                 code_ref: "m#T".into(),
-                signatories: vec![],
+                signatories: vec!["alice".into()],
                 observers: vec![],
                 arguments: vec![pb::FieldEntry { key: "amount".into(), value: None }],
             })),
@@ -106,7 +106,7 @@ fn value_without_a_variant_is_an_error() {
             kind: Some(pb::action::Kind::Create(pb::Create {
                 contract_id: "c0".into(),
                 code_ref: "m#T".into(),
-                signatories: vec![],
+                signatories: vec!["alice".into()],
                 observers: vec![],
                 arguments: vec![pb::FieldEntry {
                     key: "amount".into(),
@@ -134,7 +134,7 @@ fn null_payload_fields_are_dropped_not_preserved() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: json!({"kept": 1, "dropped": null}),
         })],
@@ -142,4 +142,35 @@ fn null_payload_fields_are_dropped_not_preserved() {
     let back = decode_bytes(&encode_bytes(&t).unwrap()).unwrap();
     let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
     assert_eq!(c.arguments, json!({"kept": 1}));
+}
+
+#[test]
+fn a_create_with_no_signatory_is_rejected_on_decode() {
+    // A peer's transaction reaches the model types through this codec, before
+    // any validation sees it. Empty signatories must not get that far.
+    // This file already imports `altcanton_proto::transaction as pb` and `CodecError`.
+    let mut p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: "mod#Iou".into(),
+                signatories: vec![],            // the fault under test
+                observers: vec![],
+                arguments: vec![],
+            })),
+        }],
+    };
+    let err = altcanton_proto::codec::decode(&p).unwrap_err();
+    assert!(
+        matches!(err, CodecError::EmptyPartySet("Create.signatories")),
+        "expected EmptyPartySet(Create.signatories), got {err:?}"
+    );
+
+    // Control: the same message with one signatory decodes.
+    if let Some(pb::action::Kind::Create(c)) = p.roots[0].kind.as_mut() {
+        c.signatories = vec!["alice".to_string()];
+    }
+    assert!(altcanton_proto::codec::decode(&p).is_ok());
 }

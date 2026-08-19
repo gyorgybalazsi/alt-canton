@@ -3,7 +3,7 @@ use crate::host::{fresh_store, ComponentRegistry, Contract, Mode};
 use crate::reader::{ContractReader, ReadError};
 use crate::wire::{parse_ref, split_code_ref};
 use altcanton_model::transaction::Transaction;
-use altcanton_model::{CodeRef, ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use anyhow::anyhow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -31,7 +31,7 @@ pub struct InterpCtx {
     pub depth: Rc<Cell<u32>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 
 pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
@@ -47,6 +47,22 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
         PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, template, contract_arg, choice, choice_arg),
     }.map_err(trap)?;
     Ok(raw.into_iter().map(PartyId).collect())
+}
+
+/// `party_list_export` for a set that must not be empty. Signatories and
+/// controllers are required authorizers; observers and choice observers are
+/// not, so they keep using `party_list_export` directly.
+///
+/// An empty answer is a contract logic error: deterministic, reproducible, and
+/// the author's to fix. So it rejects, like a failed precondition, rather than
+/// trapping the guest.
+pub fn required_parties(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
+    contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<NonEmpty<PartyId>, ExErr> {
+    let parties = party_list_export(ctx, code_ref, which, contract_arg, choice, choice_arg)?;
+    let (_, template) = split_code_ref(code_ref);
+    NonEmpty::new(parties).map_err(|_| {
+        ExErr::Reject(format!("{which:?} on {template} returned no parties"))
+    })
 }
 
 pub fn consuming_of(ctx: &InterpCtx, code_ref: &str, choice: &str) -> Result<bool, ExErr> {
@@ -92,7 +108,7 @@ pub fn do_create(ctx: &InterpCtx, code_ref: &str, args: &[u8]) -> Result<Contrac
     let value: serde_json::Value = serde_json::from_slice(args)
         .map_err(|e| ExErr::Trap(anyhow!("bad create args json: {e}")))?;
     precond(ctx, code_ref, args)?;
-    let sigs = party_list_export(ctx, code_ref, PartyExport::Signatories, args, "", &[])?;
+    let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, args, "", &[])?;
     let obs = party_list_export(ctx, code_ref, PartyExport::Observers, args, "", &[])?;
     ctx.builder.borrow_mut().record_create(CodeRef(code_ref.to_string()), value, sigs, obs)
         .map_err(|e| ExErr::Reject(format!("bad create args: {e:?}")))

@@ -53,7 +53,7 @@ async fn reads_active_and_archived_and_unknown() {
                vec![altcanton_model::PartyId("alice".into())]);
 }
 
-use altcanton_model::{CodeRef, PartyId};
+use altcanton_model::{CodeRef, NonEmpty, PartyId};
 use altcanton_model::transaction::{Action, Create, Transaction};
 use serde_json::json;
 
@@ -63,7 +63,7 @@ async fn commit_create_then_read_active() {
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({"x":1}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({"x":1}) })
     ] };
     let committed = store.commit(&tx).await.unwrap();
     assert_eq!(committed.contract_ids.len(), 1);
@@ -79,7 +79,7 @@ async fn resolve_contract_returns_code_ref_and_arguments() {
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![PartyId("bob".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("bob".into())],
             arguments: json!({"x": 1}) })
     ] };
     let committed = store.commit(&tx).await.unwrap();
@@ -103,7 +103,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // Create c, then commit two separate archiving transactions on it.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let committed = store.commit(&create).await.unwrap();
     let cid = committed.contract_ids[0].clone();
@@ -128,7 +128,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // branch in `Neo4jStore::commit()`, not by this assertion.
     let another = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     assert!(store.commit(&another).await.is_ok());
 }
@@ -148,7 +148,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     // Create c, then archive it via a consuming exercise.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let cid = store.commit(&create).await.unwrap().contract_ids[0].clone();
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
@@ -184,14 +184,14 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
     // Seed an active target c0 for the root exercise.
     let seed = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let c0 = store.commit(&seed).await.unwrap().contract_ids[0].clone();
 
     // Root = non-consuming Exercise on c0 with two Create consequences (local 1, local 2).
     // Preorder indices: 0 = Exercise, 1 = create(1), 2 = create(2).
     let child = |local: u32| Action::Create(Create { contract_id: ContractId(format!("c{local}")),
-        code_ref: CodeRef("m#T".into()), signatories: vec![PartyId("alice".into())],
+        code_ref: CodeRef("m#T".into()), signatories: NonEmpty::one(PartyId("alice".into())),
         observers: vec![], arguments: json!({}) });
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: c0, choice: "Do".into(),
@@ -232,7 +232,7 @@ async fn resolve_contract_reconstructs_original_json() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-rt".into()), code_ref: CodeRef("m#Iou".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: args.clone() })] };
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: args.clone() })] };
     store.commit(&tx).await.unwrap();
 
     let row = store.resolve_contract(&ContractId("cid-rt".into())).await.unwrap().unwrap();
@@ -248,7 +248,7 @@ async fn created_node_has_native_typed_properties() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-native".into()), code_ref: CodeRef("m#Iou".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: serde_json::json!({"amount": 100, "owner": "alice", "meta": {"ref": "r1"}}),
         })] };
     store.commit(&tx).await.unwrap();
@@ -271,7 +271,7 @@ async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reserved".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: serde_json::json!({"offset": 7}), // collides with the structural `offset`
         })] };
     assert!(store.commit(&tx).await.is_err());
@@ -284,7 +284,7 @@ async fn create_payload_field_colliding_with_transient_name_is_rejected() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reserved-tmp".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: serde_json::json!({"tmp_offset": 7}), // collides with the transient `tmp_offset`
         })] };
     assert!(store.commit(&tx).await.is_err());
@@ -297,7 +297,7 @@ async fn exercised_node_has_native_arg_properties() {
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-exercise-arg".into()), code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![], arguments: json!({}) })] };
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })] };
     let committed = store.commit(&create).await.unwrap();
     let cid = committed.contract_ids[0].clone();
 

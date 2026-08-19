@@ -1,4 +1,4 @@
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, NonEmpty, PartyId};
 use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use std::collections::HashMap;
 
@@ -38,7 +38,7 @@ impl LedgerStore for FakeStore {
 /// Proptest strategies producing well-formed ledger transactions (§11 #1).
 pub mod generators {
     use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
-    use altcanton_model::{CodeRef, ContractId, PartyId};
+    use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
     use proptest::prelude::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,7 +81,7 @@ pub mod generators {
         Action::Create(Create {
             contract_id: gid(serial, local),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![party.clone()],
+            signatories: NonEmpty::one(party.clone()),
             observers: vec![],
             arguments: json!({}),
         })
@@ -161,7 +161,7 @@ mod props {
                 roots: vec![Action::Create(Create {
                     contract_id: ContractId("g0".into()),
                     code_ref: CodeRef("m#T".into()),
-                    signatories: vec![PartyId(party)],
+                    signatories: NonEmpty::one(PartyId(party)),
                     observers: vec![],
                     arguments: json!({}),
                 })],
@@ -217,7 +217,7 @@ pub mod fixtures {
     fn p(s: &str) -> PartyId { PartyId(s.into()) }
     fn create(local: u32, sigs: &[&str]) -> Action {
         Action::Create(Create { contract_id: ContractId(format!("c{local}")), code_ref: CodeRef("m#T".into()),
-            signatories: sigs.iter().map(|s| p(s)).collect(), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::new(sigs.iter().map(|s| p(s)).collect()).unwrap(), observers: vec![], arguments: json!({}) })
     }
     fn consume(target: ContractId, actor: &str) -> Action {
         Action::Exercise(Exercise { target, choice: "Archive".into(), actors: vec![p(actor)],

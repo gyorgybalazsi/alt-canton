@@ -1,11 +1,11 @@
-use crate::{CodeRef, ContractId, PartyId};
+use crate::{CodeRef, ContractId, NonEmpty, PartyId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Create {
     pub contract_id: ContractId,
     pub code_ref: CodeRef,
-    pub signatories: Vec<PartyId>,
+    pub signatories: NonEmpty<PartyId>,
     pub observers: Vec<PartyId>,
     pub arguments: serde_json::Value,
 }
@@ -106,7 +106,7 @@ mod tests {
         Action::Create(Create {
             contract_id: ContractId(format!("c{local}")),
             code_ref: CodeRef("mod#Iou".into()),
-            signatories: vec![PartyId("alice".into())],
+            signatories: crate::NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: json!({"amount": 1}),
         })

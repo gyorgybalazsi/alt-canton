@@ -1,5 +1,5 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
@@ -25,7 +25,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId(sig.into())],
+            signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: serde_json::json!({"v": 1}),
         })],
@@ -124,7 +124,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
             Action::Create(Create {
                 contract_id: ContractId(cid.into()),
                 code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId(sig.into())],
+                signatories: NonEmpty::one(PartyId(sig.into())),
                 observers: vec![],
                 arguments: serde_json::json!({"v": 1}),
             }),
@@ -236,7 +236,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId("bob".into())],
+                signatories: NonEmpty::one(PartyId("bob".into())),
                 observers: vec![],
                 arguments: serde_json::json!({}),
             })],
@@ -264,7 +264,7 @@ fn create_with_payload(cid: &str, sig: &str, args: serde_json::Value) -> Transac
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId(sig.into())],
+            signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: args,
         })],

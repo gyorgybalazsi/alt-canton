@@ -71,7 +71,7 @@ fn action_informees(
     local_sigs: &LocalIndex,
 ) -> Result<Vec<PartyId>, StoreError> {
     Ok(match action {
-        Action::Create(c) => dedup([c.signatories.clone(), c.observers.clone()].concat()),
+        Action::Create(c) => dedup([c.signatories.to_vec(), c.observers.clone()].concat()),
         Action::Fetch(f) => dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.clone()].concat()),
         Action::Exercise(ex) => {
             let mut parties = target_signatories(&ex.target, store, local_sigs)?;
@@ -101,7 +101,7 @@ fn index_local_stakeholders(tx: &Transaction) -> LocalIndex {
             match a {
                 Action::Create(c) => {
                     out.insert(c.contract_id.0.clone(), LocalStakeholders {
-                        signatories: c.signatories.clone(),
+                        signatories: c.signatories.to_vec(),
                         observers: c.observers.clone(),
                     });
                 }
@@ -147,7 +147,7 @@ fn dedup(mut v: Vec<PartyId>) -> Vec<PartyId> {
 mod tests {
     use super::*;
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
-    use altcanton_model::{CodeRef, ContractId, PartyId};
+    use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
     use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
     use serde_json::json;
 
@@ -163,7 +163,7 @@ mod tests {
     fn create_informees_are_its_stakeholders() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("alice")], observers: vec![p("carol")], arguments: json!({}) })
+                signatories: NonEmpty::one(p("alice")), observers: vec![p("carol")], arguments: json!({}) })
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
         assert_eq!(inf.len(), 1);
@@ -180,7 +180,7 @@ mod tests {
     fn consuming_exercise_informs_the_targets_observers() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("alice")], observers: vec![p("bob")], arguments: json!({}) }),
+                signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: json!({}) }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Archive".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
@@ -201,7 +201,7 @@ mod tests {
     fn non_consuming_exercise_does_not_inform_the_targets_observers() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("alice")], observers: vec![p("bob")], arguments: json!({}) }),
+                signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: json!({}) }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Touch".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
@@ -224,7 +224,7 @@ mod tests {
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()),
-                    code_ref: CodeRef("m#T".into()), signatories: vec![p("carol")],
+                    code_ref: CodeRef("m#T".into()), signatories: NonEmpty::one(p("carol")),
                     observers: vec![], arguments: json!({}) })],
             })
         ] };
@@ -241,7 +241,7 @@ mod tests {
         // create local0 (signatory bob), then fetch it with actor alice.
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
+                signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: json!({}) }),
             Action::Fetch(Fetch { target: ContractId("c0".into()), actors: vec![p("alice")] }),
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
@@ -260,7 +260,7 @@ mod tests {
         // exercise but NOT of the fetch (fetch informees = {bob}), yet witnesses it.
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("bob")], observers: vec![], arguments: json!({}) }),
+                signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: json!({}) }),
             Action::Exercise(Exercise { target: ContractId("c0".into()), choice: "Do".into(),
                 actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
                 consuming: false,

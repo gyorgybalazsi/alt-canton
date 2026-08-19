@@ -11,6 +11,15 @@ impl Template for Ticker {
     const CODE_REF: &'static str = "probes#Ticker";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
+/// A template whose signatories export computes nothing. The host MUST reject
+/// a create of it: an unwitnessed contract would vanish from every projection.
+#[derive(Serialize, Deserialize)]
+pub struct Silent { pub owner: String }
+impl Template for Silent {
+    const CODE_REF: &'static str = "probes#Silent";
+    fn signatories(&self) -> Vec<String> { Vec::new() }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Tick;
 static mut SEQ: i64 = 0;
@@ -41,6 +50,7 @@ impl Guest for Component {
     fn signatories(t: String, ca: Vec<u8>) -> Vec<String> {
         match t.as_str() {
             "Ticker" => ac::tpl_signatories::<Ticker>(&ca),
+            "Silent" => ac::tpl_signatories::<Silent>(&ca),
             // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
             "Naughty" => { let _ = imports::create("probes#Naughty", &ca); vec!["alice".into()] }
             _ => vec![],
@@ -50,6 +60,12 @@ impl Guest for Component {
     fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> { match (t.as_str(), c.as_str()) { ("Ticker", "Tick") => ac::choice_controllers::<Tick>(&ca, &a), _ => vec![] } }
     fn choice_observers(_t: String, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
     fn consuming(t: String, c: String) -> bool { match (t.as_str(), c.as_str()) { ("Ticker", "Tick") => ac::choice_consuming::<Tick>(), _ => false } }
-    fn precond(t: String, ca: Vec<u8>) -> Result<(), String> { match t.as_str() { "Ticker" => ac::tpl_precond::<Ticker>(&ca), _ => Ok(()) } }
+    fn precond(t: String, ca: Vec<u8>) -> Result<(), String> {
+        match t.as_str() {
+            "Ticker" => ac::tpl_precond::<Ticker>(&ca),
+            "Silent" => ac::tpl_precond::<Silent>(&ca),
+            _ => Ok(()),
+        }
+    }
 }
 bindings::export!(Component with_types_in bindings);

@@ -2,7 +2,7 @@ use altcanton_execution::conformance::{check_conformance, ConformanceError};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use serde_json::json;
 use std::rc::Rc;
 
@@ -65,7 +65,7 @@ fn tampered_signatory_is_nonconformant() {
     let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
         "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
     if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
-        c.signatories = vec![PartyId("bob".into())]; // code computes [alice]
+        c.signatories = NonEmpty::one(PartyId("bob".into())); // code computes [alice]
     }
     assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Nonconformant { .. })));
 }
@@ -125,7 +125,7 @@ fn missing_code_is_missing_code() {
         roots: vec![altcanton_model::transaction::Action::Create(altcanton_model::transaction::Create {
             contract_id: altcanton_model::ContractId("x".into()),
             code_ref: altcanton_model::CodeRef("counter#Counter".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: json!({"owner":"alice","count":0}),
         })],
     };
@@ -143,7 +143,7 @@ fn precond_failing_reinterpret_is_nonconformant_reject() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("x".into()),
             code_ref: CodeRef("counter#Counter".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: json!({"owner":"alice","count":-1}),
         })],
     };

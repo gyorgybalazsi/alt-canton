@@ -2,7 +2,7 @@
 //! Neo4j store. Needs Docker, so run with `-- --test-threads=1`.
 
 use altcanton_model::transaction::{Action, Create, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
@@ -44,7 +44,7 @@ fn a_create() -> Transaction {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: serde_json::json!({"amount": 1}),
         })],
