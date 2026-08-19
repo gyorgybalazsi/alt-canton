@@ -116,7 +116,7 @@ fn archive(cid: &str) -> Transaction {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId(cid.into()),
             choice: "Archive".into(),
-            actors: vec![PartyId("alice".into())],
+            actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: true,

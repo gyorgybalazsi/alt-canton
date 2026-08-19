@@ -130,7 +130,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Create(Create { contract_id: ContractId("c1".into()),
                     code_ref: CodeRef("m#T".into()), signatories: NonEmpty::one(p("bob")),
@@ -146,7 +146,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: vec![p("carol")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("carol")), choice_observers: vec![], argument: json!({}),
                 consuming: false, consequences: vec![],
             })
         ] };

@@ -39,7 +39,7 @@ fn archive_tx(cid: &str, sig: &str) -> Transaction {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId(cid.into()),
             choice: "Archive".into(),
-            actors: vec![PartyId(sig.into())],
+            actors: NonEmpty::one(PartyId(sig.into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: true,
@@ -93,7 +93,7 @@ async fn divulged_targets_stored_without_edges() {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId("A".into()),          // carol does not hold A
             choice: "Look".into(),
-            actors: vec![PartyId("dan".into())],
+            actors: NonEmpty::one(PartyId("dan".into())),
             choice_observers: vec![PartyId("carol".into())], // carol witnesses this exercise
             argument: serde_json::json!({}),
             consuming: false,
@@ -131,7 +131,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
             Action::Exercise(Exercise {
                 target: ContractId(cid.into()),
                 choice: "Archive".into(),
-                actors: vec![PartyId(sig.into())],
+                actors: NonEmpty::one(PartyId(sig.into())),
                 choice_observers: vec![],
                 argument: serde_json::json!({}),
                 consuming: true,
@@ -229,7 +229,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId("A".into()),
             choice: "Split".into(),
-            actors: vec![PartyId("alice".into())],
+            actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: false,

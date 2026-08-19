@@ -17,7 +17,7 @@ async fn create_then_archive_end_to_end() {
 
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     validate_and_commit(&store, &archive).await.unwrap();
@@ -50,7 +50,7 @@ async fn fetch_active_then_archived_end_to_end() {
     // Archive it, then a fetch of the now-archived contract is rejected as inconsistent.
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     validate_and_commit(&store, &archive).await.unwrap();

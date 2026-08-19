@@ -131,13 +131,13 @@ pub fn run_exercise(ctx: &InterpCtx, cid: &str, choice: &str, arg: serde_json::V
         let arg_bytes = serde_json::to_vec(&arg).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
         let contract_bytes = serde_json::to_vec(&r.arguments).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
         let consuming = consuming_of(ctx, &code_ref, choice)?;
-        let actors = party_list_export(ctx, &code_ref, PartyExport::Controllers, &contract_bytes, choice, &arg_bytes)?;
+        let actors = required_parties(ctx, &code_ref, PartyExport::Controllers, &contract_bytes, choice, &arg_bytes)?;
         let cobs = party_list_export(ctx, &code_ref, PartyExport::ChoiceObservers, &contract_bytes, choice, &arg_bytes)?;
         // Re-entrancy discipline: push a per-body frame, run the guest with NO builder borrow held
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder.borrow_mut().push_frame();
-        let body = run_choice_body(ctx, &code_ref, &contract_bytes, choice, &arg_bytes, actors.clone());
+        let body = run_choice_body(ctx, &code_ref, &contract_bytes, choice, &arg_bytes, actors.to_vec());
         let consequences = ctx.builder.borrow_mut().pop_frame();
         let result_bytes = body?;
         ctx.builder.borrow_mut().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences);

@@ -14,7 +14,7 @@ pub struct Create {
 pub struct Exercise {
     pub target: ContractId,
     pub choice: String,
-    pub actors: Vec<PartyId>,
+    pub actors: NonEmpty<PartyId>,
     pub choice_observers: Vec<PartyId>,
     pub argument: serde_json::Value,
     pub consuming: bool,
@@ -122,7 +122,7 @@ mod tests {
                 Action::Exercise(Exercise {
                     target: crate::ContractId("0#0".into()),
                     choice: "Do".into(),
-                    actors: vec![PartyId("alice".into())],
+                    actors: crate::NonEmpty::one(PartyId("alice".into())),
                     choice_observers: vec![],
                     argument: json!({}),
                     consuming: false,
@@ -145,7 +145,7 @@ mod tests {
                 Action::Exercise(Exercise {
                     target: crate::ContractId("0#0".into()),
                     choice: "Do".into(),
-                    actors: vec![PartyId("alice".into())],
+                    actors: crate::NonEmpty::one(PartyId("alice".into())),
                     choice_observers: vec![],
                     argument: json!({}),
                     consuming: false,

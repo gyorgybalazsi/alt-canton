@@ -113,7 +113,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
             target: cid,
-            choice: "Archive".into(), actors: vec![PartyId("alice".into())],
+            choice: "Archive".into(), actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })],
     };
     store.commit(&archive(cid.clone())).await.unwrap();
@@ -153,7 +153,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     let cid = store.commit(&create).await.unwrap().contract_ids[0].clone();
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     store.commit(&archive).await.unwrap();
@@ -161,7 +161,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     // A non-consuming exercise on the now-archived contract must be rejected by commit().
     let nonconsuming = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Peek".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
             consuming: false, consequences: vec![] })
     ] };
     assert!(store.commit(&nonconsuming).await.is_err());
@@ -195,7 +195,7 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
         observers: vec![], arguments: json!({}) });
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: c0, choice: "Do".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
             consuming: false, consequences: vec![child(1), child(2)] })
     ] };
     let committed = store.commit(&tx).await.unwrap();
@@ -303,7 +303,7 @@ async fn exercised_node_has_native_arg_properties() {
 
     let exercise = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(Exercise { target: cid, choice: "Transfer".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: json!({"to": "bob", "qty": 3}), consuming: false, consequences: vec![] })] };
     store.commit(&exercise).await.unwrap();
 

@@ -99,7 +99,7 @@ mod tests {
 
     fn ex_consuming(target: ContractId) -> Action {
         Action::Exercise(Exercise {
-            target, choice: "Archive".into(), actors: vec![PartyId("a".into())],
+            target, choice: "Archive".into(), actors: NonEmpty::one(PartyId("a".into())),
             choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![],
         })
     }

@@ -159,7 +159,7 @@ fn unresolvable_target_is_interp_error() {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(Exercise {
             target: ContractId("ghost".into()), choice: "Increment".into(),
-            actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: json!(null), consuming: true, consequences: vec![],
         })],
     };

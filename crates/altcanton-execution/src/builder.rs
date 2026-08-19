@@ -46,7 +46,7 @@ impl PartialTx {
     }
     // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.
     #[allow(clippy::too_many_arguments)]
-    pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: Vec<PartyId>,
+    pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: NonEmpty<PartyId>,
         choice_observers: Vec<PartyId>, argument: serde_json::Value, consuming: bool, consequences: Vec<Action>) {
         self.top().push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
     }
@@ -83,7 +83,7 @@ mod tests {
         b.record_create(CodeRef("counter#Counter".into()), json!({"n":1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         let consequences = b.pop_frame();     // pull the body out
         b.record_exercise(altcanton_model::ContractId("0#0".into()),
-            "Increment".into(), vec![p("alice")], vec![], json!({}), true, consequences);
+            "Increment".into(), NonEmpty::one(p("alice")), vec![], json!({}), true, consequences);
         let tx = b.finish();
         assert_eq!(tx.roots.len(), 1);
         match &tx.roots[0] {

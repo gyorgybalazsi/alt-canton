@@ -129,7 +129,7 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
         tx::action::Kind::Exercise(e) => Action::Exercise(Exercise {
             target: ContractId(e.target.clone()),
             choice: e.choice.clone(),
-            actors: sp(&e.actors),
+            actors: sp_required(&e.actors, "Exercise.actors")?,
             choice_observers: sp(&e.choice_observers),
             argument: proto_to_args(&e.argument)?,
             consuming: e.consuming,

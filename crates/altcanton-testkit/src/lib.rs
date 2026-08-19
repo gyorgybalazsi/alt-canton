@@ -104,7 +104,7 @@ pub mod generators {
                     roots.push(Action::Exercise(Exercise {
                         target: gid(serial, l),
                         choice: "Archive".into(),
-                        actors: vec![party.clone()],
+                        actors: NonEmpty::one(party.clone()),
                         choice_observers: vec![],
                         argument: json!({}),
                         consuming: true,
@@ -119,7 +119,7 @@ pub mod generators {
                     roots.push(Action::Exercise(Exercise {
                         target: gid(serial, parent),
                         choice: "Do".into(),
-                        actors: vec![party.clone()],
+                        actors: NonEmpty::one(party.clone()),
                         choice_observers: vec![],
                         argument: json!({}),
                         consuming: false,
@@ -220,7 +220,7 @@ pub mod fixtures {
             signatories: NonEmpty::new(sigs.iter().map(|s| p(s)).collect()).unwrap(), observers: vec![], arguments: json!({}) })
     }
     fn consume(target: ContractId, actor: &str) -> Action {
-        Action::Exercise(Exercise { target, choice: "Archive".into(), actors: vec![p(actor)],
+        Action::Exercise(Exercise { target, choice: "Archive".into(), actors: NonEmpty::one(p(actor)),
             choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })
     }
 

@@ -183,7 +183,7 @@ mod tests {
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: json!({}) }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Archive".into(),
-                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: true, consequences: vec![],
             }),
         ] };
@@ -204,7 +204,7 @@ mod tests {
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: json!({}) }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Touch".into(),
-                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: false, consequences: vec![],
             }),
         ] };
@@ -221,7 +221,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()),
                     code_ref: CodeRef("m#T".into()), signatories: NonEmpty::one(p("carol")),
@@ -262,7 +262,7 @@ mod tests {
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: json!({}) }),
             Action::Exercise(Exercise { target: ContractId("c0".into()), choice: "Do".into(),
-                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Fetch(Fetch {
                     target: ContractId("c0".into()), actors: vec![p("bob")] })] }),

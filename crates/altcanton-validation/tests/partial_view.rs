@@ -24,7 +24,7 @@ fn exercise_on(cid: &str, actor: &str) -> Transaction {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId(cid.into()),
             choice: "Archive".into(),
-            actors: vec![PartyId(actor.into())],
+            actors: NonEmpty::one(PartyId(actor.into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: true,
@@ -94,4 +94,30 @@ fn every_create_has_at_least_one_informee() {
             projected.preorder_index
         );
     }
+}
+
+#[test]
+fn an_exercise_on_an_unknown_target_still_has_an_informee() {
+    // A participant that has never witnessed the target answers Unknown with
+    // empty party sets. That is legitimate, and it is why
+    // ContractInfo.signatories stays a plain Vec. The exercise is still
+    // witnessed, because its own actors cannot be empty.
+
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("never-seen".into()),
+            choice: "Do".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: serde_json::json!({}),
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    let store = FakeStore::new();   // answers Unknown with empty party sets
+    let projected = altcanton_validation::projection::informees(&tx, &store).unwrap();
+    assert_eq!(projected.len(), 1);
+    assert_eq!(projected[0].informees, vec![PartyId("alice".into())]);
 }

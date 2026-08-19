@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roots: vec![Action::Exercise(Exercise {
             target: iou.clone(),
             choice: "AddInterest".into(),
-            actors: vec![party("alice")],
+            actors: NonEmpty::one(party("alice")),
             choice_observers: vec![party("bob")],
             argument: json!({ "rate_bps": 500 }),
             consuming: false,
@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roots: vec![Action::Exercise(Exercise {
             target: iou.clone(),
             choice: "Archive".into(),
-            actors: vec![party("alice")],
+            actors: NonEmpty::one(party("alice")),
             choice_observers: vec![],
             argument: json!({}),
             consuming: true,

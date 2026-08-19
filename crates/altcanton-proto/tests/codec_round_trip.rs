@@ -21,7 +21,7 @@ fn round_trip_nested_args_and_consequences() {
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()),
                 choice: "Transfer".into(),
-                actors: vec![PartyId("alice".into())],
+                actors: NonEmpty::one(PartyId("alice".into())),
                 choice_observers: vec![],
                 argument: json!({"to": "bob"}),
                 consuming: true,
@@ -173,4 +173,28 @@ fn a_create_with_no_signatory_is_rejected_on_decode() {
         c.signatories = vec!["alice".to_string()];
     }
     assert!(altcanton_proto::codec::decode(&p).is_ok());
+}
+
+#[test]
+fn an_exercise_with_no_actor_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Exercise(pb::Exercise {
+                target: "c0".into(),
+                choice: "Do".into(),
+                actors: vec![],            // the fault under test
+                choice_observers: vec![],
+                argument: vec![],
+                consuming: false,
+                consequences: vec![],
+            })),
+        }],
+    };
+    let err = altcanton_proto::codec::decode(&p).unwrap_err();
+    assert!(
+        matches!(err, CodecError::EmptyPartySet("Exercise.actors")),
+        "expected EmptyPartySet(Exercise.actors), got {err:?}"
+    );
 }

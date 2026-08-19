@@ -25,7 +25,7 @@ async fn graph_integrity_after_commit() {
     //    edge (the archiving tx depends on the earlier creating tx).
     let archive_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Exercise(Exercise { target: cid_a, choice: "Archive".into(),
-            actors: sig("alice"), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     validate_and_commit(&store, &archive_a).await.unwrap();
@@ -35,7 +35,7 @@ async fn graph_integrity_after_commit() {
         Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef("m#T".into()),
             signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: json!({}) }),
         Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Archive".into(),
-            actors: sig("alice"), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     validate_and_commit(&store, &create_then_consume).await.unwrap();
@@ -95,7 +95,7 @@ fn projection_round_trip_divulgence() {
     store.insert_active("c1", &["bob"], &[]); // c1's signatory is bob
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: ContractId("c1".into()),
-            choice: "Do".into(), actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            choice: "Do".into(), actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: json!({}), consuming: false,
             consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()), code_ref: CodeRef("m#T".into()),
                 signatories: NonEmpty::one(PartyId("carol".into())), observers: vec![], arguments: json!({}) })] })

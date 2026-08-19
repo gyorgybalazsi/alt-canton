@@ -61,7 +61,7 @@ fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
 
     let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise") };
     assert!(e.consuming);
-    assert_eq!(e.actors, vec![party("alice")]);
+    assert_eq!(e.actors.to_vec(), vec![party("alice")]);
     assert!(e.consequences.is_empty());
 }
 

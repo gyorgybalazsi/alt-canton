@@ -1,6 +1,8 @@
 use altcanton_execution::interp::{Interpreter, ExErr};
+use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{PartyId, Seed};
 use serde_json::json;
+use std::rc::Rc;
 
 #[test]
 fn unknown_module_is_missing_module() {
@@ -30,6 +32,34 @@ fn a_template_computing_no_signatory_is_rejected() {
             assert!(msg.contains("Signatories"), "message should name the export, got: {msg}");
             assert!(msg.contains("Silent"), "message should name the template, got: {msg}");
         }
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_guest_omitting_its_controllers_arm_is_rejected() {
+    // `Mute` answers exercise_choice but has no arm in the controllers export,
+    // so that export falls through to vec![]. This is the shape of bug that
+    // motivated #18: the loud arm is the one nobody forgets, and the silent
+    // ones are the rest.
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(
+            vec![PartyId("alice".into())],
+            altcanton_model::Seed::ZERO,
+            "t0",
+            "Mute",
+            json!(null),
+        )
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert!(
+            msg.contains("Controllers"),
+            "message should name the export, got: {msg}"
+        ),
         other => panic!("expected Reject, got {other:?}"),
     }
 }
