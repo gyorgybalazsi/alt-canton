@@ -275,7 +275,7 @@ The workspace does not compile between Steps 2 and 8. That is expected: a field'
 - Modify: `example-contracts/probes/src/lib.rs` (a template that returns no signatory)
 - Modify: `crates/altcanton-execution/tests/fixtures/probes.wasm` (rebuilt artifact)
 - Test: `crates/altcanton-proto/tests/codec_round_trip.rs`, `crates/altcanton-execution/tests/error_kinds.rs`, `crates/altcanton-validation/tests/partial_view.rs`
-- Modify: every remaining `signatories:` construction site (80 matches, mostly tests)
+- Modify: every remaining `Create` literal — 68 of them across 14 targets, mapped in Step 8
 
 **Interfaces:**
 - Consumes: `NonEmpty`, `NonEmpty::new`, `NonEmpty::one`, `EmptySet` from Task 1
@@ -336,7 +336,8 @@ fn a_template_computing_no_signatory_is_rejected() {
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => {
-            assert!(msg.contains("signatories"), "message should name the export, got: {msg}");
+            // `{which:?}` prints the variant name, so the case matters here.
+            assert!(msg.contains("Signatories"), "message should name the export, got: {msg}");
             assert!(msg.contains("Silent"), "message should name the template, got: {msg}");
         }
         other => panic!("expected Reject, got {other:?}"),
@@ -352,8 +353,10 @@ fn every_create_has_at_least_one_informee() {
     // The premise of the covering argument in
     // docs/theory/ledger-model-foundations.md §1: every contract has >=1
     // signatory, so every create is witnessed by somebody.
-    use altcanton_model::transaction::{Action, Create, Transaction};
-    use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+    // The file already imports Action, Create, Transaction, CodeRef,
+    // ContractId, PartyId and Seed. Add NonEmpty to that top-level import
+    // rather than shadowing it here.
+    use altcanton_model::NonEmpty;
 
     let tx = Transaction {
         seed: Seed::ZERO,
@@ -506,6 +509,10 @@ In `crates/altcanton-execution/src/builder.rs`, widen the signature and convert 
 
 `derive_contract_id` takes `&[PartyId]`, and `&signatories` reaches it by `Deref` coercion, so that line does not change. `LocalContract.signatories` stays `Vec<PartyId>`.
 
+`builder.rs` has its own `mod tests` calling both methods — at lines 71, 83, 85, 100, 107, and 115 — each passing `vec![p("alice")]`. They sit in the file you are already editing, so fix them here rather than waiting for the workspace build: `NonEmpty::one(p("alice"))`.
+
+`record_create` is a public method, so this is a second public-interface change beyond the model fields. Its blast radius is small: `PartialTx` is named only inside `altcanton-execution` — by `interp.rs`, `builder.rs`, and the `metadata` and `purity` test targets. No other crate references it.
+
 Run: `cargo check -p altcanton-execution --all-targets` and fix the construction sites it names.
 
 - [ ] **Step 6: Fix `altcanton-proto`**
@@ -606,7 +613,42 @@ cp /Users/gyorgybalazsi/alt-canton/example-contracts/probes/target/wasm32-wasip1
 
 Run: `cargo build --workspace --all-targets`
 
-Fix every `signatories:` site the compiler names, in this order so each crate's errors are its own: `altcanton-store`, `altcanton-view`, `altcanton-participant`, `altcanton-testkit`, `altcanton-ledger`. Use `NonEmpty::one(party)` for one party and `NonEmpty::new(vec![a, b]).unwrap()` for more. An `.unwrap()` is acceptable in a test and nowhere else.
+`Create` literals live in 14 targets. Work down this list so each target's errors are its own. It also keeps the `examples` targets in view: `--all-targets` compiles them, but they are easy to overlook when reading errors.
+
+| target | `Create` literals |
+|---|---|
+| `altcanton-store/tests` | 12 |
+| `altcanton-validation/src` (inline test mods) | 11 |
+| `altcanton-execution/tests` | 10 |
+| `altcanton-view/tests` | 6 |
+| `altcanton-ledger/tests` | 6 |
+| `altcanton-proto/tests` | 5 |
+| `altcanton-execution/src` | 5 |
+| `altcanton-testkit/src` | 3 |
+| `altcanton-proto/src` | 2 |
+| `altcanton-participant/examples` | 2 |
+| `altcanton-model/src` | 2 (done in Step 3) |
+| `altcanton-ledger/examples` | 2 |
+| `altcanton-validation/tests` | 1 |
+| `altcanton-participant/tests` | 1 |
+
+Steps 3 to 7 already covered `altcanton-model`, `altcanton-validation/src`, `altcanton-execution`, and `altcanton-proto/src`. What remains is mostly test and example code.
+
+Some of those matches are `pb::Create` rather than the model type, and those do not move: the proto struct keeps `Vec<String>`. The compiler tells you which is which.
+
+Three idioms cover every site:
+
+| shape | replacement |
+|---|---|
+| `signatories: vec![p]` | `NonEmpty::one(p)` |
+| `signatories: vec![a, b]` | `NonEmpty::new(vec![a, b]).unwrap()` |
+| `signatories: it.map(..).collect()` | `NonEmpty::new(it.map(..).collect()).unwrap()` |
+
+`NonEmpty` has no `FromIterator`, deliberately: collecting cannot fail, so such an impl would have to panic. The third row is the explicit form instead. One site needs it — `crates/altcanton-testkit/src/lib.rs:220`.
+
+An `.unwrap()` is acceptable in a test or a fixture helper, and nowhere else.
+
+`altcanton-testkit/src` carries 3 `Create` literals, and two of them sit in **public** modules — `pub mod generators` and `pub mod fixtures`. `altcanton-ledger`, `altcanton-execution`, and `altcanton-validation` all depend on that crate, so fix it before them or you will fix the same breakage twice.
 
 Repeat until the build is clean.
 
@@ -739,8 +781,7 @@ fn an_exercise_on_an_unknown_target_still_has_an_informee() {
     // empty party sets. That is legitimate, and it is why
     // ContractInfo.signatories stays a plain Vec. The exercise is still
     // witnessed, because its own actors cannot be empty.
-    use altcanton_model::transaction::{Action, Exercise, Transaction};
-    use altcanton_model::{ContractId, NonEmpty, PartyId, Seed};
+    use altcanton_model::NonEmpty;   // already added to the top-level import in Task 2
 
     let tx = Transaction {
         seed: Seed::ZERO,
@@ -912,7 +953,23 @@ cp /Users/gyorgybalazsi/alt-canton/example-contracts/probes/target/wasm32-wasip1
 
 - [ ] **Step 8: Fix the remaining crates**
 
-Run: `cargo build --workspace --all-targets` and fix every `actors:` site it names, crate by crate.
+Run: `cargo build --workspace --all-targets`
+
+`Exercise` literals live in 13 targets, 45 in total. Steps 3 to 7 covered `altcanton-model`, `altcanton-validation/src`, `altcanton-execution`, and `altcanton-proto/src`. What remains:
+
+| target | `Exercise` literals |
+|---|---|
+| `altcanton-view/tests` | 5 |
+| `altcanton-store/tests` | 5 |
+| `altcanton-ledger/tests` | 5 |
+| `altcanton-testkit/src` | 3 |
+| `altcanton-participant/examples` | 3 |
+| `altcanton-execution/tests` | 3 |
+| `altcanton-ledger/examples` | 2 |
+| `altcanton-validation/tests` | 1 |
+| `altcanton-proto/tests` | 1 |
+
+Fix `altcanton-testkit` first, for the reason given in Task 2 Step 8. Some matches are `pb::Exercise` and do not move — the proto struct keeps `Vec<String>`. Use the same three idioms as Task 2.
 
 - [ ] **Step 9: Run the three new tests, then the full suite**
 
@@ -988,8 +1045,9 @@ Append to `crates/altcanton-validation/tests/partial_view.rs`:
 fn a_fetch_on_an_unknown_target_still_has_an_informee() {
     // Same reasoning as the exercise case: the guarantee comes from the
     // action's own actors, not from what the store knows about the target.
-    use altcanton_model::transaction::{Action, Fetch, Transaction};
-    use altcanton_model::{ContractId, NonEmpty, PartyId, Seed};
+    // `Fetch` is not in this file's top-level import yet — add it there.
+    use altcanton_model::transaction::Fetch;
+    use altcanton_model::NonEmpty;
 
     let tx = Transaction {
         seed: Seed::ZERO,
@@ -1067,7 +1125,9 @@ Run: `cargo check -p altcanton-proto --all-targets` and fix the sites it names.
 
 - [ ] **Step 7: Fix the remaining crates and run everything**
 
-Run: `cargo build --workspace --all-targets` and fix every remaining `actors:` site.
+Run: `cargo build --workspace --all-targets`
+
+`Fetch` literals are the fewest — 18 across 10 targets, and Steps 3 to 6 covered the four biggest. What remains is one or two per target in `altcanton-view/tests`, `altcanton-store/tests`, `altcanton-proto/tests`, `altcanton-ledger/tests`, `altcanton-ledger/examples`, and `altcanton-execution/tests`. Use the same three idioms as Task 2.
 
 Run: `cargo test -p altcanton-proto --test codec_round_trip a_fetch_with_no_actor`
 Run: `cargo test -p altcanton-validation --test partial_view a_fetch_on_an_unknown_target`
@@ -1081,9 +1141,17 @@ Expected: no new warnings beyond the pre-existing ones in `altcanton-view`, `alt
 
 - [ ] **Step 8: Verify the vacuous call sites are now unreachable**
 
-This step produces no code. Read `crates/altcanton-validation/src/authorization.rs` and `crates/altcanton-validation/src/partial.rs` and confirm both are unchanged by this plan. `require_subset` and `check_root_authorization` should still borrow the fields and still contain no emptiness check. That is the outcome the spec argued for: one type change fixed two duplicated implementations without touching either.
+This step produces no code. Check the two **functions**, not the two files:
 
-If either file did need editing, the design did not hold. Stop and report it rather than working around it.
+```bash
+git diff main -- crates/altcanton-validation/src/authorization.rs crates/altcanton-validation/src/partial.rs
+```
+
+Expected: `partial.rs` is untouched. `authorization.rs` shows exactly one changed line — the `c.signatories.to_vec()` at line 31 from Task 2 Step 4, which fills the `intx_sigs` cache.
+
+Then read both and confirm `require_subset` and `check_root_authorization` are unchanged, still borrowing the fields, still containing no emptiness check. That is the outcome the spec argued for: one type change fixed two duplicated implementations of the same rule without editing either.
+
+If either function needed editing, the design did not hold. Stop and report it rather than working around it.
 
 - [ ] **Step 9: Commit**
 
@@ -1140,7 +1208,7 @@ In `docs/contract-language.md`, add a bullet to the **Payload rules** section un
 
 - [ ] **Step 3: Add the CHANGELOG entry**
 
-Under `## [Unreleased]`, add a `### Fixed` section before the existing `### Added`, since this is the first fix entry:
+Under `## [Unreleased]`, add a `### Fixed` section **after** the existing `### Added` block. `CHANGELOG.md` says it follows Keep a Changelog, which orders Added, Changed, Deprecated, Removed, Fixed, Security. Today the file has only `### Added`, so `### Fixed` becomes the second section:
 
 ```markdown
 ### Fixed
@@ -1165,7 +1233,17 @@ computed set does.
 Refs #18."
 ```
 
-- [ ] **Step 6: Open the pull request**
+- [ ] **Step 6: Dispose of the spec's third open point**
+
+Spec §12 point 3 asks whether any existing store holds a zero-signatory contract, and says to confirm rather than assume. Confirm it this way, which needs no database:
+
+Run: `grep -n "docker run" -A6 justfile`
+
+Expected: all three Neo4j containers — `neo4j`, `neo4j_alice`, `neo4j_bob` — run with `--rm` and mount no volume. No Neo4j data survives a container stop, so no persistent store exists that could hold such a contract. There is nothing to migrate.
+
+Record that in the PR body rather than leaving the open point dangling. If a volume mount has appeared since this plan was written, stop: the question becomes real and needs a query against the live stores.
+
+- [ ] **Step 7: Open the pull request**
 
 ```bash
 git push -u origin feature/nonempty-party-sets
@@ -1230,10 +1308,14 @@ EOF
 
 ## Self-Review
 
-**Spec coverage.** §4 the type → Task 1. §4.1 no normalization → Global Constraints plus the module doc comment in Task 1 Step 3. §5 the model change → Tasks 2, 3, 4 (one field each). §6.1 the interpreter and `required_parties` → Task 2 Step 5, reused in Task 3 Step 4. §6.1 the `PartialTx` signatures → Task 2 Step 5 and Task 3 Step 4. §6.2 the codec → Task 2 Step 6, reused in Tasks 3 and 4. §6.3 what stays `Vec` and why → Global Constraints, tested in Task 3 Step 1 and Task 4 Step 1. §6.4 the carriers → Global Constraints, applied per task. §6.5 test construction sites → the "fix the sites the compiler names" steps. §7 what this removes → Task 4 Step 8 verifies it rather than assuming it. §8 every test → distributed across Tasks 2, 3, 4. §10 docs → Task 5.
+**Spec coverage.** §4 the type → Task 1. §4.1 no normalization → Global Constraints and the module doc comment in Task 1 Step 3. §5 the model change → Tasks 2, 3, 4, one field each. §6.1 `required_parties` and the `PartialTx` signatures → Task 2 Step 5, reused in Task 3 Step 4. §6.2 the codec → Task 2 Step 6, reused in Tasks 3 and 4. §6.3 the store staying `Vec` → Global Constraints, and tested in Task 3 Step 1 and Task 4 Step 1 rather than asserted. §6.4 the carriers → Global Constraints, applied per task. §6.5 the construction sites → the per-target maps in Steps 8. §7 what this removes → Task 4 Step 8 verifies it. §8 every test → distributed across Tasks 2, 3, 4. §9 no new dependency → Task 1 writes `NonEmpty` by hand. §10 docs → Task 5.
 
-**Placeholder scan.** No TBDs. Every code step carries the actual code. The "fix the sites the compiler names" steps are mechanical by design and name the tool, the order of crates, and the two idioms to use; enumerating 137 call sites would be less useful than the compiler's own list.
+**The spec's open points are resolved, not inherited.** §12.1 asked where a `nonempty!` macro should live: this plan writes no macro, and uses `NonEmpty::new(..).unwrap()` in tests instead, which was the cheaper answer the spec offered. §12.2 asked whether `EmptySet` should carry a field name: it stays a unit struct, because `required_parties` and `CodecError::EmptyPartySet` each supply their own context. §12.3 asked about existing stored data: Task 5 Step 6 disposes of it with evidence.
 
-**Type consistency.** `NonEmpty::new`, `NonEmpty::one`, `NonEmpty::into_vec`, `EmptySet`, `required_parties`, `sp_required`, and `CodecError::EmptyPartySet` keep the same names and signatures everywhere they appear. `required_parties` is defined in Task 2 and reused in Task 3 with the same argument order. `sp_required` is defined in Task 2 Step 6 and reused in Tasks 3 and 4.
+**Placeholder scan.** No TBDs. Every code step carries the code. The Steps 8 do not enumerate every literal, and that is deliberate: they give the per-target counts, the three replacement idioms, and the order to work in, and the compiler names the individual lines better than a stale list would. 131 literals across the three types.
 
-**One risk worth naming.** Tasks 2, 3, and 4 each leave the workspace uncompilable mid-task, because a field's type cannot change apart from its callers. Each task still ends in a single commit on a green build, which is the gate. Splitting by field rather than by crate is what keeps each task independently reviewable.
+**Type consistency.** `NonEmpty::new`, `NonEmpty::one`, `NonEmpty::into_vec`, `EmptySet`, `required_parties`, `sp_required`, and `CodecError::EmptyPartySet` keep one name and one signature throughout. `required_parties` is defined in Task 2 and reused in Task 3 with the same argument order. `sp_required` is defined in Task 2 Step 6 and reused in Tasks 3 and 4. The proto types are `pb::*`, matching the alias `codec_round_trip.rs` already uses.
+
+**Assertions match their implementations.** The interpreter messages come from `{which:?}` on `PartyExport`, which prints the variant name, so the tests assert `"Signatories"` and `"Controllers"` with that capitalisation. A lowercase assertion would fail against its own implementation.
+
+**One risk worth naming.** Tasks 2, 3, and 4 each leave the workspace uncompilable mid-task, because a field's type cannot change apart from its callers. Each task still ends in one commit on a green build with the full suite run, which is the gate. Splitting by field rather than by crate is what keeps each task independently reviewable.
