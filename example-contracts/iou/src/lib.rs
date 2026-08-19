@@ -39,7 +39,7 @@ impl Guest for Component {
         match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::run_choice::<FetchAndFlag>(&HostLedger, &ca, &a), _ => Err(format!("no choice {c} on {t}")) }
     }
     fn signatories(t: String, ca: Vec<u8>) -> Vec<String> { match t.as_str() { "Iou" => ac::tpl_signatories::<Iou>(&ca), _ => vec![] } }
-    fn observers(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
+    fn observers(t: String, ca: Vec<u8>) -> Vec<String> { match t.as_str() { "Iou" => ac::tpl_observers::<Iou>(&ca), _ => vec![] } }
     fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> { match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::choice_controllers::<FetchAndFlag>(&ca, &a), _ => vec![] } }
     fn choice_observers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> { match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::choice_observers_of::<FetchAndFlag>(&ca, &a), _ => vec![] } }
     fn consuming(t: String, c: String) -> bool { match (t.as_str(), c.as_str()) { ("Iou", "FetchAndFlag") => ac::choice_consuming::<FetchAndFlag>(), _ => false } }

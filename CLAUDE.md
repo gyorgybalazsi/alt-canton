@@ -38,6 +38,17 @@ As the design solidifies, document here the "big picture" that spans multiple fi
 - **Rust ↔ Neo4j boundary**: the crate(s) that own the graph connection, query construction (Cypher), and the domain types that wrap raw graph results.
 - **Workspace layout**: the responsibility of each crate once the workspace is split.
 
+**Storage topology (settled in Layer 3, 3b).** No single authoritative graph
+exists. Each participant process owns its own Neo4j database. It stores only the
+sub-DAG its hosted parties witness, which is its parties' projection of the
+ledger. The global ledger is the union of those projections, and no process holds
+it. Layers 1 and 2 assumed one shared graph, so read their docs with that in
+mind.
+
+`altcanton-view` owns a participant's store and the project → validate → apply
+pipeline. It reuses `altcanton-store` for the Neo4j connection, the graph schema,
+and snapshot reads, so both layers write the same node and edge shapes.
+
 ## Reference
 
 For Canton ledger model semantics, the authoritative source is the Daml/Canton documentation and the Canton ledger model spec. Prefer grounding domain decisions in those definitions over ad hoc interpretations.

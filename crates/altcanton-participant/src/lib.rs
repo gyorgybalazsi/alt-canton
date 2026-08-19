@@ -1,4 +1,7 @@
-//! Participant node (3a): a pure gRPC transport client to the synchronizer.
+//! Participant node. In 3a it was a pure gRPC transport client. From 3b it also
+//! owns a per-participant store and applies each sequenced transaction to its
+//! parties' view (`run`).
 
 pub mod client;
 pub mod config;
+pub mod run;

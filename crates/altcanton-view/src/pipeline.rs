@@ -1,0 +1,356 @@
+//! The per-sequenced-transaction pipeline: referenced-existing -> snapshot ->
+//! project -> validate (tolerant consistency + root authz) -> apply-or-reject,
+//! materializing only the witnessed sub-DAG into P's own store.
+//!
+//! Event nodes carry the same structural properties Layer 1 writes, and the
+//! sequence goes in `offset`. Both name the event's position in that store's
+//! ordered history, so one vocabulary serves both layers and
+//! `altcanton_store`'s readers skip the structural keys when they rebuild a
+//! contract's payload.
+//!
+//! Each applied transaction also gets a `Transaction` node of its own, holding
+//! only what this participant witnessed of it. Without one, events from
+//! different transactions sit side by side with nothing to tell them apart, and
+//! a reader infers structure that is not there. Its `ACTION` edges point at the
+//! roots of the pruned sub-forest, which are not always the transaction's real
+//! roots — see the tree-wiring step below.
+
+use crate::store::ParticipantStore;
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, PartyId};
+use altcanton_validation::projection::projection_for;
+use altcanton_validation::{
+    check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, StoreError,
+};
+use neo4rs::query;
+use std::collections::BTreeSet;
+
+/// Structural properties an event node carries. A payload field with one of
+/// these names would overwrite it, so it is rejected rather than written.
+/// `tmp_*` are transient markers this module strips before commit; a payload
+/// field named after one would be stripped with them and vanish in silence.
+const RESERVED: &[&str] = &[
+    "contract_id", "template_name", "choice_name", "offset", "tmp_offset", "tmp_idx", "tmp_tx",
+];
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ApplyOutcome {
+    Applied,
+    Skipped,
+    Rejected(String),
+}
+
+/// Structural (store-free) set of contract ids the tx references but does not
+/// create in-tx — the ids to prefetch. Mirrors altcanton-ledger::referenced_existing.
+fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
+    let created: BTreeSet<String> = tx.preorder().iter().filter_map(|(_, a)| match a {
+        Action::Create(c) => Some(c.contract_id.0.clone()),
+        _ => None,
+    }).collect();
+    let mut ids = Vec::new();
+    for (_i, a) in tx.preorder() {
+        let target = match a {
+            Action::Exercise(ex) => Some(&ex.target),
+            Action::Fetch(f) => Some(&f.target),
+            Action::Create(_) => None,
+        };
+        if let Some(cid) = target {
+            if !created.contains(&cid.0) {
+                ids.push(cid.clone());
+            }
+        }
+    }
+    ids
+}
+
+/// Contract ids this transaction creates and P witnesses.
+fn witnessed_creates(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Vec<ContractId> {
+    tx.preorder_nodes().iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Create(c) => Some(c.contract_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Payload faults the sender caused: a field that collides with a structural
+/// property, or a value the field map cannot carry. These must reject the
+/// transaction. Left to the write path they would surface as store errors, and
+/// a store error stops the node — so any peer could halt the network with one
+/// badly named field.
+fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), String> {
+    for n in tx.preorder_nodes() {
+        if !witnessed.contains(&n.index) { continue; }
+        let (args, prefix) = match n.action {
+            Action::Create(c) => (&c.arguments, ""),
+            Action::Exercise(e) => (&e.argument, "arg."),
+            Action::Fetch(_) => continue,
+        };
+        let fm = altcanton_model::fieldmap::lower(args).map_err(|e| e.to_string())?;
+        for k in fm.0.keys() {
+            let key = format!("{prefix}{k}");
+            if RESERVED.contains(&key.as_str()) {
+                return Err(format!("payload field `{key}` collides with a structural property"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn apply_sequenced(
+    store: &ParticipantStore,
+    seq: u64,
+    tx: &Transaction,
+    parties: &[PartyId],
+) -> Result<ApplyOutcome, StoreError> {
+    // Idempotency / ordering (watermark).
+    let applied = store.applied_seq().await?;
+    if (seq as i64) <= applied {
+        return Ok(ApplyOutcome::Skipped);
+    }
+    // A gap means this participant missed messages it can never get back:
+    // delivery is live-only and there is no catch-up. Advancing the watermark
+    // over the hole would claim progress it never made, and everything before
+    // the hole would then be skipped for good. A fresh store is exempt, because
+    // a participant that subscribes to a running network legitimately starts
+    // part-way through (spec section 11).
+    if applied >= 0 && seq as i64 > applied + 1 {
+        return Err(StoreError::Backend(format!(
+            "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
+            applied + 1,
+            seq as i64 - 1,
+        )));
+    }
+
+    // Prefetch snapshot of externally-referenced contracts.
+    let snapshot = store.snapshot_for(&referenced_existing(tx)).await?;
+
+    // Project: union of witnessed preorder indices over hosted parties.
+    let mut witnessed: BTreeSet<usize> = BTreeSet::new();
+    for p in parties {
+        for idx in projection_for(p, tx, &snapshot)? {
+            witnessed.insert(idx);
+        }
+    }
+    if witnessed.is_empty() {
+        set_applied(store, seq).await?; // record progress even for no-op
+        return Ok(ApplyOutcome::Skipped);
+    }
+
+    // Validate against the partial snapshot (tolerant consistency + root authz).
+    if let Err(r) = check_root_authorization(tx) {
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+    }
+    if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+    }
+    if let Err(r) = check_payloads(tx, &witnessed) {
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(r));
+    }
+    // Contract ids arrive from the wire as arbitrary strings, and nothing
+    // re-derives them here — that is conformance work, deferred to 3d. An id
+    // this store already holds would violate the uniqueness constraint at write
+    // time, which would stop the node, so reject it instead.
+    let creates = witnessed_creates(tx, &witnessed);
+    let held = store.snapshot_for(&creates).await?;
+    for cid in &creates {
+        if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
+            set_applied(store, seq).await?;
+            return Ok(ApplyOutcome::Rejected(format!("contract {} already exists in this store", cid.0)));
+        }
+    }
+
+    // Apply: materialize the witnessed sub-DAG.
+    write_projection(store, seq, tx, &witnessed, &snapshot).await?;
+    Ok(ApplyOutcome::Applied)
+}
+
+/// Advance the watermark. The counter holds the *next expected* sequence, so it
+/// stores `seq + 1` (see the store module docs for why it never goes negative).
+async fn set_applied(store: &ParticipantStore, seq: u64) -> Result<(), StoreError> {
+    store
+        .inner
+        .graph
+        .run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $v").param("v", seq as i64 + 1))
+        .await
+        .map_err(|e| StoreError::Backend(e.to_string()))
+}
+
+async fn write_projection(
+    store: &ParticipantStore,
+    seq: u64,
+    tx: &Transaction,
+    witnessed: &BTreeSet<usize>,
+    snapshot: &altcanton_store::SnapshotStore,
+) -> Result<(), StoreError> {
+    let s = seq as i64;
+    let mut txn = store.inner.graph.start_txn().await.map_err(|e| StoreError::Backend(e.to_string()))?;
+
+    // neo4rs 0.8 `Txn` does NOT roll back on drop (see commit.rs): run the body in
+    // an inner future, then commit on Ok / rollback on Err.
+    let result: Result<(), StoreError> = async {
+    let nodes = tx.preorder_nodes();
+    // Contracts this transaction creates and P witnesses. They are absent from
+    // the snapshot, because the snapshot only prefetches ids the transaction does
+    // not create, but P does hold them once this write lands — so an action
+    // targeting one of them gets its edges like any other held contract.
+    let created_here: std::collections::HashSet<String> = nodes.iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Create(c) => Some(c.contract_id.0.clone()),
+            _ => None,
+        })
+        .collect();
+    // 1. the participant's own node for this transaction. It groups this
+    //    participant's slice and nothing more: the events below are only the
+    //    witnessed ones. `offset` is the global sequence, which identifies the
+    //    transaction in this store.
+    txn.run(query("CREATE (t:Transaction {offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})")
+        .param("s", s).param("seed", tx.seed.0.to_vec())).await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    // 2. create the witnessed event nodes with transient markers
+    for n in &nodes {
+        if !witnessed.contains(&n.index) { continue; }
+        match n.action {
+            Action::Create(c) => {
+                txn.run(query(
+                    "CREATE (n:Created {contract_id:$cid, template_name:$code, offset:$s, tmp_offset:$s, tmp_idx:$i})"
+                ).param("cid", c.contract_id.0.clone()).param("code", c.code_ref.0.clone())
+                 .param("s", s).param("i", n.index as i64)).await
+                 .map_err(|e| StoreError::Backend(e.to_string()))?;
+                write_props(&mut txn, s, n.index, "", &c.arguments).await?;
+                wire_parties(&mut txn, s, n.index, "SIGNATORY", &c.signatories).await?;
+                wire_parties(&mut txn, s, n.index, "OBSERVER", &c.observers).await?;
+            }
+            Action::Exercise(e) => {
+                txn.run(query(
+                    "CREATE (n:Exercised {choice_name:$ch, offset:$s, tmp_offset:$s, tmp_idx:$i})"
+                ).param("ch", e.choice.clone()).param("s", s).param("i", n.index as i64)).await
+                 .map_err(|er| StoreError::Backend(er.to_string()))?;
+                write_props(&mut txn, s, n.index, "arg.", &e.argument).await?;
+                wire_parties(&mut txn, s, n.index, "ACTED", &e.actors).await?;
+                wire_parties(&mut txn, s, n.index, "CHOICE_OBSERVER", &e.choice_observers).await?;
+                link_target_if_held(&mut txn, s, n.index, &e.target, e.consuming, snapshot, &created_here).await?;
+            }
+            Action::Fetch(f) => {
+                txn.run(query("CREATE (n:Fetched {offset:$s, tmp_offset:$s, tmp_idx:$i})")
+                    .param("s", s).param("i", n.index as i64)).await
+                    .map_err(|er| StoreError::Backend(er.to_string()))?;
+                wire_parties(&mut txn, s, n.index, "ACTED", &f.actors).await?;
+                link_target_if_held(&mut txn, s, n.index, &f.target, false, snapshot, &created_here).await?;
+            }
+        }
+    }
+    // 3. wire the tree. A CONSEQUENCE edge joins two witnessed events. A node
+    //    whose parent this participant did not witness is a root of the pruned
+    //    sub-forest, so the Transaction node points at it with an ACTION edge
+    //    whose `index` is the action's preorder position in the ORIGINAL
+    //    transaction — pruning must not renumber where an action really sat.
+    for n in &nodes {
+        if !witnessed.contains(&n.index) { continue; }
+        let parent_witnessed = n.parent.is_some_and(|p| witnessed.contains(&p));
+        if !parent_witnessed {
+            txn.run(query(
+                "MATCH (t:Transaction {tmp_offset:$s, tmp_tx:true}), (n {tmp_offset:$s, tmp_idx:$i}) \
+                 MERGE (t)-[:ACTION {index:$i}]->(n)"
+            ).param("s", s).param("i", n.index as i64))
+             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
+        if let Some(parent) = n.parent {
+            if witnessed.contains(&parent) {
+                txn.run(query(
+                    "MATCH (p {tmp_offset:$s, tmp_idx:$pi}), (c {tmp_offset:$s, tmp_idx:$ci}) MERGE (p)-[:CONSEQUENCE {index:$pos}]->(c)"
+                ).param("s", s).param("pi", parent as i64).param("ci", n.index as i64).param("pos", n.child_pos as i64))
+                 .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            }
+        }
+    }
+    // 4. record who asked for the transaction. Root authorization is judged
+    //    against the submitters, so the graph should say who they were.
+    for p in &tx.submitters {
+        txn.run(query(
+            "MATCH (t:Transaction {tmp_offset:$s, tmp_tx:true}) \
+             MERGE (pa:Party {party_id:$pid}) MERGE (pa)-[:REQUESTED]->(t)"
+        ).param("s", s).param("pid", p.0.clone()))
+         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+    // 5. strip transient markers, set watermark (next expected sequence)
+    txn.run(query("MATCH (n {tmp_offset:$s}) REMOVE n.tmp_offset, n.tmp_idx, n.tmp_tx").param("s", s)).await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    txn.run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $next").param("next", s + 1)).await
+        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    Ok(())
+    }.await;
+    match result {
+        Ok(()) => txn.commit().await.map_err(|e| StoreError::Backend(e.to_string())),
+        Err(e) => { let _ = txn.rollback().await; Err(e) }
+    }
+}
+
+async fn wire_parties(txn: &mut neo4rs::Txn, s: i64, idx: usize, rel: &str, parties: &[PartyId]) -> Result<(), StoreError> {
+    for p in parties {
+        txn.run(query(&format!(
+            "MATCH (n {{tmp_offset:$s, tmp_idx:$i}}) MERGE (pa:Party {{party_id:$pid}}) MERGE (n)-[:{rel}]->(pa)"
+        )).param("s", s).param("i", idx as i64).param("pid", p.0.clone()))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Archive/link the target only if P holds it: the snapshot says Active or
+/// Archived, or this transaction creates it and P witnesses that create.
+/// Divulged targets are not in P's graph, so the edge is omitted.
+async fn link_target_if_held(
+    txn: &mut neo4rs::Txn, s: i64, idx: usize, target: &ContractId, consuming: bool,
+    snapshot: &altcanton_store::SnapshotStore, created_here: &std::collections::HashSet<String>,
+) -> Result<(), StoreError> {
+    let held = created_here.contains(&target.0)
+        || matches!(snapshot.contract_info(target)?.status, ContractStatus::Active | ContractStatus::Archived);
+    if !held { return Ok(()); } // divulged target — omit edge
+    txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_offset:$s, tmp_idx:$i}) MERGE (n)-[:TARGET]->(c)")
+        .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    if consuming {
+        txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_offset:$s, tmp_idx:$i}) MERGE (n)-[:CONSUMES]->(c)")
+            .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
+            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Lower `args` to a field-map and SET them as node properties (keys prefixed by
+/// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
+/// build one props map and `SET n += $props`.
+async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
+    let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(e.to_string()))?;
+    if fm.0.is_empty() { return Ok(()); }
+    let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
+    for (k, scalar) in fm.0.iter() {
+        let key = format!("{prefix}{k}");
+        if RESERVED.contains(&key.as_str()) {
+            return Err(StoreError::Backend(format!("payload key `{key}` collides with a structural property")));
+        }
+        props.insert(key, scalar_to_bolt(scalar));
+    }
+    txn.run(query("MATCH (n {tmp_offset:$s, tmp_idx:$i}) SET n += $props")
+        .param("s", s).param("i", idx as i64).param("props", props))
+        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    Ok(())
+}
+
+fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> neo4rs::BoltType {
+    use altcanton_model::fieldmap::Scalar;
+    match s {
+        Scalar::Int(i) => neo4rs::BoltType::from(*i),
+        Scalar::Bool(b) => neo4rs::BoltType::from(*b),
+        Scalar::Str(x) => neo4rs::BoltType::from(x.clone()),
+        Scalar::List(items) => {
+            let v: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
+            neo4rs::BoltType::from(v)
+        }
+    }
+}

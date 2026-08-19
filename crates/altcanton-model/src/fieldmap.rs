@@ -10,6 +10,21 @@ pub struct FieldMap(pub BTreeMap<String, Scalar>);
 #[derive(Clone, PartialEq, Debug)]
 pub enum LoweringError { Float(String), OversizedInt(String) }
 
+impl std::fmt::Display for LoweringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoweringError::Float(path) => {
+                write!(f, "payload field `{path}` is a float; payloads carry only integers")
+            }
+            LoweringError::OversizedInt(path) => {
+                write!(f, "payload field `{path}` does not fit in an i64")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoweringError {}
+
 /// Lower a payload JSON value to a sorted field map (§3.1). Records nest via
 /// dotted paths; scalar arrays are a single `List` leaf; arrays of non-scalars
 /// use indexed paths (`items.0.sku`). Floats and out-of-`i64`-range integers are
@@ -91,9 +106,17 @@ fn scalar_to_json(s: &Scalar) -> Value {
     }
 }
 
+/// Largest array index `to_json` will rebuild. `lower` only ever emits indices
+/// below the array's real length, so any payload this code produced stays well
+/// under it. The bound matters for field maps that arrive from elsewhere: a
+/// dotted key is just a string, and rebuilding `{"9999999999": 1}` as an array
+/// would allocate ten billion nulls. Allocation failure aborts the process
+/// without unwinding, so no error path can catch it — the bound is the defence.
+const MAX_ARRAY_INDEX: usize = 65_535;
+
 fn as_index(seg: &str) -> Option<usize> {
     if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    seg.parse().ok()
+    seg.parse().ok().filter(|i| *i <= MAX_ARRAY_INDEX)
 }
 
 fn insert(node: &mut Value, segs: &[&str], leaf: Value) {
@@ -192,6 +215,16 @@ mod lower_tests {
         let big = json!({"x": u64::MAX});
         assert_eq!(lower(&big), Err(LoweringError::OversizedInt("x".into())));
     }
+
+    // Callers propagate this with `?` into a boxed error, so it has to be a real
+    // error and its message has to name the offending field.
+    #[test]
+    fn lowering_error_reports_the_field_and_boxes_as_an_error() {
+        let err = lower(&json!({"price": 1.5})).unwrap_err();
+        assert!(err.to_string().contains("price"), "message was: {err}");
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(err);
+        assert!(boxed.to_string().contains("float"));
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +248,25 @@ mod invert_tests {
     fn to_json_falls_back_to_object_key_on_oversized_numeric_segment() {
         let fm = FieldMap(BTreeMap::from([("99999999999999999999999999999999".to_string(), Scalar::Int(1))]));
         assert_eq!(to_json(&fm), json!({"99999999999999999999999999999999": 1}));
+    }
+
+    // A field map can arrive from outside this process, where a dotted key is
+    // just a string. Rebuilding a huge numeric segment as an array would try to
+    // allocate that many nulls, and allocation failure aborts without unwinding,
+    // so nothing could catch it. Anything past the bound is an object key.
+    #[test]
+    fn to_json_does_not_build_a_huge_array_from_a_large_numeric_segment() {
+        let fm = FieldMap(BTreeMap::from([("9999999999".to_string(), Scalar::Int(1))]));
+        assert_eq!(to_json(&fm), json!({"9999999999": 1}));
+    }
+
+    #[test]
+    fn to_json_still_builds_arrays_at_ordinary_indices() {
+        let fm = FieldMap(BTreeMap::from([
+            ("items.0.sku".to_string(), Scalar::Str("a".into())),
+            ("items.1.sku".to_string(), Scalar::Str("b".into())),
+        ]));
+        assert_eq!(to_json(&fm), json!({"items": [{"sku": "a"}, {"sku": "b"}]}));
     }
 }
 

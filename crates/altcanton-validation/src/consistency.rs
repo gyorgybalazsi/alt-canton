@@ -12,6 +12,23 @@ fn reject(msg: impl Into<String>) -> Rejection {
 /// preorder, tracking contracts created and consumed *within* this transaction,
 /// and consulting the store for pre-existing contracts.
 pub fn check_consistency(tx: &Transaction, store: &dyn LedgerStore) -> Result<(), Rejection> {
+    check_consistency_inner(tx, store, false)
+}
+
+/// Consistency over a *partial* view (Layer 3, 3b). A target the store does not
+/// hold (`Unknown`) is tolerated rather than rejected: a participant legitimately
+/// witnesses divulged actions on contracts it is not a stakeholder of. `Active`
+/// and `Archived` keep their strict meaning, so a contract the participant does
+/// hold is still enforced.
+pub fn check_consistency_tolerant(tx: &Transaction, store: &dyn LedgerStore) -> Result<(), Rejection> {
+    check_consistency_inner(tx, store, true)
+}
+
+fn check_consistency_inner(
+    tx: &Transaction,
+    store: &dyn LedgerStore,
+    tolerate_unknown: bool,
+) -> Result<(), Rejection> {
     // Contract ids created so far in preorder, and everything consumed so far. Ids
     // are global (content-addressed), so one consumed set covers in-tx and existing.
     let mut created_in_tx: HashSet<String> = HashSet::new();
@@ -25,13 +42,13 @@ pub fn check_consistency(tx: &Transaction, store: &dyn LedgerStore) -> Result<()
                 }
             }
             Action::Exercise(ex) => {
-                check_target_active(&ex.target, store, &created_in_tx, &consumed_in_tx)?;
+                check_target_active(&ex.target, store, &created_in_tx, &consumed_in_tx, tolerate_unknown)?;
                 if ex.consuming {
                     consumed_in_tx.insert(ex.target.0.clone());
                 }
             }
             Action::Fetch(f) => {
-                check_target_active(&f.target, store, &created_in_tx, &consumed_in_tx)?;
+                check_target_active(&f.target, store, &created_in_tx, &consumed_in_tx, tolerate_unknown)?;
             }
         }
     }
@@ -43,6 +60,7 @@ fn check_target_active(
     store: &dyn LedgerStore,
     created_in_tx: &HashSet<String>,
     consumed_in_tx: &HashSet<String>,
+    tolerate_unknown: bool,
 ) -> Result<(), Rejection> {
     if consumed_in_tx.contains(&target.0) {
         return Err(reject(format!("contract {} consumed earlier in this transaction", target.0)));
@@ -56,7 +74,9 @@ fn check_target_active(
     match info.status {
         ContractStatus::Active => Ok(()),
         ContractStatus::Archived => Err(reject(format!("contract {} is archived", target.0))),
-        ContractStatus::Unknown => Err(reject(format!("contract {} does not exist", target.0))),
+        ContractStatus::Unknown => {
+            if tolerate_unknown { Ok(()) } else { Err(reject(format!("contract {} does not exist", target.0))) }
+        }
     }
 }
 

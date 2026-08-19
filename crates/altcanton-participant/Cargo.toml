@@ -6,8 +6,20 @@ rust-version.workspace = true
 
 [dependencies]
 altcanton-proto = { path = "../altcanton-proto" }
+altcanton-model = { path = "../altcanton-model" }
+altcanton-view = { path = "../altcanton-view" }
 tokio = { workspace = true }
 tonic = { workspace = true }
+
+[dev-dependencies]
+altcanton-sync = { path = "../altcanton-sync" }
+# The Layer 3 demo authors its transactions by running the example contracts.
+altcanton-execution = { path = "../altcanton-execution" }
+tokio-stream = { workspace = true }
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true }
+serde_json = { workspace = true }
+neo4rs = { workspace = true }
 
 [[bin]]
 name = "altcanton-participant"

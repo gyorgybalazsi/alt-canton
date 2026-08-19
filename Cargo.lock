@@ -81,8 +81,17 @@ dependencies = [
 name = "altcanton-participant"
 version = "0.1.0"
 dependencies = [
+ "altcanton-execution",
+ "altcanton-model",
  "altcanton-proto",
+ "altcanton-sync",
+ "altcanton-view",
+ "neo4rs",
+ "serde_json",
+ "testcontainers",
+ "testcontainers-modules",
  "tokio",
+ "tokio-stream",
  "tonic",
 ]
 
@@ -90,8 +99,10 @@ dependencies = [
 name = "altcanton-proto"
 version = "0.1.0"
 dependencies = [
+ "altcanton-model",
  "prost",
  "protoc-bin-vendored",
+ "serde_json",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
@@ -136,9 +147,28 @@ name = "altcanton-validation"
 version = "0.1.0"
 dependencies = [
  "altcanton-model",
+ "altcanton-testkit",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "altcanton-view"
+version = "0.1.0"
+dependencies = [
+ "altcanton-model",
+ "altcanton-proto",
+ "altcanton-store",
+ "altcanton-sync",
+ "altcanton-validation",
+ "neo4rs",
+ "serde_json",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+ "tokio-stream",
+ "tonic",
 ]
 
 [[package]]

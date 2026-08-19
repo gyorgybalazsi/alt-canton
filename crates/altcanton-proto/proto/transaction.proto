@@ -1,0 +1,45 @@
+syntax = "proto3";
+package altcanton.transaction;
+
+message Transaction {
+  bytes seed = 1;                 // 32 bytes
+  repeated string submitters = 2;
+  repeated Action roots = 3;
+}
+message Action {
+  oneof kind {
+    Create create = 1;
+    Exercise exercise = 2;
+    Fetch fetch = 3;
+  }
+}
+message Create {
+  string contract_id = 1;
+  string code_ref = 2;
+  repeated string signatories = 3;
+  repeated string observers = 4;
+  repeated FieldEntry arguments = 5;   // lowered field-map (dotted keys)
+}
+message Exercise {
+  string target = 1;
+  string choice = 2;
+  repeated string actors = 3;
+  repeated string choice_observers = 4;
+  repeated FieldEntry argument = 5;
+  bool consuming = 6;
+  repeated Action consequences = 7;
+}
+message Fetch {
+  string target = 1;
+  repeated string actors = 2;
+}
+message FieldEntry { string key = 1; Value value = 2; }   // key = dotted path
+message Value {
+  oneof v {
+    int64 int = 1;
+    bool bool = 2;
+    string str = 3;
+    ValueList list = 4;
+  }
+}
+message ValueList { repeated Value items = 1; }

@@ -156,3 +156,171 @@ The ledger is append-only, so re-running the demo mints fresh contracts each tim
 ```cypher
 MATCH (n) DETACH DELETE n
 ```
+
+---
+
+# Layer 3: participant stores
+
+Everything above describes the single graph Layers 1 and 2 write. From Layer 3 (3b) there is no
+single graph. Each participant owns its own database and stores only the sub-DAG its parties
+witness. The demo's transactions come from real contracts: `example-contracts/disclosure` defines a
+`Shared` template with an observer, a `Private` one without, and a `Reveal` choice that consumes the
+private contract and creates a `Revealed` one. The submitter runs them in WASM through the Layer 2
+interpreter, so the party sets and the content-addressed ids are the contracts' own work.
+
+Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
+<http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
+`neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
+
+**You do not have to paste these.** Each browser applies this demo's stylesheet and plays its own
+guide as soon as it connects. Nodes get readable captions — a contract shows its id, an exercise its
+choice name, a party its name — instead of being grey circles, and every query below arrives as a
+clickable block. Click one to run it, and click the star to keep it in
+Favourites. The demo serves the guides from <http://localhost:8474>, so leave it running while you
+browse; each container points at its own guide through `browser.post_connect_cmd`. If the demo is
+not running, the browser reports that it could not fetch the guide, and the queries below still
+work by hand.
+
+Favourites themselves live in the browser's localStorage, which no server can write, and
+`localhost:7474` and `localhost:7475` are separate origins with separate Favourites. The guide is
+how the queries get to you; starring is how they stay.
+
+Reapply the styling by hand with `:style http://localhost:8474/demo.grass`, and drop it with
+`:style reset`. GraSS selects on labels and properties only, so an archived contract cannot be
+coloured differently from an active one: archival is an incoming `CONSUMES` edge here, not a
+property. Neo4j Bloom would style on more, but it needs the Enterprise image and a license, which
+`just demo-layer3-up` deliberately does not require.
+
+> **Keep this current.** These queries target the projection written by
+> `crates/altcanton-view/src/pipeline.rs`, and the demo in
+> `crates/altcanton-participant/examples/demo_layer3.rs`, which serves the same queries as guide
+> slides. Change one, change the other.
+
+## How a participant store differs
+
+Event nodes, party nodes, and their `TARGET`/`CONSUMES`/`CONSEQUENCE`/role edges look exactly as
+documented above, and carry the same `offset` property. Four things differ:
+
+| | Layer 1/2 store | Participant store |
+|---|---|---|
+| `(:Transaction)`, `[:REQUESTED]`, `[:ACTION]` | one node per committed transaction, its `ACTION` edges pointing at the transaction's real roots | one node per **applied** transaction, holding only what this participant witnessed. Its `ACTION` edges point at the roots of the pruned sub-forest, which are not always the real roots. A transaction the participant witnessed nothing of leaves no node at all |
+| `(:Counter)` | `{name:'offset'}`, the offset allocator | `{name:'applied_seq'}`, holding the **next expected** sequence — so `0` means nothing applied yet |
+| `[:TARGET]` / `[:CONSUMES]` | always written | written **only when this participant holds the target** |
+| `_lock` | written during commit | never — the participant is the sole serial writer of its own store |
+
+**An event node that points at no contract is correct, not corruption.** A participant witnesses an
+action on a contract it is not a stakeholder of — divulgence — and it must not store a contract it
+was never told about. So it keeps the event and omits the edge. In the demo, bob is a choice
+observer on `Reveal`, whose target — the `Private` contract — he does not hold.
+
+## The two views side by side
+
+Run this in **both** browsers. The results differ, and that is the whole point.
+
+```cypher
+// Every contract this participant holds, and whether it is still active.
+MATCH (c:Created)
+RETURN c.contract_id AS contract, c.template_name AS template,
+       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,
+       c{.*} AS properties
+ORDER BY c.offset
+```
+
+Alice holds `Shared` archived, `Private` archived, and `Revealed` active. Bob agrees that
+`Shared` is archived: he watches it, and a consuming exercise informs the target's stakeholders —
+signatories and observers alike — so he sees the whole life of a contract he is a stakeholder of. He
+has no `Private` at all, and that is where the two stores differ. Both hold `Revealed`: alice signs
+it, and bob gets it by divulgence, because he witnessed the exercise that created it. Bob therefore
+holds a contract he is not a stakeholder of, which is what divulgence means.
+
+Contract ids are content-addressed, so they are 64 hex characters rather than names. Query by
+template when you want a specific contract: `` MATCH (c:Created {template_name:'disclosure#Shared'}) ``.
+
+```cypher
+// Divulged events: witnessed, but pointing at no contract in this store.
+MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }
+RETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties
+```
+
+Empty for alice. One row for bob, the `Reveal` exercise, whose target — the `Private` contract —
+he never saw.
+
+## Transaction structure
+
+Each `Transaction` node groups one participant's slice of one transaction and holds nothing else.
+Its `offset` is the global sequence the sequencer assigned. A participant that witnessed nothing of
+a transaction stores no node for it, so counting these nodes counts what a participant actually saw.
+
+Two edge types carry the tree, and they mean different things:
+
+- `ACTION` points at a **root of the pruned sub-forest** — a witnessed event whose parent this
+  participant did not witness. Its `index` is the action's preorder position in the *original*
+  transaction. Pruning never renumbers it, so an `index` of 1 on a lone root tells you the
+  participant is holding a nested action whose parent it never saw.
+- `CONSEQUENCE` joins two events **the participant witnessed both of**.
+
+```cypher
+// This participant's slice of each transaction: its roots and their consequences.
+MATCH (t:Transaction)-[a:ACTION]->(root)
+OPTIONAL MATCH (root)-[c:CONSEQUENCE]->(child)
+RETURN t.offset AS seq, a.index AS action_index, labels(root)[0] AS root_kind,
+       coalesce(root.contract_id, root.choice_name) AS root_is,
+       child.contract_id AS consequence
+ORDER BY seq, action_index
+```
+
+Alice returns four rows and bob three: bob witnessed nothing of the create at seq 1, and the
+transaction at seq 4 was rejected by both, so it left no node in either store. Both show `Reveal` at
+seq 2 creating the `Revealed` contract. Alice's `Reveal` also has `TARGET` and `CONSUMES` edges
+to the `Private` contract; bob's has neither, because he never held it.
+
+```cypher
+// Who asked for each transaction. Root authorization is judged against these parties.
+MATCH (p:Party)-[:REQUESTED]->(t:Transaction)
+RETURN t.offset AS seq, collect(p.party_id) AS submitters
+ORDER BY seq
+```
+
+```cypher
+// How far this participant has applied the ordered stream.
+// The counter holds the NEXT expected sequence, so subtract one.
+MATCH (c:Counter {name:'applied_seq'}) RETURN c.value - 1 AS applied_through
+```
+
+Both report 4. Bob applied every message, but witnessed nothing in three of them.
+
+## The whole picture (visual)
+
+```cypher
+MATCH (n) WHERE NOT n:Counter
+OPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Counter
+RETURN n, r, m
+```
+
+Alice's graph is connected. Bob's `Reveal` reaches the `Revealed` contract through its
+`CONSEQUENCE` edge but touches no target, so that pair hangs off the rest of his graph — see
+"Divulged events" above.
+
+## Reset between runs
+
+Each participant has its own database, so clear **both**:
+
+```cypher
+MATCH (n) DETACH DELETE n
+```
+
+Or drop the containers with `just neo4j-layer3-stop`.
+
+## Who sees what
+
+```cypher
+// Party roles this participant recorded. It only ever stores roles on events it witnessed.
+MATCH (n)-[r:SIGNATORY|OBSERVER|ACTED|CHOICE_OBSERVER]->(p:Party)
+RETURN labels(n)[0] AS node, coalesce(n.contract_id, n.choice_name) AS what,
+       type(r) AS role, p.party_id AS party
+ORDER BY what, role
+```
+
+Bob's store records that bob is a choice observer on `Reveal` and an observer on the `Shared`
+contract. It records alice as its signatory, because a participant must know who signed a contract it
+holds. Every one of those party sets came from the contract code, not from the demo.

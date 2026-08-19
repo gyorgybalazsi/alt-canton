@@ -1,0 +1,9 @@
+//! Per-participant projection views (Layer 3, 3b): each participant stores only
+//! its parties' projection of the ledger as a graph-native sub-DAG, validated
+//! under Layer-1 rules against its own store.
+
+pub mod pipeline;
+pub mod store;
+
+pub use pipeline::{apply_sequenced, ApplyOutcome};
+pub use store::ParticipantStore;

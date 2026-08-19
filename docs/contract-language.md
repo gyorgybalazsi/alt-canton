@@ -176,6 +176,74 @@ no `bindings::*`. Adding a template/choice means: define the types, then add one
 `altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
 `[package.metadata.component]` block pointing at the shared WIT.
 
+## The boundary: a typed ABI carrying an opaque payload
+
+The guest and the host meet at the WIT world. That interface is **typed by decision**, and the payload
+inside it is **untyped by deferral**. These are two separate choices, recorded as divergences 1 and 3 in
+`docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`. Do not read either one as implying the other.
+
+**The ABI is typed.** alt-canton uses the WebAssembly Component Model, so
+`crates/altcanton-execution/wit/contract.wit` declares every function the host and guest exchange. The
+toolchain generates both sides and checks them against that declaration. The host cannot call
+`signatories` with the wrong arity. `precond` reports failure through `result<_, string>` rather than
+through a sentinel return value, and `consuming` returns a real `bool`. Nobody writes marshalling code by
+hand.
+
+This diverges from Digital Asset's Wasm work, which passes `(ptr, len)` pairs, exports `alloc`/`dealloc`
+from the guest, and dispatches on a function-name convention. DA does that because Chicory, their JVM
+runtime, offers no Component Model. Their whitepaper lists a WIT-like ABI description as future work.
+alt-canton runs Wasmtime, which does support the Component Model, so we start where DA wants to end up.
+
+**The payload is opaque.** A template's fields and a choice's arguments cross the boundary as JSON bytes
+inside `list<u8>`. The WIT declares that a payload is a byte list. It does not declare the payload's
+schema. So `list<u8>` is not the boundary being untyped. It is one declared WIT type, and it carries a
+payload whose schema alt-canton has not declared yet.
+
+**The canonical-encoding half of that divergence has since closed.**
+`docs/superpowers/specs/2026-07-12-altcanton-layer2-payload-identity-conformance-design.md` chose the
+**sorted field map** as the canonical byte form, explicitly not canonical JSON. Contract ids hash that form
+(see [Contract identity](#contract-identity)). Layer 3 carries the same field map on the wire
+(`crates/altcanton-proto/proto/transaction.proto`). Read divergence 3 in the older design doc as history,
+not as current status.
+
+**JSON lives in the shared domain type, not only in Layer 2.** `altcanton-model::transaction` declares
+`Create.arguments` and `Exercise.argument` as `serde_json::Value`. `Transaction` crosses every layer, so ten
+of the eleven workspace crates declare a `serde_json` dependency. The guest serializes with `serde_json`, and
+`altcanton-execution` carries `serde_json::Value` through its builder, interpreter, and reader. The host
+lowers that JSON to a field map with `altcanton-model::fieldmap::lower` when it records a create.
+
+**Few places read inside a payload, though.** Layer 1 reads none of them. Every `serde_json` reference in
+`altcanton-validation` sits behind `#[cfg(test)]`, so consistency, authorization, and projection carry
+payloads without inspecting them. Interpretation lives in five named functions plus one read path:
+
+- `fieldmap::lower` and `fieldmap::to_json` (`crates/altcanton-model/src/fieldmap.rs`);
+- `args_to_proto` and `proto_to_args` (`crates/altcanton-proto/src/codec.rs:71,78`);
+- `write_props` (`crates/altcanton-view/src/pipeline.rs:328`);
+- the read reconstruction behind `crates/altcanton-store/src/reads.rs:120`.
+
+Everywhere else a payload rides opaquely. Replacing JSON is therefore a wide but shallow change. You
+substitute the type in two struct fields, then fix those conversion points. The change does not disturb
+validation, authorization, projection, or the transaction tree.
+
+**Two costs accrue while the decision waits.** First, the exact-JSON round-trip stays load-bearing. The
+guest reads a contract's arguments back as JSON, so every read path must reconstruct byte-identical JSON.
+The 2026-07-12 design names that requirement load-bearing. It is also why an absent leaf stays ambiguous
+between `Optional::None` and an empty collection, which that design carries as Open Point #4. Second,
+the conversion chain lengthens. Layer 3 already runs JSON → field map → protobuf → field map → JSON.
+Each further layer that carries payloads adds another inversion to keep correct.
+
+**A new payload read path is the trigger to act, not accumulated coupling.** The coupling stays shallow on
+its own, so deferring the encoding decision stays cheap. A new read path is different: it inherits the
+round-trip obligation and Open Point #4. So if a later sub-project adds one, settle the encoding before that
+sub-project rather than after it.
+
+**What this means for an author.** `encode` and `decode` in `crates/altcanton-contract/src/lib.rs` are the
+only two author-facing functions that know the JSON convention. Everything above them is typed Rust.
+`Choice::Tpl` binds a choice to its template at compile time, and `run_choice::<C>` uses that binding to
+decode both payloads into the right types. If the boundary encoding changes, `encode` and `decode` change,
+and the `Template`, `Choice`, and `Ledger` traits stay as they are. The change would also reach
+`altcanton-execution`, which is not author-facing.
+
 ## Build & run
 
 ```sh
@@ -263,6 +331,11 @@ and the sorted signatory and observer sets — so two creates with identical dat
 
 ## Current limitations (host/tooling gaps, not language gaps)
 
+- **The ABI does not declare the payload schema.** Payloads cross the WIT boundary as JSON bytes, even
+  though the canonical form and the Layer 3 wire format are both the field map. Deferring this stays cheap,
+  because only a handful of functions read inside a payload. The trigger to act is a **new payload read
+  path**, which would inherit the exact-JSON round-trip obligation. See
+  [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
 - **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
 - **Guest dispatch is hand-written.** Deriving it from the type definitions is future codegen.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
@@ -284,7 +357,10 @@ Update this document when any of these change:
 - in `crates/altcanton-model/src/ids.rs`: the `derive_contract_id` inputs/algorithm;
 - in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names or the `arg.`
   choice-argument prefix;
+- either boundary decision in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`: the typed ABI,
+  or the deferred payload encoding;
 - any of the "Current limitations" being lifted (e.g. codegen, keys).
 
-Authoritative sources: the spec `docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md`
-and the code above.
+Authoritative sources: the spec
+`docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md`, the boundary design
+`docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`, and the code above.
