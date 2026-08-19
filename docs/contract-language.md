@@ -302,6 +302,10 @@ currently checks them.
   structural properties and the commit rejects it (`crates/altcanton-store/src/commit.rs`). Choice
   arguments don't need this guard: they're stored under an `arg.` prefix, which can't collide with an
   `Exercised` node's structural properties.
+- **A template's `signatories` and a choice's `controllers` must return at least one party.** An empty
+  result rejects the transaction, naming the export and the template. A contract nobody witnesses
+  would vanish from every participant's projection. It therefore cannot be created. `observers` and
+  `choice_observers` may return nothing.
 
 **Author conventions — not currently validated by the host.** Violating these doesn't raise an error; it
 silently produces ambiguous or incorrect storage (e.g. a broken round-trip), so treat them as required:

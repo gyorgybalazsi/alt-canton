@@ -119,6 +119,13 @@ Reused from `event-graph-indexer`, implemented fresh. The transaction-tree preor
 
 **Semantics.** *Signatories* authorize a contract's creation and its archival, and are stakeholders (required authorizers of `Create`). *Observers* are stakeholders who only see the contract; they authorize nothing. *Choice controllers* are the actors who may exercise a choice (required authorizers of `Exercise`). *Choice observers* witness an exercise without controlling it.
 
+**Required-authorizer sets are non-empty.** A create carries at least one signatory. An exercise and a
+fetch each carry at least one actor. `docs/theory/ledger-model-foundations.md` §1 states the signatory
+half as a premise. Its covering argument uses that premise: a contract with no signatory lies inside no
+party's projection. The rule is enforced by the type `altcanton_model::NonEmpty`, not by a validation
+check. It therefore holds at every construction boundary. Observers and choice observers may be empty,
+because a contract with no observer is normal.
+
 **Computed by Layer 2, trusted by Layer 1.** In Daml these are expressions over the contract's `Party`-typed fields (and, for controllers, the choice argument) — e.g. `signatory issuer`, `controller newOwner`. In alt-canton they are computed by **Layer 2 contract code**: the WASM module exposes pure functions the interpreter calls while producing a transaction —
 
 - per template: `signatories(args) -> {Party}`, `observers(args) -> {Party}`
