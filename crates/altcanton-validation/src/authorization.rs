@@ -159,7 +159,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: vec![p("alice")] })
+                actors: NonEmpty::one(p("alice")) })
         ] };
         assert!(check_authorization(&tx, &store).is_ok());
     }
@@ -169,7 +169,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: vec![p("carol")] })
+                actors: NonEmpty::one(p("carol")) })
         ] };
         assert!(check_authorization(&tx, &store).is_err());
     }

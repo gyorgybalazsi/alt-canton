@@ -117,6 +117,7 @@ pub fn do_create(ctx: &InterpCtx, code_ref: &str, args: &[u8]) -> Result<Contrac
 pub fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
     let r = resolve(ctx, cid)?;
     let bytes = serde_json::to_vec(&r.arguments).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
+    let actors = NonEmpty::new(actors).map_err(|_| ExErr::Reject("Fetch has no actors".to_string()))?;
     ctx.builder.borrow_mut().record_fetch(r.target, actors);
     Ok(bytes)
 }
@@ -232,7 +233,7 @@ impl Interpreter {
         let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
             Action::Create(c) => Command::Create { code_ref: c.code_ref.0.clone(), args: c.arguments.clone() },
             Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), choice: ex.choice.clone(), arg: ex.argument.clone() },
-            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.clone() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds)
     }

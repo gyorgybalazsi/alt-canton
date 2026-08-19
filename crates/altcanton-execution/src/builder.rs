@@ -41,7 +41,7 @@ impl PartialTx {
             contract_id: cid.clone(), code_ref, signatories, observers, arguments }));
         Ok(cid)
     }
-    pub fn record_fetch(&mut self, target: ContractId, actors: Vec<PartyId>) {
+    pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
         self.top().push(Action::Fetch(Fetch { target, actors }));
     }
     // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.

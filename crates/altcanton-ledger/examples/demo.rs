@@ -85,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         submitters: vec![party("alice")],
         roots: vec![Action::Fetch(Fetch {
             target: iou.clone(),
-            actors: vec![party("alice")],
+            actors: NonEmpty::one(party("alice")),
         })],
     };
     let c3 = validate_and_commit(&store, &tx3)

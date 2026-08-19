@@ -121,3 +121,22 @@ fn an_exercise_on_an_unknown_target_still_has_an_informee() {
     assert_eq!(projected.len(), 1);
     assert_eq!(projected[0].informees, vec![PartyId("alice".into())]);
 }
+
+#[test]
+fn a_fetch_on_an_unknown_target_still_has_an_informee() {
+    // Same reasoning as the exercise case: the guarantee comes from the
+    // action's own actors, not from what the store knows about the target.
+    use altcanton_model::transaction::Fetch;
+
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Fetch(Fetch {
+            target: ContractId("never-seen".into()),
+            actors: NonEmpty::one(PartyId("alice".into())),
+        })],
+    };
+    let store = FakeStore::new();
+    let projected = altcanton_validation::projection::informees(&tx, &store).unwrap();
+    assert_eq!(projected[0].informees, vec![PartyId("alice".into())]);
+}

@@ -168,7 +168,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
 
     // A fetch on the archived contract must likewise be rejected by commit().
     let fetch = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Fetch(Fetch { target: cid, actors: vec![PartyId("alice".into())] })
+        Action::Fetch(Fetch { target: cid, actors: NonEmpty::one(PartyId("alice".into())) })
     ] };
     assert!(store.commit(&fetch).await.is_err());
 }

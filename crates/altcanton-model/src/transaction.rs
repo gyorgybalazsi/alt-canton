@@ -24,7 +24,7 @@ pub struct Exercise {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fetch {
     pub target: ContractId,
-    pub actors: Vec<PartyId>,
+    pub actors: NonEmpty<PartyId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

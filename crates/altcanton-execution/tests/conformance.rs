@@ -176,7 +176,7 @@ fn faithful_fetch_root_is_conformant() {
     let tx = Transaction {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Fetch(Fetch {
-            target: ContractId("fc".into()), actors: vec![PartyId("alice".into())],
+            target: ContractId("fc".into()), actors: NonEmpty::one(PartyId("alice".into())),
         })],
     };
     assert!(check_conformance(&interp, &tx).is_ok(), "faithful fetch re-interprets identically");

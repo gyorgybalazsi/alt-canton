@@ -72,7 +72,7 @@ fn action_informees(
 ) -> Result<Vec<PartyId>, StoreError> {
     Ok(match action {
         Action::Create(c) => dedup([c.signatories.to_vec(), c.observers.clone()].concat()),
-        Action::Fetch(f) => dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.clone()].concat()),
+        Action::Fetch(f) => dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.to_vec()].concat()),
         Action::Exercise(ex) => {
             let mut parties = target_signatories(&ex.target, store, local_sigs)?;
             if ex.consuming {
@@ -242,7 +242,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: json!({}) }),
-            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: vec![p("alice")] }),
+            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
         // index 1 is the fetch; its informees are {bob (target sig), alice (actor)}.
@@ -265,7 +265,7 @@ mod tests {
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Fetch(Fetch {
-                    target: ContractId("c0".into()), actors: vec![p("bob")] })] }),
+                    target: ContractId("c0".into()), actors: NonEmpty::one(p("bob")) })] }),
         ] };
         // Preorder: 0 = create, 1 = exercise, 2 = fetch (consequence of 1).
         // alice: not a stakeholder of create(0); informee of exercise(1); witnesses

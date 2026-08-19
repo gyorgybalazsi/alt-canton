@@ -110,7 +110,7 @@ mod tests {
         })
     }
     fn fetch(target: ContractId) -> Action {
-        Action::Fetch(Fetch { target, actors: vec![PartyId("a".into())] })
+        Action::Fetch(Fetch { target, actors: NonEmpty::one(PartyId("a".into())) })
     }
 
     #[test]

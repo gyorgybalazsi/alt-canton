@@ -137,7 +137,7 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
         }),
         tx::action::Kind::Fetch(f) => Action::Fetch(Fetch {
             target: ContractId(f.target.clone()),
-            actors: sp(&f.actors),
+            actors: sp_required(&f.actors, "Fetch.actors")?,
         }),
     })
 }

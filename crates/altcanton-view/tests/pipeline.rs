@@ -99,7 +99,7 @@ async fn divulged_targets_stored_without_edges() {
             consuming: false,
             consequences: vec![Action::Fetch(Fetch {
                 target: ContractId("c0".into()),      // carol does not hold c0 (witnessed via divulgence)
-                actors: vec![PartyId("dan".into())],
+                actors: NonEmpty::one(PartyId("dan".into())),
             })],
         })],
     };

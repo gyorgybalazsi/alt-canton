@@ -27,7 +27,7 @@ fn round_trip_nested_args_and_consequences() {
                 consuming: true,
                 consequences: vec![Action::Fetch(Fetch {
                     target: ContractId("c1".into()),
-                    actors: vec![PartyId("bob".into())],
+                    actors: NonEmpty::one(PartyId("bob".into())),
                 })],
             }),
         ],
@@ -196,5 +196,24 @@ fn an_exercise_with_no_actor_is_rejected_on_decode() {
     assert!(
         matches!(err, CodecError::EmptyPartySet("Exercise.actors")),
         "expected EmptyPartySet(Exercise.actors), got {err:?}"
+    );
+}
+
+#[test]
+fn a_fetch_with_no_actor_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Fetch(pb::Fetch {
+                target: "c0".into(),
+                actors: vec![],            // the fault under test
+            })),
+        }],
+    };
+    let err = altcanton_proto::codec::decode(&p).unwrap_err();
+    assert!(
+        matches!(err, CodecError::EmptyPartySet("Fetch.actors")),
+        "expected EmptyPartySet(Fetch.actors), got {err:?}"
     );
 }

@@ -39,7 +39,7 @@ async fn fetch_active_then_archived_end_to_end() {
     // Fetching the active contract succeeds and leaves it active (a fetch never archives).
     let fetch = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Fetch(Fetch { target: cid.clone(),
-            actors: vec![PartyId("alice".into())] })
+            actors: NonEmpty::one(PartyId("alice".into())) })
     ] };
     validate_and_commit(&store, &fetch).await.unwrap();
     assert_eq!(
