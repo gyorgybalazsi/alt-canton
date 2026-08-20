@@ -20,7 +20,8 @@ is future codegen."
 The cost is concrete. A guest exports seven functions. Four are keyed per choice
 (`exercise_choice`, `controllers`, `choice_observers`, `consuming`) and three per template
 (`signatories`, `observers`, `precond`). So a new choice needs four arms and a new template needs
-three. Look at `example-contracts/counter/src/lib.rs` lines 65-107 for the shape.
+three. Look at `adversarial-guests/probes/src/lib.rs` for the shape, now the only hand-written table
+left.
 
 Three of the four per-choice exports fall through to a silent default: `controllers` and
 `choice_observers` to `vec![]`, `consuming` to `false`. Only `exercise_choice` rejects loudly. So the
@@ -34,7 +35,7 @@ observer. Commit `79ec608` fixed it.
 
 PR #19 removed the *consequence*, not the *cause*. An empty required-authorizer set is now
 unrepresentable, so a forgotten `controllers` arm rejects the transaction instead of committing an
-exercise with no actor. `example-contracts/probes/src/lib.rs` carries a `Mute` choice that reproduces
+exercise with no actor. `adversarial-guests/probes/src/lib.rs` carries a `Mute` choice that reproduces
 the omission deliberately, and `crates/altcanton-execution/tests/error_kinds.rs` asserts the
 rejection.
 
@@ -122,7 +123,8 @@ means first deciding what it is.
 - Pre-existing clippy warnings live in `altcanton-view`, `altcanton-ledger`, and the
   `altcanton-execution` tests. Flag only new ones.
 - Guest crates are standalone, outside the workspace. Rebuild a fixture with
-  `cd example-contracts/<name> && cargo component build --release`, then copy the artifact to
+  `cd example-contracts/<name> && cargo component build --release` for `counter`, `iou`, and
+  `disclosure`, or `cd adversarial-guests/<name>` for `probes`. Then copy the artifact to
   `crates/altcanton-execution/tests/fixtures/<name>.wasm`. Use absolute paths — a persisting shell
   `cd` has cost time here.
 - The two long-running Neo4j containers (`altcanton-neo4j-alice`, `-bob`) are from the Layer 3 demo.

@@ -347,9 +347,10 @@ attack rig. `probes` moves to `adversarial-guests/probes/`.
 Three things need **no** edit. The fixture destination stays
 `crates/altcanton-execution/tests/fixtures/probes.wasm`, so `purity.rs`, `error_kinds.rs`, and
 `determinism.rs` are untouched. The new location is at the same depth, so
-`../../crates/altcanton-contract` and `../../crates/altcanton-execution/wit` still resolve. And no live doc
-names the path. `docs/contract-language.md` and `docs/demo-cypher.md` reference `counter`, `iou`, and
-`disclosure` only. The `probes` paths appear solely in historical plans, which stay as they are.
+`../../crates/altcanton-contract` and `../../crates/altcanton-execution/wit` still resolve. And `HANDOVER.md` is the one live doc
+that named the path; Task 5 swept it. `docs/contract-language.md` and `docs/demo-cypher.md` reference
+`counter`, `iou`, and `disclosure` only. The `probes` paths otherwise appear solely in historical plans,
+which stay as they are.
 
 ## 9. Testing
 
@@ -364,6 +365,8 @@ Cases:
 
 - every per-choice export answers for a listed choice;
 - every per-template export answers for a listed template;
+- a template reachable only through a listed choice's `Choice::Tpl`, absent from `templates:`,
+  answers on all three per-template exports — the union case §4.2 calls load-bearing;
 - an unknown template rejects through `precond`, and the message names it;
 - an unknown choice rejects through `exercise_choice`, and the message names it;
 - `same_module` separates packages, including the prefix-collision pair `("counter#C", "count#C")`.
