@@ -13,7 +13,7 @@ fn round_trip_nested_args_and_consequences() {
         roots: vec![
             Action::Create(Create {
                 contract_id: ContractId("c0".into()),
-                code_ref: CodeRef("m#T".into()),
+                code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
                 observers: vec![PartyId("bob".into())],
                 arguments: json!({"amount": 10, "nested": {"flag": true, "tags": ["a","b"]}}),
@@ -43,7 +43,7 @@ fn empty_args_round_trip() {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: json!({}),
@@ -87,7 +87,7 @@ fn field_entry_without_a_value_is_an_error() {
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
                 contract_id: "c0".into(),
-                code_ref: "m#T".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".into()],
                 observers: vec![],
                 arguments: vec![pb::FieldEntry { key: "amount".into(), value: None }],
@@ -105,7 +105,7 @@ fn value_without_a_variant_is_an_error() {
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
                 contract_id: "c0".into(),
-                code_ref: "m#T".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".into()],
                 observers: vec![],
                 arguments: vec![pb::FieldEntry {
@@ -133,7 +133,7 @@ fn null_payload_fields_are_dropped_not_preserved() {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: json!({"kept": 1, "dropped": null}),
@@ -155,7 +155,7 @@ fn a_create_with_no_signatory_is_rejected_on_decode() {
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
                 contract_id: "c0".into(),
-                code_ref: "mod#Iou".into(),
+                code_ref: Some(pb::CodeRef { module: "mod".into(), name: "Iou".into() }),
                 signatories: vec![],            // the fault under test
                 observers: vec![],
                 arguments: vec![],
@@ -216,4 +216,97 @@ fn a_fetch_with_no_actor_is_rejected_on_decode() {
         matches!(err, CodecError::EmptyPartySet("Fetch.actors")),
         "expected EmptyPartySet(Fetch.actors), got {err:?}"
     );
+}
+
+/// Directional: pins which wire field carries the module. A round-trip test
+/// cannot fail on a symmetric swap of the two, because both are `String` and
+/// both ends share this codec.
+#[test]
+fn decode_reads_the_module_from_the_module_field() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![],
+            })),
+        }],
+    };
+    let model = altcanton_proto::codec::decode(&p).unwrap();
+    let Action::Create(c) = &model.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.code_ref, CodeRef::new("m", "T"));
+}
+
+/// The other direction of the same property.
+#[test]
+fn encode_writes_the_module_to_the_module_field() {
+    let t = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("c0".into()),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())),
+            observers: vec![],
+            arguments: json!({}),
+        })],
+    };
+    let out = altcanton_proto::codec::encode(&t).unwrap();
+    let Some(pb::action::Kind::Create(c)) = &out.roots[0].kind else { panic!("expected a create") };
+    assert_eq!(c.code_ref.as_ref().unwrap().module, "m");
+    assert_eq!(c.code_ref.as_ref().unwrap().name, "T");
+}
+
+/// proto3 makes a message field optional on the wire. The fixture keeps one
+/// signatory, because `proto_to_action`'s Create arm is a struct literal
+/// evaluated in field order: `code_ref` is checked before `signatories`.
+#[test]
+fn a_create_with_no_code_ref_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: None,                 // the fault under test
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![],
+            })),
+        }],
+    };
+    let err = altcanton_proto::codec::decode(&p).unwrap_err();
+    assert!(
+        matches!(err, CodecError::MissingField("Create.code_ref")),
+        "expected MissingField(Create.code_ref), got {err:?}"
+    );
+}
+
+/// Pins an accepted gap, so a later change to it shows up in a diff. The codec
+/// does not reject an empty module or name. Conformance is the only thing that
+/// can detect a code ref naming code that does not exist, and Layer 3
+/// sub-project 3b does not re-interpret a received transaction. A peer can
+/// already send a name no guest defines, which no length check catches.
+#[test]
+fn an_empty_module_and_name_decode_successfully() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: String::new(), name: String::new() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![],
+            })),
+        }],
+    };
+    let model = altcanton_proto::codec::decode(&p).unwrap();
+    let Action::Create(c) = &model.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.code_ref, CodeRef::new("", ""));
 }
