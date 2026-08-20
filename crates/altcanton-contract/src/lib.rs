@@ -1,5 +1,15 @@
 use serde::{Serialize, de::DeserializeOwned};
 
+mod guest;
+pub use guest::same_module;
+
+/// Stands in for the `bindings` module `cargo component` generates in a guest crate, so the
+/// `guest!` macro can be exercised here without `cargo component` or a Wasm target. The real
+/// module is generated from `crates/altcanton-execution/wit/contract.wit`; these signatures must
+/// match it, and the guest-fixture rebuild is what catches drift.
+#[cfg(test)]
+pub mod bindings;
+
 pub type Party = String;
 
 pub trait Ledger {
