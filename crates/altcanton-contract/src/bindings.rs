@@ -1,18 +1,24 @@
 //! See the module comment in `lib.rs`. Signatures mirror `wit/contract.wit`.
 #![allow(dead_code)]
 
+/// wit-bindgen aliases the record at the bindings root, so the `guest!` macro
+/// can name it `crate::bindings::CodeRef`. Mirror that.
+pub type CodeRef = alt::contract::ledger::CodeRef;
+
 pub trait Guest {
-    fn exercise_choice(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String>;
-    fn signatories(t: String, ca: Vec<u8>) -> Vec<String>;
-    fn observers(t: String, ca: Vec<u8>) -> Vec<String>;
-    fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String>;
-    fn choice_observers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String>;
-    fn consuming(t: String, c: String) -> bool;
-    fn precond(t: String, ca: Vec<u8>) -> Result<(), String>;
+    fn exercise_choice(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String>;
+    fn signatories(code: CodeRef, ca: Vec<u8>) -> Vec<String>;
+    fn observers(code: CodeRef, ca: Vec<u8>) -> Vec<String>;
+    fn controllers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String>;
+    fn choice_observers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String>;
+    fn consuming(code: CodeRef, c: String) -> bool;
+    fn precond(code: CodeRef, ca: Vec<u8>) -> Result<(), String>;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {
-    pub fn create(_code_ref: &str, _args: &[u8]) -> String { "cid:0".to_string() }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CodeRef { pub module: String, pub name: String }
+    pub fn create(_code: &CodeRef, _args: &[u8]) -> String { "cid:0".to_string() }
     pub fn fetch(_cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
     pub fn exercise(_cid: &str, _c: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
     pub fn log(_msg: &str) {}

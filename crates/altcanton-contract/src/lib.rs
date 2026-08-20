@@ -1,7 +1,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 
 mod guest;
-pub use guest::same_module;
+pub use guest::{count_pair, count_triple, str_eq, Listed};
 
 /// Stands in for the `bindings` module `cargo component` generates in a guest crate, so the
 /// `guest!` macro can be exercised here without `cargo component` or a Wasm target. The real
@@ -13,15 +13,18 @@ pub mod bindings;
 pub type Party = String;
 
 pub trait Ledger {
-    fn create(&self, code_ref: &str, args: &[u8]) -> String;
+    fn create(&self, module: &str, name: &str, args: &[u8]) -> String;
     fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;
     fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
     fn log(&self, msg: &str);
 }
 
 pub trait Template: Serialize + DeserializeOwned {
-    const CODE_REF: &'static str;
-    fn name() -> &'static str { Self::CODE_REF.split('#').nth(1).unwrap_or(Self::CODE_REF) }
+    /// The package that defines this template.
+    const MODULE: &'static str;
+    /// Its name inside that package. `Choice` also declares a `NAME`, so a type
+    /// implementing both traits must qualify the const.
+    const NAME: &'static str;
     fn signatories(&self) -> Vec<Party>;
     fn observers(&self) -> Vec<Party> { Vec::new() }
     fn precond(&self) -> Result<(), String> { Ok(()) }
@@ -39,7 +42,7 @@ pub trait Choice: Serialize + DeserializeOwned {
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { serde_json::to_vec(v).expect("serialize") }
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> { serde_json::from_slice(b).map_err(|e| e.to_string()) }
 
-pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::CODE_REF, &encode(tpl)) }
+pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::MODULE, T::NAME, &encode(tpl)) }
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
 
@@ -65,7 +68,11 @@ mod tests {
     use serde::{Serialize, Deserialize};
 
     #[derive(Serialize, Deserialize)] struct Sample { owner: String, count: i64 }
-    impl Template for Sample { const CODE_REF: &'static str = "sample#Sample"; fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] } }
+    impl Template for Sample {
+        const MODULE: &'static str = "sample";
+        const NAME: &'static str = "Sample";
+        fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+    }
     #[derive(Serialize, Deserialize)] struct Bump;
     impl Choice for Bump {
         type Tpl = Sample; const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
@@ -76,10 +83,14 @@ mod tests {
         }
     }
 
-    #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, Vec<u8>)>> }
+    // A flat 3-tuple, not a nested pair: `RefCell<Vec<((String, String), Vec<u8>)>>`
+    // trips clippy::type_complexity.
+    #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, String, Vec<u8>)>> }
     impl Ledger for MockLedger {
-        fn create(&self, code_ref: &str, args: &[u8]) -> String {
-            let mut c = self.created.borrow_mut(); c.push((code_ref.into(), args.to_vec())); format!("local:{}", c.len() - 1)
+        fn create(&self, module: &str, name: &str, args: &[u8]) -> String {
+            let mut c = self.created.borrow_mut();
+            c.push((module.into(), name.into(), args.to_vec()));
+            format!("local:{}", c.len() - 1)
         }
         fn fetch(&self, _cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
         fn exercise(&self, _cid: &str, _ch: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
@@ -96,8 +107,8 @@ mod tests {
         let out = run_choice::<Bump>(&l, &ca, &a).unwrap();
         assert_eq!(out, b"local:0");
         let created = l.created.borrow();
-        assert_eq!(created[0].0, "sample#Sample");
-        let made: Sample = serde_json::from_slice(&created[0].1).unwrap();
+        assert_eq!((&created[0].0[..], &created[0].1[..]), ("sample", "Sample"));
+        let made: Sample = serde_json::from_slice(&created[0].2).unwrap();
         assert_eq!(made.count, 5);
     }
 }
