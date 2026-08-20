@@ -30,7 +30,8 @@ use std::collections::BTreeSet;
 /// `tmp_*` are transient markers this module strips before commit; a payload
 /// field named after one would be stripped with them and vanish in silence.
 const RESERVED: &[&str] = &[
-    "contract_id", "template_name", "choice_name", "offset", "tmp_offset", "tmp_idx", "tmp_tx",
+    "contract_id", "template_module", "template_name", "choice_name", "offset", "tmp_offset",
+    "tmp_idx", "tmp_tx",
 ];
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -218,8 +219,11 @@ async fn write_projection(
         match n.action {
             Action::Create(c) => {
                 txn.run(query(
-                    "CREATE (n:Created {contract_id:$cid, template_name:$code, offset:$s, tmp_offset:$s, tmp_idx:$i})"
-                ).param("cid", c.contract_id.0.clone()).param("code", c.code_ref.0.clone())
+                    "CREATE (n:Created {contract_id:$cid, template_module:$module, template_name:$name, \
+                     offset:$s, tmp_offset:$s, tmp_idx:$i})"
+                ).param("cid", c.contract_id.0.clone())
+                 .param("module", c.code_ref.module.clone())
+                 .param("name", c.code_ref.name.clone())
                  .param("s", s).param("i", n.index as i64)).await
                  .map_err(|e| StoreError::Backend(e.to_string()))?;
                 write_props(&mut txn, s, n.index, "", &c.arguments).await?;

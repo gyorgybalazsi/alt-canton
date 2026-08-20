@@ -1,5 +1,5 @@
 use crate::Neo4jStore;
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, PartyId};
 use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use neo4rs::query;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ impl Neo4jStore {
             "MATCH (c:Created {contract_id: $cid}) \
              OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
              OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
-             RETURN c.template_name AS code_ref, properties(c) AS props, \
+             RETURN c.template_module AS module, c.template_name AS name, properties(c) AS props, \
                     NOT EXISTS { (c)<-[:CONSUMES]-() } AS active, \
                     collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
         ).param("cid", id.0.clone()))
@@ -75,7 +75,13 @@ impl Neo4jStore {
         let Some(row) = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))? else {
             return Ok(None);
         };
-        let code_ref: String = row.get("code_ref").map_err(|e| StoreError::Backend(e.to_string()))?;
+        // Two typed columns rather than two lookups in `props`: an absent property
+        // then fails loudly. neo4rs deserializes a null column into unit and
+        // `String` rejects it, so a node written before the split reports a
+        // Backend error instead of yielding an empty module.
+        let module: String = row.get("module").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let name: String = row.get("name").map_err(|e| StoreError::Backend(e.to_string()))?;
+        let code_ref = CodeRef::new(module, name);
         let props: HashMap<String, neo4rs::BoltType> =
             row.get("props").map_err(|e| StoreError::Backend(e.to_string()))?;
         let active: bool = row.get("active").map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -85,7 +91,7 @@ impl Neo4jStore {
         let mut fm = std::collections::BTreeMap::new();
         for (k, v) in props {
             // skip structural properties that are not payload leaves
-            if matches!(k.as_str(), "contract_id" | "template_name" | "offset" | "tmp_offset" | "tmp_idx") {
+            if crate::commit::RESERVED_CREATED.contains(&k.as_str()) {
                 continue;
             }
             if let Some(sc) = bolt_to_scalar(&v) { fm.insert(k, sc); }
@@ -116,7 +122,7 @@ fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Sca
 /// Read-only projection of a committed contract, returned by `Neo4jStore::resolve_contract`.
 #[derive(Debug, Clone)]
 pub struct ContractRow {
-    pub code_ref: String,
+    pub code_ref: CodeRef,
     pub arguments: serde_json::Value,
     pub signatories: Vec<String>,
     pub observers: Vec<String>,

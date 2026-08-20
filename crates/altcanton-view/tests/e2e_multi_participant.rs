@@ -87,7 +87,7 @@ fn create_c0() -> Transaction {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![PartyId("bob".into())],
             arguments: serde_json::json!({"amount": 42}),
@@ -101,7 +101,7 @@ fn create_c1_private() -> Transaction {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c1".into()),
-            code_ref: CodeRef("m#Private".into()),
+            code_ref: CodeRef::new("m", "Private"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: serde_json::json!({"amount": 7}),

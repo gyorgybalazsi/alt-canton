@@ -4,6 +4,19 @@ use altcanton_model::{ContractId, Offset, PartyId};
 use altcanton_validation::StoreError;
 use neo4rs::query;
 
+/// Structural properties on a committed `Created` node. A top-level payload
+/// field with one of these names would overwrite one, so the commit rejects it
+/// and the read path skips it. `tmp_offset`/`tmp_idx` are protected too: they
+/// are still on the node when the payload is written, `write_transaction` strips
+/// them later, and an overwrite would break the edge and party MATCHes on them.
+///
+/// `altcanton-view` writes `Created` nodes as well and keeps its own, wider
+/// list. The binding invariant is that this list covers every writer's
+/// structural properties, because `reads::resolve_contract` skips exactly these
+/// when it rebuilds a payload.
+pub(crate) const RESERVED_CREATED: &[&str] =
+    &["contract_id", "template_module", "template_name", "offset", "tmp_offset", "tmp_idx"];
+
 #[derive(Debug)]
 pub struct Committed {
     pub offset: Offset,
@@ -125,21 +138,20 @@ async fn write_action(
         Action::Create(c) => {
             let cid = c.contract_id.0.clone();
             txn.run(tmp(query(
-                "CREATE (n:Created {contract_id:$cid, template_name:$code, \
+                "CREATE (n:Created {contract_id:$cid, template_module:$module, template_name:$name, \
                  offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("cid", cid.clone()).param("code", c.code_ref.0.clone())))
+            ).param("cid", cid.clone())
+             .param("module", c.code_ref.module.clone())
+             .param("name", c.code_ref.name.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
             let fm = altcanton_model::fieldmap::lower(&c.arguments)
                 .map_err(|e| StoreError::Backend(format!("payload lowering: {e:?}")))?;
             // Reserved-name guard: a top-level payload field named like a structural property
             // would be silently overwritten by `SET n += $props` (and mis-skipped on read).
-            // `contract_id`/`template_name`/`offset` are the structural props on a committed
-            // Created node; `tmp_offset`/`tmp_idx` are also protected because they're still
-            // present on the node at this point (stripped later in `write_transaction`) and
-            // an overwrite here would break the edge/party MATCH on those keys.
+            // See `RESERVED_CREATED` for what the names are and why `tmp_*` is in the list.
             for k in fm.0.keys() {
-                if matches!(k.as_str(), "contract_id" | "template_name" | "offset" | "tmp_offset" | "tmp_idx") {
+                if RESERVED_CREATED.contains(&k.as_str()) {
                     return Err(StoreError::Backend(format!("payload field '{k}' collides with a reserved Created property")));
                 }
             }
