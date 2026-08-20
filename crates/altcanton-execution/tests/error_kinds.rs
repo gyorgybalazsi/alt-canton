@@ -1,6 +1,8 @@
-use altcanton_execution::interp::{Interpreter, ExErr};
+use altcanton_execution::interp::{Command, Interpreter, ExErr};
+use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{PartyId, Seed};
 use serde_json::json;
+use std::rc::Rc;
 
 #[test]
 fn unknown_module_is_missing_module() {
@@ -9,4 +11,82 @@ fn unknown_module_is_missing_module() {
     let err = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
         "counter#Counter", json!({"owner":"alice","count":0})).unwrap_err();
     assert!(matches!(&err, ExErr::MissingModule(m) if m == "counter"), "got {err:?}");
+}
+
+#[test]
+fn a_template_computing_no_signatory_is_rejected() {
+    // The `Silent` probe's signatories export returns an empty list. The
+    // interpreter must reject rather than record an unwitnessed create.
+    let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
+    let err = interp
+        .run_create_command(
+            vec![PartyId("alice".into())],
+            altcanton_model::Seed::ZERO,
+            "probes#Silent",
+            json!({"owner": "alice"}),
+        )
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => {
+            // `{which:?}` prints the variant name, so the case matters here.
+            assert!(msg.contains("Signatories"), "message should name the export, got: {msg}");
+            assert!(msg.contains("Silent"), "message should name the template, got: {msg}");
+        }
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_guest_omitting_its_controllers_arm_is_rejected() {
+    // `Mute` answers exercise_choice but has no arm in the controllers export,
+    // so that export falls through to vec![]. This is the shape of bug that
+    // motivated #18: the loud arm is the one nobody forgets, and the silent
+    // ones are the rest.
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(
+            vec![PartyId("alice".into())],
+            altcanton_model::Seed::ZERO,
+            "t0",
+            "Mute",
+            json!(null),
+        )
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert!(
+            msg.contains("Controllers"),
+            "message should name the export, got: {msg}"
+        ),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_fetch_command_with_no_actor_is_rejected() {
+    // `do_fetch` resolves the target before checking actors, so give it a
+    // target the reader can resolve — the rejection under test is the actor
+    // check, not an unresolvable target.
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_commands(
+            vec![PartyId("alice".into())],
+            altcanton_model::Seed::ZERO,
+            &[Command::Fetch { target: "t0".into(), actors: vec![] }],
+        )
+        .unwrap_err();
+    match err {
+        // The message names the fault and the target it happened on, so a
+        // reader can tell which fetch failed without re-running anything.
+        ExErr::Reject(msg) => {
+            assert!(msg.contains("actor"), "message should name the fault, got: {msg}");
+            assert!(msg.contains("t0"), "message should name the target, got: {msg}");
+        }
+        other => panic!("expected Reject, got {other:?}"),
+    }
 }

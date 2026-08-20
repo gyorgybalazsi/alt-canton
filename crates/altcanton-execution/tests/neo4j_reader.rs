@@ -1,7 +1,7 @@
 use altcanton_execution::neo4j::Neo4jReader;
 use altcanton_execution::reader::ContractReader;
 use altcanton_model::transaction::{Action, Create, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use altcanton_store::Neo4jStore;
 use serde_json::json;
 use std::rc::Rc;
@@ -30,7 +30,7 @@ async fn neo4j_reader_resolve_round_trips_native_property_payload() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reader-rt".into()), code_ref: CodeRef("m#Iou".into()),
-            signatories: vec![PartyId("alice".into())], observers: vec![PartyId("bob".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("bob".into())],
             arguments: args.clone() })] };
     store.commit(&tx).await.unwrap();
 

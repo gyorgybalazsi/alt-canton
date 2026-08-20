@@ -1,5 +1,5 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
@@ -25,7 +25,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId(sig.into())],
+            signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: serde_json::json!({"v": 1}),
         })],
@@ -39,7 +39,7 @@ fn archive_tx(cid: &str, sig: &str) -> Transaction {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId(cid.into()),
             choice: "Archive".into(),
-            actors: vec![PartyId(sig.into())],
+            actors: NonEmpty::one(PartyId(sig.into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: true,
@@ -93,13 +93,13 @@ async fn divulged_targets_stored_without_edges() {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId("A".into()),          // carol does not hold A
             choice: "Look".into(),
-            actors: vec![PartyId("dan".into())],
+            actors: NonEmpty::one(PartyId("dan".into())),
             choice_observers: vec![PartyId("carol".into())], // carol witnesses this exercise
             argument: serde_json::json!({}),
             consuming: false,
             consequences: vec![Action::Fetch(Fetch {
                 target: ContractId("c0".into()),      // carol does not hold c0 (witnessed via divulgence)
-                actors: vec![PartyId("dan".into())],
+                actors: NonEmpty::one(PartyId("dan".into())),
             })],
         })],
     };
@@ -124,14 +124,14 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
             Action::Create(Create {
                 contract_id: ContractId(cid.into()),
                 code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId(sig.into())],
+                signatories: NonEmpty::one(PartyId(sig.into())),
                 observers: vec![],
                 arguments: serde_json::json!({"v": 1}),
             }),
             Action::Exercise(Exercise {
                 target: ContractId(cid.into()),
                 choice: "Archive".into(),
-                actors: vec![PartyId(sig.into())],
+                actors: NonEmpty::one(PartyId(sig.into())),
                 choice_observers: vec![],
                 argument: serde_json::json!({}),
                 consuming: true,
@@ -229,14 +229,14 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId("A".into()),
             choice: "Split".into(),
-            actors: vec![PartyId("alice".into())],
+            actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: false,
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId("bob".into())],
+                signatories: NonEmpty::one(PartyId("bob".into())),
                 observers: vec![],
                 arguments: serde_json::json!({}),
             })],
@@ -264,7 +264,7 @@ fn create_with_payload(cid: &str, sig: &str, args: serde_json::Value) -> Transac
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId(sig.into())],
+            signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: args,
         })],

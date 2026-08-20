@@ -28,7 +28,7 @@ pub fn check_authorization(tx: &Transaction, store: &dyn LedgerStore) -> Result<
 fn index_local_signatories(actions: &[Action], out: &mut HashMap<String, Vec<PartyId>>) {
     for a in actions {
         match a {
-            Action::Create(c) => { out.insert(c.contract_id.0.clone(), c.signatories.clone()); }
+            Action::Create(c) => { out.insert(c.contract_id.0.clone(), c.signatories.to_vec()); }
             Action::Exercise(ex) => index_local_signatories(&ex.consequences, out),
             Action::Fetch(_) => {}
         }
@@ -85,7 +85,7 @@ fn target_signatories(
 mod tests {
     use super::*;
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
-    use altcanton_model::{CodeRef, ContractId};
+    use altcanton_model::{CodeRef, ContractId, NonEmpty};
     use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
     use serde_json::json;
     use std::collections::HashMap;
@@ -107,7 +107,7 @@ mod tests {
     fn accepts_create_authorized_by_submitter_signatory() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("alice")], observers: vec![], arguments: json!({}) })
+                signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: json!({}) })
         ] };
         assert!(check_authorization(&tx, &SigStore(HashMap::new())).is_ok());
     }
@@ -116,7 +116,7 @@ mod tests {
     fn rejects_create_whose_signatory_did_not_authorize() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![p("bob")], observers: vec![], arguments: json!({}) })
+                signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: json!({}) })
         ] };
         assert!(matches!(check_authorization(&tx, &SigStore(HashMap::new())),
             Err(Rejection { reason: RejectionReason::Unauthorized(_) })));
@@ -130,10 +130,10 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: vec![p("alice")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
                 consuming: false,
                 consequences: vec![Action::Create(Create { contract_id: ContractId("c1".into()),
-                    code_ref: CodeRef("m#T".into()), signatories: vec![p("bob")],
+                    code_ref: CodeRef("m#T".into()), signatories: NonEmpty::one(p("bob")),
                     observers: vec![], arguments: json!({}) })],
             })
         ] };
@@ -146,7 +146,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: vec![p("carol")], choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("carol")), choice_observers: vec![], argument: json!({}),
                 consuming: false, consequences: vec![],
             })
         ] };
@@ -159,7 +159,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: vec![p("alice")] })
+                actors: NonEmpty::one(p("alice")) })
         ] };
         assert!(check_authorization(&tx, &store).is_ok());
     }
@@ -169,7 +169,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: vec![p("carol")] })
+                actors: NonEmpty::one(p("carol")) })
         ] };
         assert!(check_authorization(&tx, &store).is_err());
     }

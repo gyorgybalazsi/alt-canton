@@ -29,7 +29,7 @@ fn create_shared() -> Transaction {
 fn a_shared_contract_declares_its_watcher_as_an_observer() {
     let tx = create_shared();
     let Action::Create(c) = &tx.roots[0] else { panic!("expected a create") };
-    assert_eq!(c.signatories, vec![party("alice")]);
+    assert_eq!(c.signatories.to_vec(), vec![party("alice")]);
     assert_eq!(c.observers, vec![party("bob")]);
 }
 
@@ -61,7 +61,7 @@ fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
 
     let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise") };
     assert!(e.consuming);
-    assert_eq!(e.actors, vec![party("alice")]);
+    assert_eq!(e.actors.to_vec(), vec![party("alice")]);
     assert!(e.consequences.is_empty());
 }
 
@@ -95,6 +95,6 @@ fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     assert_eq!(e.consequences.len(), 1);
     let Action::Create(child) = &e.consequences[0] else { panic!("expected a create consequence") };
     assert_eq!(child.code_ref.0, "disclosure#Revealed");
-    assert_eq!(child.signatories, vec![party("alice")]);
+    assert_eq!(child.signatories.to_vec(), vec![party("alice")]);
     assert!(child.observers.is_empty(), "bob holds it only by divulgence, not as a stakeholder");
 }

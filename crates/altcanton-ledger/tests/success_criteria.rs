@@ -1,7 +1,7 @@
 mod common;
 
 use altcanton_ledger::validate_and_commit;
-use altcanton_model::{CodeRef, ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
 use serde_json::json;
 
@@ -17,7 +17,7 @@ async fn graph_integrity_after_commit() {
     // 1. A plain create.
     let create_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
-            signatories: sig("alice"), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: json!({}) })
     ] };
     let cid_a = validate_and_commit(&store, &create_a).await.unwrap().contract_ids[0].clone();
 
@@ -25,7 +25,7 @@ async fn graph_integrity_after_commit() {
     //    edge (the archiving tx depends on the earlier creating tx).
     let archive_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Exercise(Exercise { target: cid_a, choice: "Archive".into(),
-            actors: sig("alice"), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     validate_and_commit(&store, &archive_a).await.unwrap();
@@ -33,9 +33,9 @@ async fn graph_integrity_after_commit() {
     // 3. A self-contained create-then-consume.
     let create_then_consume = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef("m#T".into()),
-            signatories: sig("alice"), observers: vec![], arguments: json!({}) }),
+            signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: json!({}) }),
         Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Archive".into(),
-            actors: sig("alice"), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: json!({}),
             consuming: true, consequences: vec![] })
     ] };
     validate_and_commit(&store, &create_then_consume).await.unwrap();
@@ -95,10 +95,10 @@ fn projection_round_trip_divulgence() {
     store.insert_active("c1", &["bob"], &[]); // c1's signatory is bob
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: ContractId("c1".into()),
-            choice: "Do".into(), actors: vec![PartyId("alice".into())], choice_observers: vec![],
+            choice: "Do".into(), actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: json!({}), consuming: false,
             consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()), code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId("carol".into())], observers: vec![], arguments: json!({}) })] })
+                signatories: NonEmpty::one(PartyId("carol".into())), observers: vec![], arguments: json!({}) })] })
     ] };
     // alice (root actor) witnesses root(0) and, by divulgence, its consequence(1);
     // carol is a stakeholder only of the consequence, so she witnesses index 1 alone.
@@ -119,7 +119,7 @@ async fn real_store_create_only_invariant() {
     for party in ["a", "alice", "z9z"] {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId(party.into())], roots: vec![
             Action::Create(Create { contract_id: ContractId(format!("c-{party}")), code_ref: CodeRef("m#T".into()),
-                signatories: vec![PartyId(party.into())], observers: vec![], arguments: json!({}) })
+                signatories: NonEmpty::one(PartyId(party.into())), observers: vec![], arguments: json!({}) })
         ] };
         let committed = validate_and_commit(&store, &tx).await.unwrap();
         let cid = committed.contract_ids[0].clone();

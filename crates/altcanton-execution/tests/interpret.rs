@@ -14,7 +14,7 @@ fn create_command_yields_root_create() {
     let tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
     assert_eq!(tx.roots.len(), 1);
     match &tx.roots[0] {
-        Action::Create(c) => { assert_eq!(c.signatories, vec![PartyId("alice".into())]); assert_eq!(c.arguments, json!({"owner":"alice","count":0})); }
+        Action::Create(c) => { assert_eq!(c.signatories.to_vec(), vec![PartyId("alice".into())]); assert_eq!(c.arguments, json!({"owner":"alice","count":0})); }
         _ => panic!("expected create"),
     }
 }
@@ -29,7 +29,7 @@ fn increment_yields_consuming_exercise_with_create_consequence() {
     match &tx.roots[0] {
         Action::Exercise(ex) => {
             assert!(ex.consuming);
-            assert_eq!(ex.actors, vec![PartyId("alice".into())]);
+            assert_eq!(ex.actors.to_vec(), vec![PartyId("alice".into())]);
             assert_eq!(ex.target, altcanton_model::ContractId("7#0".into()));
             assert_eq!(ex.consequences.len(), 1);
             match &ex.consequences[0] {

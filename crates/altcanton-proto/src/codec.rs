@@ -12,7 +12,7 @@
 use crate::transaction as tx;
 use altcanton_model::fieldmap::{self, FieldMap, LoweringError, Scalar};
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 
 /// Why a wire `Transaction` could not become a model `Transaction`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -24,6 +24,9 @@ pub enum CodecError {
     /// A `oneof` or message field the model requires was not set. Carries the
     /// field's path, for example `Action.kind`.
     MissingField(&'static str),
+    /// A required-authorizer set arrived empty. Carries the field's path, for
+    /// example `Create.signatories`.
+    EmptyPartySet(&'static str),
 }
 
 impl std::fmt::Display for CodecError {
@@ -32,6 +35,7 @@ impl std::fmt::Display for CodecError {
             CodecError::Decode(e) => write!(f, "malformed protobuf: {e}"),
             CodecError::BadSeedLength(n) => write!(f, "seed is {n} bytes, expected 32"),
             CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
+            CodecError::EmptyPartySet(path) => write!(f, "party set {path} must not be empty"),
         }
     }
 }
@@ -44,6 +48,9 @@ impl From<prost::DecodeError> for CodecError {
 
 fn ps(v: &[PartyId]) -> Vec<String> { v.iter().map(|p| p.0.clone()).collect() }
 fn sp(v: &[String]) -> Vec<PartyId> { v.iter().map(|s| PartyId(s.clone())).collect() }
+fn sp_required(v: &[String], path: &'static str) -> Result<NonEmpty<PartyId>, CodecError> {
+    NonEmpty::new(sp(v)).map_err(|_| CodecError::EmptyPartySet(path))
+}
 
 fn scalar_to_proto(s: &Scalar) -> tx::Value {
     let v = match s {
@@ -115,14 +122,14 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
         tx::action::Kind::Create(c) => Action::Create(Create {
             contract_id: ContractId(c.contract_id.clone()),
             code_ref: CodeRef(c.code_ref.clone()),
-            signatories: sp(&c.signatories),
+            signatories: sp_required(&c.signatories, "Create.signatories")?,
             observers: sp(&c.observers),
             arguments: proto_to_args(&c.arguments)?,
         }),
         tx::action::Kind::Exercise(e) => Action::Exercise(Exercise {
             target: ContractId(e.target.clone()),
             choice: e.choice.clone(),
-            actors: sp(&e.actors),
+            actors: sp_required(&e.actors, "Exercise.actors")?,
             choice_observers: sp(&e.choice_observers),
             argument: proto_to_args(&e.argument)?,
             consuming: e.consuming,
@@ -130,7 +137,7 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
         }),
         tx::action::Kind::Fetch(f) => Action::Fetch(Fetch {
             target: ContractId(f.target.clone()),
-            actors: sp(&f.actors),
+            actors: sp_required(&f.actors, "Fetch.actors")?,
         }),
     })
 }

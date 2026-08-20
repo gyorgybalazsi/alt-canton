@@ -13,7 +13,7 @@
 
 use altcanton_ledger::validate_and_commit;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use altcanton_store::Neo4jStore;
 use serde_json::json;
 use std::env;
@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef("demo#Iou".into()),
-            signatories: vec![party("alice")],
+            signatories: NonEmpty::one(party("alice")),
             observers: vec![party("bob")],
             arguments: json!({ "issuer": "alice", "owner": "bob", "amount": 100 }),
         })],
@@ -58,14 +58,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roots: vec![Action::Exercise(Exercise {
             target: iou.clone(),
             choice: "AddInterest".into(),
-            actors: vec![party("alice")],
+            actors: NonEmpty::one(party("alice")),
             choice_observers: vec![party("bob")],
             argument: json!({ "rate_bps": 500 }),
             consuming: false,
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c1".into()),
                 code_ref: CodeRef("demo#Receipt".into()),
-                signatories: vec![party("alice")],
+                signatories: NonEmpty::one(party("alice")),
                 observers: vec![],
                 arguments: json!({ "note": "interest added" }),
             })],
@@ -85,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         submitters: vec![party("alice")],
         roots: vec![Action::Fetch(Fetch {
             target: iou.clone(),
-            actors: vec![party("alice")],
+            actors: NonEmpty::one(party("alice")),
         })],
     };
     let c3 = validate_and_commit(&store, &tx3)
@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roots: vec![Action::Exercise(Exercise {
             target: iou.clone(),
             choice: "Archive".into(),
-            actors: vec![party("alice")],
+            actors: NonEmpty::one(party("alice")),
             choice_observers: vec![],
             argument: json!({}),
             consuming: true,

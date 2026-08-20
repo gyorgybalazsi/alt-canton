@@ -6,7 +6,7 @@
 //! other.
 
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::{
     codec, SequencedMessage, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest,
 };
@@ -88,7 +88,7 @@ fn create_c0() -> Transaction {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef("m#T".into()),
-            signatories: vec![PartyId("alice".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![PartyId("bob".into())],
             arguments: serde_json::json!({"amount": 42}),
         })],
@@ -102,7 +102,7 @@ fn create_c1_private() -> Transaction {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c1".into()),
             code_ref: CodeRef("m#Private".into()),
-            signatories: vec![PartyId("alice".into())],
+            signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: serde_json::json!({"amount": 7}),
         })],
@@ -116,7 +116,7 @@ fn archive(cid: &str) -> Transaction {
         roots: vec![Action::Exercise(Exercise {
             target: ContractId(cid.into()),
             choice: "Archive".into(),
-            actors: vec![PartyId("alice".into())],
+            actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
             argument: serde_json::json!({}),
             consuming: true,

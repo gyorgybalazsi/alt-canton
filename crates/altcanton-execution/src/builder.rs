@@ -1,5 +1,5 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, LoweringError, derive_contract_id};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, LoweringError, derive_contract_id};
 use altcanton_model::fieldmap::{canonical_bytes, lower};
 use std::collections::HashMap;
 
@@ -28,25 +28,25 @@ impl PartialTx {
     fn top(&mut self) -> &mut Vec<Action> { self.frames.last_mut().expect("no active frame") }
 
     pub fn record_create(&mut self, code_ref: CodeRef, arguments: serde_json::Value,
-        signatories: Vec<PartyId>, observers: Vec<PartyId>) -> Result<ContractId, LoweringError> {
+        signatories: NonEmpty<PartyId>, observers: Vec<PartyId>) -> Result<ContractId, LoweringError> {
         let create_index = self.next_local;
         self.next_local += 1;
         let canon = canonical_bytes(&lower(&arguments)?);
         let cid = derive_contract_id(&self.seed, create_index, &code_ref, &canon, &signatories, &observers);
         self.locals.insert(cid.0.clone(), LocalContract {
             code_ref: code_ref.clone(), arguments: arguments.clone(),
-            signatories: signatories.clone(), observers: observers.clone(),
+            signatories: signatories.to_vec(), observers: observers.clone(),
         });
         self.top().push(Action::Create(Create {
             contract_id: cid.clone(), code_ref, signatories, observers, arguments }));
         Ok(cid)
     }
-    pub fn record_fetch(&mut self, target: ContractId, actors: Vec<PartyId>) {
+    pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
         self.top().push(Action::Fetch(Fetch { target, actors }));
     }
     // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.
     #[allow(clippy::too_many_arguments)]
-    pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: Vec<PartyId>,
+    pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: NonEmpty<PartyId>,
         choice_observers: Vec<PartyId>, argument: serde_json::Value, consuming: bool, consequences: Vec<Action>) {
         self.top().push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
     }
@@ -68,7 +68,7 @@ mod tests {
     fn root_create_becomes_a_root_action() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
-        let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":0}), vec![p("alice")], vec![]).unwrap();
+        let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":0}), NonEmpty::one(p("alice")), vec![]).unwrap();
         assert_eq!(id.0.len(), 64);
         let tx = b.finish();
         assert_eq!(tx.roots.len(), 1);
@@ -80,10 +80,10 @@ mod tests {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();                       // root
         b.push_frame();                       // exercise body
-        b.record_create(CodeRef("counter#Counter".into()), json!({"n":1}), vec![p("alice")], vec![]).unwrap();
+        b.record_create(CodeRef("counter#Counter".into()), json!({"n":1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         let consequences = b.pop_frame();     // pull the body out
         b.record_exercise(altcanton_model::ContractId("0#0".into()),
-            "Increment".into(), vec![p("alice")], vec![], json!({}), true, consequences);
+            "Increment".into(), NonEmpty::one(p("alice")), vec![], json!({}), true, consequences);
         let tx = b.finish();
         assert_eq!(tx.roots.len(), 1);
         match &tx.roots[0] {
@@ -97,14 +97,14 @@ mod tests {
         use altcanton_model::Seed;
         let mut b = PartialTx::new(vec![p("alice")], Seed([3u8; 32]));
         b.push_frame();
-        let id = b.record_create(CodeRef("m#T".into()), json!({"n": 1}), vec![p("alice")], vec![]).unwrap();
+        let id = b.record_create(CodeRef("m#T".into()), json!({"n": 1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         // id is the 64-char hex SHA-256, not "local:0" / "0#0"
         assert_eq!(id.0.len(), 64);
         assert!(id.0.chars().all(|c| c.is_ascii_hexdigit()));
         // the in-tx table is keyed by the real id now
         assert!(b.local(&id).is_some());
         // a second identical create at index 1 gets a different id
-        let id2 = b.record_create(CodeRef("m#T".into()), json!({"n": 1}), vec![p("alice")], vec![]).unwrap();
+        let id2 = b.record_create(CodeRef("m#T".into()), json!({"n": 1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         assert_ne!(id, id2);
     }
 
@@ -112,7 +112,7 @@ mod tests {
     fn local_lookup_returns_recorded_contract() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
-        let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":5}), vec![p("bob")], vec![p("alice")]).unwrap();
+        let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":5}), NonEmpty::one(p("bob")), vec![p("alice")]).unwrap();
         let lc = b.local(&id).unwrap();
         assert_eq!(lc.signatories, vec![p("bob")]);
         assert_eq!(lc.arguments, json!({"n":5}));
