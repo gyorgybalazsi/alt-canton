@@ -105,7 +105,7 @@ mod tests {
     fn create(local: u32) -> Action {
         Action::Create(Create {
             contract_id: ContractId(format!("c{local}")),
-            code_ref: CodeRef("mod#Iou".into()),
+            code_ref: CodeRef::new("mod", "Iou"),
             signatories: crate::NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: json!({"amount": 1}),
