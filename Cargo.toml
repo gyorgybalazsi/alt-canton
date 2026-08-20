@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["example-contracts"]
+exclude = ["example-contracts", "adversarial-guests"]
 
 [workspace.package]
 edition = "2024"

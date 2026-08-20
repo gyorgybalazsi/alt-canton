@@ -160,21 +160,30 @@ trusts them and checks authorization against them:
 
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
-A guest is a `cdylib` crate compiled with `cargo component`. Alongside your templates/choices it contains
-three mechanical, identical-for-every-guest pieces (see `example-contracts/counter/src/lib.rs`):
+A guest is a `cdylib` crate compiled with `cargo component`. It holds the generated `bindings` module
+(from the shared WIT at `crates/altcanton-execution/wit/contract.wit`) and one `guest!` invocation,
+which derives the seven dispatch exports from your types:
 
-1. the generated `bindings` module (from the shared WIT at `crates/altcanton-execution/wit/contract.wit`);
-2. a `HostLedger` that forwards `Ledger` calls to the generated imports (`bindings::alt::contract::ledger`);
-3. an `impl Guest` dispatch `match` mapping `(template, choice)` strings to your types via the
-   `altcanton_contract` helpers (`run_choice::<C>`, `tpl_signatories::<T>`, `choice_controllers::<C>`, …).
+```rust
+altcanton_contract::guest! {
+    templates: [Counter],
+    choices:   [Increment, IncrementOther, Recur],
+}
+```
 
-Your contract logic (the `Template`/`Choice` impls) references **only** `altcanton_contract` and `serde` —
-no `bindings::*`. Adding a template/choice means: define the types, then add one arm per dispatch method.
-(Generating this plumbing from the type definitions is planned; today it is hand-written.)
+`templates` lists every template the package defines, including ones with no choices. `choices` needs
+no template annotation, because `Choice::Tpl` carries the pairing.
+
+The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
+either, you get a duplicate-definition error. Listing a template from another package alongside one of
+this package's is a compile error. Two templates in the same module whose names collide shadow each
+other silently, and nothing catches that yet.
 
 `Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
 `altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
 `[package.metadata.component]` block pointing at the shared WIT.
+
+Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
 
 ## The boundary: a typed ABI carrying an opaque payload
 
@@ -341,7 +350,11 @@ and the sorted signatory and observer sets — so two creates with identical dat
   path**, which would inherit the exact-JSON round-trip obligation. See
   [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
 - **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
-- **Guest dispatch is hand-written.** Deriving it from the type definitions is future codegen.
+- **Two same-module templates with the same name shadow each other.** The generated dispatch keys on
+  the template name, and the first matching row wins. The worst case is sharper than that. Reach one
+  colliding template through `templates:` and the other through a choice's `Choice::Tpl`. The two
+  export families then answer with two different Rust types for one name. One template per `code_ref` keeps
+  this out of reach in practice. A future change makes the module part of the key, which removes it.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
 - Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
   randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).
@@ -353,8 +366,9 @@ Update this document when any of these change:
 - in `crates/altcanton-contract/src/lib.rs`: the `Template` / `Choice` / `Ledger` trait method sets or
   signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
-  `tpl_precond`, `encode`/`decode`);
-- the guest crate structure (bindings + `HostLedger` + dispatch `match`), the WIT world
+  `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
+  `same_module`;
+- the guest crate structure (bindings + one `guest!` invocation), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run recipes;
 - in `crates/altcanton-model/src/fieldmap.rs`: the payload number/shape rules (`lower`) or the native
   storage encoding (`canonical_bytes`, `to_json`);
