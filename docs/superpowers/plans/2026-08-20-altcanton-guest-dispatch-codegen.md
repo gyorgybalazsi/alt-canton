@@ -746,7 +746,11 @@ Expected: four components build. No `src/bindings.rs` changes.
 
 Run: `cargo test --workspace -- --test-threads=1`
 
-Expected: the Task 1 Step 1 baseline plus 8, which are the macro's own tests. Nothing else should move. Docker must be running.
+Expected: **191 passed, 0 failed, 1 ignored, across 53 binaries.** Nothing else should move. Docker
+must be running.
+
+That number is measured, not derived. The pre-branch baseline is 182, Task 1 added 8 tests, and Task
+1's fix round added a ninth at commit `69e140e`.
 
 Two Docker-backed suites take about 110 seconds each — `altcanton-view/tests/pipeline.rs` and
 `altcanton-store/tests/integration.rs`.
@@ -1015,11 +1019,26 @@ Replace it with the hazard that remains:
 
 In `## Keeping this current`, add to the `crates/altcanton-contract/src/lib.rs` bullet: the `guest!` macro's invocation form, its reserved item names, and `same_module`. Change the guest-crate-structure bullet from "bindings + `HostLedger` + dispatch `match`" to "bindings + one `guest!` invocation".
 
-- [ ] **Step 4: Add the CHANGELOG entry**
+- [ ] **Step 4: Amend the spec's test-case list**
+
+Task 1's review found that the spec's §9.1 case list has the same hole the brief's fixture had. It
+names "every per-template export answers for a listed template" but never a template reachable
+**only** through a choice's `Choice::Tpl` — the union case §4.2 calls load-bearing. Task 1 now has a
+test for it, so the spec should say so.
+
+In `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md`, §9.1, add one
+bullet to the case list, after the "every per-template export answers for a listed template" bullet:
+
+```markdown
+- a template reachable only through a listed choice's `Choice::Tpl`, absent from `templates:`,
+  answers on all three per-template exports — the union case §4.2 calls load-bearing;
+```
+
+- [ ] **Step 5: Add the CHANGELOG entry**
 
 Follow the file's existing format. Cover the macro, the three conversions, and the move of `probes` to `adversarial-guests/`.
 
-- [ ] **Step 5: Verify every path and line reference you wrote**
+- [ ] **Step 6: Verify every path and line reference you wrote**
 
 For each file path and line number in the new prose, open the target and confirm it says what you claim. The last session's plan carried five reference defects that only surfaced under implementation.
 
@@ -1027,7 +1046,7 @@ Run: `rg -n "example-contracts/probes" docs/contract-language.md docs/demo-cyphe
 
 Expected: no hits. Historical plans under `docs/superpowers/plans/` keep their old paths and must not be edited — they are records.
 
-- [ ] **Step 6: Final full verification**
+- [ ] **Step 7: Final full verification**
 
 Run:
 
@@ -1038,17 +1057,19 @@ cargo build --examples --workspace
 git status --short
 ```
 
-Expected: the Task 1 Step 1 baseline plus 8. No new clippy warnings beyond the pre-existing ones in
+Expected: **191 passed, 0 failed, 1 ignored, across 53 binaries** — 182 before the branch, plus 8
+from Task 1, plus 1 from Task 1's fix round. No new clippy warnings beyond the pre-existing ones in
 `altcanton-view`, `altcanton-ledger`, and the `altcanton-execution` tests. The examples compile.
 
-`git status --short` at this point shows exactly two modified files, `docs/contract-language.md` and
-`CHANGELOG.md`, which Step 7 then commits. Anything else means an earlier task left something
+`git status --short` at this point shows exactly three modified files, `docs/contract-language.md`, the spec, and
+`CHANGELOG.md`, plus the spec file from Step 4, which Step 8 then commits. Anything else means an earlier task left something
 unstaged — find it before committing rather than folding it into the docs commit.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
-git add docs/contract-language.md CHANGELOG.md
+git add docs/contract-language.md CHANGELOG.md \
+        docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md
 git commit -F - <<'MSG'
 docs: describe the generated guest dispatch
 
