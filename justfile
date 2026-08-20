@@ -106,7 +106,7 @@ build-contracts:
     cp example-contracts/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
     cd example-contracts/iou && cargo component build --release
     cp example-contracts/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
-    cd example-contracts/probes && cargo component build --release
-    cp example-contracts/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
+    cd adversarial-guests/probes && cargo component build --release
+    cp adversarial-guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
     cd example-contracts/disclosure && cargo component build --release
     cp example-contracts/disclosure/target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
