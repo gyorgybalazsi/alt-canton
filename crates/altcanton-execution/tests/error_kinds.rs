@@ -81,10 +81,12 @@ fn a_fetch_command_with_no_actor_is_rejected() {
         )
         .unwrap_err();
     match err {
-        ExErr::Reject(msg) => assert!(
-            msg.contains("actor"),
-            "message should name the fault, got: {msg}"
-        ),
+        // The message names the fault and the target it happened on, so a
+        // reader can tell which fetch failed without re-running anything.
+        ExErr::Reject(msg) => {
+            assert!(msg.contains("actor"), "message should name the fault, got: {msg}");
+            assert!(msg.contains("t0"), "message should name the target, got: {msg}");
+        }
         other => panic!("expected Reject, got {other:?}"),
     }
 }

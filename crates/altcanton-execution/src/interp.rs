@@ -117,7 +117,8 @@ pub fn do_create(ctx: &InterpCtx, code_ref: &str, args: &[u8]) -> Result<Contrac
 pub fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
     let r = resolve(ctx, cid)?;
     let bytes = serde_json::to_vec(&r.arguments).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
-    let actors = NonEmpty::new(actors).map_err(|_| ExErr::Reject("Fetch has no actors".to_string()))?;
+    let actors = NonEmpty::new(actors)
+        .map_err(|_| ExErr::Reject(format!("Fetch on {cid} has no actors")))?;
     ctx.builder.borrow_mut().record_fetch(r.target, actors);
     Ok(bytes)
 }
