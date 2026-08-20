@@ -1,6 +1,12 @@
 # Handover — alt-canton, 2026-08-20
 
-**Next task: brainstorm the guest-dispatch codegen.** Start there. Everything below is context.
+**Next task: sub-project 2 of the guest-dispatch work.** Its five items are specified in
+`docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §14. Start there.
+Everything below is context.
+
+The codegen itself is done. PR #20 landed the `guest!` macro, converted `counter`, `iou`, and
+`disclosure`, and moved the adversarial rig to `adversarial-guests/`. The section below records why
+it mattered and what the brainstorm decided; read it as history, not as an open question.
 
 ## Where the project is
 
@@ -9,7 +15,7 @@ own Neo4j store and its own projected sub-DAG of the ledger. No single authorita
 
 PR #19 (`feature/nonempty-party-sets`) closes issue #18. See "PR #19" below for its state.
 
-## The next task: guest-dispatch codegen
+## Delivered: guest-dispatch codegen (PR #20)
 
 ### Why it matters
 
@@ -48,7 +54,15 @@ Conformance re-runs the same Wasm through the same dispatch table, deterministic
 the identical wrong answer, so the recorded transaction matches. Conformance detects a lying
 submitter, not a mis-wired guest. Do not expect it to cover this class.
 
-### Questions worth deciding in the brainstorm
+### What the brainstorm decided
+
+A `macro_rules!` macro named `guest!`, not a proc-macro or a build script. One invocation lists the
+templates and the choices, and `Choice::Tpl` supplies each pairing. `probes` keeps its hand-written
+table, because `Mute` and `Naughty` are inexpressible under codegen by design. The typed `CodeRef`
+and the export error channel were deferred to sub-project 2, so that an ABI change would touch the
+macro rather than four guest crates.
+
+The questions it answered, kept for the reasoning
 
 1. **Proc-macro or build script?** A derive over the `Template` and `Choice` impls, or a
    `build.rs` that generates the `impl Guest` block. The guest crates are standalone and excluded
