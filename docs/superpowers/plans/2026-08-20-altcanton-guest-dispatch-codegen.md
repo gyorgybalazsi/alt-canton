@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Derive a guest's seven WIT dispatch tables from one list of templates and one list of choices, so a row cannot be present in one table and missing from another.
+**Goal:** Derive a guest's seven WIT dispatch tables from one list of templates and one list of choices. A row then cannot be present in one table and missing from another.
 
 **Architecture:** A `macro_rules!` macro named `guest!` lives in `altcanton-contract`. The four per-choice exports iterate the `choices` list; the three per-template exports iterate the union of `templates` and every listed choice's `Choice::Tpl`. Names come from `Template::name()` and `Choice::NAME`, so no string literal appears. `counter`, `iou`, and `disclosure` convert; `probes` keeps a hand-written table and moves to `adversarial-guests/`, because two of its rows exist to be wrong.
 
@@ -66,7 +66,8 @@
 - Consumes: the existing `Template`, `Choice`, `Ledger` traits and the seven dispatch helpers in `crates/altcanton-contract/src/lib.rs`. None of them change.
 - Produces: `altcanton_contract::guest!` with the invocation form `guest! { templates: [T, ..], choices: [C, ..] }`, and `altcanton_contract::same_module(a: &str, b: &str) -> bool`. The expansion declares `HostLedger` and `Component` in the calling crate and resolves the generated bindings at `crate::bindings`. Tasks 2 and 3 consume the macro.
 
-This task is Docker-free and needs no `cargo component`.
+Everything in this task except Step 1 is Docker-free and needs no `cargo component`. Step 1 runs the
+full workspace suite to record the baseline, and the Neo4j-backed suites in it need Docker.
 
 - [ ] **Step 1: Record the baseline**
 
@@ -105,27 +106,11 @@ macro_rules! __stub_export { ($($t:tt)*) => {}; }
 pub(crate) use __stub_export as export;
 ```
 
-- [ ] **Step 3: Declare both modules in `lib.rs`**
+- [ ] **Step 3: Create `guest.rs` with only the `same_module` test**
 
-Modify `crates/altcanton-contract/src/lib.rs`. Insert after line 1, `use serde::{Serialize, de::DeserializeOwned};`:
+Nothing implements `same_module` yet. That is the point — the next step watches the test fail.
 
-```rust
-mod guest;
-pub use guest::same_module;
-
-/// Stands in for the `bindings` module `cargo component` generates in a guest crate, so the
-/// `guest!` macro can be exercised here without `cargo component` or a Wasm target. The real
-/// module is generated from `crates/altcanton-execution/wit/contract.wit`; these signatures must
-/// match it, and the guest-fixture rebuild is what catches drift.
-#[cfg(test)]
-pub mod bindings;
-```
-
-The re-export matters, because the macro emits `$crate::same_module`, which resolves at the crate root.
-
-- [ ] **Step 4: Write the macro**
-
-Create `crates/altcanton-contract/src/guest.rs` with exactly this content. The empty-`templates` arm must come first, so the second arm never sees `[]`.
+Create `crates/altcanton-contract/src/guest.rs`:
 
 ```rust
 //! Generates a guest's WIT exports from its `Template` and `Choice` types.
@@ -135,6 +120,54 @@ Create `crates/altcanton-contract/src/guest.rs` with exactly this content. The e
 //! name up to seven times, and an omission is silent in four of the seven. See
 //! `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §2.
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn same_module_separates_packages() {
+        assert!(super::same_module("demo#Counter", "demo#Note"));
+        assert!(super::same_module("solo", "solo"));
+        assert!(!super::same_module("counter#C", "count#C"));
+        assert!(!super::same_module("demo#C", "otherpkg#C"));
+        assert!(!super::same_module("demo#C", "demo2#C"));
+    }
+}
+```
+
+- [ ] **Step 4: Declare both modules in `lib.rs`**
+
+Modify `crates/altcanton-contract/src/lib.rs`. Insert after line 1, `use serde::{Serialize, de::DeserializeOwned};`:
+
+```rust
+
+mod guest;
+
+/// Stands in for the `bindings` module `cargo component` generates in a guest crate, so the
+/// `guest!` macro can be exercised here without `cargo component` or a Wasm target. The real
+/// module is generated from `crates/altcanton-execution/wit/contract.wit`; these signatures must
+/// match it, and the guest-fixture rebuild is what catches drift.
+#[cfg(test)]
+pub mod bindings;
+```
+
+Do **not** add the `pub use guest::same_module;` re-export yet. The function does not exist, so the
+re-export would fail to resolve and hide the error this task is about to look for.
+
+- [ ] **Step 5: Run the test and watch it fail**
+
+Run: `cargo test -p altcanton-contract`
+
+Expected: compilation fails, four times over, once per assertion:
+
+```
+error[E0425]: cannot find function `same_module` in module `super`
+```
+
+- [ ] **Step 6: Implement `same_module` and make it pass**
+
+Insert into `guest.rs`, between the `//!` module comment and `#[cfg(test)]`. Leave exactly one blank
+line above the doc comment and none between the doc comment and `pub const fn`:
+
+```rust
 /// True when two code refs name the same module, which is the text before the first `#`.
 ///
 /// A ref with no `#` is its own module, matching `altcanton_execution::wire::split_code_ref`.
@@ -175,6 +208,155 @@ pub const fn same_module(a: &str, b: &str) -> bool {
 ///     choices:   [Increment, IncrementOther, Recur],
 /// }
 /// ```
+```
+
+Then add the re-export to `lib.rs`, directly under `mod guest;`:
+
+```rust
+pub use guest::same_module;
+```
+
+Run: `cargo test -p altcanton-contract`
+
+Expected: 2 passed — the new `same_module_separates_packages` plus the pre-existing
+`tests::author_choice_runs_against_mock_ledger`.
+
+- [ ] **Step 7: Write the dispatch-table tests and watch them fail**
+
+Insert all of this into `guest.rs`'s `mod tests`, directly after the opening brace and above the
+`same_module_separates_packages` test. It defines the fixtures, invokes the macro that does not yet
+exist, and asserts against the table the macro will generate.
+
+```rust
+
+    use crate::bindings::Guest as _;
+    use crate::{Choice, Ledger, Party, Template, encode};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Counter { pub owner: String, pub count: i64 }
+    impl Template for Counter {
+        const CODE_REF: &'static str = "demo#Counter";
+        fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+        fn observers(&self) -> Vec<Party> { vec!["watcher".to_string()] }
+        fn precond(&self) -> Result<(), String> {
+            if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
+        }
+    }
+
+    /// A template with no choices, so it reaches the table only through `templates`.
+    #[derive(Serialize, Deserialize)]
+    pub struct Note { pub owner: String }
+    impl Template for Note {
+        const CODE_REF: &'static str = "demo#Note";
+        fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Bump;
+    impl Choice for Bump {
+        type Tpl = Counter;
+        const NAME: &'static str = "Bump";
+        const CONSUMING: bool = true;
+        fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
+        fn choice_observers(&self, _t: &Counter) -> Vec<Party> { vec!["peer".to_string()] }
+        fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+    }
+
+    crate::guest! {
+        templates: [Counter, Note],
+        choices:   [Bump],
+    }
+
+    fn counter_args() -> Vec<u8> { encode(&Counter { owner: "alice".into(), count: 1 }) }
+
+    #[test]
+    fn every_per_choice_export_answers_for_a_listed_choice() {
+        let (ca, a) = (counter_args(), encode(&Bump));
+        assert!(Component::consuming("Counter".into(), "Bump".into()));
+        assert_eq!(
+            Component::controllers("Counter".into(), ca.clone(), "Bump".into(), a.clone()),
+            vec!["alice".to_string()]
+        );
+        assert_eq!(
+            Component::choice_observers("Counter".into(), ca.clone(), "Bump".into(), a.clone()),
+            vec!["peer".to_string()]
+        );
+        assert!(Component::exercise_choice("Counter".into(), ca, "Bump".into(), a).is_ok());
+    }
+
+    #[test]
+    fn every_per_template_export_answers_for_a_listed_template() {
+        let ca = counter_args();
+        assert_eq!(Component::signatories("Counter".into(), ca.clone()), vec!["alice".to_string()]);
+        assert_eq!(Component::observers("Counter".into(), ca.clone()), vec!["watcher".to_string()]);
+        assert_eq!(Component::precond("Counter".into(), ca), Ok(()));
+    }
+
+    #[test]
+    fn a_template_with_no_choices_still_gets_its_rows() {
+        let ca = encode(&Note { owner: "bob".into() });
+        assert_eq!(Component::signatories("Note".into(), ca.clone()), vec!["bob".to_string()]);
+        assert_eq!(Component::observers("Note".into(), ca.clone()), Vec::<String>::new());
+        assert_eq!(Component::precond("Note".into(), ca), Ok(()));
+    }
+
+    #[test]
+    fn precond_still_reports_an_author_failure() {
+        let ca = encode(&Counter { owner: "alice".into(), count: -1 });
+        assert_eq!(Component::precond("Counter".into(), ca), Err("count must be >= 0".to_string()));
+    }
+
+    #[test]
+    fn an_unknown_template_is_rejected_by_precond_and_named() {
+        let err = Component::precond("Nope".into(), counter_args()).unwrap_err();
+        assert!(err.contains("Nope"), "message should name the template, got: {err}");
+    }
+
+    #[test]
+    fn an_unknown_choice_is_rejected_by_exercise_choice_and_named() {
+        let err = Component::exercise_choice("Counter".into(), counter_args(), "Ghost".into(), b"null".to_vec())
+            .unwrap_err();
+        assert!(err.contains("Ghost"), "message should name the choice, got: {err}");
+    }
+
+    // Sub-project 2 gives these five exports an error channel. Pinning today's answers makes that
+    // change visible in a diff. See the spec, §9.1 and §14 item 1.
+    #[test]
+    fn the_five_channelless_exports_stay_silent_for_now() {
+        let (ca, a) = (counter_args(), encode(&Bump));
+        assert_eq!(Component::signatories("Nope".into(), ca.clone()), Vec::<String>::new());
+        assert_eq!(Component::observers("Nope".into(), ca.clone()), Vec::<String>::new());
+        assert_eq!(
+            Component::controllers("Counter".into(), ca.clone(), "Ghost".into(), a.clone()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            Component::choice_observers("Counter".into(), ca, "Ghost".into(), a),
+            Vec::<String>::new()
+        );
+        assert!(!Component::consuming("Counter".into(), "Ghost".into()));
+    }
+```
+
+Run: `cargo test -p altcanton-contract`
+
+Expected: compilation fails. The first error is the one that matters, and the rest cascade from it:
+
+```
+error[E0433]: cannot find `guest` in `crate`
+error[E0433]: cannot find type `Component` in this scope
+```
+
+- [ ] **Step 8: Write the macro and make the tests pass**
+
+Insert into `guest.rs`, between `same_module` and `#[cfg(test)]`:
+
+````rust
+// `crate::bindings` is deliberate: a `macro_rules!` expansion resolves `crate` against the crate it
+// expands into, which is the guest crate holding the generated bindings. `$crate` would resolve to
+// `altcanton-contract`, which has no such module outside tests. Never apply clippy's suggestion here.
+#[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! guest {
     (templates: [] $(, choices: [$($ignored:ty),* $(,)?])? $(,)?) => {
@@ -293,150 +475,16 @@ macro_rules! guest {
         crate::bindings::export!(Component with_types_in crate::bindings);
     };
 }
-```
-
-- [ ] **Step 5: Verify it compiles before any test exists**
-
-Run: `cargo build -p altcanton-contract`
-
-Expected: success. The macro is not yet invoked anywhere, so this only proves the file parses and `same_module` is const-legal.
-
-- [ ] **Step 6: Write the failing tests**
-
-Append to `crates/altcanton-contract/src/guest.rs`:
-
-```rust
-#[cfg(test)]
-mod tests {
-    use crate::bindings::Guest as _;
-    use crate::{Choice, Ledger, Party, Template, encode};
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Serialize, Deserialize)]
-    pub struct Counter { pub owner: String, pub count: i64 }
-    impl Template for Counter {
-        const CODE_REF: &'static str = "demo#Counter";
-        fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-        fn observers(&self) -> Vec<Party> { vec!["watcher".to_string()] }
-        fn precond(&self) -> Result<(), String> {
-            if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
-        }
-    }
-
-    /// A template with no choices, so it reaches the table only through `templates`.
-    #[derive(Serialize, Deserialize)]
-    pub struct Note { pub owner: String }
-    impl Template for Note {
-        const CODE_REF: &'static str = "demo#Note";
-        fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-    }
-
-    #[derive(Serialize, Deserialize)]
-    pub struct Bump;
-    impl Choice for Bump {
-        type Tpl = Counter;
-        const NAME: &'static str = "Bump";
-        const CONSUMING: bool = true;
-        fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
-        fn choice_observers(&self, _t: &Counter) -> Vec<Party> { vec!["peer".to_string()] }
-        fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
-    }
-
-    crate::guest! {
-        templates: [Counter, Note],
-        choices:   [Bump],
-    }
-
-    fn counter_args() -> Vec<u8> { encode(&Counter { owner: "alice".into(), count: 1 }) }
-
-    #[test]
-    fn every_per_choice_export_answers_for_a_listed_choice() {
-        let (ca, a) = (counter_args(), encode(&Bump));
-        assert!(Component::consuming("Counter".into(), "Bump".into()));
-        assert_eq!(
-            Component::controllers("Counter".into(), ca.clone(), "Bump".into(), a.clone()),
-            vec!["alice".to_string()]
-        );
-        assert_eq!(
-            Component::choice_observers("Counter".into(), ca.clone(), "Bump".into(), a.clone()),
-            vec!["peer".to_string()]
-        );
-        assert!(Component::exercise_choice("Counter".into(), ca, "Bump".into(), a).is_ok());
-    }
-
-    #[test]
-    fn every_per_template_export_answers_for_a_listed_template() {
-        let ca = counter_args();
-        assert_eq!(Component::signatories("Counter".into(), ca.clone()), vec!["alice".to_string()]);
-        assert_eq!(Component::observers("Counter".into(), ca.clone()), vec!["watcher".to_string()]);
-        assert_eq!(Component::precond("Counter".into(), ca), Ok(()));
-    }
-
-    #[test]
-    fn a_template_with_no_choices_still_gets_its_rows() {
-        let ca = encode(&Note { owner: "bob".into() });
-        assert_eq!(Component::signatories("Note".into(), ca.clone()), vec!["bob".to_string()]);
-        assert_eq!(Component::observers("Note".into(), ca.clone()), Vec::<String>::new());
-        assert_eq!(Component::precond("Note".into(), ca), Ok(()));
-    }
-
-    #[test]
-    fn precond_still_reports_an_author_failure() {
-        let ca = encode(&Counter { owner: "alice".into(), count: -1 });
-        assert_eq!(Component::precond("Counter".into(), ca), Err("count must be >= 0".to_string()));
-    }
-
-    #[test]
-    fn an_unknown_template_is_rejected_by_precond_and_named() {
-        let err = Component::precond("Nope".into(), counter_args()).unwrap_err();
-        assert!(err.contains("Nope"), "message should name the template, got: {err}");
-    }
-
-    #[test]
-    fn an_unknown_choice_is_rejected_by_exercise_choice_and_named() {
-        let err = Component::exercise_choice("Counter".into(), counter_args(), "Ghost".into(), b"null".to_vec())
-            .unwrap_err();
-        assert!(err.contains("Ghost"), "message should name the choice, got: {err}");
-    }
-
-    // Sub-project 2 gives these five exports an error channel. Pinning today's answers makes that
-    // change visible in a diff. See the spec, §9.1 and §14 item 1.
-    #[test]
-    fn the_five_channelless_exports_stay_silent_for_now() {
-        let (ca, a) = (counter_args(), encode(&Bump));
-        assert_eq!(Component::signatories("Nope".into(), ca.clone()), Vec::<String>::new());
-        assert_eq!(Component::observers("Nope".into(), ca.clone()), Vec::<String>::new());
-        assert_eq!(
-            Component::controllers("Counter".into(), ca.clone(), "Ghost".into(), a.clone()),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            Component::choice_observers("Counter".into(), ca, "Ghost".into(), a),
-            Vec::<String>::new()
-        );
-        assert!(!Component::consuming("Counter".into(), "Ghost".into()));
-    }
-
-    #[test]
-    fn same_module_separates_packages() {
-        assert!(super::same_module("demo#Counter", "demo#Note"));
-        assert!(super::same_module("solo", "solo"));
-        assert!(!super::same_module("counter#C", "count#C"));
-        assert!(!super::same_module("demo#C", "otherpkg#C"));
-        assert!(!super::same_module("demo#C", "demo2#C"));
-    }
-}
-```
-
-- [ ] **Step 7: Run the tests and verify they pass**
+````
 
 Run: `cargo test -p altcanton-contract`
 
-Expected: 9 passed — the 8 new tests plus the pre-existing `tests::author_choice_runs_against_mock_ledger`. The doctest on `guest!` is marked `ignore`, so it reports as ignored.
+Expected: 9 passed. The doctest on `guest!` is marked `ignore`, so it reports as ignored.
 
-If `every_per_choice_export_answers_for_a_listed_choice` fails on `choice_observers`, check that `Bump` overrides `Choice::choice_observers`; the trait's default returns an empty vector.
+If `every_per_choice_export_answers_for_a_listed_choice` fails on `choice_observers`, check that
+`Bump` overrides `Choice::choice_observers`; the trait's default returns an empty vector.
 
-- [ ] **Step 8: Prove the empty-`templates` guard can fail**
+- [ ] **Step 9: Prove the empty-`templates` guard can fail**
 
 The last session's lesson was that an assertion nobody has watched fail is unproven. Temporarily change the invocation in `guest.rs`'s test module to `templates: []`:
 
@@ -453,7 +501,7 @@ Expected: compilation fails with `error: guest! needs at least one template; lis
 
 Restore `templates: [Counter, Note]` and re-run to confirm 9 passed. Do not commit the temporary edit.
 
-- [ ] **Step 9: Prove the module guard can fail**
+- [ ] **Step 10: Prove the module guard can fail**
 
 Temporarily change `Note`'s code ref in the test module:
 
@@ -467,13 +515,23 @@ Expected: compilation fails with `error[E0080]: evaluation panicked: guest!: a l
 
 Restore `"demo#Note"` and re-run to confirm 9 passed. Do not commit the temporary edit.
 
-- [ ] **Step 10: Check clippy**
+- [ ] **Step 11: Check clippy**
 
 Run: `cargo clippy -p altcanton-contract --all-targets`
 
-Expected: no warnings from `altcanton-contract`. This crate has none today, so any warning here is yours.
+Expected: no warnings. This crate has none today, so any warning here is yours.
 
-- [ ] **Step 11: Commit**
+If clippy reports `empty line after doc comment`, remove the blank line it points at. Assembling the
+file across Steps 6, 7, and 8 can leave one between a doc comment and the item it documents.
+
+**Never run `cargo clippy --fix` on this crate.** Step 8's `#[allow(clippy::crate_in_macro_def)]` is
+what silences this lint. Without it, clippy warns that `crate` references the macro call's crate, and
+suggests rewriting `crate::bindings` to `$crate::bindings`. That suggestion is wrong, and it would
+break every guest. `$crate` resolves to `altcanton-contract`, which has no `bindings` module outside
+its own tests.
+The allow is what makes this step pass, and its comment says why.
+
+- [ ] **Step 12: Commit**
 
 ```bash
 git add crates/altcanton-contract/src/guest.rs \
@@ -522,9 +580,15 @@ shifts every later line number by two.
 
 - [ ] **Step 1: Delete the plumbing block**
 
-Delete lines 55-109 of `example-contracts/counter/src/lib.rs` — the `// ---- fixed guest plumbing ----`
-comment, `struct HostLedger` and its impl, `struct Component`, the whole `impl Guest` block, and the
-`bindings::export!` line. Put the macro invocation in their place:
+Delete lines 55-109 of `example-contracts/counter/src/lib.rs`. That span holds:
+
+- the `// ---- fixed guest plumbing ----` comment;
+- `struct HostLedger` and its impl;
+- `struct Component`;
+- the whole `impl Guest` block;
+- the `bindings::export!` line.
+
+Put the macro invocation in their place:
 
 ```rust
 altcanton_contract::guest! {
@@ -558,18 +622,39 @@ wrong.
 
 Run: `just build-contracts`
 
-Expected: four components build and copy. `bindings.rs` regenerates byte-identically, so `git status` should show no change to any `src/bindings.rs`. If one does change, stop and report it — the spike confirmed wit-bindgen 0.41.0 is reproducible here.
+Expected: four components build and copy. `git status --short` shows exactly one modified file,
+`crates/altcanton-execution/tests/fixtures/counter.wasm`. No `src/bindings.rs` changes, because
+wit-bindgen 0.41.0 regenerates them byte-identically.
+
+**Expect a larger `counter.wasm` diff than your edit explains, and do not chase it.** The committed
+`counter.wasm` is stale. It was last committed at `49e24c9`, early in Layer 2. Rebuilding it from its
+own unchanged source and lockfile already produces different bytes, because the toolchain moved on.
+The other three fixtures were rebuilt far more recently, and all three verifiably rebuild to their
+exact committed hashes. So a modified `iou.wasm`, `disclosure.wasm`, or `probes.wasm` at this step means
+something real went wrong; a modified `counter.wasm` does not.
+
+I confirmed the stale artifact is harmless before writing this plan: the 23 tests in Step 5 all pass
+against a freshly rebuilt, pre-macro `counter.wasm`.
 
 - [ ] **Step 5: Run every suite that consumes `counter`**
 
 Run:
 
 ```bash
-cargo test -p altcanton-execution --test metadata --test interpret --test nesting \
+cargo test -p altcanton-execution --test toolchain --test metadata --test interpret --test nesting \
   --test validation --test conformance --test conformance_commit --test e2e -- --test-threads=1
 ```
 
-Expected: 23 passed — conformance 12, conformance_commit 3, e2e 1, interpret 2, metadata 2, nesting 2, validation 1. Docker must be running for `conformance_commit` and `e2e`.
+Expected: 24 passed — conformance 12, conformance_commit 3, e2e 1, interpret 2, metadata 2, nesting 2,
+toolchain 1, validation 1. Docker must be running for `conformance_commit` and `e2e`.
+
+Those eight files are every consumer of `counter.wasm` in the repo. `toolchain.rs` is the one worth
+naming: it bypasses the interpreter and calls the component's exports directly through `bindgen!`. Its
+three assertions land exactly on the generated table — `consuming("Counter", "Increment")` is true,
+`consuming("Counter", "Nope")` is false through the fall-through, and `signatories` returns `["alice"]`.
+
+I ran all eight against a generated `counter.wasm` built from the Task 1 macro before writing this
+plan. All 24 pass.
 
 `conformance` is the one that matters. It rebuilds each transaction and compares bytes, including contract ids, so it proves the generated table produces identical output rather than merely similar behaviour.
 
@@ -604,7 +689,9 @@ MSG
 - Consumes: `altcanton_contract::guest!` from Task 1, and Task 2's recipe.
 - Produces: nothing later depends on. This completes the conversion.
 
-`disclosure` is the one to watch. It has three templates and two choices, so it is the only guest that exercises §4.2's union — `Revealed` has no choice at all, and reaches the per-template exports only through the `templates` list.
+`disclosure` is the one to watch. It has three templates and two choices, so it is the only guest that exercises §4.2's union.
+`Revealed` has no choice at all, and it reaches the per-template exports only through the `templates`
+list.
 
 **Delete bottom-up in both files**, for the reason Task 2 gives: removing the imports first shifts every
 later line number by two.
@@ -661,13 +748,35 @@ Run: `cargo test --workspace -- --test-threads=1`
 
 Expected: the Task 1 Step 1 baseline plus 8, which are the macro's own tests. Nothing else should move. Docker must be running.
 
-Two Docker-backed suites take about 110 seconds each — `altcanton-view/tests/pipeline.rs` and `altcanton-store/tests/integration.rs`. `disclosure` is what the Layer 3 tests use, so `altcanton-view`'s suites are this task's real check.
+Two Docker-backed suites take about 110 seconds each — `altcanton-view/tests/pipeline.rs` and
+`altcanton-store/tests/integration.rs`.
+
+Then compile the examples, which no test runs:
+
+Run: `cargo build --examples --workspace`
+
+Expected: success. `crates/altcanton-execution/examples/demo.rs` loads `iou.wasm` and
+`crates/altcanton-participant/examples/demo_layer3.rs` loads `disclosure.wasm`, so both are
+consumers that `cargo test` compiles but never executes.
+
+**The two demos are deliberately not executed here.** `just neo4j` binds 7474 and 7687, and the
+long-running `altcanton-neo4j-alice` container already holds both. So the recipe fails on a port
+conflict. Their unique coverage is the seam between a real guest and the commit pipeline.
+`tests/disclosure.rs` and `altcanton-view/tests/pipeline.rs` cover the two halves of that seam
+between them. The pilot accepted this gap at the plan gate on 2026-08-20. If you want the stronger
+check anyway, stop the Layer 3 containers with `just neo4j-layer3-stop` first, then run
+`just demo-layer2-up`.
 
 - [ ] **Step 5: Diff the fixtures against expectations**
 
 Run: `git status --short`
 
-Expected: exactly three `.wasm` fixtures modified across Tasks 2 and 3, three guest `lib.rs` files modified, and nothing else. If a fourth `.wasm` shows as modified, `probes.wasm` rebuilt non-reproducibly and you should report that before continuing.
+Expected: exactly four modified files — `iou.wasm`, `disclosure.wasm`, and the two guest `lib.rs`
+files. `counter.wasm` does **not** appear, because Task 2 committed it.
+
+If `probes.wasm` shows as modified, stop and report it. That fixture rebuilds to its exact committed
+hash today. A change there means the rebuild became non-reproducible, and Task 4 depends on it
+staying stable.
 
 - [ ] **Step 6: Commit**
 
@@ -706,16 +815,27 @@ MSG
 
 `example-contracts/` holds two different kinds of thing under one name — three teaching examples and one attack rig. After Tasks 2 and 3 the difference is visible in the code, but the location still implies they are peers.
 
-`probes` keeps its hand-written table on purpose. `Mute` is a choice present in three exports and absent from `controllers`, which a derived table cannot reproduce. `Naughty` is a row for a name with no `Template` impl that calls a ledger import from a pure export, which the traits make unreachable — only `Choice::exercise` receives a `&dyn Ledger`.
+`probes` keeps its hand-written table on purpose. `Mute` is a choice present in three exports and absent from `controllers`, which a derived table cannot reproduce. `Naughty` is a row for a name with no `Template` impl, and it calls a ledger import from a pure
+export. The traits make that unreachable, because only `Choice::exercise` receives a `&dyn Ledger`.
 
 - [ ] **Step 1: Move the crate**
 
 ```bash
 cd /Users/gyorgybalazsi/alt-canton
+mkdir -p adversarial-guests
 git mv example-contracts/probes adversarial-guests/probes
 ```
 
-`git mv` creates the parent directory. No manifest edit is needed: the new location is at the same depth, so `../../crates/altcanton-contract` and `../../crates/altcanton-execution/wit` still resolve.
+**The `mkdir` is required.** `git mv` does not create its destination parent. Without it the command
+fails with `fatal: renaming 'example-contracts/probes' failed: No such file or directory`, and it
+changes nothing.
+
+No manifest edit is needed: the new location is at the same depth, so
+`../../crates/altcanton-contract` and `../../crates/altcanton-execution/wit` still resolve.
+
+Two things to expect. `git status` records four renames rather than four deletions and four additions.
+And the crate's untracked `target/` directory rides along with the rename. That is harmless:
+`.gitignore` covers it with `**/target/`, and `cargo component build` rebuilds into it.
 
 - [ ] **Step 2: Add the new directory to the workspace exclude**
 
@@ -788,7 +908,14 @@ they share a crate with the two that cannot.
 
 Run: `cd /Users/gyorgybalazsi/alt-canton && just build-contracts`
 
-Expected: four components build, `probes` from its new location. The recipe's new source paths are only exercised by running it, so this step is the proof.
+Expected: four components build, `probes` from its new location. The recipe's new source paths are
+only exercised by running it, so this step is the proof.
+
+`probes.wasm` should be unchanged in `git status`. A comment does not affect codegen, and nothing the
+build reads moved relative to the crate root. The recipe does `cd adversarial-guests/probes` first, so
+rustc still sees `src/lib.rs`. The `altcanton-contract` path dependency resolves to the same absolute
+directory as before. If `probes.wasm` does change, that is not a failure. Add it to Step 8's
+`git add` and say so in your report, because Task 5 checks for a clean tree.
 
 - [ ] **Step 7: Run the suites that consume `probes`**
 
@@ -892,10 +1019,16 @@ Run:
 ```bash
 cargo test --workspace -- --test-threads=1
 cargo clippy --all-targets
+cargo build --examples --workspace
 git status --short
 ```
 
-Expected: the Task 1 Step 1 baseline plus 8. No new clippy warnings beyond the pre-existing ones in `altcanton-view`, `altcanton-ledger`, and the `altcanton-execution` tests. A clean working tree after committing.
+Expected: the Task 1 Step 1 baseline plus 8. No new clippy warnings beyond the pre-existing ones in
+`altcanton-view`, `altcanton-ledger`, and the `altcanton-execution` tests. The examples compile.
+
+`git status --short` at this point shows exactly two modified files, `docs/contract-language.md` and
+`CHANGELOG.md`, which Step 7 then commits. Anything else means an earlier task left something
+unstaged — find it before committing rather than folding it into the docs commit.
 
 - [ ] **Step 7: Commit**
 
@@ -918,6 +1051,28 @@ MSG
 ```
 
 ---
+
+## Finishing the branch
+
+The plan ends with five commits on `feature/guest-dispatch-codegen`, on top of the spec commit
+`4d95154` and the plan commit `3c2508c`. Two steps remain, and neither belongs to a task.
+
+- [ ] **Review the whole branch**
+
+Read the full diff against `main` in one pass, the way Layers 1 through 3 were reviewed. Three parts deserve a second look. Read the macro's
+expansion sites, then the three converted guests against their originals. Then ask whether
+`docs/contract-language.md` describes what the code now does.
+
+- [ ] **Open a pull request**
+
+Push the branch and open a PR. Write the body in the pilot's house style. It opens with a
+plain-language four-part lead: the old behaviour, the new behaviour, the change that enables it, and
+the caveats. A Details section follows. The `pr-summary` skill holds the format.
+
+State plainly in the body that this repo has no CI, so every check listed is a local run. Include the
+baseline number from Task 1 Step 1 and the final number from Task 5 Step 6.
+
+**The pilot merges.** Do not merge, and do not delete the branch.
 
 ## Deferred to sub-project 2
 

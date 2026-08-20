@@ -473,7 +473,7 @@ load-bearing claim below is evidence, not argument.
 |---|---|
 | The macro compiles and produces a component | `cargo component build --release` under cargo-component 0.21.1 |
 | `export!` accepts a qualified path | `crate::bindings::export!(Component with_types_in crate::bindings)` builds |
-| The generated table matches the hand-written one | 30 existing tests pass, `conformance` (12) among them |
+| The generated table matches the hand-written one | all 24 tests in `counter`'s eight consumers pass, `conformance` (12) and `toolchain` among them |
 | Contract ids stay consistent under replay | `conformance` compares rebuilt transactions byte-for-byte |
 | The module guard fires | `error[E0080]: evaluation panicked: template from another module` |
 | The table is testable without Docker or Wasm | the spike's 5 unit tests pass against a §9.1 stand-in |
@@ -484,6 +484,10 @@ load-bearing claim below is evidence, not argument.
 
 The spike also confirmed that a fixture built from a generated guest passes `purity`, `determinism`, and
 `error_kinds`, which consume the untouched `probes` fixture. The repo was left clean.
+
+`toolchain.rs` deserves naming among those consumers. It bypasses the interpreter and calls the exports
+directly through `bindgen!`, and it asserts `consuming` is `false` for the unknown choice `"Nope"`. So it
+pins a fall-through this sub-project keeps and sub-project 2 changes.
 
 One claim rests on argument rather than on that table. Contract ids are identical to the hand-written
 build. `derive_contract_id` takes the seed, the create index, the `code_ref`, the canonical args, and the
