@@ -1,182 +1,134 @@
-# Handover — alt-canton, 2026-08-20
+# Handover — alt-canton, 2026-08-20 (after the guest-dispatch codegen)
 
-**Next task: sub-project 2 of the guest-dispatch work.** Its five items are specified in
-`docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §14. Start there.
-Everything below is context.
-
-The codegen itself is done. PR #20 landed the `guest!` macro, converted `counter`, `iou`, and
-`disclosure`, and moved the adversarial rig to `adversarial-guests/`. The section below records why
-it mattered and what the brainstorm decided; read it as history, not as an open question.
+**Next task: brainstorm the typed `CodeRef` struct.** That is sub-project 2 of the guest-dispatch
+work, and the pilot named it as the priority. `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md`
+§14 specifies all six items; the `CodeRef` is item 2. Start with a brainstorm, not a plan — several
+of its decisions are still open.
 
 ## Where the project is
 
-Layer 3 sub-project 3b is merged (PR #17, merge commit `7e4c8b5`). Each participant now holds its
-own Neo4j store and its own projected sub-DAG of the ledger. No single authoritative graph exists.
+Layer 3 sub-project 3b is merged (PR #17). Each participant holds its own Neo4j store and its own
+projected sub-DAG. No single authoritative graph exists.
 
-PR #19 (`feature/nonempty-party-sets`) closes issue #18. See "PR #19" below for its state.
+PR #19 made an empty required-authorizer set unrepresentable, closing issue #18.
 
-## Delivered: guest-dispatch codegen (PR #20)
+**PR #20 is merged (`038eb45`): guest dispatch codegen.** A guest no longer hand-writes its dispatch
+table. `counter`, `iou`, and `disclosure` each carry one `altcanton_contract::guest!` invocation, and
+`probes` moved to `adversarial-guests/` where it keeps a hand-written table on purpose.
 
-### Why it matters
+Verified on merged `main`: `cargo test --workspace -- --test-threads=1` gives **191 passed, 0 failed,
+1 ignored** across 53 binaries. `cargo clippy --all-targets` adds no new warnings.
 
-A contract author today hand-writes a dispatch table in the guest. `docs/contract-language.md` lists
-it under Current limitations: "Guest dispatch is hand-written. Deriving it from the type definitions
-is future codegen."
+## The next task: the typed `CodeRef`
 
-The cost is concrete. A guest exports seven functions. Four are keyed per choice
-(`exercise_choice`, `controllers`, `choice_observers`, `consuming`) and three per template
-(`signatories`, `observers`, `precond`). So a new choice needs four arms and a new template needs
-three. Look at `adversarial-guests/probes/src/lib.rs` for the shape, now the only hand-written table
-left.
+### What it is
 
-Three of the four per-choice exports fall through to a silent default: `controllers` and
-`choice_observers` to `vec![]`, `consuming` to `false`. Only `exercise_choice` rejects loudly. So the
-arm nobody forgets is the loud one, and the arms whose absence is invisible are the rest.
+`Template::CODE_REF` is one string with a `#` separator, by convention: `"iou#Iou"`. The pilot decided
+it should be a struct reaching all the way into the model. `altcanton_model::CodeRef` becomes two
+fields, `Template` declares `MODULE` and `NAME`, and `split_code_ref` dies.
 
-That fault was real, not hypothetical. `example-contracts/iou/src/lib.rs` hardcoded its `observers`
-export to `vec![]` instead of delegating. It was correct only by luck, because `Iou` declares no
-observer. Commit `79ec608` fixed it.
+### Why it was deferred, and why that paid off
 
-### What PR #19 already did about it
+The pilot chose the sequencing: macro first, then the ABI. The reason was that an ABI change would
+otherwise touch four hand-written guest crates. That has now happened — three guests carry no
+dispatch table, so this change touches the macro and `probes` instead.
 
-PR #19 removed the *consequence*, not the *cause*. An empty required-authorizer set is now
-unrepresentable, so a forgotten `controllers` arm rejects the transaction instead of committing an
-exercise with no actor. `adversarial-guests/probes/src/lib.rs` carries a `Mute` choice that reproduces
-the omission deliberately, and `crates/altcanton-execution/tests/error_kinds.rs` asserts the
-rejection.
+### What the brainstorm must decide
 
-Codegen would remove the cause. The two are complementary, and #19's safety net does not depend on
-codegen ever landing.
+1. **How far the struct reaches.** The pilot chose "all the way into the model", so the store, the
+   proto, and `derive_contract_id` all move. Confirm the blast radius before planning.
+2. **Whether `derive_contract_id` hashes two length-prefixed fields or the joined string.** Two
+   fields change every contract id. That costs nothing operationally, because every `docker run` in
+   the `justfile` uses `--rm` with no volume. It also closes an ambiguity: `put_lp` length-prefixes
+   the joined string today, so `("a", "b#c")` and `("a#b", "c")` hash alike.
+3. **Whether the WIT exports take the full code-ref or keep the bare template name.** The design
+   discussion favoured the full code-ref, which deletes `Template::name()` and removes the
+   module-shadowing hazard §6.2 records.
+4. **Whether the error channel (item 1) lands in the same piece of work.** Both change the same seven
+   export signatures and the same guests, so doing them together costs one migration instead of two.
+5. **Whether the generated table switches to a `match`.** An authored `NAME` const works as a match
+   pattern, which gains `unreachable_patterns` and closes the collision hazard. It also deletes
+   `same_module` and its `const` assertion, because the module becomes structural.
 
-### What conformance cannot do here, and why it matters to the design
+### What PR #20 leaves unguarded, for item 5 to close
 
-Conformance re-runs the same Wasm through the same dispatch table, deterministically. It reproduces
-the identical wrong answer, so the recorded transaction matches. Conformance detects a lying
-submitter, not a mis-wired guest. Do not expect it to cover this class.
+Two templates in the **same** module whose `Template::name()` collide shadow each other. The worst
+case is sharper than first-row-wins. Reach one through `templates:` and the other through a choice's
+`Choice::Tpl`, and the two export families answer with two different Rust types for one name. It needs
+an author to break the one-template-per-`code_ref` convention, and `docs/contract-language.md` records
+it under Current limitations.
 
-### What the brainstorm decided
+## What PR #20 established, worth knowing before you change it
 
-A `macro_rules!` macro named `guest!`, not a proc-macro or a build script. One invocation lists the
-templates and the choices, and `Choice::Tpl` supplies each pairing. `probes` keeps its hand-written
-table, because `Mute` and `Naughty` are inexpressible under codegen by design. The typed `CodeRef`
-and the export error channel were deferred to sub-project 2, so that an ABI change would touch the
-macro rather than four guest crates.
-
-The questions it answered, kept for the reasoning
-
-1. **Proc-macro or build script?** A derive over the `Template` and `Choice` impls, or a
-   `build.rs` that generates the `impl Guest` block. The guest crates are standalone and excluded
-   from the workspace, with `[package.metadata.component]` pointing at the shared WIT.
-2. **What registers a template or choice with the macro?** An attribute on each impl, a single
-   `contract!` macro listing them, or inventory-style collection.
-3. **Does the generated table keep the silent defaults?** Deriving from the type definitions means
-   the arms cannot be forgotten. Whether an unknown template should then reject loudly is a separate
-   choice.
-4. **Blast radius.** Four guest crates exist: `counter`, `iou`, `probes`, `disclosure`. Two contain
-   adversarial arms on purpose. `probes` has a `Naughty` arm that bypasses the trait to cause an
-   effect from a pure export. It also has a `Silent` template whose `signatories` returns nothing.
-   Codegen must not make those inexpressible. Otherwise the determinism and purity tests lose their
-   subjects.
-
-Question 4 is the one most likely to be missed. Check `probes` before choosing a mechanism.
-
-### Alternative worth weighing
-
-The deferred boundary-encoding decision (see below) also touches guest authoring. Ask whether
-codegen and a typed payload ABI should be designed together or kept apart. `docs/contract-language.md`
-section "The boundary: a typed ABI carrying an opaque payload" holds that analysis.
-
-## PR #19 — state and what it established
-
-Branch `feature/nonempty-party-sets`, base `main`, closes #18.
-
-A contract with no signatory used to be constructible, and it then vanished. It passed authorization
-vacuously and drew no informee, so no participant stored it. The union of the projections lost it.
-Layer 3 claims that union *is* the ledger.
-
-`Create.signatories`, `Exercise.actors`, and `Fetch.actors` now hold
-`altcanton_model::NonEmpty<PartyId>`.
-
-**The design's central claim held.** `crates/altcanton-validation/src/partial.rs` is byte-identical
-to `7e4c8b5`, and so are `require_subset`, `check_authorization`, and `authorize`. Roughly sixty
-construction sites moved to a stronger type and neither duplicated implementation of the
-authorization rule changed a byte. Two implementations of one rule existed because a runtime guard
-would have needed writing twice; a type needed writing once.
-
-**The invariant is narrow, and this matters.** A transaction's own required-authorizer sets are
-non-empty. Party sets read back from a store are not, because `ContractStatus::Unknown` exists for a
-contract a participant has never witnessed. `ContractInfo.signatories` therefore stays
-`Vec<PartyId>`. Every action draws at least one informee from itself, never from the store. Two tests
-in `crates/altcanton-validation/tests/partial_view.rs` pin that against a store answering `Unknown`.
-
-Verified: `cargo test --workspace -- --test-threads=1` = 182 passed, 0 failed at `111c9e4`, which is
-the 163 pre-branch baseline plus 19 new tests exactly. `cargo clippy --all-targets` gains no
-warnings. Docker must be running for the Neo4j-backed suites.
-
-## Open decisions that outlive this PR
-
-**The boundary payload encoding.** Contract arguments cross the WIT boundary as JSON. The canonical
-form and the Layer 3 wire format are both the field map instead. `docs/contract-language.md` records
-the blast radius and names the trigger: **a new payload read path**. Such a path would inherit the
-exact-JSON round-trip obligation. Only a handful of functions interpret a payload, so deferring
-stays cheap until then.
-
-**Layer 3's next sub-project.** 3c has no defined content. 3b absorbed its original scope, which was
-consistency-driven first-sequenced-wins. The 3b spec records two futures for 3c. It collapses into 3d
-(confirmation protocol plus mediator), or it is re-tasked to the submission path. Picking "3c" as a task
-means first deciding what it is.
+- **The macro's safety argument is token identity, not consistency.** The four per-choice exports
+  expand from one repetition variable with a byte-identical guard, and the three per-template exports
+  expand from the same three groups. So divergence is not something a later edit reintroduces by
+  omission. Preserve that property if you rewrite the arms.
+- **The per-template set is a union**: the `templates:` list plus every listed choice's `Choice::Tpl`.
+  A template with no choices reaches the exports only through the list. `disclosure`'s `Revealed` is
+  that case, and omitting it would lose the contract `Reveal` creates from every projection.
+- **The seven guard blocks are duplicated on purpose.** The duplication is what makes their token
+  identity visually checkable. A final review recommended against consolidating them.
+- **`probes` keeps a deliberately wrong table.** `Mute` omits a `controllers` row and `Naughty` adds a
+  row for a type with no `Template` impl. `adversarial-guests/README.md` explains why codegen cannot
+  express either.
+- **The exercise path still diagnoses an unknown name one call late.** `consuming` runs first and has
+  no error channel, so `controllers` rejects and names the wrong cause. Item 1 fixes it.
 
 ## Repo facts worth knowing before you touch anything
 
-- **No CI exists.** No `.github/workflows`. Branch protection is unavailable on this private
-  free-plan repo, and `gh pr checks` reports nothing. Every quality claim rests on local runs.
-- **PR review bots are unavailable.** Requesting `copilot-pull-request-reviewer[bot]` on #19 did not
-  register.
-- `cargo fmt --check` fails on 422 diffs across the workspace. That is pre-existing compact style,
-  not drift. Do not "fix" it.
+- **No CI exists.** No `.github/workflows`, and `gh pr checks` reports nothing. Every quality claim
+  rests on a local run whose output you paste.
+- **`altcanton-contract` is a path dependency of every guest crate.** Editing it changes all four
+  `.wasm` fixtures, even for guests whose own source never changed. Expect fixture churn from any edit
+  to that crate, and do not read it as a mistake.
+- `cargo fmt --check` fails on 422 diffs across the workspace. That is pre-existing compact style, not
+  drift. Do not "fix" it.
+- **Never run `cargo clippy --fix` on `altcanton-contract`.** It suggests rewriting the macro's
+  `crate::bindings` to `$crate::bindings`, which would break every guest. An
+  `#[allow(clippy::crate_in_macro_def)]` with a comment is why the crate is clippy-clean.
 - Pre-existing clippy warnings live in `altcanton-view`, `altcanton-ledger`, and the
   `altcanton-execution` tests. Flag only new ones.
-- Guest crates are standalone, outside the workspace. Rebuild a fixture with
-  `cd example-contracts/<name> && cargo component build --release` for `counter`, `iou`, and
-  `disclosure`, or `cd adversarial-guests/<name>` for `probes`. Then copy the artifact to
-  `crates/altcanton-execution/tests/fixtures/<name>.wasm`. Use absolute paths — a persisting shell
-  `cd` has cost time here.
-- The two long-running Neo4j containers (`altcanton-neo4j-alice`, `-bob`) are from the Layer 3 demo.
-  All `docker run` invocations use `--rm` with no volume, so no store survives a container stop.
+- Guest crates are standalone, outside the workspace. Three sit under `example-contracts/` and
+  `probes` sits under `adversarial-guests/`. Rebuild every fixture with `just build-contracts` from
+  the repo root. Use absolute paths in manual commands — a persisting shell `cd` has cost time here.
 - The Docker-backed suites are slow: `altcanton-view/tests/pipeline.rs` and
-  `altcanton-store/tests/integration.rs` each take about 110 seconds.
+  `altcanton-store/tests/integration.rs` take about 110 seconds each. Always pass
+  `-- --test-threads=1`, because testcontainers contend in parallel.
+- The two long-running Neo4j containers (`altcanton-neo4j-alice`, `-bob`) hold Layer 3 demo data. All
+  `docker run` invocations use `--rm` with no volume, so nothing survives a container stop.
+- **`just demo-layer3` appends to those databases.** `bootstrap()` only creates constraints and never
+  clears data, so restart the containers for a clean run. The demo's guide port and both store URIs
+  are overridable (`GUIDE_PORT`, `ALICE_STORE_URI`, `BOB_STORE_URI`), which is how to run it in
+  isolation without disturbing an existing setup.
 
-## Process lessons from the last session, worth carrying
+## Process lessons from this session, worth carrying
 
-The plan for #19 went through five verification rounds before execution and still contained defects
-that only surfaced under implementation. Across five tasks the *code* drew one Important finding. My
-*planning* drew five corrections:
+- **Reviewer subagents go idle without delivering their verdict.** Five of six review deliveries
+  failed when the reviewer was asked to report in its reply alone. Implementer seats, which write a
+  report *file* and then reply short, delivered every time. Require a report file from every reviewer.
+- **Never commit while an implementer is live.** `git mv` stages immediately, so a controller commit
+  during a live task swallowed that task's renames. Staging one path explicitly does not protect you,
+  because the index is not yours alone.
+- **Re-extract a task brief after any plan edit.** A brief extracted earlier is stale, and one of them
+  still told an implementer to treat a correct result as a failure.
+- **Measure a number at the moment you cite it.** Implementers correctly challenged three figures I
+  supplied. Each was measured before a commit that changed it.
+- **The demos are the only consumers of two fixtures that no test runs.** Running the Layer 3 demo
+  exercised all four silent fall-through exports through the real pipeline, which the unit tests
+  cannot do.
 
-- an over-narrow verification step
-- an unanticipated error-precedence change in `proto_to_action`
-- a `record_fetch` missing from a file list
-- an inflated site count
-- a fail-first step that could not fail, because the module was registered two steps later
+## Housekeeping
 
-Two concrete habits earned their keep:
-
-- **Diff a modified pre-existing test before accepting it.** Task 2 repaired two codec fixtures. The
-  assertions were unchanged and only an incidental field moved, which is legitimate. Had an
-  assertion changed instead, that would have been a masked regression.
-- **Prove a new assertion can fail.** The last commit on #19 strengthened a test. I then reverted
-  the code briefly, watched the new assertion fail, and restored it. Task 1 never got that step, so
-  its ten tests remain unproven as *able* to fail.
-
-Two subagent seats went idle without reporting — one haiku, one opus. Sonnet seats reported reliably
-every time. If a seat goes quiet twice, re-dispatch rather than chase.
+- The merged branch `feature/guest-dispatch-codegen` still exists locally and on the remote. It is
+  fully contained in `main` via PR #20 and is safe to delete.
 
 ## Artifacts
 
-- Spec: `docs/superpowers/specs/2026-08-19-altcanton-nonempty-party-sets-design.md`
-- Plan: `docs/superpowers/plans/2026-08-19-altcanton-nonempty-party-sets.md`
-- Execution ledger, every ruling recorded:
-  `.superpowers/sdd/2026-08-19-altcanton-nonempty-party-sets/progress.md`
+- Spec: `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` (§14 is the
+  sub-project 2 backlog)
+- Plan: `docs/superpowers/plans/2026-08-20-altcanton-guest-dispatch-codegen.md`
 - Contract-author reference: `docs/contract-language.md`
+- Adversarial rig: `adversarial-guests/README.md`
 - Graph queries and the Layer 3 demo walkthrough: `docs/demo-cypher.md`
-- Theory, including the covering argument #19 enforces:
-  `docs/theory/ledger-model-foundations.md` section 1
+- Theory: `docs/theory/ledger-model-foundations.md`
