@@ -50,6 +50,30 @@ dispatch table, so this change touches the macro and `probes` instead.
    pattern, which gains `unreachable_patterns` and closes the collision hazard. It also deletes
    `same_module` and its `const` assertion, because the module becomes structural.
 
+### The measured blast radius, so you need not rediscover it
+
+I explored this at `038eb45` before stopping. These are facts, not plans.
+
+- **`CodeRef` is not a hand-written type.** `crates/altcanton-model/src/ids.rs:14` creates it with a
+  `string_id!` macro it shares with `PartyId` and `ContractId`. A two-field struct leaves that family,
+  so decide what it keeps: the macro gives `Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize`.
+- **It is `#[serde(transparent)]` today**, so it serializes as a bare JSON string. A two-field struct
+  changes that representation unless a manual `Serialize`/`Deserialize` keeps the joined form. Decide
+  which, because it is the difference between a shallow and a deep change. `Transaction` derives
+  `Serialize`/`Deserialize` and holds `CodeRef`, but I found no site that serde-serializes a
+  `Transaction` — confirm that before relying on it.
+- **The id derivation is one line.** `ids.rs:39` does `put_lp(&mut h, code_ref.0.as_bytes())`.
+- **The Neo4j property is `template_name` and holds the whole ref.** Five places touch it:
+  `altcanton-store/src/commit.rs:128` writes it, `reads.rs:69` reads it, and `reads.rs:88` plus
+  `altcanton-view/src/pipeline.rs:33` list it as a reserved property name. `pipeline.rs:221` writes it
+  on the projection path. The name is already a misnomer.
+- **`split_code_ref` has exactly five call sites**, all in `altcanton-execution/src/interp.rs`
+  (lines 39, 62, 69, 77, 154). It is defined in `wire.rs:7` and its no-separator fallback returns the
+  whole string as both module and template.
+- **The proto is one field**: `crates/altcanton-proto/proto/transaction.proto:18`, `string code_ref = 2`.
+- **About twenty-three files name `CodeRef`**, and most are one-line test constructions like
+  `CodeRef("counter#Counter".into())`. A `const fn` constructor keeps those short.
+
 ### What PR #20 leaves unguarded, for item 5 to close
 
 Two templates in the **same** module whose `Template::name()` collide shadow each other. The worst
