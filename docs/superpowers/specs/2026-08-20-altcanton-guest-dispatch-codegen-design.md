@@ -389,8 +389,9 @@ run for the Neo4j-backed suites.
 `HANDOVER.md` records 182 tests at `111c9e4`, which is not the current `main` tip. The plan re-measures the
 baseline on `main` before converting anything, because the baseline is the comparison.
 
-Running `just build-contracts` also proves §8.1's moved paths. The `probes` source does not change, so
-its committed fixture stays valid, but the recipe's new source paths are only exercised by running it.
+Running `just build-contracts` also proves §8.1's moved paths. The `probes` source gains the `observers`
+comment and its fixture is regenerated (`467fea7`), but the regeneration is benign: the symbol tables
+differ only by an internal LLVM hash suffix at identical length, with no behavioural difference.
 
 `conformance` is the load-bearing suite here. It rebuilds the transaction and compares bytes, including
 contract ids, which hash the `code_ref` and the canonical args. So it proves the generated table produces

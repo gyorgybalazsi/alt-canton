@@ -175,9 +175,9 @@ altcanton_contract::guest! {
 no template annotation, because `Choice::Tpl` carries the pairing.
 
 The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
-either, you get a duplicate-definition error. Listing a template from another package is a compile
-error. Two templates in the same module whose names collide shadow each other silently, and nothing
-catches that yet.
+either, you get a duplicate-definition error. Listing a template from another package alongside one of
+this package's is a compile error. Two templates in the same module whose names collide shadow each
+other silently, and nothing catches that yet.
 
 `Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
 `altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
@@ -352,7 +352,10 @@ and the sorted signatory and observer sets — so two creates with identical dat
 - **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
 - **Two same-module templates with the same name shadow each other.** The generated dispatch keys on
   the template name, and the first matching row wins. One template per `code_ref` keeps this out of
-  reach in practice. A future change makes the module part of the key, which removes it.
+  reach in practice. A future change makes the module part of the key, which removes it. When the
+  colliding template is reached through `templates:` on one side and a choice's `Choice::Tpl` on the
+  other, the per-template exports and the per-choice exports can resolve to two different Rust types
+  for the same name, not merely leave one template unreachable.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
 - Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
   randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).

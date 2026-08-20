@@ -54,6 +54,9 @@ macro_rules! guest {
     (templates: [] $(, choices: [$($ignored:ty),* $(,)?])? $(,)?) => {
         compile_error!("guest! needs at least one template; list every template this package defines");
     };
+    (templates: [$first:ty $(, $tpl:ty)* $(,)?] $(,)?) => {
+        compile_error!("guest! needs a choices: list; write choices: [] if this package declares no choice");
+    };
     (
         templates: [$first:ty $(, $tpl:ty)* $(,)?],
         choices:   [$($ch:ty),* $(,)?]

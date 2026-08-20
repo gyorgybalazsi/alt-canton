@@ -73,10 +73,10 @@ impl Guest for Component {
             _ => vec![],
         }
     }
-    // Deliberate, in the same way as the missing `Mute` row noted just below: this export ignores
-    // its template argument entirely. It is currently
-    // harmless only because `Ticker` and `Silent` declare no observer. Adding an observer to
-    // either without wiring this export would hide it from every projection.
+    // Deliberate, in the same way as the missing `Mute` row noted just below: this export
+    // ignores its template argument entirely. It is currently harmless only because `Ticker`
+    // and `Silent` declare no observer. Adding an observer to either without wiring this
+    // export would hide it from every projection.
     fn observers(_t: String, _ca: Vec<u8>) -> Vec<String> { vec![] }
     // `Mute` deliberately has no arm here: this export falls through to vec![]
     // for it, even though exercise_choice and consuming both know it. See `Mute`.
