@@ -1038,13 +1038,38 @@ bullet to the case list, after the "every per-template export answers for a list
 
 Follow the file's existing format. Cover the macro, the three conversions, and the move of `probes` to `adversarial-guests/`.
 
-- [ ] **Step 6: Verify every path and line reference you wrote**
+- [ ] **Step 6: Sweep `HANDOVER.md`, and verify every reference you wrote**
 
-For each file path and line number in the new prose, open the target and confirm it says what you claim. The last session's plan carried five reference defects that only surfaced under implementation.
+Task 4's review found that `HANDOVER.md` still names the old `probes` path. The spec's §8.1 asserts
+that no live doc does, and that assertion checked `docs/`, `README.md`, `CLAUDE.md`, and
+`CHANGELOG.md` — it never checked `HANDOVER.md`. Three of its references are now false, and it is the
+file the next session is told to read first, so a wrong path there costs real time.
 
-Run: `rg -n "example-contracts/probes" docs/contract-language.md docs/demo-cypher.md`
+Fix exactly these three:
 
-Expected: no hits. Historical plans under `docs/superpowers/plans/` keep their old paths and must not be edited — they are records.
+- **Line 23** points at `example-contracts/counter/src/lib.rs` lines 65-107 for "the shape" of the
+  hand-written dispatch. That span no longer exists; the file is 56 lines. Point instead at
+  `adversarial-guests/probes/src/lib.rs`, which is now the only hand-written table left.
+- **Line 37** names `example-contracts/probes/src/lib.rs` as the home of the `Mute` choice. It is now
+  `adversarial-guests/probes/src/lib.rs`.
+- **Line 125** gives the fixture rebuild as `cd example-contracts/<name>`. That is now incomplete,
+  because `probes` lives under `adversarial-guests/`. Say both locations.
+
+Leave line 29 alone. It states that `example-contracts/iou/src/lib.rs` once hardcoded its `observers`
+export, which is a historical fact about commit `79ec608` and still true of that commit.
+
+Then correct the spec's own claim. In §8.1, the sentence beginning "And no live doc names the path"
+must now name `HANDOVER.md` as the one that did, and say Task 5 swept it.
+
+Finally, for each file path and line number in the prose you wrote, open the target and confirm it
+says what you claim. The last session's plan carried five reference defects that only surfaced under
+implementation.
+
+Run: `rg -n "example-contracts/probes" --glob '!docs/superpowers/plans/**' .`
+
+Expected: one hit only, in
+`docs/superpowers/specs/2026-08-19-altcanton-nonempty-party-sets-design.md`. That is PR #19's design
+document — a record, like the historical plans, and it must not be edited.
 
 - [ ] **Step 7: Final full verification**
 
@@ -1061,14 +1086,14 @@ Expected: **191 passed, 0 failed, 1 ignored, across 53 binaries** — 182 before
 from Task 1, plus 1 from Task 1's fix round. No new clippy warnings beyond the pre-existing ones in
 `altcanton-view`, `altcanton-ledger`, and the `altcanton-execution` tests. The examples compile.
 
-`git status --short` at this point shows exactly three modified files, `docs/contract-language.md`, the spec, and
-`CHANGELOG.md`, plus the spec file from Step 4, which Step 8 then commits. Anything else means an earlier task left something
+`git status --short` at this point shows exactly four modified files: `docs/contract-language.md`,
+`CHANGELOG.md`, `HANDOVER.md`, and the spec. Step 8 commits all four. Anything else means an earlier task left something
 unstaged — find it before committing rather than folding it into the docs commit.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add docs/contract-language.md CHANGELOG.md \
+git add docs/contract-language.md CHANGELOG.md HANDOVER.md \
         docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md
 git commit -F - <<'MSG'
 docs: describe the generated guest dispatch
