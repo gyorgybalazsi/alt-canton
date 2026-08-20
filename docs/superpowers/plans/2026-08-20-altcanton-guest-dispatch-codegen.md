@@ -771,12 +771,21 @@ check anyway, stop the Layer 3 containers with `just neo4j-layer3-stop` first, t
 
 Run: `git status --short`
 
-Expected: exactly four modified files — `iou.wasm`, `disclosure.wasm`, and the two guest `lib.rs`
-files. `counter.wasm` does **not** appear, because Task 2 committed it.
+Expected: five modified files — `iou.wasm`, `disclosure.wasm`, `probes.wasm`, and the two guest
+`lib.rs` files. `counter.wasm` does **not** appear, because Task 2 committed it.
 
-If `probes.wasm` shows as modified, stop and report it. That fixture rebuilds to its exact committed
-hash today. A change there means the rebuild became non-reproducible, and Task 4 depends on it
-staying stable.
+**`probes.wasm` will be modified, and that is correct.** Task 1 changed `altcanton-contract`, which is
+a path dependency of every guest, so every guest's component changed even where its own source did
+not. I proved this on `probes`: its source is untouched on this branch, and its rebuild still differs
+from the committed fixture.
+
+Revert it and leave it for Task 4, which owns that guest:
+
+```bash
+git checkout -- crates/altcanton-execution/tests/fixtures/probes.wasm
+```
+
+Then `git status --short` shows the four files this task commits.
 
 - [ ] **Step 6: Commit**
 
@@ -911,11 +920,17 @@ Run: `cd /Users/gyorgybalazsi/alt-canton && just build-contracts`
 Expected: four components build, `probes` from its new location. The recipe's new source paths are
 only exercised by running it, so this step is the proof.
 
-`probes.wasm` should be unchanged in `git status`. A comment does not affect codegen, and nothing the
-build reads moved relative to the crate root. The recipe does `cd adversarial-guests/probes` first, so
-rustc still sees `src/lib.rs`. The `altcanton-contract` path dependency resolves to the same absolute
-directory as before. If `probes.wasm` does change, that is not a failure. Add it to Step 8's
-`git add` and say so in your report, because Task 5 checks for a clean tree.
+**`probes.wasm` will show as modified, and this task commits it.** Task 1 edited
+`altcanton-contract`, a path dependency of every guest, which invalidated all four committed
+fixtures. Task 3 refreshed the other three and deliberately left this one to you. The comment you add
+in Step 4 does not affect codegen.
+
+The move itself changes nothing, because nothing the build reads moved relative to the crate root.
+The recipe does `cd adversarial-guests/probes` first, so rustc still sees `src/lib.rs`. The
+`altcanton-contract` path dependency resolves to the same absolute directory as before.
+
+Add `crates/altcanton-execution/tests/fixtures/probes.wasm` to Step 8's `git add`. Task 5 checks for a
+clean tree, so a fixture left unstaged here fails there.
 
 - [ ] **Step 7: Run the suites that consume `probes`**
 
