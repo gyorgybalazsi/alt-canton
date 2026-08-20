@@ -36,7 +36,7 @@
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{ContractId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
@@ -62,7 +62,7 @@ fn party(s: &str) -> PartyId {
 /// complete picture of what it has created.
 struct Authored {
     id: String,
-    code_ref: String,
+    code_ref: CodeRef,
     args: serde_json::Value,
     signatories: Vec<String>,
     observers: Vec<String>,
@@ -90,7 +90,7 @@ fn author(known: &[Authored], seed: u8, commands: &[Command]) -> Result<Transact
     for c in known {
         let sigs: Vec<&str> = c.signatories.iter().map(|s| s.as_str()).collect();
         let obs: Vec<&str> = c.observers.iter().map(|s| s.as_str()).collect();
-        reader.insert(&c.id, &c.code_ref, c.args.clone(), &sigs, &obs);
+        reader.insert(&c.id, c.code_ref.clone(), c.args.clone(), &sigs, &obs);
     }
     let interp = Interpreter::new(vec![("disclosure".into(), wasm_path().into())])?
         .with_reader(Rc::new(reader));
@@ -104,7 +104,7 @@ fn record(tx: &Transaction, known: &mut Vec<Authored>) {
         if let Action::Create(c) = action {
             known.push(Authored {
                 id: c.contract_id.0.clone(),
-                code_ref: c.code_ref.0.clone(),
+                code_ref: c.code_ref.clone(),
                 args: c.arguments.clone(),
                 signatories: c.signatories.iter().map(|p| p.0.clone()).collect(),
                 observers: c.observers.iter().map(|p| p.0.clone()).collect(),
@@ -121,7 +121,7 @@ fn scenario() -> Result<Scenario, BoxError> {
     let mut steps: Vec<(String, Transaction)> = Vec::new();
 
     let shared_tx = author(&known, 0, &[Command::Create {
-        code_ref: "disclosure#Shared".into(),
+        code_ref: CodeRef::new("disclosure", "Shared"),
         args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
     }])?;
     record(&shared_tx, &mut known);
@@ -132,7 +132,7 @@ fn scenario() -> Result<Scenario, BoxError> {
     ));
 
     let private_tx = author(&known, 1, &[Command::Create {
-        code_ref: "disclosure#Private".into(),
+        code_ref: CodeRef::new("disclosure", "Private"),
         args: serde_json::json!({"owner": "alice", "amount": 7}),
     }])?;
     record(&private_tx, &mut known);
@@ -234,9 +234,10 @@ node.Created {
   color: #68BDF6;
   border-color: #5CA8DB;
   diameter: 65px;
-  /* Ids are content-addressed, so 64 hex characters — the template says more
-     at a glance, and clicking the node shows the id. */
-  caption: "{template_name}";
+  /* Ids are content-addressed, so 64 hex characters — the code ref says more
+     at a glance, and clicking the node shows the id. Two properties now, so the
+     caption keeps naming the package as well as the template. */
+  caption: "{template_module}#{template_name}";
 }
 node.Exercised {
   color: #FFC454;
@@ -293,7 +294,7 @@ fn guide_html(who: &str) -> String {
              differ on the Private contract, which bob never saw at all. Both hold the Revealed \
              one, which the Reveal exercise created — bob only through divulgence. The ids are \
              content-addressed, so they are SHA-256 of what the contract holds.",
-            "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
+            "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_module AS module,\n       c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
         ),
         slide(
             "Divulged events",
