@@ -205,9 +205,33 @@ mod tests {
         fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
     }
 
+    /// Known to the macro only through `Tick::Tpl`, never listed in `templates:`. Covers the
+    /// third per-template repetition group, which the other fixtures never reach because
+    /// `Counter` (the only `Choice::Tpl` in play elsewhere) is also listed directly.
+    #[derive(Serialize, Deserialize)]
+    pub struct Ping { pub owner: String }
+    impl Template for Ping {
+        const CODE_REF: &'static str = "demo#Ping";
+        fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+        fn observers(&self) -> Vec<Party> { vec!["listener".to_string()] }
+        fn precond(&self) -> Result<(), String> {
+            if self.owner.is_empty() { Err("owner required".into()) } else { Ok(()) }
+        }
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Tick;
+    impl Choice for Tick {
+        type Tpl = Ping;
+        const NAME: &'static str = "Tick";
+        const CONSUMING: bool = false;
+        fn controllers(&self, t: &Ping) -> Vec<Party> { vec![t.owner.clone()] }
+        fn exercise(self, _l: &dyn Ledger, _t: Ping) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+    }
+
     crate::guest! {
         templates: [Counter, Note],
-        choices:   [Bump],
+        choices:   [Bump, Tick],
     }
 
     fn counter_args() -> Vec<u8> { encode(&Counter { owner: "alice".into(), count: 1 }) }
@@ -233,6 +257,14 @@ mod tests {
         assert_eq!(Component::signatories("Counter".into(), ca.clone()), vec!["alice".to_string()]);
         assert_eq!(Component::observers("Counter".into(), ca.clone()), vec!["watcher".to_string()]);
         assert_eq!(Component::precond("Counter".into(), ca), Ok(()));
+    }
+
+    #[test]
+    fn a_template_known_only_through_a_choices_tpl_still_gets_its_rows() {
+        let pa = encode(&Ping { owner: "carol".into() });
+        assert_eq!(Component::signatories("Ping".into(), pa.clone()), vec!["carol".to_string()]);
+        assert_eq!(Component::observers("Ping".into(), pa.clone()), vec!["listener".to_string()]);
+        assert_eq!(Component::precond("Ping".into(), pa), Ok(()));
     }
 
     #[test]
