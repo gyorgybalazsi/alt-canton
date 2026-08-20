@@ -5,7 +5,7 @@
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{PartyId, Seed};
+use altcanton_model::{CodeRef, PartyId, Seed};
 use std::rc::Rc;
 
 fn party(s: &str) -> PartyId { PartyId(s.into()) }
@@ -19,7 +19,7 @@ fn interp(reader: InMemoryContracts) -> Interpreter {
 fn create_shared() -> Transaction {
     interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
-            code_ref: "disclosure#Shared".into(),
+            code_ref: CodeRef::new("disclosure", "Shared"),
             args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
         }])
         .unwrap()
@@ -37,7 +37,7 @@ fn a_shared_contract_declares_its_watcher_as_an_observer() {
 fn owner_and_watcher_must_differ() {
     let err = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
-            code_ref: "disclosure#Shared".into(),
+            code_ref: CodeRef::new("disclosure", "Shared"),
             args: serde_json::json!({"owner": "alice", "watcher": "alice", "amount": 1}),
         }])
         .unwrap_err();
@@ -50,7 +50,7 @@ fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
     let Action::Create(c) = &created.roots[0] else { panic!("expected a create") };
 
     let mut reader = InMemoryContracts::new();
-    reader.insert(&c.contract_id.0, &c.code_ref.0, c.arguments.clone(), &["alice"], &["bob"]);
+    reader.insert(&c.contract_id.0, c.code_ref.clone(), c.arguments.clone(), &["alice"], &["bob"]);
     let tx = interp(reader)
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
             target: c.contract_id.0.clone(),
@@ -72,7 +72,7 @@ fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
 fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     let created = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
-            code_ref: "disclosure#Private".into(),
+            code_ref: CodeRef::new("disclosure", "Private"),
             args: serde_json::json!({"owner": "alice", "amount": 7}),
         }])
         .unwrap();
@@ -80,7 +80,7 @@ fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     assert!(c.observers.is_empty(), "a private contract has no observers");
 
     let mut reader = InMemoryContracts::new();
-    reader.insert(&c.contract_id.0, &c.code_ref.0, c.arguments.clone(), &["alice"], &[]);
+    reader.insert(&c.contract_id.0, c.code_ref.clone(), c.arguments.clone(), &["alice"], &[]);
     let tx = interp(reader)
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
             target: c.contract_id.0.clone(),
@@ -94,7 +94,7 @@ fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     assert_eq!(e.choice_observers, vec![party("bob")]);
     assert_eq!(e.consequences.len(), 1);
     let Action::Create(child) = &e.consequences[0] else { panic!("expected a create consequence") };
-    assert_eq!(child.code_ref.0, "disclosure#Revealed");
+    assert_eq!(child.code_ref, CodeRef::new("disclosure", "Revealed"));
     assert_eq!(child.signatories.to_vec(), vec![party("alice")]);
     assert!(child.observers.is_empty(), "bob holds it only by divulgence, not as a stakeholder");
 }

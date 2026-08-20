@@ -26,10 +26,10 @@ pub struct InMemoryContracts {
 impl InMemoryContracts {
     pub fn new() -> Self { Self::default() }
     /// Insert an active contract. `args` is the create-arguments JSON.
-    pub fn insert(&mut self, id: &str, code_ref: &str, args: serde_json::Value,
+    pub fn insert(&mut self, id: &str, code_ref: CodeRef, args: serde_json::Value,
         signatories: &[&str], observers: &[&str]) {
         self.map.insert(id.to_string(), ResolvedContract {
-            code_ref: CodeRef(code_ref.into()),
+            code_ref,
             arguments: args,
             signatories: signatories.iter().map(|s| PartyId(s.to_string())).collect(),
             observers: observers.iter().map(|s| PartyId(s.to_string())).collect(),
@@ -64,9 +64,9 @@ mod tests {
     #[test]
     fn resolve_and_contract_info_agree() {
         let mut c = InMemoryContracts::new();
-        c.insert("0#0", "counter#Counter", json!({"n":3}), &["alice"], &[]);
+        c.insert("0#0", CodeRef::new("counter", "Counter"), json!({"n":3}), &["alice"], &[]);
         let r = c.resolve(&ContractId("0#0".into())).unwrap();
-        assert_eq!(r.code_ref, CodeRef("counter#Counter".into()));
+        assert_eq!(r.code_ref, CodeRef::new("counter", "Counter"));
         assert!(r.active);
         let info = c.contract_info(&ContractId("0#0".into())).unwrap();
         assert_eq!(info.status, ContractStatus::Active);

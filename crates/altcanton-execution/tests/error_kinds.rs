@@ -1,6 +1,6 @@
 use altcanton_execution::interp::{Command, Interpreter, ExErr};
 use altcanton_execution::reader::InMemoryContracts;
-use altcanton_model::{PartyId, Seed};
+use altcanton_model::{CodeRef, PartyId, Seed};
 use serde_json::json;
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ fn unknown_module_is_missing_module() {
     // registry has no "counter" component registered
     let interp = Interpreter::new(vec![]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        "counter#Counter", json!({"owner":"alice","count":0})).unwrap_err();
+        &CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0})).unwrap_err();
     assert!(matches!(&err, ExErr::MissingModule(m) if m == "counter"), "got {err:?}");
 }
 
@@ -22,7 +22,7 @@ fn a_template_computing_no_signatory_is_rejected() {
         .run_create_command(
             vec![PartyId("alice".into())],
             altcanton_model::Seed::ZERO,
-            "probes#Silent",
+            &CodeRef::new("probes", "Silent"),
             json!({"owner": "alice"}),
         )
         .unwrap_err();
@@ -43,7 +43,7 @@ fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // motivated #18: the loud arm is the one nobody forgets, and the silent
     // ones are the rest.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .with_reader(Rc::new(r))
@@ -70,7 +70,7 @@ fn a_fetch_command_with_no_actor_is_rejected() {
     // target the reader can resolve — the rejection under test is the actor
     // check, not an unresolvable target.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
     let err = Interpreter::new(vec![])
         .unwrap()
         .with_reader(Rc::new(r))

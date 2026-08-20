@@ -18,6 +18,7 @@
 //! other Iou from Neo4j and branches on its amount, demonstrating value-dependent
 //! branching on a fetched field.
 
+use altcanton_model::CodeRef;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::neo4j::Neo4jReader;
 use altcanton_execution::reader::ContractReader;
@@ -55,7 +56,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 1. Alice creates a Counter{owner: alice, count: 0} and commits it.
     let create_tx = interp
-        .run_create_command(vec![party("alice")], altcanton_model::Seed::ZERO, "counter#Counter", json!({"owner": "alice", "count": 0}))
+        .run_create_command(vec![party("alice")], altcanton_model::Seed::ZERO, &CodeRef::new("counter", "Counter"), json!({"owner": "alice", "count": 0}))
         .map_err(|e| anyhow!("run_create_command(Counter): {e:?}"))?;
     let committed = validate_and_commit(&store, &create_tx)
         .await
@@ -84,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 1. Create two Ious: alice's (amount 10) and bob's (amount 50).
     let iou1_tx = interp
-        .run_create_command(vec![party("alice")], altcanton_model::Seed::ZERO, "iou#Iou", json!({"owner": "alice", "amount": 10}))
+        .run_create_command(vec![party("alice")], altcanton_model::Seed::ZERO, &CodeRef::new("iou", "Iou"), json!({"owner": "alice", "amount": 10}))
         .map_err(|e| anyhow!("run_create_command(Iou alice): {e:?}"))?;
     let iou1_committed = validate_and_commit(&store, &iou1_tx)
         .await
@@ -93,7 +94,7 @@ async fn main() -> anyhow::Result<()> {
     println!("  created Iou{{owner: alice, amount: 10}} -> {}", iou1_cid.0);
 
     let iou2_tx = interp
-        .run_create_command(vec![party("bob")], altcanton_model::Seed::ZERO, "iou#Iou", json!({"owner": "bob", "amount": 50}))
+        .run_create_command(vec![party("bob")], altcanton_model::Seed::ZERO, &CodeRef::new("iou", "Iou"), json!({"owner": "bob", "amount": 50}))
         .map_err(|e| anyhow!("run_create_command(Iou bob): {e:?}"))?;
     let iou2_committed = validate_and_commit(&store, &iou2_tx)
         .await

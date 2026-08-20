@@ -2,7 +2,7 @@ use altcanton_execution::host::ComponentRegistry;
 use altcanton_execution::interp::{party_list_export, ExErr, InterpCtx, PartyExport};
 use altcanton_execution::builder::PartialTx;
 use altcanton_execution::reader::{ContractReader, ReadError, ResolvedContract};
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, PartyId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -20,6 +20,6 @@ fn impure_signatories_traps() {
         depth: Rc::new(Cell::new(0)),
     };
     let args = serde_json::to_vec(&serde_json::json!({"owner":"alice","seq":0})).unwrap();
-    let r = party_list_export(&ctx, "probes#Naughty", PartyExport::Signatories, &args, "", &[]);
+    let r = party_list_export(&ctx, &CodeRef::new("probes", "Naughty"), PartyExport::Signatories, &args, "", &[]);
     assert!(matches!(r, Err(ExErr::Trap(_))), "impure metadata must trap");
 }

@@ -56,7 +56,8 @@ fn host_trap(e: anyhow::Error) -> wasmtime::Error { wasmtime::Error::msg(format!
 // channel, so a rejected create aborts the tx); `Reject` on fetch/exercise surfaces as the guest's
 // `Result::Err`; `Trap` always traps.
 impl ledger::Host for HostState {
-    fn create(&mut self, code_ref: String, args: Vec<u8>) -> wasmtime::Result<String> {
+    fn create(&mut self, code_ref: ledger::CodeRef, args: Vec<u8>) -> wasmtime::Result<String> {
+        let code_ref = crate::wire::from_wit(code_ref);
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("create() forbidden in pure/metadata context"));
         }

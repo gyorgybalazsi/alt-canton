@@ -1,7 +1,7 @@
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::neo4j::Neo4jReader;
 use altcanton_ledger::validate_and_commit;
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, PartyId};
 use altcanton_store::Neo4jStore;
 use serde_json::json;
 use std::rc::Rc;
@@ -24,7 +24,7 @@ async fn create_then_increment_commits_against_neo4j() {
     let interp = || Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
 
     // 1. create a Counter and commit it
-    let create_tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "counter#Counter", json!({"owner":"alice","count":0})).unwrap();
+    let create_tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, &CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0})).unwrap();
     let committed = validate_and_commit(&store, &create_tx).await.unwrap();
     let cid: ContractId = committed.contract_ids[0].clone();
 

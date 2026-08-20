@@ -1,3 +1,4 @@
+use altcanton_model::CodeRef;
 use altcanton_execution::interp::{ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -8,8 +9,8 @@ use std::rc::Rc;
 #[test]
 fn nested_exercise_builds_subtree_and_threads_result() {
     let mut r = InMemoryContracts::new();
-    r.insert("5#0", "counter#Counter", json!({"owner":"alice","count":0}), &["alice"], &[]); // outer
-    r.insert("6#0", "counter#Counter", json!({"owner":"alice","count":40}), &["alice"], &[]); // other
+    r.insert("5#0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]); // outer
+    r.insert("6#0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":40}), &["alice"], &[]); // other
     let tx = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "5#0", "IncrementOther", json!({"other":"6#0"})).unwrap();
@@ -31,7 +32,7 @@ fn nested_exercise_builds_subtree_and_threads_result() {
 #[test]
 fn unbounded_recursion_traps_at_depth_limit() {
     let mut r = InMemoryContracts::new();
-    r.insert("9#0", "counter#Counter", json!({"owner":"alice","count":0}), &["alice"], &[]);
+    r.insert("9#0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "9#0", "Recur", json!(null)).unwrap_err();

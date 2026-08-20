@@ -1,7 +1,7 @@
 use altcanton_execution::conformance::{conformance_and_commit, ConformanceError};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::transaction::Action;
-use altcanton_model::{PartyId, Seed};
+use altcanton_model::{CodeRef, PartyId, Seed};
 use altcanton_store::Neo4jStore;
 use std::rc::Rc;
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
@@ -26,7 +26,7 @@ async fn conformance_and_commit_commits_a_faithful_tx() {
         .run_create_command(
             vec![PartyId("alice".into())],
             Seed::ZERO,
-            "counter#Counter",
+            &CodeRef::new("counter", "Counter"),
             serde_json::json!({"owner":"alice","count":0}),
         )
         .unwrap();
@@ -55,7 +55,7 @@ async fn conformance_and_commit_rejects_tampered_before_commit() {
         .run_create_command(
             vec![PartyId("alice".into())],
             Seed::ZERO,
-            "counter#Counter",
+            &CodeRef::new("counter", "Counter"),
             serde_json::json!({"owner":"alice","count":0}),
         )
         .unwrap();
@@ -95,7 +95,7 @@ async fn conformance_and_commit_surfaces_layer1_rejection() {
         .run_create_command(
             vec![PartyId("bob".into())],
             Seed::ZERO,
-            "counter#Counter",
+            &CodeRef::new("counter", "Counter"),
             serde_json::json!({"owner":"alice","count":0}),
         )
         .unwrap();
