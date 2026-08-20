@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         submitters: vec![party("alice")],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
-            code_ref: CodeRef("demo#Iou".into()),
+            code_ref: CodeRef::new("demo", "Iou"),
             signatories: NonEmpty::one(party("alice")),
             observers: vec![party("bob")],
             arguments: json!({ "issuer": "alice", "owner": "bob", "amount": 100 }),
@@ -64,7 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             consuming: false,
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c1".into()),
-                code_ref: CodeRef("demo#Receipt".into()),
+                code_ref: CodeRef::new("demo", "Receipt"),
                 signatories: NonEmpty::one(party("alice")),
                 observers: vec![],
                 arguments: json!({ "note": "interest added" }),

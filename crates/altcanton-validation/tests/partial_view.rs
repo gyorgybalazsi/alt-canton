@@ -9,7 +9,7 @@ fn create(cid: &str, sig: &str, submitter: &str) -> Transaction {
         submitters: vec![PartyId(submitter.into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: serde_json::json!({}),
@@ -80,7 +80,7 @@ fn every_create_has_at_least_one_informee() {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
-            code_ref: CodeRef("mod#Iou".into()),
+            code_ref: CodeRef::new("mod", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],   // no observer: signatories alone must carry it
             arguments: serde_json::json!({}),

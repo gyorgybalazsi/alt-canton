@@ -9,7 +9,7 @@ use serde_json::json;
 async fn create_then_archive_end_to_end() {
     let (_c, store) = common::start().await;
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let committed = validate_and_commit(&store, &create).await.unwrap();
@@ -31,7 +31,7 @@ async fn create_then_archive_end_to_end() {
 async fn fetch_active_then_archived_end_to_end() {
     let (_c, store) = common::start().await;
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let cid = validate_and_commit(&store, &create).await.unwrap().contract_ids[0].clone();

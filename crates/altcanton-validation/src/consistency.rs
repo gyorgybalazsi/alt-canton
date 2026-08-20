@@ -105,7 +105,7 @@ mod tests {
     }
     fn create(n: u32) -> Action {
         Action::Create(Create {
-            contract_id: ContractId(format!("c{n}")), code_ref: CodeRef("m#T".into()),
+            contract_id: ContractId(format!("c{n}")), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: json!({}),
         })
     }
@@ -117,7 +117,7 @@ mod tests {
     fn create_then_consume_same_tx_by_contract_id() {
         let cid = ContractId("c-new".into());
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![], roots: vec![
-            Action::Create(Create { contract_id: cid.clone(), code_ref: CodeRef("m#T".into()),
+            Action::Create(Create { contract_id: cid.clone(), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: serde_json::json!({}) }),
             ex_consuming(cid.clone()),
         ] };
