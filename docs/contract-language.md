@@ -351,11 +351,10 @@ and the sorted signatory and observer sets — so two creates with identical dat
   [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
 - **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
 - **Two same-module templates with the same name shadow each other.** The generated dispatch keys on
-  the template name, and the first matching row wins. One template per `code_ref` keeps this out of
-  reach in practice. A future change makes the module part of the key, which removes it. When the
-  colliding template is reached through `templates:` on one side and a choice's `Choice::Tpl` on the
-  other, the per-template exports and the per-choice exports can resolve to two different Rust types
-  for the same name, not merely leave one template unreachable.
+  the template name, and the first matching row wins. The worst case is sharper than that. Reach one
+  colliding template through `templates:` and the other through a choice's `Choice::Tpl`. The two
+  export families then answer with two different Rust types for one name. One template per `code_ref` keeps
+  this out of reach in practice. A future change makes the module part of the key, which removes it.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
 - Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
   randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).

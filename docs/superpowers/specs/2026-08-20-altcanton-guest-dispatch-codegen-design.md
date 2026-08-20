@@ -390,8 +390,8 @@ run for the Neo4j-backed suites.
 baseline on `main` before converting anything, because the baseline is the comparison.
 
 Running `just build-contracts` also proves §8.1's moved paths. The `probes` source gains the `observers`
-comment and its fixture is regenerated (`467fea7`), but the regeneration is benign: the symbol tables
-differ only by an internal LLVM hash suffix at identical length, with no behavioural difference.
+comment, and commit `467fea7` regenerates its fixture. That regeneration is benign. The symbol tables
+differ only by an internal LLVM hash suffix, at identical length, with no behavioural difference.
 
 `conformance` is the load-bearing suite here. It rebuilds the transaction and compares bytes, including
 contract ids, which hash the `code_ref` and the canonical args. So it proves the generated table produces
