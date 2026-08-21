@@ -108,7 +108,7 @@ not this change.
 - **The Layer 3 guide query is duplicated**, in `docs/demo-cypher.md` and in `demo_layer3.rs`'s guide
   slide. Nothing keeps them in step.
 
-All three are in one filed follow-up issue, linked from the pull request.
+All three are in issue #23, linked from PR #22.
 
 ## Process lessons from this session, worth carrying
 
