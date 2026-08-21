@@ -23,6 +23,22 @@ they share a crate with the two that cannot.
 
 `observers` is also deliberately unwired; see the comment on it in `src/lib.rs`.
 
+## Why the fall-throughs answer `Ok`, never `Err`
+
+Every export carries an error channel, so a guest can name the key it does not know. This rig
+declines that channel on purpose. Its fall-throughs answer `Ok(vec![])` and `Ok(false)`.
+
+`Mute` is the reason. It must keep reaching the host as an **empty party set**, because that is the
+fault `error_kinds.rs` measures. An `Err` there would measure the error channel instead, and the test
+would then pass for a different reason than the one it was written for.
+
+The distinction matters now in a way it could not before. A guest that reports a fault and a guest
+that answers emptily used to be indistinguishable. They are separable today, and this rig is the one
+that keeps the second case covered.
+
+So: when you add a probe here, decide which of the two faults it measures, and never convert an
+existing `Ok(vec![])` fall-through into an `Err`.
+
 ## Rebuilding
 
 `just build-contracts` builds every guest and copies each artifact into

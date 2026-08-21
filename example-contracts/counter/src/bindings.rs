@@ -102,56 +102,83 @@ pub unsafe fn _export_signatories_cabi<T: Guest>(
         _rt::Vec::from_raw_parts(arg4.cast(), len2, len2),
     );
     let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
-    let vec6 = result3;
-    let len6 = vec6.len();
-    let layout6 = _rt::alloc::Layout::from_size_align_unchecked(
-        vec6.len() * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
-    let result6 = if layout6.size() != 0 {
-        let ptr = _rt::alloc::alloc(layout6).cast::<u8>();
-        if ptr.is_null() {
-            _rt::alloc::handle_alloc_error(layout6);
+    match result3 {
+        Ok(e) => {
+            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+            let vec6 = e;
+            let len6 = vec6.len();
+            let layout6 = _rt::alloc::Layout::from_size_align_unchecked(
+                vec6.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+            let result6 = if layout6.size() != 0 {
+                let ptr = _rt::alloc::alloc(layout6).cast::<u8>();
+                if ptr.is_null() {
+                    _rt::alloc::handle_alloc_error(layout6);
+                }
+                ptr
+            } else {
+                ::core::ptr::null_mut()
+            };
+            for (i, e) in vec6.into_iter().enumerate() {
+                let base = result6.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                    let len5 = vec5.len();
+                    ::core::mem::forget(vec5);
+                    *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
+                    *base.add(0).cast::<*mut u8>() = ptr5.cast_mut();
+                }
+            }
+            *ptr4.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len6;
+            *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result6;
         }
-        ptr
-    } else {
-        ::core::ptr::null_mut()
+        Err(e) => {
+            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+            let vec7 = (e.into_bytes()).into_boxed_slice();
+            let ptr7 = vec7.as_ptr().cast::<u8>();
+            let len7 = vec7.len();
+            ::core::mem::forget(vec7);
+            *ptr4.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
+            *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr7
+                .cast_mut();
+        }
     };
-    for (i, e) in vec6.into_iter().enumerate() {
-        let base = result6.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let vec5 = (e.into_bytes()).into_boxed_slice();
-            let ptr5 = vec5.as_ptr().cast::<u8>();
-            let len5 = vec5.len();
-            ::core::mem::forget(vec5);
-            *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
-            *base.add(0).cast::<*mut u8>() = ptr5.cast_mut();
-        }
-    }
-    *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len6;
-    *ptr4.add(0).cast::<*mut u8>() = result6;
     ptr4
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
 pub unsafe fn __post_return_signatories<T: Guest>(arg0: *mut u8) {
-    let l0 = *arg0.add(0).cast::<*mut u8>();
-    let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-    let base4 = l0;
-    let len4 = l1;
-    for i in 0..len4 {
-        let base = base4.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let l2 = *base.add(0).cast::<*mut u8>();
-            let l3 = *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-            _rt::cabi_dealloc(l2, l3, 1);
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            let base5 = l1;
+            let len5 = l2;
+            for i in 0..len5 {
+                let base = base5.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let l3 = *base.add(0).cast::<*mut u8>();
+                    let l4 = *base
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l3, l4, 1);
+                }
+            }
+            _rt::cabi_dealloc(
+                base5,
+                len5 * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+        }
+        _ => {
+            let l6 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l7 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l6, l7, 1);
         }
     }
-    _rt::cabi_dealloc(
-        base4,
-        len4 * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
@@ -177,56 +204,83 @@ pub unsafe fn _export_observers_cabi<T: Guest>(
         _rt::Vec::from_raw_parts(arg4.cast(), len2, len2),
     );
     let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
-    let vec6 = result3;
-    let len6 = vec6.len();
-    let layout6 = _rt::alloc::Layout::from_size_align_unchecked(
-        vec6.len() * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
-    let result6 = if layout6.size() != 0 {
-        let ptr = _rt::alloc::alloc(layout6).cast::<u8>();
-        if ptr.is_null() {
-            _rt::alloc::handle_alloc_error(layout6);
+    match result3 {
+        Ok(e) => {
+            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+            let vec6 = e;
+            let len6 = vec6.len();
+            let layout6 = _rt::alloc::Layout::from_size_align_unchecked(
+                vec6.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+            let result6 = if layout6.size() != 0 {
+                let ptr = _rt::alloc::alloc(layout6).cast::<u8>();
+                if ptr.is_null() {
+                    _rt::alloc::handle_alloc_error(layout6);
+                }
+                ptr
+            } else {
+                ::core::ptr::null_mut()
+            };
+            for (i, e) in vec6.into_iter().enumerate() {
+                let base = result6.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                    let len5 = vec5.len();
+                    ::core::mem::forget(vec5);
+                    *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
+                    *base.add(0).cast::<*mut u8>() = ptr5.cast_mut();
+                }
+            }
+            *ptr4.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len6;
+            *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result6;
         }
-        ptr
-    } else {
-        ::core::ptr::null_mut()
+        Err(e) => {
+            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+            let vec7 = (e.into_bytes()).into_boxed_slice();
+            let ptr7 = vec7.as_ptr().cast::<u8>();
+            let len7 = vec7.len();
+            ::core::mem::forget(vec7);
+            *ptr4.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
+            *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr7
+                .cast_mut();
+        }
     };
-    for (i, e) in vec6.into_iter().enumerate() {
-        let base = result6.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let vec5 = (e.into_bytes()).into_boxed_slice();
-            let ptr5 = vec5.as_ptr().cast::<u8>();
-            let len5 = vec5.len();
-            ::core::mem::forget(vec5);
-            *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
-            *base.add(0).cast::<*mut u8>() = ptr5.cast_mut();
-        }
-    }
-    *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len6;
-    *ptr4.add(0).cast::<*mut u8>() = result6;
     ptr4
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
 pub unsafe fn __post_return_observers<T: Guest>(arg0: *mut u8) {
-    let l0 = *arg0.add(0).cast::<*mut u8>();
-    let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-    let base4 = l0;
-    let len4 = l1;
-    for i in 0..len4 {
-        let base = base4.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let l2 = *base.add(0).cast::<*mut u8>();
-            let l3 = *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-            _rt::cabi_dealloc(l2, l3, 1);
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            let base5 = l1;
+            let len5 = l2;
+            for i in 0..len5 {
+                let base = base5.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let l3 = *base.add(0).cast::<*mut u8>();
+                    let l4 = *base
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l3, l4, 1);
+                }
+            }
+            _rt::cabi_dealloc(
+                base5,
+                len5 * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+        }
+        _ => {
+            let l6 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l7 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l6, l7, 1);
         }
     }
-    _rt::cabi_dealloc(
-        base4,
-        len4 * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
@@ -261,56 +315,83 @@ pub unsafe fn _export_controllers_cabi<T: Guest>(
         _rt::Vec::from_raw_parts(arg8.cast(), len4, len4),
     );
     let ptr6 = (&raw mut _RET_AREA.0).cast::<u8>();
-    let vec8 = result5;
-    let len8 = vec8.len();
-    let layout8 = _rt::alloc::Layout::from_size_align_unchecked(
-        vec8.len() * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
-    let result8 = if layout8.size() != 0 {
-        let ptr = _rt::alloc::alloc(layout8).cast::<u8>();
-        if ptr.is_null() {
-            _rt::alloc::handle_alloc_error(layout8);
+    match result5 {
+        Ok(e) => {
+            *ptr6.add(0).cast::<u8>() = (0i32) as u8;
+            let vec8 = e;
+            let len8 = vec8.len();
+            let layout8 = _rt::alloc::Layout::from_size_align_unchecked(
+                vec8.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+            let result8 = if layout8.size() != 0 {
+                let ptr = _rt::alloc::alloc(layout8).cast::<u8>();
+                if ptr.is_null() {
+                    _rt::alloc::handle_alloc_error(layout8);
+                }
+                ptr
+            } else {
+                ::core::ptr::null_mut()
+            };
+            for (i, e) in vec8.into_iter().enumerate() {
+                let base = result8.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                    let len7 = vec7.len();
+                    ::core::mem::forget(vec7);
+                    *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
+                    *base.add(0).cast::<*mut u8>() = ptr7.cast_mut();
+                }
+            }
+            *ptr6.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
+            *ptr6.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result8;
         }
-        ptr
-    } else {
-        ::core::ptr::null_mut()
+        Err(e) => {
+            *ptr6.add(0).cast::<u8>() = (1i32) as u8;
+            let vec9 = (e.into_bytes()).into_boxed_slice();
+            let ptr9 = vec9.as_ptr().cast::<u8>();
+            let len9 = vec9.len();
+            ::core::mem::forget(vec9);
+            *ptr6.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len9;
+            *ptr6.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr9
+                .cast_mut();
+        }
     };
-    for (i, e) in vec8.into_iter().enumerate() {
-        let base = result8.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let vec7 = (e.into_bytes()).into_boxed_slice();
-            let ptr7 = vec7.as_ptr().cast::<u8>();
-            let len7 = vec7.len();
-            ::core::mem::forget(vec7);
-            *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
-            *base.add(0).cast::<*mut u8>() = ptr7.cast_mut();
-        }
-    }
-    *ptr6.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
-    *ptr6.add(0).cast::<*mut u8>() = result8;
     ptr6
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
 pub unsafe fn __post_return_controllers<T: Guest>(arg0: *mut u8) {
-    let l0 = *arg0.add(0).cast::<*mut u8>();
-    let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-    let base4 = l0;
-    let len4 = l1;
-    for i in 0..len4 {
-        let base = base4.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let l2 = *base.add(0).cast::<*mut u8>();
-            let l3 = *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-            _rt::cabi_dealloc(l2, l3, 1);
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            let base5 = l1;
+            let len5 = l2;
+            for i in 0..len5 {
+                let base = base5.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let l3 = *base.add(0).cast::<*mut u8>();
+                    let l4 = *base
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l3, l4, 1);
+                }
+            }
+            _rt::cabi_dealloc(
+                base5,
+                len5 * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+        }
+        _ => {
+            let l6 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l7 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l6, l7, 1);
         }
     }
-    _rt::cabi_dealloc(
-        base4,
-        len4 * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
@@ -345,56 +426,83 @@ pub unsafe fn _export_choice_observers_cabi<T: Guest>(
         _rt::Vec::from_raw_parts(arg8.cast(), len4, len4),
     );
     let ptr6 = (&raw mut _RET_AREA.0).cast::<u8>();
-    let vec8 = result5;
-    let len8 = vec8.len();
-    let layout8 = _rt::alloc::Layout::from_size_align_unchecked(
-        vec8.len() * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
-    let result8 = if layout8.size() != 0 {
-        let ptr = _rt::alloc::alloc(layout8).cast::<u8>();
-        if ptr.is_null() {
-            _rt::alloc::handle_alloc_error(layout8);
+    match result5 {
+        Ok(e) => {
+            *ptr6.add(0).cast::<u8>() = (0i32) as u8;
+            let vec8 = e;
+            let len8 = vec8.len();
+            let layout8 = _rt::alloc::Layout::from_size_align_unchecked(
+                vec8.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+            let result8 = if layout8.size() != 0 {
+                let ptr = _rt::alloc::alloc(layout8).cast::<u8>();
+                if ptr.is_null() {
+                    _rt::alloc::handle_alloc_error(layout8);
+                }
+                ptr
+            } else {
+                ::core::ptr::null_mut()
+            };
+            for (i, e) in vec8.into_iter().enumerate() {
+                let base = result8.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                    let len7 = vec7.len();
+                    ::core::mem::forget(vec7);
+                    *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
+                    *base.add(0).cast::<*mut u8>() = ptr7.cast_mut();
+                }
+            }
+            *ptr6.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
+            *ptr6.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result8;
         }
-        ptr
-    } else {
-        ::core::ptr::null_mut()
+        Err(e) => {
+            *ptr6.add(0).cast::<u8>() = (1i32) as u8;
+            let vec9 = (e.into_bytes()).into_boxed_slice();
+            let ptr9 = vec9.as_ptr().cast::<u8>();
+            let len9 = vec9.len();
+            ::core::mem::forget(vec9);
+            *ptr6.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len9;
+            *ptr6.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr9
+                .cast_mut();
+        }
     };
-    for (i, e) in vec8.into_iter().enumerate() {
-        let base = result8.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let vec7 = (e.into_bytes()).into_boxed_slice();
-            let ptr7 = vec7.as_ptr().cast::<u8>();
-            let len7 = vec7.len();
-            ::core::mem::forget(vec7);
-            *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
-            *base.add(0).cast::<*mut u8>() = ptr7.cast_mut();
-        }
-    }
-    *ptr6.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
-    *ptr6.add(0).cast::<*mut u8>() = result8;
     ptr6
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
 pub unsafe fn __post_return_choice_observers<T: Guest>(arg0: *mut u8) {
-    let l0 = *arg0.add(0).cast::<*mut u8>();
-    let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-    let base4 = l0;
-    let len4 = l1;
-    for i in 0..len4 {
-        let base = base4.add(i * (2 * ::core::mem::size_of::<*const u8>()));
-        {
-            let l2 = *base.add(0).cast::<*mut u8>();
-            let l3 = *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
-            _rt::cabi_dealloc(l2, l3, 1);
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            let base5 = l1;
+            let len5 = l2;
+            for i in 0..len5 {
+                let base = base5.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let l3 = *base.add(0).cast::<*mut u8>();
+                    let l4 = *base
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l3, l4, 1);
+                }
+            }
+            _rt::cabi_dealloc(
+                base5,
+                len5 * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+        }
+        _ => {
+            let l6 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l7 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l6, l7, 1);
         }
     }
-    _rt::cabi_dealloc(
-        base4,
-        len4 * (2 * ::core::mem::size_of::<*const u8>()),
-        ::core::mem::size_of::<*const u8>(),
-    );
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
@@ -405,7 +513,7 @@ pub unsafe fn _export_consuming_cabi<T: Guest>(
     arg3: usize,
     arg4: *mut u8,
     arg5: usize,
-) -> i32 {
+) -> *mut u8 {
     #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
     let len0 = arg1;
     let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
@@ -420,9 +528,39 @@ pub unsafe fn _export_consuming_cabi<T: Guest>(
         },
         _rt::string_lift(bytes2),
     );
+    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
     match result3 {
-        true => 1,
-        false => 0,
+        Ok(e) => {
+            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+            *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<u8>() = (match e {
+                true => 1,
+                false => 0,
+            }) as u8;
+        }
+        Err(e) => {
+            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+            let vec5 = (e.into_bytes()).into_boxed_slice();
+            let ptr5 = vec5.as_ptr().cast::<u8>();
+            let len5 = vec5.len();
+            ::core::mem::forget(vec5);
+            *ptr4.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
+            *ptr4.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr5
+                .cast_mut();
+        }
+    };
+    ptr4
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_consuming<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {}
+        _ => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l1, l2, 1);
+        }
     }
 }
 #[doc(hidden)]
@@ -486,21 +624,27 @@ pub trait Guest {
         choice: _rt::String,
         choice_arg: _rt::Vec<u8>,
     ) -> Result<_rt::Vec<u8>, _rt::String>;
-    fn signatories(code: CodeRef, contract_arg: _rt::Vec<u8>) -> _rt::Vec<_rt::String>;
-    fn observers(code: CodeRef, contract_arg: _rt::Vec<u8>) -> _rt::Vec<_rt::String>;
+    fn signatories(
+        code: CodeRef,
+        contract_arg: _rt::Vec<u8>,
+    ) -> Result<_rt::Vec<_rt::String>, _rt::String>;
+    fn observers(
+        code: CodeRef,
+        contract_arg: _rt::Vec<u8>,
+    ) -> Result<_rt::Vec<_rt::String>, _rt::String>;
     fn controllers(
         code: CodeRef,
         contract_arg: _rt::Vec<u8>,
         choice: _rt::String,
         choice_arg: _rt::Vec<u8>,
-    ) -> _rt::Vec<_rt::String>;
+    ) -> Result<_rt::Vec<_rt::String>, _rt::String>;
     fn choice_observers(
         code: CodeRef,
         contract_arg: _rt::Vec<u8>,
         choice: _rt::String,
         choice_arg: _rt::Vec<u8>,
-    ) -> _rt::Vec<_rt::String>;
-    fn consuming(code: CodeRef, choice: _rt::String) -> bool;
+    ) -> Result<_rt::Vec<_rt::String>, _rt::String>;
+    fn consuming(code: CodeRef, choice: _rt::String) -> Result<bool, _rt::String>;
     fn precond(code: CodeRef, contract_arg: _rt::Vec<u8>) -> Result<(), _rt::String>;
 }
 #[doc(hidden)]
@@ -544,14 +688,16 @@ macro_rules! __export_world_contract_cabi {
         $($path_to_types)*:: __post_return_choice_observers::<$ty > (arg0) } } #[unsafe
         (export_name = "consuming")] unsafe extern "C" fn export_consuming(arg0 : * mut
         u8, arg1 : usize, arg2 : * mut u8, arg3 : usize, arg4 : * mut u8, arg5 : usize,)
-        -> i32 { unsafe { $($path_to_types)*:: _export_consuming_cabi::<$ty > (arg0,
-        arg1, arg2, arg3, arg4, arg5) } } #[unsafe (export_name = "precond")] unsafe
-        extern "C" fn export_precond(arg0 : * mut u8, arg1 : usize, arg2 : * mut u8, arg3
-        : usize, arg4 : * mut u8, arg5 : usize,) -> * mut u8 { unsafe {
-        $($path_to_types)*:: _export_precond_cabi::<$ty > (arg0, arg1, arg2, arg3, arg4,
-        arg5) } } #[unsafe (export_name = "cabi_post_precond")] unsafe extern "C" fn
-        _post_return_precond(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
-        __post_return_precond::<$ty > (arg0) } } };
+        -> * mut u8 { unsafe { $($path_to_types)*:: _export_consuming_cabi::<$ty > (arg0,
+        arg1, arg2, arg3, arg4, arg5) } } #[unsafe (export_name = "cabi_post_consuming")]
+        unsafe extern "C" fn _post_return_consuming(arg0 : * mut u8,) { unsafe {
+        $($path_to_types)*:: __post_return_consuming::<$ty > (arg0) } } #[unsafe
+        (export_name = "precond")] unsafe extern "C" fn export_precond(arg0 : * mut u8,
+        arg1 : usize, arg2 : * mut u8, arg3 : usize, arg4 : * mut u8, arg5 : usize,) -> *
+        mut u8 { unsafe { $($path_to_types)*:: _export_precond_cabi::<$ty > (arg0, arg1,
+        arg2, arg3, arg4, arg5) } } #[unsafe (export_name = "cabi_post_precond")] unsafe
+        extern "C" fn _post_return_precond(arg0 : * mut u8,) { unsafe {
+        $($path_to_types)*:: __post_return_precond::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -921,22 +1067,23 @@ pub(crate) use __export_contract_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 656] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x91\x04\x01A\x02\x01\
-A\x14\x01B\x0c\x01r\x02\x06modules\x04names\x04\0\x08code-ref\x03\0\0\x01p}\x01@\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 668] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9d\x04\x01A\x02\x01\
+A\x16\x01B\x0c\x01r\x02\x06modules\x04names\x04\0\x08code-ref\x03\0\0\x01p}\x01@\
 \x02\x04code\x01\x04args\x02\0s\x04\0\x06create\x01\x03\x01j\x01\x02\x01s\x01@\x01\
 \x03cids\0\x04\x04\0\x05fetch\x01\x05\x01@\x03\x03cids\x06choices\x03arg\x02\0\x04\
 \x04\0\x08exercise\x01\x06\x01@\x01\x03msgs\x01\0\x04\0\x03log\x01\x07\x03\0\x19\
 alt:contract/ledger@0.1.0\x05\0\x02\x03\0\0\x08code-ref\x03\0\x08code-ref\x03\0\x01\
 \x01p}\x01j\x01\x03\x01s\x01@\x04\x04code\x02\x0ccontract-arg\x03\x06choices\x0a\
-choice-arg\x03\0\x04\x04\0\x0fexercise-choice\x01\x05\x01ps\x01@\x02\x04code\x02\
-\x0ccontract-arg\x03\0\x06\x04\0\x0bsignatories\x01\x07\x04\0\x09observers\x01\x07\
-\x01@\x04\x04code\x02\x0ccontract-arg\x03\x06choices\x0achoice-arg\x03\0\x06\x04\
-\0\x0bcontrollers\x01\x08\x04\0\x10choice-observers\x01\x08\x01@\x02\x04code\x02\
-\x06choices\0\x7f\x04\0\x09consuming\x01\x09\x01j\0\x01s\x01@\x02\x04code\x02\x0c\
-contract-arg\x03\0\x0a\x04\0\x07precond\x01\x0b\x04\0\x1balt:contract/contract@0\
-.1.0\x04\0\x0b\x0e\x01\0\x08contract\x03\0\0\0G\x09producers\x01\x0cprocessed-by\
-\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+choice-arg\x03\0\x04\x04\0\x0fexercise-choice\x01\x05\x01ps\x01j\x01\x06\x01s\x01\
+@\x02\x04code\x02\x0ccontract-arg\x03\0\x07\x04\0\x0bsignatories\x01\x08\x04\0\x09\
+observers\x01\x08\x01@\x04\x04code\x02\x0ccontract-arg\x03\x06choices\x0achoice-\
+arg\x03\0\x07\x04\0\x0bcontrollers\x01\x09\x04\0\x10choice-observers\x01\x09\x01\
+j\x01\x7f\x01s\x01@\x02\x04code\x02\x06choices\0\x0a\x04\0\x09consuming\x01\x0b\x01\
+j\0\x01s\x01@\x02\x04code\x02\x0ccontract-arg\x03\0\x0c\x04\0\x07precond\x01\x0d\
+\x04\0\x1balt:contract/contract@0.1.0\x04\0\x0b\x0e\x01\0\x08contract\x03\0\0\0G\
+\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen\
+-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

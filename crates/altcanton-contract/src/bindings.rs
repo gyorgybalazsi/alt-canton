@@ -7,11 +7,11 @@ pub type CodeRef = alt::contract::ledger::CodeRef;
 
 pub trait Guest {
     fn exercise_choice(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String>;
-    fn signatories(code: CodeRef, ca: Vec<u8>) -> Vec<String>;
-    fn observers(code: CodeRef, ca: Vec<u8>) -> Vec<String>;
-    fn controllers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String>;
-    fn choice_observers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String>;
-    fn consuming(code: CodeRef, c: String) -> bool;
+    fn signatories(code: CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String>;
+    fn observers(code: CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String>;
+    fn controllers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String>;
+    fn choice_observers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String>;
+    fn consuming(code: CodeRef, c: String) -> Result<bool, String>;
     fn precond(code: CodeRef, ca: Vec<u8>) -> Result<(), String>;
 }
 

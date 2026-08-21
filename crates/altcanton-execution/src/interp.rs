@@ -46,6 +46,19 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport
         PartyExport::Controllers => b.call_controllers(&mut store, &code, contract_arg, choice, choice_arg),
         PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, &code, contract_arg, choice, choice_arg),
     }.map_err(trap)?;
+    // A guest that cannot answer names its own fault. That is a deterministic
+    // contract logic error, like a failed precondition, so it rejects rather
+    // than trapping.
+    //
+    // Only `Controllers` and `Signatories` reach this on a real guest, and
+    // `Signatories` only through a hand-written table (`probes#Refuses`). The
+    // other two are structurally unreachable, because each is preceded by an
+    // export that shares its dispatch key and its bytes: `Observers` follows
+    // `precond` and `Signatories` in `do_create`, and `ChoiceObservers` follows
+    // `Controllers` on the identical triple in `run_exercise`. A derived table
+    // answers all of them or none, so the earlier call fails first. Do not read
+    // the absence of a test for those two wordings as an oversight.
+    let raw = raw.map_err(|msg| ExErr::Reject(format!("{which:?} on {code_ref} failed: {msg}")))?;
     Ok(raw.into_iter().map(PartyId).collect())
 }
 
@@ -68,7 +81,9 @@ pub fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result
     let comp = component(ctx, &code_ref.module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    b.call_consuming(&mut store, &to_wit(code_ref), choice).map_err(trap)
+    b.call_consuming(&mut store, &to_wit(code_ref), choice)
+        .map_err(trap)?
+        .map_err(|msg| ExErr::Reject(format!("Consuming on {code_ref} failed: {msg}")))
 }
 
 pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8]) -> Result<(), ExErr> {
@@ -77,7 +92,7 @@ pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8]) -> Resu
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_precond(&mut store, &to_wit(code_ref), contract_arg).map_err(trap)? {
         Ok(()) => Ok(()),
-        Err(msg) => Err(ExErr::Reject(format!("precondition failed: {msg}"))),
+        Err(msg) => Err(ExErr::Reject(format!("Precondition on {code_ref} failed: {msg}"))),
     }
 }
 
@@ -96,7 +111,7 @@ fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
     match ctx.reader.resolve(&target) {
         Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
-        Err(ReadError::NotFound) => Err(ExErr::NotFound(cid.to_string())),
+        Err(ReadError::NotFound) => Err(ExErr::NotFound(format!("contract {cid} not found"))),
         Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
     }
 }
@@ -153,7 +168,7 @@ fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8],
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_exercise_choice(&mut store, &to_wit(code_ref), contract_arg, choice, choice_arg).map_err(trap)? {
         Ok(bytes) => Ok(bytes),
-        Err(msg) => Err(ExErr::Reject(msg)),
+        Err(msg) => Err(ExErr::Reject(format!("Exercise on {code_ref} failed: {msg}"))),
     }
 }
 

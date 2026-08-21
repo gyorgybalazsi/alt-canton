@@ -37,8 +37,12 @@ impl Choice for Tick {
 }
 
 /// A choice wired into exercise_choice but NOT into the controllers export, so
-/// that export falls through to vec![]. This is the hand-written dispatch
+/// that export falls through to `Ok(vec![])`. This is the hand-written dispatch
 /// omission from #18. The host MUST reject the exercise.
+///
+/// `Ok`, not `Err`, matters. Every export carries an error channel now, so a
+/// guest can name a key it does not know. This one answers an empty party set
+/// instead, which is the fault the host must still defend against.
 #[derive(Serialize, Deserialize)]
 pub struct Mute;
 #[altcanton_contract::choice]
@@ -66,10 +70,10 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => ac::run_choice::<Tick>(&HostLedger, &ca, &a),
             ("probes", "Ticker", "Mute") => ac::run_choice::<Mute>(&HostLedger, &ca, &a),
-            _ => Err(format!("no choice {c} on {}#{}", code.module, code.name)),
+            _ => Err(format!("no choice {c}")),
         }
     }
-    fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {
+    fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
         match (code.module.as_str(), code.name.as_str()) {
             ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca),
             ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca),
@@ -79,30 +83,42 @@ impl Guest for Component {
             ("probes", "Naughty") => {
                 let _ = imports::create(
                     &bindings::CodeRef { module: "probes".into(), name: "Naughty".into() }, &ca);
-                vec!["alice".into()]
+                Ok(vec!["alice".into()])
             }
-            _ => vec![],
+            // Accepts in `precond` and refuses here. A derived table cannot do
+            // that: `do_create` calls `precond` first, on the same code ref and
+            // the same bytes, so a key this export would reject fails there
+            // first. Only a hand-written table separates the two, which is what
+            // gives the `Signatories on … failed:` wording its one live path.
+            ("probes", "Refuses") => Err("this guest declines to answer".into()),
+            // Still silent, deliberately. The error channel lets a guest name its
+            // own fault, and this rig proves the host defends itself against one
+            // that does not.
+            _ => Ok(vec![]),
         }
     }
     // Deliberate, in the same way as the missing `Mute` row noted just below: this export
     // ignores its template argument entirely. It is currently harmless only because `Ticker`
     // and `Silent` declare no observer. Adding an observer to either without wiring this
     // export would hide it from every projection.
-    fn observers(_code: bindings::CodeRef, _ca: Vec<u8>) -> Vec<String> { vec![] }
-    // `Mute` deliberately has no arm here: this export falls through to vec![]
-    // for it, even though exercise_choice and consuming both know it. See `Mute`.
-    fn controllers(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+    fn observers(_code: bindings::CodeRef, _ca: Vec<u8>) -> Result<Vec<String>, String> { Ok(vec![]) }
+    // `Mute` deliberately has no arm here, even though exercise_choice and
+    // consuming both know it. See `Mute` for why the fall-through answers `Ok`.
+    fn controllers(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => ac::choice_controllers::<Tick>(&ca, &a),
-            _ => vec![],
+            // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
+            // empty party set, because that is the fault this rig measures. An
+            // error here would measure the new channel instead.
+            _ => Ok(vec![]),
         }
     }
-    fn choice_observers(_code: bindings::CodeRef, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn consuming(code: bindings::CodeRef, c: String) -> bool {
+    fn choice_observers(_code: bindings::CodeRef, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
-            ("probes", "Ticker", "Tick") => ac::choice_consuming::<Tick>(),
-            ("probes", "Ticker", "Mute") => ac::choice_consuming::<Mute>(),
-            _ => false,
+            ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
+            ("probes", "Ticker", "Mute") => Ok(ac::choice_consuming::<Mute>()),
+            _ => Ok(false),
         }
     }
     fn precond(code: bindings::CodeRef, ca: Vec<u8>) -> Result<(), String> {

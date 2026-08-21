@@ -163,7 +163,13 @@ fn unresolvable_target_is_interp_error() {
             argument: json!(null), consuming: true, consequences: vec![],
         })],
     };
-    assert!(matches!(check_conformance(&interp, &tx), Err(ConformanceError::Interp(_))));
+    // Assert the text, not only the variant. `interp::resolve` builds this message and
+    // this file used to add its own "unresolvable target: " prefix on top. The two are
+    // one decision, so a test that reads only the variant lets either half regress alone.
+    match check_conformance(&interp, &tx) {
+        Err(ConformanceError::Interp(msg)) => assert_eq!(msg, "contract ghost not found"),
+        other => panic!("expected Interp, got {other:?}"),
+    }
 }
 
 // Root Fetch reinterpret path: a faithful fetch of a committed contract (via the reader)

@@ -65,14 +65,21 @@ pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::MODU
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
 
-pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Vec<Party> { decode::<T>(ca).map(|t| t.signatories()).unwrap_or_default() }
-pub fn tpl_observers<T: Template>(ca: &[u8]) -> Vec<Party> { decode::<T>(ca).map(|t| t.observers()).unwrap_or_default() }
+// These four propagate a decode failure rather than answering emptily. An
+// undecodable argument used to reach the host as an empty party set, which the
+// host reported as an author who computed no parties.
+pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Result<Vec<Party>, String> { Ok(decode::<T>(ca)?.signatories()) }
+pub fn tpl_observers<T: Template>(ca: &[u8]) -> Result<Vec<Party>, String> { Ok(decode::<T>(ca)?.observers()) }
 pub fn tpl_precond<T: Template>(ca: &[u8]) -> Result<(), String> { decode::<T>(ca)?.precond() }
-pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party> {
-    match (decode::<C::Tpl>(ca), decode::<C>(a)) { (Ok(t), Ok(c)) => c.controllers(&t), _ => Vec::new() }
+// The contract argument decodes first in both, matching `run_choice` below. When
+// both arguments are malformed, every export then reports the same one.
+pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Result<Vec<Party>, String> {
+    let tpl = decode::<C::Tpl>(ca)?;
+    Ok(decode::<C>(a)?.controllers(&tpl))
 }
-pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Vec<Party> {
-    match (decode::<C::Tpl>(ca), decode::<C>(a)) { (Ok(t), Ok(c)) => c.choice_observers(&t), _ => Vec::new() }
+pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Result<Vec<Party>, String> {
+    let tpl = decode::<C::Tpl>(ca)?;
+    Ok(decode::<C>(a)?.choice_observers(&tpl))
 }
 pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
 pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &[u8], a: &[u8]) -> Result<Vec<u8>, String> {
@@ -125,7 +132,7 @@ mod tests {
         let ca = encode(&Sample { owner: "alice".into(), count: 4 });
         let a = encode(&Bump);
         assert!(choice_consuming::<Bump>());
-        assert_eq!(choice_controllers::<Bump>(&ca, &a), vec!["alice".to_string()]);
+        assert_eq!(choice_controllers::<Bump>(&ca, &a), Ok(vec!["alice".to_string()]));
         let out = run_choice::<Bump>(&l, &ca, &a).unwrap();
         assert_eq!(out, b"local:0");
         let created = l.created.borrow();

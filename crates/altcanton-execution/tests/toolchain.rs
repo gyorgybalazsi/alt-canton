@@ -43,10 +43,11 @@ fn loads_component_and_calls_consuming() {
     // This file carries its own `bindgen!`, so its `CodeRef` is a distinct type
     // from the host crate's and `wire::to_wit` does not apply. Built inline.
     let counter = ledger::CodeRef { module: "counter".into(), name: "Counter".into() };
-    assert!(bindings.call_consuming(&mut store, &counter, "Increment").unwrap());
-    // The only assertion in the suite that pins a silent fall-through on the
-    // real compiled component, rather than on the in-crate macro tests.
-    assert!(!bindings.call_consuming(&mut store, &counter, "Nope").unwrap());
+    assert_eq!(bindings.call_consuming(&mut store, &counter, "Increment").unwrap(), Ok(true));
+    // The only assertion in the suite that reads the error channel on the real
+    // compiled component, rather than on the in-crate macro tests.
+    let err = bindings.call_consuming(&mut store, &counter, "Nope").unwrap().unwrap_err();
+    assert!(err.contains("Nope"), "message should name the choice, got: {err}");
     let ca = serde_json::to_vec(&serde_json::json!({"owner":"alice","count":0})).unwrap();
-    assert_eq!(bindings.call_signatories(&mut store, &counter, &ca).unwrap(), vec!["alice".to_string()]);
+    assert_eq!(bindings.call_signatories(&mut store, &counter, &ca).unwrap(), Ok(vec!["alice".to_string()]));
 }
