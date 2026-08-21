@@ -272,6 +272,17 @@ node.Counter {
 "#
 }
 
+/// The guide's six queries live beside this file as `.cypher`, and `docs/demo-cypher.md` shows the
+/// same text. The files are the source, and the doc quotes them. `tests/guide_queries.rs` fails when
+/// the two drift, which is what issue #23 item 3 asked for. Each file ends with a newline, so every
+/// use trims it.
+const Q_LEDGER: &str = include_str!("guide/ledger.cypher");
+const Q_CONTRACTS_HELD: &str = include_str!("guide/contracts_held.cypher");
+const Q_DIVULGED_EVENTS: &str = include_str!("guide/divulged_events.cypher");
+const Q_TRANSACTION_STRUCTURE: &str = include_str!("guide/transaction_structure.cypher");
+const Q_WHO_SEES_WHAT: &str = include_str!("guide/who_sees_what.cypher");
+const Q_PROGRESS: &str = include_str!("guide/progress.cypher");
+
 /// The guide Neo4j Browser plays when it connects to this participant's store.
 fn guide_html(who: &str) -> String {
     let other = if who == "alice" { "bob" } else { "alice" };
@@ -284,7 +295,7 @@ fn guide_html(who: &str) -> String {
                  the two of them added together. Click a query to run it, and star it to keep it \
                  in Favourites."
             ),
-            "MATCH (n) WHERE NOT n:Counter\nOPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Counter\nRETURN n, r, m",
+            Q_LEDGER.trim_end(),
         ),
         slide(
             "Contracts held",
@@ -294,7 +305,7 @@ fn guide_html(who: &str) -> String {
              differ on the Private contract, which bob never saw at all. Both hold the Revealed \
              one, which the Reveal exercise created — bob only through divulgence. The ids are \
              content-addressed, so they are SHA-256 of what the contract holds.",
-            "MATCH (c:Created)\nRETURN c.contract_id AS contract, c.template_module AS module,\n       c.template_name AS template,\n       NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,\n       c{.*} AS properties\nORDER BY c.offset",
+            Q_CONTRACTS_HELD.trim_end(),
         ),
         slide(
             "Divulged events",
@@ -302,7 +313,7 @@ fn guide_html(who: &str) -> String {
              witnessed an action on a contract it is not a stakeholder of, so it keeps the event \
              and stores no contract it was never told about. Empty for alice, one row for bob: \
              the Reveal exercise, whose target — the Private contract — bob never saw.",
-            "MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }\nRETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties",
+            Q_DIVULGED_EVENTS.trim_end(),
         ),
         slide(
             "Transaction structure",
@@ -313,19 +324,19 @@ fn guide_html(who: &str) -> String {
              exercise to the contract it created. Bob has that edge too: he witnessed the \
              exercise, so divulgence gave him its consequence, a contract he is not a stakeholder \
              of.",
-            "MATCH (t:Transaction)-[a:ACTION]->(root)\nOPTIONAL MATCH (root)-[c:CONSEQUENCE]->(child)\nRETURN t.offset AS seq, a.index AS action_index, labels(root)[0] AS root_kind,\n       coalesce(root.contract_id, root.choice_name) AS root_is,\n       child.contract_id AS consequence\nORDER BY seq, action_index",
+            Q_TRANSACTION_STRUCTURE.trim_end(),
         ),
         slide(
             "Who sees what",
             "The party roles this participant recorded. A participant only ever stores roles on \
              events it witnessed.",
-            "MATCH (n)-[r:SIGNATORY|OBSERVER|ACTED|CHOICE_OBSERVER]->(p:Party)\nRETURN labels(n)[0] AS node, coalesce(n.contract_id, n.choice_name) AS what,\n       type(r) AS role, p.party_id AS party\nORDER BY what, role",
+            Q_WHO_SEES_WHAT.trim_end(),
         ),
         slide(
             "Progress through the stream",
             "The counter holds the next expected sequence, so subtract one. Both participants \
              reach 4. Bob applied every message but witnessed nothing in three of them.",
-            "MATCH (c:Counter {name:'applied_seq'}) RETURN c.value - 1 AS applied_through",
+            Q_PROGRESS.trim_end(),
         ),
     ]
     .concat();

@@ -197,9 +197,11 @@ property. Neo4j Bloom would style on more, but it needs the Enterprise image and
 `just demo-layer3-up` deliberately does not require.
 
 > **Keep this current.** These queries target the projection written by
-> `crates/altcanton-view/src/pipeline.rs`, and the demo in
-> `crates/altcanton-participant/examples/demo_layer3.rs`, which serves the same queries as guide
-> slides. Change one, change the other.
+> `crates/altcanton-view/src/pipeline.rs`. Six of them are also the demo's guide slides, and those
+> six live in `crates/altcanton-participant/examples/guide/*.cypher`. **The `.cypher` files are the
+> source, and the blocks below quote them.** Edit a file, then update its block. A `//` comment line
+> above a query belongs to this document alone. `crates/altcanton-participant/tests/guide_queries.rs`
+> fails when a block no longer holds its file's text.
 
 ## How a participant store differs
 
@@ -225,7 +227,8 @@ Run this in **both** browsers. The results differ, and that is the whole point.
 ```cypher
 // Every contract this participant holds, and whether it is still active.
 MATCH (c:Created)
-RETURN c.contract_id AS contract, c.template_module AS module, c.template_name AS template,
+RETURN c.contract_id AS contract, c.template_module AS module,
+       c.template_name AS template,
        NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,
        c{.*} AS properties
 ORDER BY c.offset
