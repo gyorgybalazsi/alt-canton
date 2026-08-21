@@ -10,6 +10,11 @@
 # ...except committed test fixtures built from those guests
 !crates/*/tests/fixtures/*.wasm
 
+# cargo-component writes a guest bindings file here when it resolves the host crate, which owns
+# the shared WIT the guests point at. Every real guest's src/bindings.rs is committed, so this
+# needs a path rule rather than a filename one.
+crates/altcanton-execution/src/bindings.rs
+
 # Editor / OS cruft
 .DS_Store
 *.swp

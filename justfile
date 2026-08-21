@@ -93,8 +93,16 @@ demo-layer3-up: neo4j-layer3
     cargo run -p altcanton-participant --example demo_layer3
 
 # Run the full workspace test suite (needs Docker for the integration tests)
-test:
+test: test-contracts
     cargo test --workspace
+
+# Run each guest crate's own tests on the host target. The guests sit outside the workspace, so
+# `cargo test --workspace` does not reach them. Each one pins the code refs the host registers.
+test-contracts:
+    cd example-contracts/counter && cargo test
+    cd example-contracts/iou && cargo test
+    cd example-contracts/disclosure && cargo test
+    cd adversarial-guests/probes && cargo test
 
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
 lint:

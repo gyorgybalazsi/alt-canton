@@ -6,8 +6,18 @@ version = 4
 name = "altcanton-contract"
 version = "0.0.0"
 dependencies = [
+ "altcanton-contract-macros",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "altcanton-contract-macros"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]

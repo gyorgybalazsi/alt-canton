@@ -1,7 +1,8 @@
 # alt-canton — Declare a package's module once, derive every name
 
-**Status:** Drafted 2026-08-21, revised the same day after one verification pass. Not planned, not
-implemented.
+**Status:** Drafted 2026-08-21, revised the same day after one verification pass, then **corrected
+after implementation** — §10.1's fourth count was false and §7.1 understated the reason. Implemented
+on PR #26, which the pilot's proc-macro decision settled at §12 item 5.
 **Scope:** Sub-project 3 of the guest-dispatch work. A contract author writes 22 string constants across
 the four guests today. This derives `Template::NAME` and `Choice::NAME` from the Rust identifier, and
 declares `MODULE` once per crate instead of once per template. It changes the author-facing surface,
@@ -10,7 +11,8 @@ which is why it is its own sub-project. It also closes §14 item 6 of
 against a proc macro — and §10.1 now recommends the proc macro, for reasons the earlier draft of this
 spec had wrong.
 
-**One question goes to the pilot before a plan is worth writing.** §10.1 and §12 item 5 carry it.
+**The one question this spec put to the pilot is answered.** They chose the attribute proc macro on
+2026-08-21. §10.1 and §12 item 5 carry the question and the reasoning.
 
 ## 1. Purpose
 
@@ -315,9 +317,11 @@ and the guards still earn their three lines.
 ### 7.1 A forgotten or misplaced `module!` reports a missing constant
 
 Measured: `error[E0425]: cannot find value '__ALTCANTON_MODULE' in the crate root`, pointing at the
-`template!` invocation. `macro_rules!` cannot detect the absence of an earlier item, so an authored
-message is out of reach. The same error appears when `module!` is invoked inside a module rather than at
-the crate root, which is the likelier mistake.
+invocation, once per derived template. **No macro can detect the absence of an earlier item**, because
+a macro sees only the item it is attached to. So an authored message is out of reach for the proc macro
+as much as for `macro_rules!`, and §10.1's fourth count was wrong to claim otherwise. The same error
+appears when `module!` is invoked inside a module rather than at the crate root, which is the likelier
+mistake.
 
 The constant's name is the mitigation. `__ALTCANTON_MODULE` appears nowhere else, so the error is
 searchable, and `docs/contract-language.md` will answer it. An author hits this once per package.
@@ -388,21 +392,35 @@ An attribute macro on an impl block sees the self type, so it can inject both co
 **The earlier draft of this spec declined it on a false cost**, saying it needed three new dependencies.
 §12.1 of the codegen spec had already measured the opposite, and the verification pass confirmed it from a
 guest build log: `proc-macro2`, `quote` and `syn` are **already compiled by every guest build**, because
-`serde`'s derive is itself a proc macro. The real cost is one new workspace crate and zero new
-dependencies.
+`serde`'s derive is itself a proc macro. ~~The real cost is one new workspace crate and zero new
+dependencies.~~
 
-With the numbers corrected, the proc macro is the better option on four counts:
+**Corrected on PR #26: one new workspace crate and one third-party compilation unit.** That
+measurement read `iou`'s lock alone, and the four guest locks are not alike. `disclosure`'s lock
+already carried **syn 3**, the other three carried syn 2, and one source cannot compile against both
+majors, because syn 3 drops the negative-impl marker from `ItemImpl::trait_`. The pilot chose syn 3,
+so the workspace and the three older guest locks each gain one syn unit until they update, and
+`disclosure` gains none. `quote` and `proc-macro2` were already everywhere, as claimed.
+
+With the numbers corrected, the proc macro is the better option on three counts. A fourth, claimed
+here before implementation, turned out to be false; it is struck through below and §7.1 carries the
+measurement.
 
 - it keeps `impl Template for Iou` in the source, answering §7.2;
 - it reads as ordinary Rust, so no author has to learn a macro body grammar;
 - it does not need `crate::__ALTCANTON_MODULE` inside a `macro_rules!` definition, so it avoids the
   second `#[allow(clippy::crate_in_macro_def)]` and the `clippy --fix` footgun `HANDOVER.md` warns about;
-- it can emit an authored error for a missing `module!`, which §7.1 cannot.
+- ~~it can emit an authored error for a missing `module!`, which §7.1 cannot.~~ **False, measured on
+  PR #26.** A macro of either kind sees only the item it is attached to, so neither can detect a
+  missing sibling item. The proc macro gives the identical `E0425`. What it does author instead — and
+  `macro_rules!` cannot — is an error for a hand-written `NAME` or `MODULE` under the attribute, for
+  the wrong trait, for an inherent impl, and for a generic self type. Ten unit tests assert those
+  messages, because the expansion is a plain function over a `TokenStream`.
 
 Against it: one new crate, proc-macro build and debug ergonomics, and a `macro_rules!` version that is
 already measured working end to end.
 
-**This spec recommends the proc macro and leaves the decision to the pilot**, because it changes the
+**This spec recommended the proc macro and left the decision to the pilot, who chose it**, because it changes the
 author-facing surface and the workspace layout. §12 item 5 says ask before writing the plan, since a plan
 written against the wrong one is wasted.
 
@@ -459,5 +477,5 @@ Rust for a reason. Rejected.
 4. **The order of work.** `altcanton-contract` first, then the guests, then the fixtures, then the docs.
    The workspace stays green throughout, because the traits do not change and hand-written impls stay
    legal — unlike sub-project 2, which could not.
-5. **§10.1 goes to the pilot first.** `macro_rules!` or a proc macro. This spec recommends the proc macro
+5. **§10.1 went to the pilot first, and they chose the proc macro.** `macro_rules!` or a proc macro. This spec recommends the proc macro
    on corrected costs, and a plan written against the losing option is wasted work.

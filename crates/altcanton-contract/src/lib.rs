@@ -2,6 +2,25 @@ use serde::{Serialize, de::DeserializeOwned};
 
 mod guest;
 pub use guest::{count_pair, count_triple, str_eq, Listed};
+pub use altcanton_contract_macros::{choice, template};
+
+/// Declares this package's module name, once per crate.
+///
+/// Invoke it at the **crate root**. `#[template]` derives `Template::MODULE` from
+/// `crate::__ALTCANTON_MODULE`, so an invocation inside a module is not found, and rustc then
+/// reports `cannot find value '__ALTCANTON_MODULE' in the crate root`.
+#[macro_export]
+macro_rules! module {
+    ($m:literal) => {
+        pub(crate) const __ALTCANTON_MODULE: &str = $m;
+    };
+}
+
+// The `guest!` test module's templates derive their MODULE from this. A crate carries one derived
+// module name, so `tests::Sample`/`tests::Bump` below stay hand-written on purpose — they are the
+// example that keeps the promise that a hand-written impl stays legal.
+#[cfg(test)]
+crate::module!("demo");
 
 /// Stands in for the `bindings` module `cargo component` generates in a guest crate, so the
 /// `guest!` macro can be exercised here without `cargo component` or a Wasm target. The real
@@ -67,6 +86,9 @@ mod tests {
     use std::cell::RefCell;
     use serde::{Serialize, Deserialize};
 
+    // Hand-written on purpose. A hand-written impl stays legal, and this is the example that
+    // proves it: a crate carries one derived module name, and `guest.rs`'s test module already
+    // claims "demo".
     #[derive(Serialize, Deserialize)] struct Sample { owner: String, count: i64 }
     impl Template for Sample {
         const MODULE: &'static str = "sample";

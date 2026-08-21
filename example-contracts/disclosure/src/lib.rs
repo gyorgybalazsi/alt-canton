@@ -13,15 +13,16 @@ mod bindings;
 use altcanton_contract::{self as ac, Choice, Ledger, Template};
 use serde::{Deserialize, Serialize};
 
+altcanton_contract::module!("disclosure");
+
 // ---- the author's contracts ----
 
 /// The owner signs it; the watcher only observes. A consuming exercise on it
 /// informs both, so both see it archived.
 #[derive(Serialize, Deserialize)]
 pub struct Shared { pub owner: String, pub watcher: String, pub amount: i64 }
+#[altcanton_contract::template]
 impl Template for Shared {
-    const MODULE: &'static str = "disclosure";
-    const NAME: &'static str = "Shared";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
     fn observers(&self) -> Vec<String> { vec![self.watcher.clone()] }
     fn precond(&self) -> Result<(), String> {
@@ -32,9 +33,8 @@ impl Template for Shared {
 /// The owner alone. Nobody else learns it exists.
 #[derive(Serialize, Deserialize)]
 pub struct Private { pub owner: String, pub amount: i64 }
+#[altcanton_contract::template]
 impl Template for Private {
-    const MODULE: &'static str = "disclosure";
-    const NAME: &'static str = "Private";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
 
@@ -42,9 +42,8 @@ impl Template for Private {
 /// of the `Reveal` holds it only by divulgence.
 #[derive(Serialize, Deserialize)]
 pub struct Revealed { pub owner: String, pub amount: i64 }
+#[altcanton_contract::template]
 impl Template for Revealed {
-    const MODULE: &'static str = "disclosure";
-    const NAME: &'static str = "Revealed";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
 
@@ -52,9 +51,9 @@ impl Template for Revealed {
 /// owner — that is what stops the two of them disagreeing about its state.
 #[derive(Serialize, Deserialize)]
 pub struct Archive;
+#[altcanton_contract::choice]
 impl Choice for Archive {
     type Tpl = Shared;
-    const NAME: &'static str = "Archive";
     const CONSUMING: bool = true;
     fn controllers(&self, t: &Shared) -> Vec<String> { vec![t.owner.clone()] }
     fn exercise(self, _l: &dyn Ledger, _t: Shared) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
@@ -64,9 +63,9 @@ impl Choice for Archive {
 /// exercise as a choice observer without being a stakeholder of either contract.
 #[derive(Serialize, Deserialize)]
 pub struct Reveal { pub to: String }
+#[altcanton_contract::choice]
 impl Choice for Reveal {
     type Tpl = Private;
-    const NAME: &'static str = "Reveal";
     const CONSUMING: bool = true;
     fn controllers(&self, t: &Private) -> Vec<String> { vec![t.owner.clone()] }
     fn choice_observers(&self, _t: &Private) -> Vec<String> { vec![self.to.clone()] }
@@ -78,4 +77,21 @@ impl Choice for Reveal {
 altcanton_contract::guest! {
     templates: [Shared, Private, Revealed],
     choices:   [Archive, Reveal],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The protocol identity this package answers for, written down as a fact. `Revealed` is the
+    /// one whose name reaches the wire through `ac::create`, so a rename there shows up as a
+    /// differing contract id rather than as a failed dispatch.
+    #[test]
+    fn code_refs_are_the_ones_the_host_registers() {
+        assert_eq!((Shared::MODULE, Shared::NAME), ("disclosure", "Shared"));
+        assert_eq!((Private::MODULE, Private::NAME), ("disclosure", "Private"));
+        assert_eq!((Revealed::MODULE, Revealed::NAME), ("disclosure", "Revealed"));
+        assert_eq!(<Archive as Choice>::NAME, "Archive");
+        assert_eq!(<Reveal as Choice>::NAME, "Reveal");
+    }
 }
