@@ -48,7 +48,7 @@ Each was broken on purpose and each names the offending type. None is covered by
 
 | Guard | Mechanism | Message |
 |---|---|---|
-| one module per package | `str_eq` assertion | `a listed template belongs to another module` |
+| one module per package | `str_eq` assertion | `Note declares a different MODULE from the first listed template` |
 | no two templates share a key | `count_pair(..) == 1` | `Counter shares its MODULE and NAME with another listed template` |
 | no two choices share a key | `count_triple(..) == 1` | `Bump shares its template and NAME with another listed choice` |
 | a choice's template is listed | `Listed` trait bound | `the trait bound 'Ping: Listed' is not satisfied` |
@@ -58,9 +58,15 @@ always listed, so the `templates:` arms already cover it.
 
 ## Verified on this branch
 
-`cargo test --workspace -- --test-threads=1` — see the pull request for the measured total. Four Neo4j
-suites failed once with `PortNotExposed` on a loaded machine and passed on re-run; that is testcontainers,
-not this change.
+**207 passed, 0 failed, 1 ignored.** The count goes 191 → 207: 18 new tests, one renamed, and two deleted
+with the functions they covered.
+
+Measured in two groups, because a single `cargo test --workspace` flaked on this machine. Another
+project's containers were in a restart loop, and testcontainers then fails with `PortNotExposed` while
+Docker thrashes. The groups were `cargo test --workspace --exclude altcanton-store --exclude
+altcanton-view --exclude altcanton-ledger -- --test-threads=1` (174 passed, 1 ignored) and each of those
+three crates on its own (13, 14, 6). If a `PortNotExposed` appears, it is the environment; re-run the
+crate.
 
 `cargo clippy --all-targets` adds no warnings. The pre-existing seven live in `altcanton-view`,
 `altcanton-ledger`, `altcanton-ledger/examples/demo.rs`, `altcanton-execution/tests/conformance.rs` and
@@ -70,8 +76,9 @@ not this change.
 
 - **No CI exists.** No `.github/workflows`, and `gh pr checks` reports nothing. Every quality claim rests
   on a local run whose output you paste.
-- `cargo fmt --all --check` reports **450 diffs across 67 files**. That is pre-existing compact style, not
-  drift. Do not "fix" it. (An earlier handover said 422; it was measured at an older commit.)
+- `cargo fmt --all --check` reports **486 diffs across 68 files**, measured on this branch tip. That is
+  pre-existing compact style, not drift. Do not "fix" it. (`main` at `744af92` was 450 across 67; an
+  earlier handover said 422. Re-measure it rather than quoting one of these.)
 - **`altcanton-contract` is a path dependency of every guest crate.** Editing it changes all four `.wasm`
   fixtures, even for guests whose own source never changed. Expect fixture churn from any edit to that
   crate, and do not read it as a mistake.

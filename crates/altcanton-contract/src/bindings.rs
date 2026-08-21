@@ -16,7 +16,10 @@ pub trait Guest {
 }
 
 pub mod alt { pub mod contract { pub mod ledger {
-    #[derive(Clone, Debug, PartialEq)]
+    // wit-bindgen derives `Clone` and hand-writes `Debug`, and derives nothing
+    // else. Offering more here would let this crate compile something no guest
+    // can, and only `just build-contracts` would notice.
+    #[derive(Clone, Debug)]
     pub struct CodeRef { pub module: String, pub name: String }
     pub fn create(_code: &CodeRef, _args: &[u8]) -> String { "cid:0".to_string() }
     pub fn fetch(_cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }

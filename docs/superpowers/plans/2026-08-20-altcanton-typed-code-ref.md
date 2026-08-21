@@ -41,7 +41,7 @@ This change creates no file. Everything below is modified.
 
 | File | Change |
 |---|---|
-| `crates/altcanton-model/src/ids.rs` | `CodeRef` becomes a two-field struct with `new` and `Display`; `derive_contract_id` hashes two fields; six tests |
+| `crates/altcanton-model/src/ids.rs` | `CodeRef` becomes a two-field struct with `new` and `Display`; `derive_contract_id` hashes two fields; five tests |
 | `crates/altcanton-model/src/transaction.rs` | One test construction |
 | `crates/altcanton-proto/proto/transaction.proto` | A file-scope `CodeRef` message; `Create.code_ref` becomes it |
 | `crates/altcanton-proto/src/codec.rs` | Encode and decode the message |
@@ -826,7 +826,8 @@ fn count_pair_and_count_triple_distinguish_absent_unique_and_duplicated() {
     assert_eq!(super::count_pair(&tpls, "m", "U"), 1);
     assert_eq!(super::count_pair(&tpls, "m", "T"), 2);
     assert_eq!(super::count_pair(&tpls, "m", "Nope"), 0);
-    let chs = [("m", "T", "Go"), ("m", "T", "Go")];
+    let chs = [("m", "T", "Go"), ("m", "T", "Go"), ("m", "U", "Go")];
+    assert_eq!(super::count_triple(&chs, "m", "U", "Go"), 1);
     assert_eq!(super::count_triple(&chs, "m", "T", "Go"), 2);
     assert_eq!(super::count_triple(&chs, "m", "T", "Stop"), 0);
 }
@@ -861,7 +862,7 @@ Keep both `compile_error!` arms and the invocation form. The third arm's expansi
                     <$tpl as $crate::Template>::MODULE,
                     <$first as $crate::Template>::MODULE,
                 ),
-                "guest!: a listed template belongs to another module"
+                concat!("guest!: ", stringify!($tpl), " declares a different MODULE from the first listed template")
             );)*
 
             // 2. no two listed templates share a dispatch key. A const-eval

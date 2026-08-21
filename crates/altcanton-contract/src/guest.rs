@@ -120,7 +120,8 @@ macro_rules! guest {
                     <$tpl as $crate::Template>::MODULE,
                     <$first as $crate::Template>::MODULE,
                 ),
-                "guest!: a listed template belongs to another module"
+                concat!("guest!: ", stringify!($tpl),
+                        " declares a different MODULE from the first listed template")
             );)*
 
             // 2. no two listed templates share a dispatch key.
@@ -452,7 +453,8 @@ mod tests {
         assert_eq!(super::count_pair(&tpls, "m", "U"), 1);
         assert_eq!(super::count_pair(&tpls, "m", "T"), 2);
         assert_eq!(super::count_pair(&tpls, "m", "Nope"), 0);
-        let chs = [("m", "T", "Go"), ("m", "T", "Go")];
+        let chs = [("m", "T", "Go"), ("m", "T", "Go"), ("m", "U", "Go")];
+        assert_eq!(super::count_triple(&chs, "m", "U", "Go"), 1);
         assert_eq!(super::count_triple(&chs, "m", "T", "Go"), 2);
         assert_eq!(super::count_triple(&chs, "m", "T", "Stop"), 0);
     }

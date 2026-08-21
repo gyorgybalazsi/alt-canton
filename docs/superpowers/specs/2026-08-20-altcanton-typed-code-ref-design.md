@@ -251,6 +251,10 @@ null column into unit, and `String` rejects it, so `row.get::<String>` returns
 `StoreError::Backend`, so the read fails loudly. A `props`-map lookup would instead give an absent key,
 which is indistinguishable from an empty module.
 
+neo4rs reports only "Invalid type: unit value, expected a string", which does not say which column was
+null, so `resolve_contract` prefixes the property name onto the error. The new test asserts on that,
+which is what pins the cause rather than only the variant.
+
 `schema.rs` needs no change: no constraint and no index references `template_name`.
 
 Layer 1 §5 named `code_ref` as the candidate rename. This spec declines it. Keeping `template_name`
@@ -264,7 +268,8 @@ property.
 
 `pipeline.rs:221` writes both properties. `RESERVED` (declared at `pipeline.rs:32`, its strings on line
 33) gains `template_module`. The view
-keeps its own list, because its set differs: seven strings, including `choice_name` and `tmp_tx`.
+keeps its own list, because its set differs: eight strings after this change, including `choice_name`
+and `tmp_tx`.
 
 That const feeds two call sites: `check_payloads` (`pipeline.rs:93`), which returns
 `ApplyOutcome::Rejected`, and `write_props` (declared at `pipeline.rs:328`, its check on line 334), which returns
@@ -616,7 +621,7 @@ $(impl $crate::Listed for $tpl {})*
 const _: () = {
     $(assert!($crate::str_eq(
         <$tpl as $crate::Template>::MODULE, <$first as $crate::Template>::MODULE),
-        "guest!: a listed template belongs to another module");)*
+        concat!("guest!: ", stringify!($tpl), " declares a different MODULE from the first listed template"));)*
     const fn listed<T: $crate::Listed>() {}
     $(listed::<<$ch as $crate::Choice>::Tpl>();)*
 };

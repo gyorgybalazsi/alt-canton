@@ -173,12 +173,18 @@ altcanton_contract::guest! {
 ```
 
 `templates` lists every template the package defines, including ones with no choices. `choices` needs
-no template annotation, because `Choice::Tpl` carries the pairing.
+no template annotation, because `Choice::Tpl` carries the pairing. Listing every template is enforced,
+not asked for: a choice whose `Choice::Tpl` is absent from the list fails to compile with `the trait
+bound '_: Listed' is not satisfied`, which names the type to add.
 
 The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
-either, you get a duplicate-definition error. Listing a template from another package alongside one of
-this package's is a compile error. Two templates in the same module whose names collide shadow each
-other silently, and nothing catches that yet.
+either, you get a duplicate-definition error.
+
+Four `const`-evaluated guards reject a table that cannot dispatch. Listing a template from another
+package is a compile error. So is a second template with the same `MODULE` and `NAME` as one already
+listed, and so is a second choice with the same template and `NAME`. Each message names the offending
+type. A dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one
+on purpose.
 
 `Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
 `altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a

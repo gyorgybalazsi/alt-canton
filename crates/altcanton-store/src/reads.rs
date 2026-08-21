@@ -79,8 +79,12 @@ impl Neo4jStore {
         // then fails loudly. neo4rs deserializes a null column into unit and
         // `String` rejects it, so a node written before the split reports a
         // Backend error instead of yielding an empty module.
-        let module: String = row.get("module").map_err(|e| StoreError::Backend(e.to_string()))?;
-        let name: String = row.get("name").map_err(|e| StoreError::Backend(e.to_string()))?;
+        // Name the property in the error. neo4rs reports only "Invalid type: unit
+        // value, expected a string", which does not say which column was null.
+        let module: String = row.get("module")
+            .map_err(|e| StoreError::Backend(format!("template_module: {e}")))?;
+        let name: String = row.get("name")
+            .map_err(|e| StoreError::Backend(format!("template_name: {e}")))?;
         let code_ref = CodeRef::new(module, name);
         let props: HashMap<String, neo4rs::BoltType> =
             row.get("props").map_err(|e| StoreError::Backend(e.to_string()))?;
