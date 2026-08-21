@@ -22,7 +22,7 @@ impl WasiView for S {
     }
 }
 impl ledger::Host for S {
-    fn create(&mut self, _c: String, _a: Vec<u8>) -> wasmtime::Result<String> { Err(wasmtime::Error::msg("no")) }
+    fn create(&mut self, _c: ledger::CodeRef, _a: Vec<u8>) -> wasmtime::Result<String> { Err(wasmtime::Error::msg("no")) }
     fn fetch(&mut self, _c: String) -> wasmtime::Result<Result<Vec<u8>, String>> { Err(wasmtime::Error::msg("no")) }
     fn exercise(&mut self, _c: String, _ch: String, _a: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, String>> { Err(wasmtime::Error::msg("no")) }
     fn log(&mut self, _m: String) -> wasmtime::Result<()> { Ok(()) }
@@ -40,8 +40,13 @@ fn loads_component_and_calls_consuming() {
     let mut store = Store::new(&engine, S { wasi: WasiCtx::builder().build(), table: ResourceTable::new() });
     store.set_fuel(100_000_000).unwrap();
     let bindings = Contract::instantiate(&mut store, &component, &linker).unwrap();
-    assert!(bindings.call_consuming(&mut store, "Counter", "Increment").unwrap());
-    assert!(!bindings.call_consuming(&mut store, "Counter", "Nope").unwrap());
+    // This file carries its own `bindgen!`, so its `CodeRef` is a distinct type
+    // from the host crate's and `wire::to_wit` does not apply. Built inline.
+    let counter = ledger::CodeRef { module: "counter".into(), name: "Counter".into() };
+    assert!(bindings.call_consuming(&mut store, &counter, "Increment").unwrap());
+    // The only assertion in the suite that pins a silent fall-through on the
+    // real compiled component, rather than on the in-crate macro tests.
+    assert!(!bindings.call_consuming(&mut store, &counter, "Nope").unwrap());
     let ca = serde_json::to_vec(&serde_json::json!({"owner":"alice","count":0})).unwrap();
-    assert_eq!(bindings.call_signatories(&mut store, "Counter", &ca).unwrap(), vec!["alice".to_string()]);
+    assert_eq!(bindings.call_signatories(&mut store, &counter, &ca).unwrap(), vec!["alice".to_string()]);
 }

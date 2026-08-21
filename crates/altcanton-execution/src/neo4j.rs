@@ -1,5 +1,5 @@
 use crate::reader::{ContractReader, ReadError, ResolvedContract};
-use altcanton_model::{CodeRef, ContractId, PartyId};
+use altcanton_model::{ContractId, PartyId};
 use altcanton_store::Neo4jStore;
 use std::rc::Rc;
 
@@ -20,7 +20,7 @@ impl ContractReader for Neo4jReader {
         match row {
             None => Err(ReadError::NotFound),
             Some(r) => Ok(ResolvedContract {
-                code_ref: CodeRef(r.code_ref),
+                code_ref: r.code_ref,
                 arguments: r.arguments,
                 signatories: r.signatories.into_iter().map(PartyId).collect(),
                 observers: r.observers.into_iter().map(PartyId).collect(),

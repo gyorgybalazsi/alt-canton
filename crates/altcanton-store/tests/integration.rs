@@ -62,7 +62,7 @@ async fn commit_create_then_read_active() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({"x":1}) })
     ] };
     let committed = store.commit(&tx).await.unwrap();
@@ -78,7 +78,7 @@ async fn resolve_contract_returns_code_ref_and_arguments() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("bob".into())],
             arguments: json!({"x": 1}) })
     ] };
@@ -86,7 +86,7 @@ async fn resolve_contract_returns_code_ref_and_arguments() {
     let cid = &committed.contract_ids[0];
 
     let row = store.resolve_contract(cid).await.unwrap().unwrap();
-    assert_eq!(row.code_ref, "m#T");
+    assert_eq!(row.code_ref, CodeRef::new("m", "T"));
     assert_eq!(row.arguments, json!({"x": 1}));
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert_eq!(row.observers, vec!["bob".to_string()]);
@@ -102,7 +102,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     store.bootstrap().await.unwrap();
     // Create c, then commit two separate archiving transactions on it.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let committed = store.commit(&create).await.unwrap();
@@ -127,7 +127,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // correctness is established by code review of the explicit commit-or-rollback
     // branch in `Neo4jStore::commit()`, not by this assertion.
     let another = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     assert!(store.commit(&another).await.is_ok());
@@ -147,7 +147,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
 
     // Create c, then archive it via a consuming exercise.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let cid = store.commit(&create).await.unwrap().contract_ids[0].clone();
@@ -183,7 +183,7 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
 
     // Seed an active target c0 for the root exercise.
     let seed = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef("m#T".into()),
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
     ] };
     let c0 = store.commit(&seed).await.unwrap().contract_ids[0].clone();
@@ -191,7 +191,7 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
     // Root = non-consuming Exercise on c0 with two Create consequences (local 1, local 2).
     // Preorder indices: 0 = Exercise, 1 = create(1), 2 = create(2).
     let child = |local: u32| Action::Create(Create { contract_id: ContractId(format!("c{local}")),
-        code_ref: CodeRef("m#T".into()), signatories: NonEmpty::one(PartyId("alice".into())),
+        code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(PartyId("alice".into())),
         observers: vec![], arguments: json!({}) });
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: c0, choice: "Do".into(),
@@ -231,13 +231,13 @@ async fn resolve_contract_reconstructs_original_json() {
     let args = serde_json::json!({"amount": 100, "owner": "alice", "meta": {"ref": "r1"}, "tags": ["x","y"]});
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-rt".into()), code_ref: CodeRef("m#Iou".into()),
+            contract_id: ContractId("cid-rt".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: args.clone() })] };
     store.commit(&tx).await.unwrap();
 
     let row = store.resolve_contract(&ContractId("cid-rt".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, args); // byte-identical round-trip
-    assert_eq!(row.code_ref, "m#Iou");
+    assert_eq!(row.code_ref, CodeRef::new("m", "Iou"));
     assert!(row.active);
 }
 
@@ -247,7 +247,7 @@ async fn created_node_has_native_typed_properties() {
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-native".into()), code_ref: CodeRef("m#Iou".into()),
+            contract_id: ContractId("cid-native".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: serde_json::json!({"amount": 100, "owner": "alice", "meta": {"ref": "r1"}}),
         })] };
@@ -256,12 +256,19 @@ async fn created_node_has_native_typed_properties() {
     // amount comes back as a native integer; meta.ref as a native string; no blob.
     let mut rows = store.graph.execute(neo4rs::query(
         "MATCH (c:Created {contract_id:'cid-native'}) \
-         RETURN c.amount AS amount, c.`meta.ref` AS meta_ref, c.create_arguments AS blob"
+         RETURN c.amount AS amount, c.`meta.ref` AS meta_ref, c.create_arguments AS blob, \
+                c.template_module AS module, c.template_name AS name"
     )).await.unwrap();
     let row = rows.next().await.unwrap().unwrap();
     assert_eq!(row.get::<i64>("amount").unwrap(), 100);
     assert_eq!(row.get::<String>("meta_ref").unwrap(), "r1");
     assert!(row.get::<Option<String>>("blob").unwrap().is_none());
+    // Directional: reading the two properties by name is what pins which one
+    // holds which half of the code ref. `resolve_contract` round-trips both, so
+    // it passes even if the write and the read swap them. `template_name` now
+    // holds a template name, which is what it always claimed to.
+    assert_eq!(row.get::<String>("module").unwrap(), "m");
+    assert_eq!(row.get::<String>("name").unwrap(), "Iou");
 }
 
 #[tokio::test]
@@ -270,11 +277,21 @@ async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-reserved".into()), code_ref: CodeRef("m#T".into()),
+            contract_id: ContractId("cid-reserved".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: serde_json::json!({"offset": 7}), // collides with the structural `offset`
         })] };
     assert!(store.commit(&tx).await.is_err());
+
+    // A second, independent payload. One payload holding both keys would reject
+    // on `offset` and prove nothing about `template_module`.
+    let tx2 = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-reserved-module".into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: serde_json::json!({"template_module": 7}),
+        })] };
+    assert!(store.commit(&tx2).await.is_err());
 }
 
 #[tokio::test]
@@ -283,7 +300,7 @@ async fn create_payload_field_colliding_with_transient_name_is_rejected() {
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-reserved-tmp".into()), code_ref: CodeRef("m#T".into()),
+            contract_id: ContractId("cid-reserved-tmp".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
             arguments: serde_json::json!({"tmp_offset": 7}), // collides with the transient `tmp_offset`
         })] };
@@ -296,7 +313,7 @@ async fn exercised_node_has_native_arg_properties() {
     store.bootstrap().await.unwrap();
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-exercise-arg".into()), code_ref: CodeRef("m#T".into()),
+            contract_id: ContractId("cid-exercise-arg".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })] };
     let committed = store.commit(&create).await.unwrap();
     let cid = committed.contract_ids[0].clone();
@@ -316,4 +333,25 @@ async fn exercised_node_has_native_arg_properties() {
     assert_eq!(row.get::<String>("arg_to").unwrap(), "bob");
     assert_eq!(row.get::<i64>("arg_qty").unwrap(), 3);
     assert!(row.get::<Option<String>>("blob").unwrap().is_none());
+}
+
+/// A `Created` node written before the two-property split has no
+/// `template_module`. neo4rs deserializes a null column into unit and `String`
+/// rejects it, so the read is loud rather than yielding an empty module. That
+/// separates a stale node from `Ok(None)`, which means no node at all.
+#[tokio::test]
+async fn resolve_contract_rejects_a_node_with_no_template_module() {
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
+    store.graph.run(neo4rs::query(
+        "CREATE (c:Created {contract_id:'old-shape', template_name:'m#T', offset:0})"
+    )).await.unwrap();
+    let got = store.resolve_contract(&ContractId("old-shape".into())).await;
+    // Every `row.get` in `resolve_contract` maps its error to `Backend`, so the
+    // variant alone would not say which column failed. neo4rs does not name it,
+    // so `resolve_contract` prefixes the property onto the message.
+    let Err(altcanton_validation::StoreError::Backend(msg)) = got else {
+        panic!("expected a Backend error, got {got:?}")
+    };
+    assert!(msg.contains("template_module"), "the error should name the property, got: {msg}");
 }

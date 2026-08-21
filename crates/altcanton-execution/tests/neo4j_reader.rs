@@ -29,7 +29,7 @@ async fn neo4j_reader_resolve_round_trips_native_property_payload() {
     let args = json!({"amount": 42, "owner": "alice", "meta": {"ref": "r9"}, "tags": ["x", "y"]});
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-reader-rt".into()), code_ref: CodeRef("m#Iou".into()),
+            contract_id: ContractId("cid-reader-rt".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("bob".into())],
             arguments: args.clone() })] };
     store.commit(&tx).await.unwrap();
@@ -38,7 +38,7 @@ async fn neo4j_reader_resolve_round_trips_native_property_payload() {
     let resolved = reader.resolve(&ContractId("cid-reader-rt".into())).unwrap();
 
     assert_eq!(resolved.arguments, args); // byte-identical round-trip through the sync bridge
-    assert_eq!(resolved.code_ref, CodeRef("m#Iou".into()));
+    assert_eq!(resolved.code_ref, CodeRef::new("m", "Iou"));
     assert_eq!(resolved.signatories, vec![PartyId("alice".into())]);
     assert!(resolved.active);
 }

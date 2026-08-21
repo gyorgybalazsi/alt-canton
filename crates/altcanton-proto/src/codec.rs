@@ -95,7 +95,10 @@ fn action_to_proto(a: &Action) -> Result<tx::Action, LoweringError> {
     let kind = match a {
         Action::Create(c) => tx::action::Kind::Create(tx::Create {
             contract_id: c.contract_id.0.clone(),
-            code_ref: c.code_ref.0.clone(),
+            code_ref: Some(tx::CodeRef {
+                module: c.code_ref.module.clone(),
+                name: c.code_ref.name.clone(),
+            }),
             signatories: ps(&c.signatories),
             observers: ps(&c.observers),
             arguments: args_to_proto(&c.arguments)?,
@@ -121,7 +124,10 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
     Ok(match a.kind.as_ref().ok_or(CodecError::MissingField("Action.kind"))? {
         tx::action::Kind::Create(c) => Action::Create(Create {
             contract_id: ContractId(c.contract_id.clone()),
-            code_ref: CodeRef(c.code_ref.clone()),
+            code_ref: {
+                let cr = c.code_ref.as_ref().ok_or(CodecError::MissingField("Create.code_ref"))?;
+                CodeRef::new(cr.module.clone(), cr.name.clone())
+            },
             signatories: sp_required(&c.signatories, "Create.signatories")?,
             observers: sp(&c.observers),
             arguments: proto_to_args(&c.arguments)?,

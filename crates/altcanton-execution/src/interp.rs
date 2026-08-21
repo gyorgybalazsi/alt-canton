@@ -1,7 +1,7 @@
 use crate::builder::PartialTx;
 use crate::host::{fresh_store, ComponentRegistry, Contract, Mode};
 use crate::reader::{ContractReader, ReadError};
-use crate::wire::{parse_ref, split_code_ref};
+use crate::wire::{parse_ref, to_wit};
 use altcanton_model::transaction::Transaction;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use anyhow::anyhow;
@@ -34,17 +34,17 @@ pub struct InterpCtx {
 #[derive(Clone, Copy, Debug)]
 pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 
-pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
+pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<Vec<PartyId>, ExErr> {
-    let (module, template) = split_code_ref(code_ref);
-    let comp = component(ctx, module)?;
+    let comp = component(ctx, &code_ref.module)?;
+    let code = to_wit(code_ref);
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     let raw = match which {
-        PartyExport::Signatories => b.call_signatories(&mut store, template, contract_arg),
-        PartyExport::Observers => b.call_observers(&mut store, template, contract_arg),
-        PartyExport::Controllers => b.call_controllers(&mut store, template, contract_arg, choice, choice_arg),
-        PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, template, contract_arg, choice, choice_arg),
+        PartyExport::Signatories => b.call_signatories(&mut store, &code, contract_arg),
+        PartyExport::Observers => b.call_observers(&mut store, &code, contract_arg),
+        PartyExport::Controllers => b.call_controllers(&mut store, &code, contract_arg, choice, choice_arg),
+        PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, &code, contract_arg, choice, choice_arg),
     }.map_err(trap)?;
     Ok(raw.into_iter().map(PartyId).collect())
 }
@@ -56,29 +56,26 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
 /// An empty answer is a contract logic error: deterministic, reproducible, and
 /// the author's to fix. So it rejects, like a failed precondition, rather than
 /// trapping the guest.
-pub fn required_parties(ctx: &InterpCtx, code_ref: &str, which: PartyExport,
+pub fn required_parties(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<NonEmpty<PartyId>, ExErr> {
     let parties = party_list_export(ctx, code_ref, which, contract_arg, choice, choice_arg)?;
-    let (_, template) = split_code_ref(code_ref);
     NonEmpty::new(parties).map_err(|_| {
-        ExErr::Reject(format!("{which:?} on {template} returned no parties"))
+        ExErr::Reject(format!("{which:?} on {code_ref} returned no parties"))
     })
 }
 
-pub fn consuming_of(ctx: &InterpCtx, code_ref: &str, choice: &str) -> Result<bool, ExErr> {
-    let (module, template) = split_code_ref(code_ref);
-    let comp = component(ctx, module)?;
+pub fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
+    let comp = component(ctx, &code_ref.module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    b.call_consuming(&mut store, template, choice).map_err(trap)
+    b.call_consuming(&mut store, &to_wit(code_ref), choice).map_err(trap)
 }
 
-pub fn precond(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8]) -> Result<(), ExErr> {
-    let (module, template) = split_code_ref(code_ref);
-    let comp = component(ctx, module)?;
+pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8]) -> Result<(), ExErr> {
+    let comp = component(ctx, &code_ref.module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    match b.call_precond(&mut store, template, contract_arg).map_err(trap)? {
+    match b.call_precond(&mut store, &to_wit(code_ref), contract_arg).map_err(trap)? {
         Ok(()) => Ok(()),
         Err(msg) => Err(ExErr::Reject(format!("precondition failed: {msg}"))),
     }
@@ -104,13 +101,13 @@ fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
 }
 
-pub fn do_create(ctx: &InterpCtx, code_ref: &str, args: &[u8]) -> Result<ContractId, ExErr> {
+pub fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: &[u8]) -> Result<ContractId, ExErr> {
     let value: serde_json::Value = serde_json::from_slice(args)
         .map_err(|e| ExErr::Trap(anyhow!("bad create args json: {e}")))?;
     precond(ctx, code_ref, args)?;
     let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, args, "", &[])?;
     let obs = party_list_export(ctx, code_ref, PartyExport::Observers, args, "", &[])?;
-    ctx.builder.borrow_mut().record_create(CodeRef(code_ref.to_string()), value, sigs, obs)
+    ctx.builder.borrow_mut().record_create(code_ref.clone(), value, sigs, obs)
         .map_err(|e| ExErr::Reject(format!("bad create args: {e:?}")))
 }
 
@@ -129,7 +126,7 @@ pub fn run_exercise(ctx: &InterpCtx, cid: &str, choice: &str, arg: serde_json::V
     ctx.depth.set(d + 1);
     let out = (|| {
         let r = resolve(ctx, cid)?;
-        let code_ref = r.code_ref.0.clone();
+        let code_ref = r.code_ref.clone();
         let arg_bytes = serde_json::to_vec(&arg).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
         let contract_bytes = serde_json::to_vec(&r.arguments).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
         let consuming = consuming_of(ctx, &code_ref, choice)?;
@@ -149,13 +146,12 @@ pub fn run_exercise(ctx: &InterpCtx, cid: &str, choice: &str, arg: serde_json::V
     out
 }
 
-fn run_choice_body(ctx: &InterpCtx, code_ref: &str, contract_arg: &[u8],
+fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8],
     choice: &str, choice_arg: &[u8], actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
-    let (module, template) = split_code_ref(code_ref);
-    let comp = component(ctx, module)?;
+    let comp = component(ctx, &code_ref.module)?;
     let mut store = fresh_store(ctx, Mode::Update, actors);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    match b.call_exercise_choice(&mut store, template, contract_arg, choice, choice_arg).map_err(trap)? {
+    match b.call_exercise_choice(&mut store, &to_wit(code_ref), contract_arg, choice, choice_arg).map_err(trap)? {
         Ok(bytes) => Ok(bytes),
         Err(msg) => Err(ExErr::Reject(msg)),
     }
@@ -167,7 +163,7 @@ impl ContractReader for EmptyReader {
 }
 
 pub enum Command {
-    Create { code_ref: String, args: serde_json::Value },
+    Create { code_ref: CodeRef, args: serde_json::Value },
     Exercise { target: String, choice: String, arg: serde_json::Value },
     Fetch { target: String, actors: Vec<PartyId> },
 }
@@ -212,8 +208,8 @@ impl Interpreter {
         Self::finish(ctx, builder)
     }
 
-    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &str, args: serde_json::Value) -> Result<Transaction, ExErr> {
-        self.run_commands(submitters, seed, &[Command::Create { code_ref: code_ref.to_string(), args }])
+    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &CodeRef, args: serde_json::Value) -> Result<Transaction, ExErr> {
+        self.run_commands(submitters, seed, &[Command::Create { code_ref: code_ref.clone(), args }])
     }
     pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
         self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), choice: choice.to_string(), arg }])
@@ -232,7 +228,7 @@ impl Interpreter {
     pub fn reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr> {
         use altcanton_model::transaction::Action;
         let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
-            Action::Create(c) => Command::Create { code_ref: c.code_ref.0.clone(), args: c.arguments.clone() },
+            Action::Create(c) => Command::Create { code_ref: c.code_ref.clone(), args: c.arguments.clone() },
             Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), choice: ex.choice.clone(), arg: ex.argument.clone() },
             Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
         }).collect();

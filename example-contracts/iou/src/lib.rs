@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct Iou { pub owner: String, pub amount: i64 }
 impl Template for Iou {
-    const CODE_REF: &'static str = "iou#Iou";
+    const MODULE: &'static str = "iou";
+    const NAME: &'static str = "Iou";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
 #[derive(Serialize, Deserialize)]

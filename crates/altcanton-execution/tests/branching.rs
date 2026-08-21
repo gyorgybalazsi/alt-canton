@@ -1,3 +1,4 @@
+use altcanton_model::CodeRef;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -7,8 +8,8 @@ use std::rc::Rc;
 
 fn run(other_id: &str, other_amount: i64) -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", "iou#Iou", json!({"owner":"alice","amount":10}), &["alice"], &[]);
-    r.insert(other_id, "iou#Iou", json!({"owner":"bob","amount":other_amount}), &["bob"], &[]);
+    r.insert("1#0", CodeRef::new("iou", "Iou"), json!({"owner":"alice","amount":10}), &["alice"], &[]);
+    r.insert(other_id, CodeRef::new("iou", "Iou"), json!({"owner":"bob","amount":other_amount}), &["bob"], &[]);
     Interpreter::new(vec![("iou".into(), "tests/fixtures/iou.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "FetchAndFlag", json!({"other": other_id})).unwrap()

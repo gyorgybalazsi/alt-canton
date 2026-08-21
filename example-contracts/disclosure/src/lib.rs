@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct Shared { pub owner: String, pub watcher: String, pub amount: i64 }
 impl Template for Shared {
-    const CODE_REF: &'static str = "disclosure#Shared";
+    const MODULE: &'static str = "disclosure";
+    const NAME: &'static str = "Shared";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
     fn observers(&self) -> Vec<String> { vec![self.watcher.clone()] }
     fn precond(&self) -> Result<(), String> {
@@ -32,7 +33,8 @@ impl Template for Shared {
 #[derive(Serialize, Deserialize)]
 pub struct Private { pub owner: String, pub amount: i64 }
 impl Template for Private {
-    const CODE_REF: &'static str = "disclosure#Private";
+    const MODULE: &'static str = "disclosure";
+    const NAME: &'static str = "Private";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
 
@@ -41,7 +43,8 @@ impl Template for Private {
 #[derive(Serialize, Deserialize)]
 pub struct Revealed { pub owner: String, pub amount: i64 }
 impl Template for Revealed {
-    const CODE_REF: &'static str = "disclosure#Revealed";
+    const MODULE: &'static str = "disclosure";
+    const NAME: &'static str = "Revealed";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
 

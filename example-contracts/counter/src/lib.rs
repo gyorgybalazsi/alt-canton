@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct Counter { pub owner: String, pub count: i64 }
 impl Template for Counter {
-    const CODE_REF: &'static str = "counter#Counter";
+    const MODULE: &'static str = "counter";
+    const NAME: &'static str = "Counter";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> { if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) } }
 }

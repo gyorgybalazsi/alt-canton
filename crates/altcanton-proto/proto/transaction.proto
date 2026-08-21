@@ -13,9 +13,10 @@ message Action {
     Fetch fetch = 3;
   }
 }
+message CodeRef { string module = 1; string name = 2; }
 message Create {
   string contract_id = 1;
-  string code_ref = 2;
+  CodeRef code_ref = 2;
   repeated string signatories = 3;
   repeated string observers = 4;
   repeated FieldEntry arguments = 5;   // lowered field-map (dotted keys)

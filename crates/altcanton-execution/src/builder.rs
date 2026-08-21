@@ -68,7 +68,7 @@ mod tests {
     fn root_create_becomes_a_root_action() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
-        let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":0}), NonEmpty::one(p("alice")), vec![]).unwrap();
+        let id = b.record_create(CodeRef::new("counter", "Counter"), json!({"n":0}), NonEmpty::one(p("alice")), vec![]).unwrap();
         assert_eq!(id.0.len(), 64);
         let tx = b.finish();
         assert_eq!(tx.roots.len(), 1);
@@ -80,7 +80,7 @@ mod tests {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();                       // root
         b.push_frame();                       // exercise body
-        b.record_create(CodeRef("counter#Counter".into()), json!({"n":1}), NonEmpty::one(p("alice")), vec![]).unwrap();
+        b.record_create(CodeRef::new("counter", "Counter"), json!({"n":1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         let consequences = b.pop_frame();     // pull the body out
         b.record_exercise(altcanton_model::ContractId("0#0".into()),
             "Increment".into(), NonEmpty::one(p("alice")), vec![], json!({}), true, consequences);
@@ -97,14 +97,14 @@ mod tests {
         use altcanton_model::Seed;
         let mut b = PartialTx::new(vec![p("alice")], Seed([3u8; 32]));
         b.push_frame();
-        let id = b.record_create(CodeRef("m#T".into()), json!({"n": 1}), NonEmpty::one(p("alice")), vec![]).unwrap();
+        let id = b.record_create(CodeRef::new("m", "T"), json!({"n": 1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         // id is the 64-char hex SHA-256, not "local:0" / "0#0"
         assert_eq!(id.0.len(), 64);
         assert!(id.0.chars().all(|c| c.is_ascii_hexdigit()));
         // the in-tx table is keyed by the real id now
         assert!(b.local(&id).is_some());
         // a second identical create at index 1 gets a different id
-        let id2 = b.record_create(CodeRef("m#T".into()), json!({"n": 1}), NonEmpty::one(p("alice")), vec![]).unwrap();
+        let id2 = b.record_create(CodeRef::new("m", "T"), json!({"n": 1}), NonEmpty::one(p("alice")), vec![]).unwrap();
         assert_ne!(id, id2);
     }
 
@@ -112,7 +112,7 @@ mod tests {
     fn local_lookup_returns_recorded_contract() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
-        let id = b.record_create(CodeRef("counter#Counter".into()), json!({"n":5}), NonEmpty::one(p("bob")), vec![p("alice")]).unwrap();
+        let id = b.record_create(CodeRef::new("counter", "Counter"), json!({"n":5}), NonEmpty::one(p("bob")), vec![p("alice")]).unwrap();
         let lc = b.local(&id).unwrap();
         assert_eq!(lc.signatories, vec![p("bob")]);
         assert_eq!(lc.arguments, json!({"n":5}));

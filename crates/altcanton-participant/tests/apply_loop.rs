@@ -43,7 +43,7 @@ fn a_create() -> Transaction {
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("c0".into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
             arguments: serde_json::json!({"amount": 1}),

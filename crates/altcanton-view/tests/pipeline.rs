@@ -24,7 +24,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
         submitters: vec![PartyId(sig.into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: serde_json::json!({"v": 1}),
@@ -123,7 +123,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
         roots: vec![
             Action::Create(Create {
                 contract_id: ContractId(cid.into()),
-                code_ref: CodeRef("m#T".into()),
+                code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(sig.into())),
                 observers: vec![],
                 arguments: serde_json::json!({"v": 1}),
@@ -175,9 +175,21 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
 
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, serde_json::json!({"v": 1}));
-    assert_eq!(row.code_ref, "m#T");
+    assert_eq!(row.code_ref, CodeRef::new("m", "T"));
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
+
+    // The view writes the node and the store reads it. Reading the two
+    // properties by name is the only cross-crate check that both agree on which
+    // half is which; the typed read above round-trips and so cannot fail on a
+    // swap.
+    let mut r = store.inner.graph.execute(neo4rs::query(
+        "MATCH (c:Created {contract_id:'c0'}) \
+         RETURN c.template_module AS module, c.template_name AS name"
+    )).await.unwrap();
+    let props = r.next().await.unwrap().unwrap();
+    assert_eq!(props.get::<String>("module").unwrap(), "m");
+    assert_eq!(props.get::<String>("name").unwrap(), "T");
 }
 
 async fn count_label(store: &ParticipantStore, label: &str) -> i64 {
@@ -235,7 +247,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             consuming: false,
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c9".into()),
-                code_ref: CodeRef("m#T".into()),
+                code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("bob".into())),
                 observers: vec![],
                 arguments: serde_json::json!({}),
@@ -263,7 +275,7 @@ fn create_with_payload(cid: &str, sig: &str, args: serde_json::Value) -> Transac
         submitters: vec![PartyId(sig.into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId(cid.into()),
-            code_ref: CodeRef("m#T".into()),
+            code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
             arguments: args,
@@ -279,7 +291,7 @@ fn create_with_payload(cid: &str, sig: &str, args: serde_json::Value) -> Transac
 async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    for key in ["offset", "contract_id", "template_name", "tmp_tx", "tmp_offset"] {
+    for key in ["offset", "contract_id", "template_module", "template_name", "tmp_tx", "tmp_offset"] {
         let tx = create_with_payload("cx", "alice", serde_json::json!({key: 1}));
         let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
         assert!(

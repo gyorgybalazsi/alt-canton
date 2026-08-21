@@ -1,3 +1,4 @@
+use altcanton_model::CodeRef;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::PartyId;
@@ -6,7 +7,7 @@ use std::rc::Rc;
 
 fn tick() -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", "probes#Ticker", json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    r.insert("1#0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", json!(null)).unwrap()

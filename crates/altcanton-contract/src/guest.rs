@@ -1,40 +1,78 @@
 //! Generates a guest's WIT exports from its `Template` and `Choice` types.
 //!
-//! A guest must answer seven exported functions, each of which receives a template name as a
-//! string and has to recover the Rust type it names. Writing that by hand means writing the same
-//! name up to seven times, and an omission is silent in four of the seven. See
+//! A guest must answer seven exported functions, each of which receives a code ref and has to
+//! recover the Rust type it names. Writing that by hand means writing the same name up to seven
+//! times, and an omission is silent in five of the seven. See
 //! `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §2.
 
-/// True when two code refs name the same module, which is the text before the first `#`.
-///
-/// A ref with no `#` is its own module, matching `altcanton_execution::wire::split_code_ref`.
-pub const fn same_module(a: &str, b: &str) -> bool {
+/// Byte equality, usable in a `const` assertion. `str::eq` is not const on this
+/// toolchain, which is why this exists.
+pub const fn str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
     let mut i = 0;
-    loop {
-        let (a_done, b_done) = (i >= a.len(), i >= b.len());
-        if a_done || b_done {
-            return a_done && b_done;
-        }
-        let (x, y) = (a[i], b[i]);
-        if x == b'#' || y == b'#' {
-            return x == y;
-        }
-        if x != y {
+    while i < a.len() {
+        if a[i] != b[i] {
             return false;
         }
         i += 1;
     }
+    true
 }
+
+/// How many entries of `listed` hold this template key. The dispatch key is
+/// unique when the answer is one.
+pub const fn count_pair(listed: &[(&str, &str)], module: &str, name: &str) -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    while i < listed.len() {
+        if str_eq(listed[i].0, module) && str_eq(listed[i].1, name) {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// The same, for a choice key.
+pub const fn count_triple(
+    listed: &[(&str, &str, &str)], module: &str, name: &str, choice: &str,
+) -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    while i < listed.len() {
+        if str_eq(listed[i].0, module) && str_eq(listed[i].1, name) && str_eq(listed[i].2, choice) {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Marks a template as listed in a `guest!` invocation's `templates:` list.
+///
+/// The macro implements it for every listed template, then asserts the bound for every listed
+/// choice's `Choice::Tpl`. That is what makes the list type-level. A string comparison would let
+/// two different Rust types with the same `MODULE` and `NAME` satisfy each other, and then one
+/// export family would answer as one type while another answered as the other. Never implement
+/// this by hand.
+pub trait Listed {}
 
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
-/// The four per-choice exports iterate `choices`, and the three per-template exports iterate the
-/// union of `templates` and every listed choice's `Choice::Tpl`. So no template and no choice can
-/// be known to one export and unknown to another.
+/// The four per-choice exports iterate `choices`; the three per-template exports iterate
+/// `templates`. Four `const`-evaluated guards keep the two lists honest: every listed template
+/// belongs to one module, no two templates share a dispatch key, no two choices share one, and
+/// every listed choice's template is itself listed.
 ///
-/// `templates` lists what this package defines, never what it imports. A `const` assertion rejects
-/// a type whose `CODE_REF` names another module.
+/// A duplicate `match` arm is *not* what catches a colliding key. rustc suppresses
+/// `unreachable_patterns` for code expanded from a macro defined in another crate, which every
+/// guest is, so `#[deny(unreachable_patterns)]` inside this expansion would be inert. A
+/// const-evaluation panic is a hard error and crosses the crate boundary. See the design spec §7.5.
+///
+/// `templates` lists what this package defines, never what it imports.
 ///
 /// The expansion declares `HostLedger` and `Component` in the calling crate, and it resolves the
 /// generated bindings at `crate::bindings`.
@@ -62,27 +100,70 @@ macro_rules! guest {
         choices:   [$($ch:ty),* $(,)?]
         $(,)?
     ) => {
+        impl $crate::Listed for $first {}
+        $(impl $crate::Listed for $tpl {})*
+
         const _: () = {
+            const TPL_KEYS: &[(&str, &str)] = &[
+                (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME),
+                $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME),)*
+            ];
+            const CHOICE_KEYS: &[(&str, &str, &str)] = &[
+                $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                   <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                   <$ch as $crate::Choice>::NAME),)*
+            ];
+
+            // 1. every listed template belongs to this package's module.
             $(assert!(
-                $crate::same_module(
-                    <$tpl as $crate::Template>::CODE_REF,
-                    <$first as $crate::Template>::CODE_REF,
+                $crate::str_eq(
+                    <$tpl as $crate::Template>::MODULE,
+                    <$first as $crate::Template>::MODULE,
                 ),
-                "guest!: a listed template belongs to another module"
+                concat!("guest!: ", stringify!($tpl),
+                        " declares a different MODULE from the first listed template")
             );)*
+
+            // 2. no two listed templates share a dispatch key.
+            assert!(
+                $crate::count_pair(TPL_KEYS,
+                    <$first as $crate::Template>::MODULE,
+                    <$first as $crate::Template>::NAME) == 1,
+                concat!("guest!: ", stringify!($first),
+                        " shares its MODULE and NAME with another listed template")
+            );
             $(assert!(
-                $crate::same_module(
-                    <<$ch as $crate::Choice>::Tpl as $crate::Template>::CODE_REF,
-                    <$first as $crate::Template>::CODE_REF,
-                ),
-                "guest!: a listed choice's template belongs to another module"
+                $crate::count_pair(TPL_KEYS,
+                    <$tpl as $crate::Template>::MODULE,
+                    <$tpl as $crate::Template>::NAME) == 1,
+                concat!("guest!: ", stringify!($tpl),
+                        " shares its MODULE and NAME with another listed template")
             );)*
+
+            // 3. no two listed choices share a dispatch key.
+            $(assert!(
+                $crate::count_triple(CHOICE_KEYS,
+                    <<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                    <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                    <$ch as $crate::Choice>::NAME) == 1,
+                concat!("guest!: ", stringify!($ch),
+                        " shares its template and NAME with another listed choice")
+            );)*
+
+            // 4. every listed choice's template is itself listed, by type identity
+            //    rather than by name. This is what makes the per-template list
+            //    sufficient, so the exports need no union with Choice::Tpl.
+            const fn listed<T: $crate::Listed>() {}
+            $(listed::<<$ch as $crate::Choice>::Tpl>();)*
         };
 
         struct HostLedger;
         impl $crate::Ledger for HostLedger {
-            fn create(&self, code_ref: &str, args: &[u8]) -> String {
-                crate::bindings::alt::contract::ledger::create(code_ref, args)
+            fn create(&self, module: &str, name: &str, args: &[u8]) -> String {
+                crate::bindings::alt::contract::ledger::create(
+                    &crate::bindings::CodeRef { module: module.to_string(), name: name.to_string() },
+                    args,
+                )
             }
             fn fetch(&self, cid: &str) -> Result<Vec<u8>, String> {
                 crate::bindings::alt::contract::ledger::fetch(cid)
@@ -97,73 +178,68 @@ macro_rules! guest {
 
         struct Component;
         impl crate::bindings::Guest for Component {
-            fn exercise_choice(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name()
-                    && c == <$ch as $crate::Choice>::NAME
-                {
-                    return $crate::run_choice::<$ch>(&HostLedger, &ca, &a);
-                })*
-                Err(format!("no choice {c} on {t}"))
-            }
-            fn controllers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name()
-                    && c == <$ch as $crate::Choice>::NAME
-                {
-                    return $crate::choice_controllers::<$ch>(&ca, &a);
-                })*
-                Vec::new()
-            }
-            fn choice_observers(t: String, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name()
-                    && c == <$ch as $crate::Choice>::NAME
-                {
-                    return $crate::choice_observers_of::<$ch>(&ca, &a);
-                })*
-                Vec::new()
-            }
-            fn consuming(t: String, c: String) -> bool {
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name()
-                    && c == <$ch as $crate::Choice>::NAME
-                {
-                    return $crate::choice_consuming::<$ch>();
-                })*
-                false
-            }
-            fn signatories(t: String, ca: Vec<u8>) -> Vec<String> {
-                if t == <$first as $crate::Template>::name() {
-                    return $crate::tpl_signatories::<$first>(&ca);
+            fn exercise_choice(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
+                match (code.module.as_str(), code.name.as_str(), c.as_str()) {
+                    $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                       <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                       <$ch as $crate::Choice>::NAME)
+                        => $crate::run_choice::<$ch>(&HostLedger, &ca, &a),)*
+                    _ => Err(format!("no choice {c} on {}#{}", code.module, code.name)),
                 }
-                $(if t == <$tpl as $crate::Template>::name() {
-                    return $crate::tpl_signatories::<$tpl>(&ca);
-                })*
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name() {
-                    return $crate::tpl_signatories::<<$ch as $crate::Choice>::Tpl>(&ca);
-                })*
-                Vec::new()
             }
-            fn observers(t: String, ca: Vec<u8>) -> Vec<String> {
-                if t == <$first as $crate::Template>::name() {
-                    return $crate::tpl_observers::<$first>(&ca);
+            fn controllers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+                match (code.module.as_str(), code.name.as_str(), c.as_str()) {
+                    $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                       <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                       <$ch as $crate::Choice>::NAME)
+                        => $crate::choice_controllers::<$ch>(&ca, &a),)*
+                    _ => Vec::new(),
                 }
-                $(if t == <$tpl as $crate::Template>::name() {
-                    return $crate::tpl_observers::<$tpl>(&ca);
-                })*
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name() {
-                    return $crate::tpl_observers::<<$ch as $crate::Choice>::Tpl>(&ca);
-                })*
-                Vec::new()
             }
-            fn precond(t: String, ca: Vec<u8>) -> Result<(), String> {
-                if t == <$first as $crate::Template>::name() {
-                    return $crate::tpl_precond::<$first>(&ca);
+            fn choice_observers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+                match (code.module.as_str(), code.name.as_str(), c.as_str()) {
+                    $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                       <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                       <$ch as $crate::Choice>::NAME)
+                        => $crate::choice_observers_of::<$ch>(&ca, &a),)*
+                    _ => Vec::new(),
                 }
-                $(if t == <$tpl as $crate::Template>::name() {
-                    return $crate::tpl_precond::<$tpl>(&ca);
-                })*
-                $(if t == <<$ch as $crate::Choice>::Tpl as $crate::Template>::name() {
-                    return $crate::tpl_precond::<<$ch as $crate::Choice>::Tpl>(&ca);
-                })*
-                Err(format!("unknown template {t}"))
+            }
+            fn consuming(code: crate::bindings::CodeRef, c: String) -> bool {
+                match (code.module.as_str(), code.name.as_str(), c.as_str()) {
+                    $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                       <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                       <$ch as $crate::Choice>::NAME)
+                        => $crate::choice_consuming::<$ch>(),)*
+                    _ => false,
+                }
+            }
+            fn signatories(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {
+                match (code.module.as_str(), code.name.as_str()) {
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
+                        => $crate::tpl_signatories::<$first>(&ca),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
+                        => $crate::tpl_signatories::<$tpl>(&ca),)*
+                    _ => Vec::new(),
+                }
+            }
+            fn observers(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {
+                match (code.module.as_str(), code.name.as_str()) {
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
+                        => $crate::tpl_observers::<$first>(&ca),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
+                        => $crate::tpl_observers::<$tpl>(&ca),)*
+                    _ => Vec::new(),
+                }
+            }
+            fn precond(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Result<(), String> {
+                match (code.module.as_str(), code.name.as_str()) {
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
+                        => $crate::tpl_precond::<$first>(&ca),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
+                        => $crate::tpl_precond::<$tpl>(&ca),)*
+                    _ => Err(format!("unknown template {}#{}", code.module, code.name)),
+                }
             }
         }
 
@@ -181,7 +257,8 @@ mod tests {
     #[derive(Serialize, Deserialize)]
     pub struct Counter { pub owner: String, pub count: i64 }
     impl Template for Counter {
-        const CODE_REF: &'static str = "demo#Counter";
+        const MODULE: &'static str = "demo";
+        const NAME: &'static str = "Counter";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
         fn observers(&self) -> Vec<Party> { vec!["watcher".to_string()] }
         fn precond(&self) -> Result<(), String> {
@@ -193,7 +270,8 @@ mod tests {
     #[derive(Serialize, Deserialize)]
     pub struct Note { pub owner: String }
     impl Template for Note {
-        const CODE_REF: &'static str = "demo#Note";
+        const MODULE: &'static str = "demo";
+        const NAME: &'static str = "Note";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     }
 
@@ -208,13 +286,13 @@ mod tests {
         fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
     }
 
-    /// Known to the macro only through `Tick::Tpl`, never listed in `templates:`. Covers the
-    /// third per-template repetition group, which the other fixtures never reach because
-    /// `Counter` (the only `Choice::Tpl` in play elsewhere) is also listed directly.
+    /// Reached through `Tick::Tpl` as well as through `templates:`. Guard 4 requires
+    /// the second: a choice's template must be listed, by type.
     #[derive(Serialize, Deserialize)]
     pub struct Ping { pub owner: String }
     impl Template for Ping {
-        const CODE_REF: &'static str = "demo#Ping";
+        const MODULE: &'static str = "demo";
+        const NAME: &'static str = "Ping";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
         fn observers(&self) -> Vec<Party> { vec!["listener".to_string()] }
         fn precond(&self) -> Result<(), String> {
@@ -233,94 +311,151 @@ mod tests {
     }
 
     crate::guest! {
-        templates: [Counter, Note],
+        templates: [Counter, Note, Ping],
         choices:   [Bump, Tick],
     }
 
     fn counter_args() -> Vec<u8> { encode(&Counter { owner: "alice".into(), count: 1 }) }
 
+    fn demo(name: &str) -> crate::bindings::CodeRef {
+        crate::bindings::CodeRef { module: "demo".into(), name: name.into() }
+    }
+    /// A matching template name under a module this guest does not define.
+    fn foreign(name: &str) -> crate::bindings::CodeRef {
+        crate::bindings::CodeRef { module: "other".into(), name: name.into() }
+    }
+
     #[test]
     fn every_per_choice_export_answers_for_a_listed_choice() {
         let (ca, a) = (counter_args(), encode(&Bump));
-        assert!(Component::consuming("Counter".into(), "Bump".into()));
+        assert!(Component::consuming(demo("Counter"), "Bump".into()));
         assert_eq!(
-            Component::controllers("Counter".into(), ca.clone(), "Bump".into(), a.clone()),
+            Component::controllers(demo("Counter"), ca.clone(), "Bump".into(), a.clone()),
             vec!["alice".to_string()]
         );
         assert_eq!(
-            Component::choice_observers("Counter".into(), ca.clone(), "Bump".into(), a.clone()),
+            Component::choice_observers(demo("Counter"), ca.clone(), "Bump".into(), a.clone()),
             vec!["peer".to_string()]
         );
-        assert!(Component::exercise_choice("Counter".into(), ca, "Bump".into(), a).is_ok());
+        assert!(Component::exercise_choice(demo("Counter"), ca, "Bump".into(), a).is_ok());
     }
 
     #[test]
     fn every_per_template_export_answers_for_a_listed_template() {
         let ca = counter_args();
-        assert_eq!(Component::signatories("Counter".into(), ca.clone()), vec!["alice".to_string()]);
-        assert_eq!(Component::observers("Counter".into(), ca.clone()), vec!["watcher".to_string()]);
-        assert_eq!(Component::precond("Counter".into(), ca), Ok(()));
+        assert_eq!(Component::signatories(demo("Counter"), ca.clone()), vec!["alice".to_string()]);
+        assert_eq!(Component::observers(demo("Counter"), ca.clone()), vec!["watcher".to_string()]);
+        assert_eq!(Component::precond(demo("Counter"), ca), Ok(()));
     }
 
+    /// A template a choice reaches through `Choice::Tpl` is now also listed, and it
+    /// answers on all three per-template exports. Guard 4 is what forces the listing.
     #[test]
-    fn a_template_known_only_through_a_choices_tpl_still_gets_its_rows() {
+    fn a_choices_template_is_listed_and_answers() {
         let pa = encode(&Ping { owner: "carol".into() });
-        assert_eq!(Component::signatories("Ping".into(), pa.clone()), vec!["carol".to_string()]);
-        assert_eq!(Component::observers("Ping".into(), pa.clone()), vec!["listener".to_string()]);
-        assert_eq!(Component::precond("Ping".into(), pa), Ok(()));
+        assert_eq!(Component::signatories(demo("Ping"), pa.clone()), vec!["carol".to_string()]);
+        assert_eq!(Component::observers(demo("Ping"), pa.clone()), vec!["listener".to_string()]);
+        assert_eq!(Component::precond(demo("Ping"), pa), Ok(()));
     }
 
     #[test]
     fn a_template_with_no_choices_still_gets_its_rows() {
         let ca = encode(&Note { owner: "bob".into() });
-        assert_eq!(Component::signatories("Note".into(), ca.clone()), vec!["bob".to_string()]);
-        assert_eq!(Component::observers("Note".into(), ca.clone()), Vec::<String>::new());
-        assert_eq!(Component::precond("Note".into(), ca), Ok(()));
+        assert_eq!(Component::signatories(demo("Note"), ca.clone()), vec!["bob".to_string()]);
+        assert_eq!(Component::observers(demo("Note"), ca.clone()), Vec::<String>::new());
+        assert_eq!(Component::precond(demo("Note"), ca), Ok(()));
     }
 
     #[test]
     fn precond_still_reports_an_author_failure() {
         let ca = encode(&Counter { owner: "alice".into(), count: -1 });
-        assert_eq!(Component::precond("Counter".into(), ca), Err("count must be >= 0".to_string()));
+        assert_eq!(Component::precond(demo("Counter"), ca), Err("count must be >= 0".to_string()));
     }
 
     #[test]
     fn an_unknown_template_is_rejected_by_precond_and_named() {
-        let err = Component::precond("Nope".into(), counter_args()).unwrap_err();
+        let err = Component::precond(demo("Nope"), counter_args()).unwrap_err();
         assert!(err.contains("Nope"), "message should name the template, got: {err}");
     }
 
     #[test]
     fn an_unknown_choice_is_rejected_by_exercise_choice_and_named() {
-        let err = Component::exercise_choice("Counter".into(), counter_args(), "Ghost".into(), b"null".to_vec())
+        let err = Component::exercise_choice(demo("Counter"), counter_args(), "Ghost".into(), b"null".to_vec())
             .unwrap_err();
         assert!(err.contains("Ghost"), "message should name the choice, got: {err}");
     }
 
-    // Sub-project 2 gives these five exports an error channel. Pinning today's answers makes that
-    // change visible in a diff. See the spec, §9.1 and §14 item 1.
+    /// The module is part of the dispatch key now, so a matching name under another
+    /// module must not answer. This case owns the assertion that the message names
+    /// both halves of the code ref.
     #[test]
-    fn the_five_channelless_exports_stay_silent_for_now() {
-        let (ca, a) = (counter_args(), encode(&Bump));
-        assert_eq!(Component::signatories("Nope".into(), ca.clone()), Vec::<String>::new());
-        assert_eq!(Component::observers("Nope".into(), ca.clone()), Vec::<String>::new());
-        assert_eq!(
-            Component::controllers("Counter".into(), ca.clone(), "Ghost".into(), a.clone()),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            Component::choice_observers("Counter".into(), ca, "Ghost".into(), a),
-            Vec::<String>::new()
-        );
-        assert!(!Component::consuming("Counter".into(), "Ghost".into()));
+    fn a_foreign_module_is_rejected_by_precond_and_both_parts_are_named() {
+        let err = Component::precond(foreign("Counter"), counter_args()).unwrap_err();
+        assert!(err.contains("other"), "message should name the module, got: {err}");
+        assert!(err.contains("Counter"), "message should name the template, got: {err}");
     }
 
     #[test]
-    fn same_module_separates_packages() {
-        assert!(super::same_module("demo#Counter", "demo#Note"));
-        assert!(super::same_module("solo", "solo"));
-        assert!(!super::same_module("counter#C", "count#C"));
-        assert!(!super::same_module("demo#C", "otherpkg#C"));
-        assert!(!super::same_module("demo#C", "demo2#C"));
+    fn a_foreign_module_is_rejected_by_exercise_choice() {
+        let (ca, a) = (counter_args(), encode(&Bump));
+        assert!(Component::exercise_choice(foreign("Counter"), ca, "Bump".into(), a).is_err());
+    }
+
+    #[test]
+    fn a_foreign_module_stays_silent_on_signatories() {
+        assert_eq!(Component::signatories(foreign("Counter"), counter_args()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_foreign_module_stays_silent_on_consuming() {
+        assert!(!Component::consuming(foreign("Counter"), "Bump".into()));
+    }
+
+    /// A known module with an unknown template name, on a per-choice export.
+    /// Untested in any form before the key gained the module.
+    #[test]
+    fn an_unknown_template_stays_silent_on_controllers() {
+        let (ca, a) = (counter_args(), encode(&Bump));
+        assert_eq!(Component::controllers(demo("Nope"), ca, "Bump".into(), a), Vec::<String>::new());
+    }
+
+    // Sub-project 2's next piece gives these five exports an error channel. Pinning
+    // today's answers makes that change visible in a diff. See the codegen spec §14
+    // item 1.
+    #[test]
+    fn the_five_channelless_exports_stay_silent_for_now() {
+        let (ca, a) = (counter_args(), encode(&Bump));
+        assert_eq!(Component::signatories(demo("Nope"), ca.clone()), Vec::<String>::new());
+        assert_eq!(Component::observers(demo("Nope"), ca.clone()), Vec::<String>::new());
+        assert_eq!(
+            Component::controllers(demo("Counter"), ca.clone(), "Ghost".into(), a.clone()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            Component::choice_observers(demo("Counter"), ca, "Ghost".into(), a),
+            Vec::<String>::new()
+        );
+        assert!(!Component::consuming(demo("Counter"), "Ghost".into()));
+    }
+
+    #[test]
+    fn str_eq_separates_a_prefix_collision() {
+        assert!(super::str_eq("counter", "counter"));
+        assert!(!super::str_eq("counter", "count"));
+        assert!(!super::str_eq("count", "counter"));
+        assert!(!super::str_eq("demo", "demo2"));
+    }
+
+    /// Zero, one, more than one — the three answers guard 2 and guard 3 tell apart.
+    #[test]
+    fn count_pair_and_count_triple_distinguish_absent_unique_and_duplicated() {
+        let tpls = [("m", "T"), ("m", "U"), ("m", "T")];
+        assert_eq!(super::count_pair(&tpls, "m", "U"), 1);
+        assert_eq!(super::count_pair(&tpls, "m", "T"), 2);
+        assert_eq!(super::count_pair(&tpls, "m", "Nope"), 0);
+        let chs = [("m", "T", "Go"), ("m", "T", "Go"), ("m", "U", "Go")];
+        assert_eq!(super::count_triple(&chs, "m", "U", "Go"), 1);
+        assert_eq!(super::count_triple(&chs, "m", "T", "Go"), 2);
+        assert_eq!(super::count_triple(&chs, "m", "T", "Stop"), 0);
     }
 }

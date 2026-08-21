@@ -26,8 +26,8 @@ Everything is expressed with three traits.
 
 ```rust
 pub trait Template: Serialize + DeserializeOwned {
-    const CODE_REF: &'static str;              // "module#Template", e.g. "iou#Iou"
-    fn name() -> &'static str { /* part after '#' */ }
+    const MODULE: &'static str;                // the package that defines it, e.g. "iou"
+    const NAME: &'static str;                  // its name in that package, e.g. "Iou"
     fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
     fn observers(&self) -> Vec<Party> { vec![] }   // may see it (default: none)
     fn precond(&self) -> Result<(), String> { Ok(()) }  // must hold on create, else rejected
@@ -59,7 +59,7 @@ function. `exercise` is the body — it composes ledger effects and returns the 
 
 ```rust
 pub trait Ledger {
-    fn create(&self, code_ref: &str, args: &[u8]) -> String;              // -> new contract id
+    fn create(&self, module: &str, name: &str, args: &[u8]) -> String;    // -> new contract id
     fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;                // read a contract
     fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
     fn log(&self, msg: &str);
@@ -84,7 +84,8 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 pub struct Counter { pub owner: String, pub count: i64 }
 
 impl Template for Counter {
-    const CODE_REF: &'static str = "counter#Counter";
+    const MODULE: &'static str = "counter";
+    const NAME: &'static str = "Counter";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> {
         if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
@@ -172,12 +173,18 @@ altcanton_contract::guest! {
 ```
 
 `templates` lists every template the package defines, including ones with no choices. `choices` needs
-no template annotation, because `Choice::Tpl` carries the pairing.
+no template annotation, because `Choice::Tpl` carries the pairing. Listing every template is enforced,
+not asked for: a choice whose `Choice::Tpl` is absent from the list fails to compile with `the trait
+bound '_: Listed' is not satisfied`, which names the type to add.
 
 The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
-either, you get a duplicate-definition error. Listing a template from another package alongside one of
-this package's is a compile error. Two templates in the same module whose names collide shadow each
-other silently, and nothing catches that yet.
+either, you get a duplicate-definition error.
+
+Four `const`-evaluated guards reject a table that cannot dispatch. Listing a template from another
+package is a compile error. So is a second template with the same `MODULE` and `NAME` as one already
+listed, and so is a second choice with the same template and `NAME`. Each message names the offending
+type. A dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one
+on purpose.
 
 `Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
 `altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
@@ -192,7 +199,11 @@ inside it is **untyped by deferral**. These are two separate choices, recorded a
 `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`. Do not read either one as implying the other.
 
 **The ABI is typed.** alt-canton uses the WebAssembly Component Model, so
-`crates/altcanton-execution/wit/contract.wit` declares every function the host and guest exchange. The
+`crates/altcanton-execution/wit/contract.wit` declares every function the host and guest exchange. It
+declares the data too, where the data is not a payload: a code ref crosses as a `record code-ref` with a
+`module` and a `name`, not as one `#`-joined string. So the payload is the only opaque thing left
+crossing the boundary. That strengthens this decision rather than reopening it, and it adds no payload
+read path. The
 toolchain generates both sides and checks them against that declaration. The host cannot call
 `signatories` with the wrong arity. `precond` reports failure through `result<_, string>` rather than
 through a sentinel return value, and `consuming` returns a real `bool`. Nobody writes marshalling code by
@@ -269,10 +280,11 @@ resulting graph.
 Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
 
 ```rust
-#[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, Vec<u8>)>> }
+#[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, String, Vec<u8>)>> }
 impl Ledger for MockLedger {
-    fn create(&self, code_ref: &str, args: &[u8]) -> String {
-        let mut c = self.created.borrow_mut(); c.push((code_ref.into(), args.to_vec()));
+    fn create(&self, module: &str, name: &str, args: &[u8]) -> String {
+        let mut c = self.created.borrow_mut();
+        c.push((module.into(), name.into(), args.to_vec()));
         format!("local:{}", c.len() - 1)
     }
     fn fetch(&self, _: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
@@ -307,12 +319,12 @@ currently checks them.
   Amounts must be an `i64` (scaled integer, e.g. cents) or a decimal-**string** (`"12.50"`) — the counter
   (`n: i64`) and IOU (`amount: i64`) examples already follow this.
 - **Reserved top-level names.** A top-level *create* field must not be named `contract_id`,
-  `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the `Created` node's
+  `template_module`, `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the `Created` node's
   structural properties and the commit rejects it (`crates/altcanton-store/src/commit.rs`). Choice
   arguments don't need this guard: they're stored under an `arg.` prefix, which can't collide with an
   `Exercised` node's structural properties.
 - **A template's `signatories` and a choice's `controllers` must return at least one party.** An empty
-  result rejects the transaction, naming the export and the template. A contract nobody witnesses
+  result rejects the transaction, naming the export and the code ref. A contract nobody witnesses
   would vanish from every participant's projection. It therefore cannot be created. `observers` and
   `choice_observers` may return nothing.
 
@@ -338,7 +350,8 @@ A contract's id is no longer an offset/index pair — it is a **content-addresse
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
 string. It's derived from a fixed domain-separation tag (`altcanton-cid-v1`, hashed first, so contract ids
 can never collide with a hash computed for another purpose), the transaction's `seed`, the create's index
-within the transaction, the `code_ref`, the canonical byte encoding of the field map (`canonical_bytes`),
+within the transaction, the code ref's `module` and `name` as two length-prefixed fields, the canonical
+byte encoding of the field map (`canonical_bytes`),
 and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
 (different `create_index`), and the id can't be forged without reproducing all of its inputs.
 
@@ -349,12 +362,14 @@ and the sorted signatory and observer sets — so two creates with identical dat
   because only a handful of functions read inside a payload. The trigger to act is a **new payload read
   path**, which would inherit the exact-JSON round-trip obligation. See
   [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
-- **One template per `code_ref`** by convention (`"module#Template"`); a component hosts one template today.
-- **Two same-module templates with the same name shadow each other.** The generated dispatch keys on
-  the template name, and the first matching row wins. The worst case is sharper than that. Reach one
-  colliding template through `templates:` and the other through a choice's `Choice::Tpl`. The two
-  export families then answer with two different Rust types for one name. One template per `code_ref` keeps
-  this out of reach in practice. A future change makes the module part of the key, which removes it.
+- **One package per component** by convention: every template a guest lists declares the same `MODULE`,
+  and the host registers one component under that module name. `guest!` rejects a listed template from
+  another module, so the convention is enforced inside an invocation.
+- **A hand-written dispatch table is unguarded.** Inside a `guest!` invocation two templates can no
+  longer share a `(MODULE, NAME)` key, and neither can two choices share a `(MODULE, NAME, choice)`
+  key: `const` assertions reject both, naming the offending type. A choice's template must also be
+  listed, checked by type identity rather than by name. A table written by hand gets none of that, which
+  is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
 - Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
   randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).
@@ -367,7 +382,7 @@ Update this document when any of these change:
   signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
-  `same_module`;
+  its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`);
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run recipes;
 - in `crates/altcanton-model/src/fieldmap.rs`: the payload number/shape rules (`lower`) or the native
