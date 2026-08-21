@@ -49,6 +49,15 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport
     // A guest that cannot answer names its own fault. That is a deterministic
     // contract logic error, like a failed precondition, so it rejects rather
     // than trapping.
+    //
+    // Only `Controllers` and `Signatories` reach this on a real guest, and
+    // `Signatories` only through a hand-written table (`probes#Refuses`). The
+    // other two are structurally unreachable, because each is preceded by an
+    // export that shares its dispatch key and its bytes: `Observers` follows
+    // `precond` and `Signatories` in `do_create`, and `ChoiceObservers` follows
+    // `Controllers` on the identical triple in `run_exercise`. A derived table
+    // answers all of them or none, so the earlier call fails first. Do not read
+    // the absence of a test for those two wordings as an oversight.
     let raw = raw.map_err(|msg| ExErr::Reject(format!("{which:?} on {code_ref} failed: {msg}")))?;
     Ok(raw.into_iter().map(PartyId).collect())
 }
@@ -102,7 +111,7 @@ fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
     match ctx.reader.resolve(&target) {
         Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
-        Err(ReadError::NotFound) => Err(ExErr::NotFound(cid.to_string())),
+        Err(ReadError::NotFound) => Err(ExErr::NotFound(format!("contract {cid} not found"))),
         Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
     }
 }

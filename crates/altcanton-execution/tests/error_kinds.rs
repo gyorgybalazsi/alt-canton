@@ -39,9 +39,13 @@ fn a_template_computing_no_signatory_is_rejected() {
 #[test]
 fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // `Mute` answers exercise_choice but has no arm in the controllers export,
-    // so that export falls through to vec![]. This is the shape of bug that
-    // motivated #18: the loud arm is the one nobody forgets, and the silent
-    // ones are the rest.
+    // so that export falls through to `Ok(vec![])`. This is the shape of bug
+    // that motivated #18: the loud arm is the one nobody forgets, and the
+    // quiet ones are the rest.
+    //
+    // The fall-through answers `Ok` deliberately. Every export can report a
+    // fault now, so this asserts the host still rejects a guest that declines
+    // to, and answers an empty party set instead.
     let mut r = InMemoryContracts::new();
     r.insert("t0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
@@ -161,6 +165,77 @@ fn an_undecodable_choice_argument_names_the_decode_fault() {
             assert!(msg.contains("missing field"),
                 "message should carry the decode fault, got: {msg}");
         }
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+/// The `Exercise on … failed:` prefix accumulates once per nesting level. The
+/// host hands an inner rejection back to the guest as a plain string
+/// (`host.rs`), the guest propagates it with `?`, and the outer
+/// `run_choice_body` wraps it again. So the composed message is the call chain,
+/// innermost cause last, and its depth is bounded by `MAX_DEPTH`.
+///
+/// `IncrementOther` exercises `Increment` on the contract id it carries. Point
+/// it at a `disclosure` contract, which has no such choice, and the inner call
+/// rejects through a different package's component.
+#[test]
+fn a_nested_exercise_composes_one_prefix_per_level() {
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    r.insert("t1", CodeRef::new("disclosure", "Shared"),
+        json!({"amount":100,"owner":"alice","watcher":"bob"}), &["alice"], &["bob"]);
+    let err = Interpreter::new(vec![
+            ("counter".into(), "tests/fixtures/counter.wasm".into()),
+            ("disclosure".into(), "tests/fixtures/disclosure.wasm".into()),
+        ])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+            "t0", "IncrementOther", json!({"other": "t1"}))
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert_eq!(msg,
+            "Exercise on counter#Counter failed: \
+             Consuming on disclosure#Shared failed: no choice Increment"),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+/// An unresolvable target reaches the guest as a sentence, not a bare id.
+/// `interp::resolve` owns that wording and `conformance.rs` asserts the same
+/// text on its own path, so neither half can regress alone.
+#[test]
+fn an_unresolvable_nested_target_reads_as_a_sentence() {
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+            "t0", "IncrementOther", json!({"other": "ghost"}))
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert_eq!(msg,
+            "Exercise on counter#Counter failed: contract ghost not found"),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+/// The `Signatories on … failed:` wording, on the only path that can produce it.
+/// A generated table cannot: `do_create` calls `precond` first, on the same code
+/// ref and the same bytes, so a key `signatories` would reject fails there first.
+/// Only a hand-written table can accept in one export and refuse in the other,
+/// which is what `probes#Refuses` does.
+#[test]
+fn a_guest_refusing_to_compute_signatories_names_the_export() {
+    let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
+        .unwrap()
+        .run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+            &CodeRef::new("probes", "Refuses"), json!({"owner": "alice"}))
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert_eq!(msg,
+            "Signatories on probes#Refuses failed: this guest declines to answer"),
         other => panic!("expected Reject, got {other:?}"),
     }
 }

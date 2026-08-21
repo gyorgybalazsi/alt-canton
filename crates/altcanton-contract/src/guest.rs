@@ -2,8 +2,12 @@
 //!
 //! A guest must answer seven exported functions, each of which receives a code ref and has to
 //! recover the Rust type it names. Writing that by hand means writing the same name up to seven
-//! times, and an omission is silent in five of the seven. See
+//! times, and an omission used to be silent in five of the seven. See
 //! `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §2.
+//!
+//! All seven now carry an error channel, so a derived table reports the key it does not know. A
+//! hand-written table can still answer emptily, because its author chooses what each fall-through
+//! returns. `adversarial-guests/probes` does exactly that, on purpose.
 
 /// Byte equality, usable in a `const` assertion. `str::eq` is not const on this
 /// toolchain, which is why this exists.

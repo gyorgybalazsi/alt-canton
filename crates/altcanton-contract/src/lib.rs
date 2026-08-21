@@ -71,11 +71,15 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Result<Vec<Party>, String> { Ok(decode::<T>(ca)?.signatories()) }
 pub fn tpl_observers<T: Template>(ca: &[u8]) -> Result<Vec<Party>, String> { Ok(decode::<T>(ca)?.observers()) }
 pub fn tpl_precond<T: Template>(ca: &[u8]) -> Result<(), String> { decode::<T>(ca)?.precond() }
+// The contract argument decodes first in both, matching `run_choice` below. When
+// both arguments are malformed, every export then reports the same one.
 pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Result<Vec<Party>, String> {
-    Ok(decode::<C>(a)?.controllers(&decode::<C::Tpl>(ca)?))
+    let tpl = decode::<C::Tpl>(ca)?;
+    Ok(decode::<C>(a)?.controllers(&tpl))
 }
 pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Result<Vec<Party>, String> {
-    Ok(decode::<C>(a)?.choice_observers(&decode::<C::Tpl>(ca)?))
+    let tpl = decode::<C::Tpl>(ca)?;
+    Ok(decode::<C>(a)?.choice_observers(&tpl))
 }
 pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
 pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &[u8], a: &[u8]) -> Result<Vec<u8>, String> {

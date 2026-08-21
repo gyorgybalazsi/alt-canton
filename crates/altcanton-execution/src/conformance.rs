@@ -37,7 +37,7 @@ pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), C
             }
         }
         Err(ExErr::MissingModule(m)) => Err(ConformanceError::MissingCode(m)),
-        Err(ExErr::NotFound(m)) => Err(ConformanceError::Interp(format!("unresolvable target: {m}"))),
+        Err(ExErr::NotFound(m)) => Err(ConformanceError::Interp(m)),
         Err(ExErr::Reject(m)) => Err(ConformanceError::NonconformantReject(m)),
         Err(ExErr::Trap(e)) => Err(ConformanceError::Interp(format!("{e:#}"))),
     }

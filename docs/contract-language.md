@@ -209,6 +209,16 @@ One case stays ambiguous from inside the guest. A per-choice export keys on a tr
 template and an unknown choice reach the same fall-through and both answer `no choice <name>`. The
 host's code ref prefix is what separates them.
 
+**A nested exercise composes one prefix per level.** The host returns an inner rejection to the guest
+as a plain string, the guest propagates it, and the outer exercise wraps it again. So the message
+reads as the call chain, with the innermost cause last:
+
+```
+Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no choice Increment
+```
+
+The depth is bounded by `MAX_DEPTH`.
+
 Four `const`-evaluated guards reject a table that cannot dispatch. Listing a template from another
 package is a compile error. So is a second template with the same `MODULE` and `NAME` as one already
 listed, and so is a second choice with the same template and `NAME`. Each message names the offending
