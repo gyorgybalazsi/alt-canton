@@ -95,3 +95,59 @@ fn a_package_exercises_another_packages_choice() {
     assert_eq!(moved.arguments["amount"], 7);
     assert_eq!(moved.signatories.to_vec(), vec![PartyId("bob".into())]);
 }
+
+// --- §14 item 5: typed client commands -------------------------------------------------------
+//
+// A submitter used to write a code ref beside an untyped `serde_json::Value`, which is the same
+// pair the guests wrote before `guest!` derived their dispatch. A typo in either half compiled.
+//
+// These two build the command from the Rust type instead, and from the *same* type the `token`
+// component compiles, because `token-lib` is a plain library crate both can depend on. That
+// sharing is what the library crate bought beyond the cross-package path itself.
+
+use altcanton_execution::interp::Command;
+use token_lib::{Token, Transfer};
+
+#[test]
+fn a_client_builds_a_create_command_from_the_template_type() {
+    let cmd = Command::create(&Token { owner: "alice".into(), amount: 3 });
+
+    // The code ref came from the type. No string in this test names the package or the template.
+    let Command::Create { code_ref, .. } = &cmd else { panic!("expected a create command") };
+    assert_eq!(*code_ref, CodeRef::new("token", "Token"));
+
+    let tx = Interpreter::new(both_components())
+        .unwrap()
+        .run_commands(alice(), Seed::ZERO, &[cmd])
+        .unwrap();
+
+    let Action::Create(created) = &tx.roots[0] else { panic!("expected a create root") };
+    assert_eq!(created.code_ref, CodeRef::new("token", "Token"));
+    assert_eq!(created.arguments["amount"], 3);
+    assert_eq!(created.signatories.to_vec(), vec![PartyId("alice".into())]);
+}
+
+#[test]
+fn a_client_builds_an_exercise_command_from_the_choice_type() {
+    let mut r = InMemoryContracts::new();
+    r.insert("2#0", CodeRef::new("token", "Token"), json!({"owner":"alice","amount":7}), &["alice"], &[]);
+
+    // The choice name came from the type, and the choice's template never appears: the host
+    // resolves the target's own code ref and routes by that.
+    let cmd = Command::exercise("2#0", &Transfer { to: "bob".into() });
+    let Command::Exercise { choice, .. } = &cmd else { panic!("expected an exercise command") };
+    assert_eq!(choice, "Transfer");
+
+    let tx = Interpreter::new(both_components())
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_commands(alice(), Seed::ZERO, &[cmd])
+        .unwrap();
+
+    let Action::Exercise(ex) = &tx.roots[0] else { panic!("expected an exercise root") };
+    assert_eq!(ex.choice, "Transfer");
+    assert!(ex.consuming);
+    let Action::Create(moved) = &ex.consequences[0] else { panic!("expected Transfer to create") };
+    assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
+    assert_eq!(moved.arguments["owner"], "bob");
+}

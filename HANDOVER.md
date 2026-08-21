@@ -1,7 +1,8 @@
-# Handover — alt-canton, 2026-08-21 (cross-package pattern done; next is §14 item 5)
+# Handover — alt-canton, 2026-08-21 (§14 items 4 and 5 done)
 
-This branch is `feature/cross-package-authoring`, five commits from `5f5fb77`. It implements §14
-item 4 of the dispatch-codegen spec, plus the two prerequisites the pilot ordered before it.
+This branch is `feature/cross-package-authoring`, six commits from `5f5fb77`. It implements §14
+items 4 and 5 of the dispatch-codegen spec. The two prerequisites the pilot ordered before it landed
+first, as PRs #31 and #32.
 
 **Read the "Decisions taken while the pilot slept" section.** This sub-project ran autonomously after
 the plan was verified, and every judgment call is listed there for you to overrule.
@@ -43,6 +44,9 @@ Three things changed.
 3. **`example-contracts/market` crosses in both directions.** `Mint` creates a `Token`, and `Resell`
    exercises `Transfer` on one. `crates/altcanton-execution/tests/cross_package.rs` asserts the shape
    of both trees.
+4. **A client builds commands from the same types** (§14 item 5). `Command::create` and
+   `Command::exercise` derive the code ref and the choice name from the Rust type, so a submitter
+   never writes them beside an untyped `serde_json::Value`.
 
 ## Verified state of this branch
 
@@ -50,7 +54,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `5f5fb77` |
 |---|---|---|
-| non-Docker workspace | **200 passed, 0 failed, 2 ignored** | 198, 0, 2 |
+| non-Docker workspace | **202 passed, 0 failed, 2 ignored** | 198, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -61,8 +65,9 @@ Measure the suite in five groups, never one command.
 transactions and bob 3 of 5, bob holds no `Private`, and both rejected `seq=4` naming the same
 archived contract. `git status` was empty afterwards.
 
-**The workspace group gains exactly two**, both from `cross_package.rs`. The three new example crates
-sit outside the workspace, and every `trybuild` case shares one `#[test]`.
+**The workspace group gains exactly four**, all from `cross_package.rs`: two for item 4 and two for
+item 5. The three new example crates sit outside the workspace, and every `trybuild` case shares one
+`#[test]`, so neither moves a count.
 
 ## Decisions taken while the pilot slept
 
@@ -85,30 +90,36 @@ made without them, and every one is cheap to reverse.
 5. **The spike worktree was not deleted**, though Task 5 says to. It is irreversible and buys nothing
    tonight. `.claude/worktrees/spike+cross-package` is still there; delete it when you are satisfied
    the plan and spec travelled intact.
-6. **§14 item 5 is not implemented.** See the next section — it has a real architectural fork and no
-   spec.
+6. **§14 item 5 put its helper in `altcanton-execution`, not in `altcanton-contract` where the spec
+   says.** The spec's placement is impossible without making every guest compile `altcanton-model`
+   into wasm. See the next section for the three options and why this one was taken.
 
-## §14 item 5 needs a decision before it can be built
+## §14 item 5, and the decision taken for it
 
-The pilot asked for items 4 and 5. Item 4 is this branch. **Item 5 has no spec and no plan**, and the
-cross-package plan excludes it explicitly.
+Item 5 asked for typed client commands. `Command::create` and `Command::exercise` now derive the code
+ref and the choice name from the Rust type, so a submitter never writes them beside an untyped
+`serde_json::Value`.
 
-Its premise is also half stale. §14 item 5 says `Command::Create` carries a `String` and a
-`serde_json::Value`. Sub-project 2 already made it a typed `CodeRef` (`interp.rs:181`). What remains
-is a constructor that derives the code ref from the type, so a client writes
-`Command::create(&Token { .. })` rather than assembling the pair by hand.
+Its premise was half stale. §14 says `Command::Create` carries a `String`; sub-project 2 had already
+made it a typed `CodeRef`. What remained was the constructor.
 
-**The fork.** §14 says the helper belongs in `altcanton-contract`. That crate does not depend on
-`altcanton-model`, so it cannot return a `CodeRef`. Three ways out:
+**The helper does not go where §14 put it, and that was a judgment call.** §14 says
+`altcanton-contract`. That crate does not depend on `altcanton-model`, so it cannot return a
+`CodeRef`, and the three ways out are not equal:
 
 | Option | Cost |
 |---|---|
-| A. Helper in `altcanton-contract` returning `(&'static str, &'static str, Value)` | No new edge. The client still assembles the `CodeRef`, so the command is not really typed. |
-| B. Add `altcanton-model` to `altcanton-contract` | **Every guest compiles `altcanton-model` into wasm**, including `sha2`. Bigger fixtures, slower builds. |
-| C. Constructors on `Command` in `altcanton-execution`, which takes `altcanton-contract` | One new edge, host to authoring crate. No wasm cost, because the host is never compiled to wasm. Best call site. |
+| A. Helper returning `(&'static str, &'static str, Value)` | No new edge, but the client still assembles the `CodeRef`, so the command is not really typed |
+| B. Add `altcanton-model` to `altcanton-contract` | **Every guest compiles `altcanton-model` into wasm**, `sha2` included. Bigger fixtures, slower builds |
+| C. Constructors on `Command` in `altcanton-execution`, which takes `altcanton-contract` | One new edge, host to authoring crate. No wasm cost, because the host is never compiled to wasm |
 
-**C looks right and B looks wrong**, but this is the pilot's call, not an implementer's. The library
-crate item 5 needed is now landed, so nothing else blocks it.
+**C was taken.** B is the one with a real, recurring cost, and A does not deliver what item 5 asks
+for. C is additive: `Command`'s variants stay public, so the untyped form still works and reverting
+means deleting two functions and one dependency line.
+
+Two tests build commands from `token-lib`'s types, which are the very types the `token` component
+compiles. That sharing is what the library crate bought beyond the cross-package path itself.
+Swapping `MODULE` and `NAME` inside the constructor fails the create test, naming both.
 
 ## Repo facts worth knowing before you touch anything
 
@@ -191,7 +202,7 @@ crate item 5 needed is now landed, so nothing else blocks it.
 
 ## Housekeeping
 
-- This work is on `feature/cross-package-authoring`, five commits from `5f5fb77`. Delete the branch
+- This work is on `feature/cross-package-authoring`, six commits from `5f5fb77`. Delete the branch
   after merging, as every merged branch tonight was.
 - `.claude/worktrees/spike+cross-package` still exists. Its plan and spec now live in the tree.
 

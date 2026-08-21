@@ -49,6 +49,7 @@ dependencies = [
 name = "altcanton-execution"
 version = "0.0.0"
 dependencies = [
+ "altcanton-contract",
  "altcanton-ledger",
  "altcanton-model",
  "altcanton-store",
@@ -58,6 +59,7 @@ dependencies = [
  "serde_json",
  "testcontainers",
  "testcontainers-modules",
+ "token-lib",
  "tokio",
  "wasmtime",
  "wasmtime-wasi",
@@ -3151,6 +3153,15 @@ checksum = "c8323304221c2a851516f22236c5722a72eaa19749016521d6dff0824447d96d"
 dependencies = [
  "displaydoc",
  "zerovec",
+]
+
+[[package]]
+name = "token-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -183,6 +183,39 @@ pub enum Command {
     Fetch { target: String, actors: Vec<PartyId> },
 }
 
+/// Typed constructors, so a submitter names a Rust type instead of writing a code ref beside an
+/// untyped `serde_json::Value`.
+///
+/// Writing the pair by hand is the same hazard the guests carried before `guest!`: a typo in either
+/// half compiles, and the host then rejects a command that names code nobody wrote. These derive
+/// both halves from the type. The variants stay public, so a caller that needs the untyped form
+/// still has it.
+///
+/// The type comes from the package's library crate, which is the crate a guest and a client share.
+/// See `docs/contract-language.md`, "Importing another package". This closes §14 item 5 of the
+/// dispatch-codegen spec.
+impl Command {
+    /// A create command for `tpl`, whose code ref comes from the template type itself.
+    pub fn create<T: altcanton_contract::Template>(tpl: &T) -> Self {
+        Command::Create {
+            code_ref: CodeRef::new(T::MODULE, T::NAME),
+            args: serde_json::to_value(tpl).expect("a template serializes"),
+        }
+    }
+
+    /// An exercise command for `arg` on `target`, whose choice name comes from the choice type.
+    ///
+    /// The choice's template never appears. The host resolves the target's own code ref and routes
+    /// by that, which is why a client can exercise a choice on a contract of any package.
+    pub fn exercise<C: altcanton_contract::Choice>(target: &str, arg: &C) -> Self {
+        Command::Exercise {
+            target: target.to_string(),
+            choice: <C as altcanton_contract::Choice>::NAME.to_string(),
+            arg: serde_json::to_value(arg).expect("a choice argument serializes"),
+        }
+    }
+}
+
 pub struct Interpreter { registry: Rc<ComponentRegistry>, reader: Rc<dyn ContractReader> }
 
 impl Interpreter {

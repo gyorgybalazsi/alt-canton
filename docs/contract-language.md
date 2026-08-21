@@ -351,6 +351,28 @@ Two guards close this from opposite sides, and a ui case pins each:
 That matches Daml, where a choice lives with its template. It falls out of the guards rather than
 being a rule anything adds.
 
+### A client builds commands from the same types
+
+The library crate is also what a **submitter** imports. `altcanton_execution::interp::Command` has
+two typed constructors, so a client never writes a code ref beside an untyped `serde_json::Value`:
+
+```rust
+use token_lib::{Token, Transfer};
+
+Command::create(&Token { owner: "alice".into(), amount: 3 })
+Command::exercise("2#0", &Transfer { to: "bob".into() })
+```
+
+`Command::create` reads `T::MODULE` and `T::NAME` from the template type. `Command::exercise` reads
+the choice's `NAME` from the choice type, and never names its template: the host resolves the
+target's own code ref and routes by that.
+
+Writing the pair by hand is the hazard the guests carried before `guest!` derived their dispatch. A
+typo in either half compiles, and the host then rejects a command naming code nobody wrote.
+
+`Command`'s variants stay public, so the untyped form is still there for a client that has only
+strings — one reading a code ref off the wire, for instance.
+
 ### When a package does not need the split
 
 A package nothing imports keeps its templates and its `guest!` in one crate. `counter`, `iou`,
@@ -552,6 +574,8 @@ Update this document when any of these change:
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
 - in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
   document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
+- in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, and the `Command::create` /
+  `Command::exercise` constructors a client builds typed commands with;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
