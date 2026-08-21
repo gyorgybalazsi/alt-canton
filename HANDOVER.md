@@ -1,146 +1,203 @@
-# Handover — alt-canton, 2026-08-21 (after the typed `CodeRef`)
+# Handover — alt-canton, 2026-08-21 (typed `CodeRef` merged; next is the derived-name surface)
 
-**Two decisions are waiting for the pilot at the merge gate.** Both are conceded gaps that this work
-records rather than closes, and both are named in §8.1 and §8.2 of the spec. The pull request repeats
-them. Read those two before approving.
+**Next task: sub-project 3, the derived-name surface.** The spec is written and verified:
+`docs/superpowers/specs/2026-08-21-altcanton-template-identity-design.md`. It has no plan yet. Start by
+answering §12 item 5 — it asks the pilot one question before a plan is worth writing — then write the
+plan.
 
-**Next task: the error channel on five exports.** That is item 1 of
-`docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §14, and it is what the
-sequencing has been pointing at. The four list exports gain `result<list<string>, string>` and `consuming`
-gains `result<bool, string>`, which fixes the misleading rejection §5.3 of that spec describes.
+The pilot asked for this change directly: stop hand-writing `Template::NAME`, `Choice::NAME` and
+`MODULE`. Derive both names from the Rust identifier and declare the module once per crate.
 
 ## Where the project is
 
-Layer 3 sub-project 3b is merged (PR #17). Each participant holds its own Neo4j store and its own
-projected sub-DAG. No single authoritative graph exists.
+Layers 1 and 2 merged. Layer 3 sub-project 3a (PR #13) and 3b (PR #17) merged. No single authoritative
+graph exists; each participant holds its own Neo4j store and its own projected sub-DAG.
 
-Sub-project 1 of the guest-dispatch work is merged (PR #20): a guest's dispatch table is generated from
-one `templates:` list and one `choices:` list.
+The guest-dispatch work has two sub-projects merged:
 
-**Sub-project 2 is this branch, `feature/typed-code-ref`.** `altcanton_model::CodeRef` is two fields.
-Every parse of the `#`-joined string is gone. The WIT world carries a `code-ref` record, the proto carries
-a `CodeRef` message, and a `Created` node carries `template_module` and `template_name`.
+- **1, dispatch codegen (PR #20).** A guest's seven WIT exports come from one `templates:` list and one
+  `choices:` list, via `altcanton_contract::guest!`.
+- **2, the typed `CodeRef` (PR #22, merged 2026-08-21).** A code ref is two fields, not one `#`-joined
+  string. Every parse is gone. The WIT world carries a `code-ref` record, the proto carries a `CodeRef`
+  message, and a `Created` node carries `template_module` and `template_name`.
 
-## What this change decided, and what it discovered
+`main` is at the PR #22 merge. Verified there: `cargo check --workspace --all-targets` is clean, and the
+non-Docker suites give 174 passed, 0 failed, 1 ignored.
 
-Four review passes over the spec and two over the plan changed the design twice. Both changes came from a
-measurement, not from an argument, and both are worth knowing before touching this code.
+## Verified state of `main`
 
-**A string membership scan is not a type check.** The first draft asserted that every listed choice's
-template appeared in the `templates:` list by comparing `MODULE` and `NAME`. Two different Rust types with
-equal consts satisfy that. List `A`, give a choice `Tpl = B`, and `signatories` answers as `A` while
-`consuming` answers as `B`, in silence. A marker trait `Listed` closes it by type identity, and its
-diagnostic names both types.
+**207 passed, 0 failed, 1 ignored.** Measure it in two groups, not one command:
 
-**`#[deny(unreachable_patterns)]` inside a macro is inert for every guest.** rustc suppresses that lint
-for code expanded from a macro defined in **another** crate, and every guest is another crate. Measured
-with controls: silent under `--force-warn`, silent with `#![deny(..)]` at the guest's crate root, and
-silent for duplicate *literal* patterns with no consts involved. It fires only when the macro is invoked
-in the crate that defines it, which in this workspace is `altcanton-contract`'s own test module.
+```
+cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger -- --test-threads=1
+cargo test -p altcanton-store -- --test-threads=1     # 13
+cargo test -p altcanton-view  -- --test-threads=1     # 14
+cargo test -p altcanton-ledger -- --test-threads=1    # 6
+```
 
-So the collision guard is a `const` assertion. A const-evaluation panic is a hard error, not a lint, and
-it crosses the crate boundary. §7.5 of the spec tabulates the controls; do not "simplify" the guard back
-to the attribute.
+A single `cargo test --workspace` flakes on this machine. The `dlc-attestor-stack` containers sometimes
+sit in a restart loop, and testcontainers then fails with `PortNotExposed` while Docker thrashes. That is
+the environment, not the code — re-run the crate.
 
-## The four guards `guest!` now carries
+`cargo clippy --all-targets` gives seven warnings, all pre-existing: `altcanton-ledger/src/lib.rs:28`,
+`altcanton-view/src/pipeline.rs:58` and `:267`, `altcanton-ledger/examples/demo.rs:5` and `:7`,
+`altcanton-execution/tests/conformance.rs:110`, `altcanton-view/tests/e2e_multi_participant.rs:71`.
 
-Each was broken on purpose and each names the offending type. None is covered by a test.
+`cargo fmt --all --check` reports **487 diffs across 68 files**. Pre-existing compact style, not drift.
+Do not "fix" it, and re-measure rather than quoting this number.
+
+## Decisions the pilot already took, so do not re-open them
+
+Both were the merge gate on PR #22, taken 2026-08-21, recorded in that PR's comments and in issue #23.
+
+- **The four `guest!` guards stay untested, and `trybuild` is declined.** Its `.stderr` files pin rustc's
+  exact wording and `rust-toolchain.toml` follows `stable`. If this is ever closed, do it with a
+  hand-rolled compile-fail check that greps for **our own** authored substring — `declares a different
+  MODULE`, `shares its MODULE and NAME`, `shares its template and NAME`, `Listed`. Those strings come
+  from `concat!`/`stringify!`, so such a test never reads rustc's wording and does not rot.
+- **An empty module or name may decode from the wire until sub-project 3d.** A codec check would cover a
+  strict subset of a problem only conformance solves, and 3b does not re-interpret a received
+  transaction. `an_empty_module_and_name_decode_successfully` pins today's behaviour.
+
+## The trap that cost the most last session
+
+**`#[deny(unreachable_patterns)]` inside a `macro_rules!` expansion is inert when the macro is defined in
+another crate.** Every guest is another crate. Measured with controls: silent under `--force-warn`,
+silent with `#![deny(..)]` at the guest's crate root, and silent for duplicate *literal* patterns with no
+consts involved. It fires only when the macro is invoked in the crate that defines it, which here is
+`altcanton-contract`'s own test module.
+
+So `guest!`'s collision guards are `const` assertions, because a const-evaluation panic is a hard error
+that crosses the crate boundary. `docs/superpowers/specs/2026-08-20-altcanton-typed-code-ref-design.md`
+§7.5 tabulates the controls. **Do not "simplify" them back to the attribute.**
+
+A second trap from the same session: comparing `MODULE` and `NAME` as strings is not a type check. Two
+distinct Rust types with equal constants satisfy it, and then one export family answers as one type while
+another answers as the other. The `Listed` marker trait is what closes that.
+
+## The four guards `guest!` carries, and what sub-project 3 does to them
+
+Each was broken by hand and each names the offending type. None is covered by a test.
 
 | Guard | Mechanism | Message |
 |---|---|---|
-| one module per package | `str_eq` assertion | `Note declares a different MODULE from the first listed template` |
-| no two templates share a key | `count_pair(..) == 1` | `Counter shares its MODULE and NAME with another listed template` |
-| no two choices share a key | `count_triple(..) == 1` | `Bump shares its template and NAME with another listed choice` |
-| a choice's template is listed | `Listed` trait bound | `the trait bound 'Ping: Listed' is not satisfied` |
+| 1. one module per package | `str_eq` assertion | `Note declares a different MODULE from the first listed template` |
+| 2. no two templates share a key | `count_pair(..) == 1` | `Counter shares its MODULE and NAME with another listed template` |
+| 3. no two choices share a key | `count_triple(..) == 1` | `Bump shares its template and NAME with another listed choice` |
+| 4. a choice's template is listed | `Listed` trait bound | `the trait bound 'Ping: Listed' is not satisfied` |
 
-The last one is why the per-template exports need no union with `Choice::Tpl`. A choice's template is
-always listed, so the `templates:` arms already cover it.
+Guard 4 is the load-bearing one. The per-template exports used to take the union of `templates:` with
+each choice's `Choice::Tpl`, and that union was removed *because* guard 4 replaced it. Measured:
+deleting guard 4 **and** dropping a template from a `templates:` list makes
+`a_choices_template_is_listed_and_answers` fail. Deleting guard 4 alone goes unnoticed.
 
-## Verified on this branch
+Sub-project 3 deletes none of them. §6 of its spec explains why, and §12 item 3 has the one open question
+about `probes`.
 
-**207 passed, 0 failed, 1 ignored.** The count goes 191 → 207: 18 new tests, one renamed, and two deleted
-with the functions they covered.
+## Sub-project 3, in short
 
-Measured in two groups, because a single `cargo test --workspace` flaked on this machine. Another
-project's containers were in a restart loop, and testcontainers then fails with `PortNotExposed` while
-Docker thrashes. The groups were `cargo test --workspace --exclude altcanton-store --exclude
-altcanton-view --exclude altcanton-ledger -- --test-threads=1` (174 passed, 1 ignored) and each of those
-three crates on its own (13, 14, 6). If a `PortNotExposed` appears, it is the environment; re-run the
-crate.
+Read the spec. The shape is three macros and no trait change:
 
-`cargo clippy --all-targets` adds no warnings. The pre-existing seven live in `altcanton-view`,
-`altcanton-ledger`, `altcanton-ledger/examples/demo.rs`, `altcanton-execution/tests/conformance.rs` and
-`altcanton-view/tests/e2e_multi_participant.rs`.
+```rust
+altcanton_contract::module!("disclosure");          // once, in the guest's lib.rs
+
+altcanton_contract::template!(Shared {
+    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+});
+
+altcanton_contract::choice!(Archive {
+    type Tpl = Shared;
+    const CONSUMING: bool = true;
+    fn controllers(&self, t: &Shared) -> Vec<String> { vec![t.owner.clone()] }
+    fn exercise(self, _l: &dyn Ledger, _t: Shared) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+});
+```
+
+It removes 22 hand-written string constants across the four guests and adds four `module!` calls. The
+traits keep their constants, so a hand-written impl stays legal and `guest!` does not change.
+
+**Two things in it need the pilot, and §12 item 5 says ask before planning.**
+
+1. **§10.1, the proc-macro alternative.** `#[template] impl Template for Iou { .. }` reads as ordinary
+   Rust and keeps `impl Template for Iou` greppable, which the `macro_rules!` form does not. Cost: a new
+   proc-macro crate and three dependencies. The spec declines it and says the pilot should overrule if
+   readability matters more. This also closes §14 item 6 of the parent spec, which explicitly deferred
+   this re-evaluation.
+2. **§4.3, the rename hazard.** Deriving a name means renaming a Rust type silently changes the code ref
+   and every contract id hashed from it. The spec's answer is one test per guest pinning the derived pair
+   against a literal. §12 item 2 decides where that test runs, because nothing runs a guest crate's tests
+   today.
 
 ## Repo facts worth knowing before you touch anything
 
 - **No CI exists.** No `.github/workflows`, and `gh pr checks` reports nothing. Every quality claim rests
   on a local run whose output you paste.
-- `cargo fmt --all --check` reports **487 diffs across 68 files**, measured at this branch tip. That is
-  pre-existing compact style, not drift. Do not "fix" it. (`main` at `744af92` was 450 across 67; an
-  earlier handover said 422. Re-measure it rather than quoting one of these.)
 - **`altcanton-contract` is a path dependency of every guest crate.** Editing it changes all four `.wasm`
-  fixtures, even for guests whose own source never changed. Expect fixture churn from any edit to that
-  crate, and do not read it as a mistake.
+  fixtures, even for a guest whose own source never changed. Expect fixture churn; it is not a mistake.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It suggests rewriting the macro's
-  `crate::bindings` to `$crate::bindings`, which would break every guest. An
-  `#[allow(clippy::crate_in_macro_def)]` with a comment is why the crate is clippy-clean.
+  `crate::bindings` to `$crate::bindings`, which breaks every guest. The
+  `#[allow(clippy::crate_in_macro_def)]` and its comment are why the crate is clippy-clean. Sub-project 3
+  adds a second such path, `crate::__ALTCANTON_MODULE`, for the same reason.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.** The
   `bindings` module it expands against is a hand-written stand-in. Only `just build-contracts` catches
-  drift between that stand-in and wit-bindgen's real output.
+  drift from wit-bindgen's real output. Keep the stand-in no more permissive than the real thing; it
+  briefly derived `PartialEq` where wit-bindgen does not, and a review caught it.
 - Guest crates are standalone, outside the workspace. Three sit under `example-contracts/` and `probes`
   sits under `adversarial-guests/`. Rebuild every fixture with `just build-contracts` from the repo root.
   Use absolute paths in manual commands — a persisting shell `cd` has cost time here.
 - The Docker-backed suites are slow: `altcanton-view/tests/pipeline.rs` and
-  `altcanton-store/tests/integration.rs` take about 125 seconds each. Always pass `-- --test-threads=1`,
-  because testcontainers contend in parallel.
+  `altcanton-store/tests/integration.rs` take about 125 seconds each. Always pass `-- --test-threads=1`.
 - All `docker run` invocations in the `justfile` use `--rm` with no volume, so nothing survives a
   container stop. That is what makes changing every contract id free.
 - **`just demo-layer3` appends to those databases.** `bootstrap()` only creates constraints and never
-  clears data, so restart the containers for a clean run. A `Created` node written before this change has
-  no `template_module`, and `resolve_contract` fails loudly on it. The recipe now says so.
+  clears data, so restart the containers for a clean run. A `Created` node written before PR #22 has no
+  `template_module`, and `resolve_contract` fails loudly on it. The recipe says so.
 - The demo's guide port and both store URIs are overridable (`GUIDE_PORT`, `ALICE_STORE_URI`,
-  `BOB_STORE_URI`), which is how to run it without disturbing an existing setup.
-
-## What this change deliberately left open
-
-- **The five channelless exports still answer silently.** `the_five_channelless_exports_stay_silent_for_now`
-  pins that, so the next task's change shows up in a diff.
-- **No test proves any of the four guards fires.** `trybuild` would need expected-stderr files, which pin
-  exact diagnostic text and break across compiler versions. The spec declines it, as sub-project 1 did.
-  This is the first pilot decision at the merge gate.
-- **An empty module or name still decodes.** A check at the codec would buy nothing: conformance is the
-  only thing that can detect a code ref naming code that does not exist, and 3b does not re-interpret a
-  received transaction. A test pins the current acceptance. This is the second pilot decision.
+  `BOB_STORE_URI`).
 - **The Layer 3 guide query is duplicated**, in `docs/demo-cypher.md` and in `demo_layer3.rs`'s guide
-  slide. Nothing keeps them in step.
+  slide. Nothing keeps them in step. Issue #23 records it.
 
-All three are in issue #23, linked from PR #22.
+## After sub-project 3
 
-## Process lessons from this session, worth carrying
+**§14 item 1 of the parent spec: the error channel on five exports.** The four list exports gain
+`result<list<string>, string>` and `consuming` gains `result<bool, string>`. That fixes the misleading
+rejection §5.3 of the parent spec describes: an unknown choice makes `consuming` answer `false`, and
+`controllers` then rejects while naming the wrong cause.
 
-- **Measure a guard, do not reason about it.** Two designs passed review and failed a two-crate probe.
-  The lint suppression in particular is invisible to any single-file test, and the earlier spike had
-  measured the same-crate case without noticing the difference.
-- **Reviewer subagents still go idle.** Two of five did not deliver a second round when asked to resume.
-  Every reviewer that was told to write a report *file* first delivered; spawning a fresh reviewer with a
-  self-contained brief is cheaper than chasing one.
-- **An executing reviewer earns its cost.** One verification pass applied the plan in a scratch copy and
-  ran the real toolchain. It measured the golden contract-id hex, confirmed the stand-in matches
-  wit-bindgen's output, and found four blocking omissions that reading alone had missed.
-- **Independent measurement of the same value is worth having.** The golden hex the plan carries was
-  measured twice, by two implementations written from the same spec, and they agreed.
+It is independent of sub-project 3 — the error channel touches the seven export signatures, sub-project 3
+touches the trait impls — so either order works.
+`the_five_channelless_exports_stay_silent_for_now` pins today's behaviour so that change shows in a diff.
+
+Then §14 items 4 and 5: a cross-package test, and typed client commands with a shared library crate.
+
+## Process lessons worth carrying
+
+- **Measure a mechanism, do not reason about it, and measure it in the shape it will really take.** Two
+  designs passed review and failed a two-crate probe. A single-file probe had missed both, because the
+  defect only appears across a crate boundary.
+- **Require every reviewer subagent to write a report file and reply short.** Reviewers asked to report in
+  their reply alone go idle. Resuming a finished reviewer with `SendMessage` also failed twice — spawning
+  a fresh one with a self-contained brief is cheaper.
+- **One reviewer that executes the plan in a scratch copy is worth several that read it.** It measured the
+  golden contract-id hash, confirmed the bindings stand-in matched wit-bindgen's real output, and found
+  four blocking omissions that reading alone had missed. Tell it never to touch the real tree, and to
+  check `git status` there before finishing.
+- **State a measured number with the commit it was measured at.** The `cargo fmt` figure went stale three
+  times in one session: 422, then 450, then 486, then 487.
 
 ## Housekeeping
 
-- The merged branch `feature/guest-dispatch-codegen` still exists locally and on the remote. It is fully
-  contained in `main` via PR #20 and is safe to delete.
+- `feature/typed-code-ref` is merged into `main` via PR #22 and still exists locally and on the remote. It
+  is safe to delete.
+- `feature/guest-dispatch-codegen` is merged via PR #20 and is also safe to delete.
+- Issue #23 stays open as the record of three accepted gaps. It is not a blocker.
 
 ## Artifacts
 
-- Spec: `docs/superpowers/specs/2026-08-20-altcanton-typed-code-ref-design.md`
-- Plan: `docs/superpowers/plans/2026-08-20-altcanton-typed-code-ref.md`
-- Parent spec, whose §14 holds the remaining backlog:
+- **Next task's spec:** `docs/superpowers/specs/2026-08-21-altcanton-template-identity-design.md`
+- Sub-project 2: `docs/superpowers/specs/2026-08-20-altcanton-typed-code-ref-design.md` and
+  `docs/superpowers/plans/2026-08-20-altcanton-typed-code-ref.md`
+- Sub-project 1, whose §14 holds the remaining backlog:
   `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md`
 - Contract-author reference: `docs/contract-language.md`
 - Adversarial rig: `adversarial-guests/README.md`
