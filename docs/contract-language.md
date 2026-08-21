@@ -181,6 +181,34 @@ bound '_: Listed' is not satisfied`, which names the type to add.
 The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
 either, you get a duplicate-definition error.
 
+### Every export can report a fault
+
+All seven exports carry an error channel. The four party-list exports return
+`result<list<string>, string>`, `consuming` returns `result<bool, string>`, and `precond` and
+`exercise-choice` return `result<_, string>` as they always did.
+
+The generated table uses that channel on its fall-throughs. A per-template export answers
+`unknown template`, and a per-choice export answers `no choice <name>`. The dispatch helpers use it
+too: an argument that does not decode now reports the decode fault rather than answering an empty
+party list.
+
+**The host names the code ref, and a guest message names only the cause.** The host wraps every guest
+error with the export it called and the code ref it called on, so a guest that repeated the code ref
+would double it. Write a hand-written table the same way:
+
+```
+Consuming on counter#Counter failed: no choice Ghost
+Controllers on counter#Counter failed: missing field `other` at line 1 column 17
+Precondition on counter#Nope failed: unknown template
+```
+
+The host turns a guest error into a rejection, not a trap. A guest that cannot answer makes a
+deterministic error that the author owns, which is how a failed precondition is already treated.
+
+One case stays ambiguous from inside the guest. A per-choice export keys on a triple, so an unknown
+template and an unknown choice reach the same fall-through and both answer `no choice <name>`. The
+host's code ref prefix is what separates them.
+
 Four `const`-evaluated guards reject a table that cannot dispatch. Listing a template from another
 package is a compile error. So is a second template with the same `MODULE` and `NAME` as one already
 listed, and so is a second choice with the same template and `NAME`. Each message names the offending
@@ -423,6 +451,9 @@ Update this document when any of these change:
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run recipes;
+- in `crates/altcanton-execution/src/interp.rs`: how the host words a guest rejection, in
+  `party_list_export`, `consuming_of`, `precond` or `run_choice_body`. The message convention is
+  split between the host and the guest, so a change to either half belongs here;
 - in `crates/altcanton-model/src/fieldmap.rs`: the payload number/shape rules (`lower`) or the native
   storage encoding (`canonical_bytes`, `to_json`);
 - in `crates/altcanton-model/src/ids.rs`: the `derive_contract_id` inputs/algorithm;
