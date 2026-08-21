@@ -1204,4 +1204,4 @@ than edited away, because each one cost a measurement.
    the whole execution suite still passed 44 of 44. `branching.rs::branches_on_fetched_amount` is
    the only test that loads `iou.wasm`, and it asserts the created `amount` and nothing else.
    Conformance cannot catch it either, because it re-runs the same fixture and compares against
-   itself. This is a pre-existing coverage gap, out of scope here, and it needs a filed follow-up.
+   itself. This is a pre-existing coverage gap, out of scope here. Issue #27 records it.

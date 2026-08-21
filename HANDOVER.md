@@ -117,7 +117,7 @@ as constants leave; it must never rise. Re-measure rather than quoting this numb
   `Iou::signatories` returned an extra party passed the whole execution suite, 44 of 44.
   `branching.rs::branches_on_fetched_amount` is the only test that loads `iou.wasm`, and it asserts
   the created `amount` and nothing else. Conformance cannot catch it either, because it re-runs the
-  same fixture and compares it against itself. This gap is pre-existing and needs a filed follow-up.
+  same fixture and compares it against itself. This gap is pre-existing. **Issue #27 records it.**
 - **`#[deny(unreachable_patterns)]` inside a `macro_rules!` expansion is inert when the macro is
   defined in another crate** (from sub-project 2, still true). Every guest is another crate. So
   `guest!`'s collision guards are `const` assertions, because a const-evaluation panic is a hard
@@ -195,7 +195,7 @@ makes `a_choices_template_is_listed_and_answers` fail. Deleting guard 4 alone go
 - **This work sits on `feature/derived-name-surface`**, ten commits, PR open. `main` is otherwise the
   only branch.
 - Issue #23 stays open as the record of three accepted gaps. It is not a blocker.
-- One follow-up needs filing: the `iou` coverage gap in the traps above.
+- Issue #27 records the `iou` coverage gap in the traps above. It is not a blocker for this branch.
 
 ## Artifacts
 
