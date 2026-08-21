@@ -1,0 +1,10 @@
+error[E0080]: evaluation panicked: guest!: Counter shares its MODULE and NAME with another listed template
+  --> tests/ui/guard2_duplicate_template_key.rs:42:1
+   |
+42 | / altcanton_contract::guest! {
+43 | |     templates: [Counter, inner::Counter],
+44 | |     choices:   [],
+45 | | }
+   | |_^ evaluation of `_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

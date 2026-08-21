@@ -219,11 +219,17 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Four `const`-evaluated guards reject a table that cannot dispatch. Listing a template from another
-package is a compile error. So is a second template with the same `MODULE` and `NAME` as one already
-listed, and so is a second choice with the same template and `NAME`. Each message names the offending
-type. A dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one
-on purpose.
+Four guards reject a table that cannot dispatch. Listing a template from another package is a compile
+error. So is a second template with the same `MODULE` and `NAME` as one already listed, and so is a
+second choice with the same template and `NAME`. Three of those are `const`-evaluated assertions, and
+the fourth is the `Listed` trait bound described above. Each message names the offending type. A
+dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
+purpose.
+
+**Each of the four rejections is a test.** `crates/altcanton-contract/tests/ui/` holds one program per
+guard, beside the exact error that program must produce, and `tests/compile_fail.rs` runs them through
+`trybuild`. Deleting a guard makes its program compile, and the suite goes red. Every case was
+confirmed to fail that way, one guard at a time.
 
 ### Declaring the module, once
 
@@ -457,6 +463,8 @@ Update this document when any of these change:
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
   its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`); the `module!` macro;
+- in `crates/altcanton-contract/tests/ui/`: which guard each case covers, or the stand-in `bindings`
+  module they share. A change to the WIT world changes that stand-in too;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
