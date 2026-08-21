@@ -1,4 +1,4 @@
-error[E0277]: the trait bound `Ping: Listed` is not satisfied
+error[E0277]: the trait bound `Ping: ListedIn<AltcantonGuest>` is not satisfied
   --> tests/ui/guard4_unlisted_template.rs:52:1
    |
 52 | / altcanton_contract::guest! {
@@ -7,12 +7,12 @@ error[E0277]: the trait bound `Ping: Listed` is not satisfied
 55 | | }
    | |_^ unsatisfied trait bound
    |
-help: the trait `Listed` is not implemented for `Ping`
+help: the trait `ListedIn<AltcantonGuest>` is not implemented for `Ping`
   --> tests/ui/guard4_unlisted_template.rs:28:1
    |
 28 | pub struct Ping {
    | ^^^^^^^^^^^^^^^
-help: the trait `Listed` is implemented for `Counter`
+help: the trait `ListedIn<AltcantonGuest>` is implemented for `Counter`
   --> tests/ui/guard4_unlisted_template.rs:52:1
    |
 52 | / altcanton_contract::guest! {

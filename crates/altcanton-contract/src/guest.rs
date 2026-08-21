@@ -55,14 +55,21 @@ pub const fn count_triple(
     count
 }
 
-/// Marks a template as listed in a `guest!` invocation's `templates:` list.
+/// Marks a template as listed by one particular `guest!` invocation.
 ///
 /// The macro implements it for every listed template, then asserts the bound for every listed
 /// choice's `Choice::Tpl`. That is what makes the list type-level. A string comparison would let
 /// two different Rust types with the same `MODULE` and `NAME` satisfy each other, and then one
 /// export family would answer as one type while another answered as the other. Never implement
 /// this by hand.
-pub trait Listed {}
+///
+/// **The type parameter is what makes this work across crates.** A component crate that merely
+/// imports its templates cannot write `impl Listed for Token`: the trait is foreign and so is the
+/// type, which the orphan rule rejects with `E0117`. `impl ListedIn<AltcantonGuest> for Token`
+/// names a local type in the parameter position, which the rule permits. So a package's templates
+/// can live in a plain library crate that a guest and another package both import, and guard 4
+/// keeps checking type identity rather than comparing two strings.
+pub trait ListedIn<G> {}
 
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
@@ -78,8 +85,8 @@ pub trait Listed {}
 ///
 /// `templates` lists what this package defines, never what it imports.
 ///
-/// The expansion declares `HostLedger` and `Component` in the calling crate, and it resolves the
-/// generated bindings at `crate::bindings`.
+/// The expansion declares `HostLedger`, `Component` and `AltcantonGuest` in the calling crate, and
+/// it resolves the generated bindings at `crate::bindings`.
 ///
 /// ```ignore
 /// altcanton_contract::guest! {
@@ -104,8 +111,11 @@ macro_rules! guest {
         choices:   [$($ch:ty),* $(,)?]
         $(,)?
     ) => {
-        impl $crate::Listed for $first {}
-        $(impl $crate::Listed for $tpl {})*
+        /// Names this `guest!` invocation, so `ListedIn` can carry a type local to the calling
+        /// crate and the orphan rule permits listing another crate's template.
+        struct AltcantonGuest;
+        impl $crate::ListedIn<AltcantonGuest> for $first {}
+        $(impl $crate::ListedIn<AltcantonGuest> for $tpl {})*
 
         const _: () = {
             const TPL_KEYS: &[(&str, &str)] = &[
@@ -157,7 +167,12 @@ macro_rules! guest {
             // 4. every listed choice's template is itself listed, by type identity
             //    rather than by name. This is what makes the per-template list
             //    sufficient, so the exports need no union with Choice::Tpl.
-            const fn listed<T: $crate::Listed>() {}
+            //    Two distinct Rust types can share a MODULE and a NAME, because
+            //    `#[template]` derives NAME from the identifier and two modules of
+            //    one crate can each define a `Counter`. A key comparison would
+            //    accept the wrong one, and then one export family would answer as
+            //    one type while another answered as the other.
+            const fn listed<T: $crate::ListedIn<AltcantonGuest>>() {}
             $(listed::<<$ch as $crate::Choice>::Tpl>();)*
         };
 

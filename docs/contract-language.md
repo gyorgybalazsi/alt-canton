@@ -176,10 +176,10 @@ altcanton_contract::guest! {
 `templates` lists every template the package defines, including ones with no choices. `choices` needs
 no template annotation, because `Choice::Tpl` carries the pairing. Listing every template is enforced,
 not asked for: a choice whose `Choice::Tpl` is absent from the list fails to compile with `the trait
-bound '_: Listed' is not satisfied`, which names the type to add.
+bound '_: ListedIn<AltcantonGuest>' is not satisfied`, which names the type to add.
 
-The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
-either, you get a duplicate-definition error.
+The macro reserves three item names in your crate: `HostLedger`, `Component` and `AltcantonGuest`.
+If you already define any of them, you get a duplicate-definition error.
 
 ### Every export can report a fault
 
@@ -222,7 +222,7 @@ The depth is bounded by `MAX_DEPTH`.
 Four guards reject a table that cannot dispatch. Listing a template from another package is a compile
 error. So is a second template with the same `MODULE` and `NAME` as one already listed, and so is a
 second choice with the same template and `NAME`. Three of those are `const`-evaluated assertions, and
-the fourth is the `Listed` trait bound described above. Each message names the offending type. A
+the fourth is the `ListedIn` trait bound described above. Each message names the offending type. A
 dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
 purpose.
 
@@ -468,7 +468,7 @@ Update this document when any of these change:
   signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
-  its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`); the `module!` macro;
+  its guards (`str_eq`, `count_pair`, `count_triple`, `ListedIn`); the `module!` macro;
 - in `crates/altcanton-contract/tests/ui/`: which rejection each case covers, or the stand-in
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
