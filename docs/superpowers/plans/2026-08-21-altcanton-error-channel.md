@@ -126,11 +126,18 @@ excluded.
       That is the behavioural check, and it replaces a byte check that cannot work here.
 - [ ] Commit the four manifests alone: `build: give each guest crate its own workspace root`.
 
-**Do not compare a rebuilt fixture against the committed one.** Measured on 2026-08-21: a pristine
-copy of `d5f6e65`, built outside the repo with no manifest change at all, reproduces none of the four
-committed hashes. The output also differs between two build locations. So a rebuilt fixture carries
-no information about what a source change did, and only a like-for-like comparison at one path does.
-The handover records the same fact.
+**A fixture's bytes depend on the absolute build path.** Measured on 2026-08-21, in two steps. A
+pristine copy of `d5f6e65`, built outside the repo with no change at all, reproduces none of the four
+committed hashes. A second build in this worktree, with no source change between them, reproduces its
+own output exactly and leaves `git status` empty.
+
+So the build **is** deterministic, and the checkout location is the variable. Earlier notes in this
+repo, including `HANDOVER.md`, call the fixtures "not reproducible with today's toolchain". That
+reading is wrong, and this plan corrects it.
+
+Two consequences. Compare a rebuilt fixture only against another build at the same path, never
+against the committed bytes from a different checkout. And expect a rebuild in the main checkout to
+churn all four fixtures after this branch merges, because these were built in a worktree.
 
 **Why first.** Nothing else in this plan can be built in a worktree until this lands.
 
