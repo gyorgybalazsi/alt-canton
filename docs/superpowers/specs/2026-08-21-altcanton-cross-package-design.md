@@ -1,0 +1,271 @@
+# The cross-package authoring pattern — design
+
+Sub-project 5 of the guest-dispatch work. It implements §14 item 4 of
+`2026-08-20-altcanton-guest-dispatch-codegen-design.md`, and it lands the library
+crate §14 item 5 also needs.
+
+A throwaway spike measured every load-bearing claim below, from `main` at
+`16a5174`. §11 lists the evidence. Read a claim there as a measurement.
+
+## 1. What this changes
+
+Today no package can name another package's Rust types, so no author can write a
+contract that creates or exercises across a package boundary. This adds that, and
+proves §7.1 with a test rather than a reading.
+
+Three things change:
+
+- A package that other packages import keeps its templates and choices in a plain
+  library crate. Its component crate lists them.
+- `guest!` marks a listed template with `ListedIn<AltcantonGuest>` instead of
+  `Listed`, so guard 4 keeps checking type identity and starts working across
+  crates.
+- Two example packages and one test exercise both directions.
+
+## 2. §7.1 is true, and now measured
+
+The spike registered two components and crossed between them in both directions.
+
+- **Create direction.** `market#Listing` exercising `Mint` produced a consequence
+  `Create { module: "tokens", name: "Token" }`.
+- **Exercise direction.** `market#Listing` exercising `Resell` produced
+  `Exercise { choice: "Transfer" }`, whose own consequence created a
+  `tokens#Token`.
+
+§7.3 said "No test exercises the path". That is already stale: the error-channel
+work added a test that registers two components and crosses between them, on a
+failure path. This spec closes the success path.
+
+## 3. The library crate is forced, not chosen
+
+Two structures fail. Both were measured.
+
+### 3.1 A guest cannot depend on another guest
+
+A guest crate can declare `crate-type = ["cdylib", "rlib"]`, and cargo-component
+produces both artifacts. A second guest depending on it fails at link:
+
+```
+rust-lld: error: duplicate symbol: signatories
+rust-lld: error: duplicate symbol: consuming
+rust-lld: error: duplicate symbol: exercise-choice
+```
+
+Fourteen in total. The rlib carries the first package's `export!` symbols, and the
+second package exports the same WIT names. So the types cannot live in the
+component crate.
+
+### 3.2 So the types live in a plain library crate
+
+A library crate declares the module and defines the templates:
+
+```rust
+altcanton_contract::module!("token");
+
+#[derive(Serialize, Deserialize)]
+pub struct Token { pub owner: String, pub amount: i64 }
+#[altcanton_contract::template]
+impl Template for Token { … }
+```
+
+`module!` places the constant at that crate's root, and `#[template]` reads it
+there. So `Token::MODULE` is `"token"` no matter which crate imports the type,
+which is exactly what an import needs.
+
+The component crate is then thin:
+
+```rust
+use token_lib::{Token, Transfer};
+altcanton_contract::guest! { templates: [Token], choices: [Transfer] }
+```
+
+## 4. Guard 4 gains a type parameter
+
+`guest!` used to expand `impl Listed for T`. In a component crate that imports its
+templates, neither the trait nor the type is local:
+
+```
+error[E0117]: only traits defined in the current crate can be implemented for
+types defined outside of the crate
+```
+
+So the marker gains a parameter, and `guest!` declares a local type to fill it:
+
+```rust
+pub trait ListedIn<G> {}
+
+// inside the expansion
+struct AltcantonGuest;
+impl $crate::ListedIn<AltcantonGuest> for $first {}
+const fn listed<T: $crate::ListedIn<AltcantonGuest>>() {}
+```
+
+`impl ListedIn<AltcantonGuest> for Token` names a foreign type in the self
+position and a local type in the parameter position, which the orphan rule
+permits. Measured: the component crate now builds.
+
+### 4.1 Why not compare the keys instead
+
+A const check that `(Tpl::MODULE, Tpl::NAME)` appears in `TPL_KEYS` is simpler,
+and it is wrong. Sub-project 2 recorded the reason and it still holds: two
+distinct Rust types can carry equal constants, and a key comparison accepts the
+wrong one.
+
+The hazard is reachable, and derived names make it more so, not less.
+`#[template]` derives `NAME` from the type identifier, so two modules of one crate
+can each define a `Counter` and both answer to `demo#Counter`:
+
+```rust
+mod a { #[template] impl Template for Counter { … } }
+mod b { #[template] impl Template for Counter { … } }
+```
+
+List `a::Counter`, give a choice `type Tpl = b::Counter`, and the key check finds
+the key once and passes. The per-template exports would then answer as one type
+while `exercise_choice` decoded the other.
+
+Measured both ways. The key check accepts that program. `ListedIn` rejects it:
+
+```
+error[E0277]: the trait bound `twin::Ping: ListedIn<AltcantonGuest>` is not satisfied
+```
+
+So guard 4 keeps its mechanism and its strength, and only gains reach.
+
+### 4.2 `Listed` goes
+
+Nothing in `guest!` needs the bare `Listed` once guard 4 takes a parameter, and
+nothing else in the tree reads it. The plan deletes it. That is a public interface
+change in `altcanton-contract`, and it is safe because no guest implements the
+trait by hand — only the macro ever did.
+
+Three lines in `docs/contract-language.md` name `Listed` and become false with it:
+the guard-4 error it quotes, the guard list under "Keeping this current", and the
+sentence saying the macro reserves two item names, which becomes three.
+
+## 5. A package lists what it defines
+
+Unchanged from §7.2, and now exercised. The importing component crate lists only
+its own templates and choices:
+
+```rust
+altcanton_contract::guest! { templates: [Listing], choices: [Mint, Resell] }
+```
+
+`Token` and `Transfer` are never listed there. The host asks each component about
+its own templates alone, and routes every call by the code ref it receives.
+
+A package therefore cannot define a choice on another package's template. Guard 1
+rejects a listed template from another module, and a choice's template must be
+listed. That matches Daml, where choices live with their template. It is a
+consequence of the guards rather than a rule this spec adds, and §12 records that
+it is untested.
+
+## 6. How far the split goes
+
+**Only the package that gets imported splits.** The pilot took that on
+2026-08-21.
+
+`counter`, `iou`, `disclosure` and `probes` keep their present shape, with types
+and `guest!` in one crate. Two shapes then coexist under `example-contracts/`, and
+`docs/contract-language.md` explains when an author needs which.
+
+Splitting all four was considered. It buys one shape and makes every package
+importable, and it costs four guests, four manifests, the `justfile` and four
+fixtures, for no capability this sub-project needs.
+
+## 7. What gets built
+
+Two new example packages, because no existing pair can cross: `counter`'s
+`IncrementOther` hardcodes exercising `Increment`, and only `counter` defines an
+`Increment`.
+
+| Crate | Kind | Holds |
+|---|---|---|
+| `example-contracts/token-lib` | plain library | `module!("token")`, `Token`, `Transfer` |
+| `example-contracts/token` | component | `guest!` listing the library's types |
+| `example-contracts/market` | component | `module!("market")`, `Listing`, `Mint`, `Resell`, importing `token-lib` |
+
+**The spike used `tokens`, plural.** The measured strings in §2 and §11 therefore
+read `tokens#Token`, and they are left as measured. What gets built uses `token`,
+matching the singular style of `counter`, `iou` and `disclosure`.
+
+`Mint` creates a `Token`, and `Resell` exercises `Transfer` on one. Between them
+they cover both directions.
+
+## 8. Testing
+
+- One host test registers both components and asserts the create direction
+  produces a `Create` whose code ref names `token`.
+- One asserts the exercise direction produces a nested `Exercise` on the `token`
+  package, whose own consequence creates a `Token`.
+- Two `trybuild` cases cover guard 4: a choice whose template is unlisted, and a
+  twin type sharing a listed template's `MODULE` and `NAME`. The second is the
+  case a key comparison accepts, so it is the one that justifies the design.
+
+`trybuild` arrives in a prerequisite pull request that covers all four guards and
+closes issue #23. The pilot reopened that decision on 2026-08-21, after the
+toolchain was pinned removed the version fragility that justified declining it.
+- The existing suites re-run over four regenerated fixtures.
+
+Conformance cannot help here. It re-runs a fixture and compares the result against
+itself, so it proves the transaction replays, not that the routing is right.
+
+## 9. Dependencies
+
+None are added, which is an observation rather than a requirement. This project
+allows a dependency that earns its place, and asks only that the pull request
+say why. The three new example crates sit outside the workspace, like every
+guest, and no version moves.
+
+## 10. Docs
+
+- `docs/contract-language.md`: how to import another package, when a package needs
+  the library-crate split, and that a package cannot define a choice on another
+  package's template.
+- `CHANGELOG.md`: the pattern, the marker change, and the two new packages.
+- The codegen spec's §7.3 is stale and this spec supersedes it.
+
+## 11. Verified by spike
+
+Measured in `.claude/worktrees/spike+cross-package`, from `16a5174`.
+
+| Claim | Evidence |
+|---|---|
+| A plain library crate can define a package's templates | builds |
+| A component crate can list a library crate's types | builds, once the marker takes a parameter |
+| `impl Listed for T` blocks that today | `error[E0117]` |
+| A guest cannot be depended on as an rlib | 14 duplicate WIT export symbols at link |
+| `ListedIn<Local>` satisfies the orphan rule | the component crate builds |
+| Guard 4 still catches an unlisted template | `E0277`, naming the offending type |
+| A key check would not | it accepts the twin-type program |
+| The create direction works | `Create { module: "tokens", name: "Token" }` |
+| The exercise direction works | nested `Exercise { choice: "Transfer" }` |
+| The four existing guests are unaffected | all four rebuild; `altcanton-contract` gives 19 passed |
+| The marker change regresses nothing | the execution suite gives 52 passed, the same as `16a5174` |
+
+## 12. Non-goals and what stays untested
+
+- No change to the `Template`, `Choice` or `Ledger` traits.
+- No change to the WIT world, the host, the model, the store or the wire format.
+- No change to `guest!`'s invocation form, and no change to guards 1, 2 or 3.
+- **Contract id derivation across packages is not examined.** The spike read the
+  transactions for structure, not for ids. Nothing suggests a problem, because
+  `derive_contract_id` already hashes the code ref's two fields.
+- **A choice on another package's template stays untested.** Reading the guards it
+  cannot compile, which is the intended answer, and no test pins it.
+- Layer 3 is untouched.
+
+## 13. Open points for the plan
+
+1. ~~Whether to delete `Listed` or deprecate it.~~ **Settled.** Deleted, per §4.2
+   and the plan's Task 1.
+2. ~~Whether the two new packages join `just build-contracts` and
+   `just test-contracts`, and whether their fixtures are committed.~~ **Settled.**
+   Both components join both recipes and both fixtures are committed;
+   `token-lib` joins `just test-contracts` only, because it is not a component.
+3. ~~Whether guard 4's rejection becomes a test.~~ **Settled on 2026-08-21.** It
+   becomes two `trybuild` cases. The pilot reopened issue #23, pinned the
+   toolchain, and chose the ecosystem-standard tool over a hand-rolled harness.
+4. ~~Naming.~~ **Settled.** `token` and `market`, per the plan's Task 2. The spike
+   used `tokens`; §7 records why the built name is singular.
