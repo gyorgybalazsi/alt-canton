@@ -77,7 +77,7 @@ pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8]) -> Resu
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_precond(&mut store, &to_wit(code_ref), contract_arg).map_err(trap)? {
         Ok(()) => Ok(()),
-        Err(msg) => Err(ExErr::Reject(format!("precondition failed: {msg}"))),
+        Err(msg) => Err(ExErr::Reject(format!("Precondition on {code_ref} failed: {msg}"))),
     }
 }
 
@@ -153,7 +153,7 @@ fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8],
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_exercise_choice(&mut store, &to_wit(code_ref), contract_arg, choice, choice_arg).map_err(trap)? {
         Ok(bytes) => Ok(bytes),
-        Err(msg) => Err(ExErr::Reject(msg)),
+        Err(msg) => Err(ExErr::Reject(format!("Exercise on {code_ref} failed: {msg}"))),
     }
 }
 

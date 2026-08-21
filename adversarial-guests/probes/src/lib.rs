@@ -66,7 +66,7 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => ac::run_choice::<Tick>(&HostLedger, &ca, &a),
             ("probes", "Ticker", "Mute") => ac::run_choice::<Mute>(&HostLedger, &ca, &a),
-            _ => Err(format!("no choice {c} on {}#{}", code.module, code.name)),
+            _ => Err(format!("no choice {c}")),
         }
     }
     fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {

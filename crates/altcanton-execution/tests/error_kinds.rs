@@ -90,3 +90,30 @@ fn a_fetch_command_with_no_actor_is_rejected() {
         other => panic!("expected Reject, got {other:?}"),
     }
 }
+
+/// The host names the export it called and the code ref it called on. The guest
+/// names only the cause. These two assert the composed text, because a guest
+/// message is a fragment and an in-crate test can see that fragment alone.
+#[test]
+fn an_unknown_template_names_the_export_and_the_code_ref() {
+    let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
+    let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+        &CodeRef::new("counter", "Nope"), json!({"owner": "alice"})).unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Nope failed: unknown template"),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
+
+/// The same wrapper carries an author's own precondition failure. It names the
+/// export that was called, so it must not claim a precondition failed above.
+#[test]
+fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
+    let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
+    let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+        &CodeRef::new("counter", "Counter"), json!({"owner": "alice", "count": -1})).unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Counter failed: count must be >= 0"),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}

@@ -184,7 +184,7 @@ macro_rules! guest {
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
                         => $crate::run_choice::<$ch>(&HostLedger, &ca, &a),)*
-                    _ => Err(format!("no choice {c} on {}#{}", code.module, code.name)),
+                    _ => Err(format!("no choice {c}")),
                 }
             }
             fn controllers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
@@ -238,7 +238,7 @@ macro_rules! guest {
                         => $crate::tpl_precond::<$first>(&ca),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
                         => $crate::tpl_precond::<$tpl>(&ca),)*
-                    _ => Err(format!("unknown template {}#{}", code.module, code.name)),
+                    _ => Err("unknown template".to_string()),
                 }
             }
         }
@@ -369,27 +369,25 @@ mod tests {
         assert_eq!(Component::precond(demo("Counter"), ca), Err("count must be >= 0".to_string()));
     }
 
+    /// A guest never names the code ref, because the host prefix carries it. So
+    /// these assert the bare message, and `error_kinds.rs` asserts the composed one.
     #[test]
-    fn an_unknown_template_is_rejected_by_precond_and_named() {
-        let err = Component::precond(demo("Nope"), counter_args()).unwrap_err();
-        assert!(err.contains("Nope"), "message should name the template, got: {err}");
+    fn an_unknown_template_is_rejected_by_precond() {
+        assert_eq!(Component::precond(demo("Nope"), counter_args()), Err("unknown template".into()));
     }
 
     #[test]
     fn an_unknown_choice_is_rejected_by_exercise_choice_and_named() {
         let err = Component::exercise_choice(demo("Counter"), counter_args(), "Ghost".into(), b"null".to_vec())
             .unwrap_err();
-        assert!(err.contains("Ghost"), "message should name the choice, got: {err}");
+        assert_eq!(err, "no choice Ghost");
     }
 
-    /// The module is part of the dispatch key now, so a matching name under another
-    /// module must not answer. This case owns the assertion that the message names
-    /// both halves of the code ref.
+    /// The module is part of the dispatch key, so a matching name under another
+    /// module must not answer.
     #[test]
-    fn a_foreign_module_is_rejected_by_precond_and_both_parts_are_named() {
-        let err = Component::precond(foreign("Counter"), counter_args()).unwrap_err();
-        assert!(err.contains("other"), "message should name the module, got: {err}");
-        assert!(err.contains("Counter"), "message should name the template, got: {err}");
+    fn a_foreign_module_is_rejected_by_precond() {
+        assert_eq!(Component::precond(foreign("Counter"), counter_args()), Err("unknown template".into()));
     }
 
     #[test]
