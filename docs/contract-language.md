@@ -278,6 +278,85 @@ them.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
 
+## Importing another package
+
+A contract can create another package's template, and it can exercise another package's choice. Both
+directions work by naming that package's Rust types. The host already routes every export call by the
+code ref it receives, so neither direction needs a host change.
+
+### The imported package needs two crates
+
+A package that other packages import keeps its templates in a **plain library crate**. A thin
+component crate lists them and defines nothing.
+
+```rust
+// example-contracts/token-lib/src/lib.rs — the library crate
+altcanton_contract::module!("token");
+
+#[derive(Serialize, Deserialize)]
+pub struct Token { pub owner: String, pub amount: i64 }
+#[altcanton_contract::template]
+impl Template for Token { /* … */ }
+```
+
+```rust
+// example-contracts/token/src/lib.rs — the component crate
+use token_lib::{Token, Transfer};
+altcanton_contract::guest! { templates: [Token], choices: [Transfer] }
+```
+
+`module!` places the constant at the **library** crate's root, and `#[template]` reads it there. So
+`Token::MODULE` is `"token"` whichever crate imports the type, which is exactly what an import needs.
+
+**The templates cannot stay in the component crate.** A guest can declare
+`crate-type = ["cdylib", "rlib"]`, and `cargo component` does produce both artifacts. A second guest
+depending on that rlib then fails at link with fourteen duplicate symbols. The rlib carries the first
+package's `export!` symbols, and the second package exports the same WIT names.
+
+### The importing package
+
+It depends on the library crate and uses the types directly:
+
+```rust
+use token_lib::{Token, Transfer};
+
+// the create direction
+Ok(ac::create(l, &Token { owner: t.seller, amount: self.amount }).into_bytes())
+
+// the exercise direction
+ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
+```
+
+`ac::create` passes `Token::MODULE`, so the host routes the precondition and signatory calls to the
+`token` component rather than to this one. `ac::exercise` passes only a contract id and
+`Transfer::NAME`; the host resolves that id to its own code ref and routes by that.
+
+`example-contracts/market` is this shape, and
+`crates/altcanton-execution/tests/cross_package.rs` asserts both directions of the resulting tree.
+
+### A package lists what it defines
+
+`market`'s `guest!` lists `Listing`, `Mint` and `Resell`. `Token` and `Transfer` never appear there.
+The host asks each component about its own templates alone.
+
+### A package cannot define a choice on another package's template
+
+Two guards close this from opposite sides, and a ui case pins each:
+
+- Leave the foreign template out of `templates:`, and guard 4 rejects the choice with
+  `the trait bound 'Token: ListedIn<AltcantonGuest>' is not satisfied`.
+- List it instead, and guard 1 rejects the template with
+  `guest!: Token declares a different MODULE from the first listed template`.
+
+That matches Daml, where a choice lives with its template. It falls out of the guards rather than
+being a rule anything adds.
+
+### When a package does not need the split
+
+A package nothing imports keeps its templates and its `guest!` in one crate. `counter`, `iou`,
+`disclosure` and `probes` all do, and they stay that way. Split a package when another package needs
+to name its types, and not before.
+
 ## The boundary: a typed ABI carrying an opaque payload
 
 The guest and the host meet at the WIT world. That interface is **typed by decision**, and the payload
@@ -471,6 +550,8 @@ Update this document when any of these change:
   its guards (`str_eq`, `count_pair`, `count_triple`, `ListedIn`); the `module!` macro;
 - in `crates/altcanton-contract/tests/ui/`: which rejection each case covers, or the stand-in
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
+- in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
+  document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
