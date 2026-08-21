@@ -5,29 +5,29 @@ use bindings::alt::contract::ledger as imports;
 use altcanton_contract::{self as ac, Choice, Ledger, Template};
 use serde::{Deserialize, Serialize};
 
+altcanton_contract::module!("probes");
+
 #[derive(Serialize, Deserialize)]
 pub struct Ticker { pub owner: String, pub seq: i64 }
+#[altcanton_contract::template]
 impl Template for Ticker {
-    const MODULE: &'static str = "probes";
-    const NAME: &'static str = "Ticker";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
 }
 /// A template whose signatories export computes nothing. The host MUST reject
 /// a create of it: an unwitnessed contract would vanish from every projection.
 #[derive(Serialize, Deserialize)]
 pub struct Silent { pub owner: String }
+#[altcanton_contract::template]
 impl Template for Silent {
-    const MODULE: &'static str = "probes";
-    const NAME: &'static str = "Silent";
     fn signatories(&self) -> Vec<String> { Vec::new() }
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Tick;
 static mut SEQ: i64 = 0;
+#[altcanton_contract::choice]
 impl Choice for Tick {
     type Tpl = Ticker;
-    const NAME: &'static str = "Tick";
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<String> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<Vec<u8>, String> {
@@ -41,9 +41,9 @@ impl Choice for Tick {
 /// omission from #18. The host MUST reject the exercise.
 #[derive(Serialize, Deserialize)]
 pub struct Mute;
+#[altcanton_contract::choice]
 impl Choice for Mute {
     type Tpl = Ticker;
-    const NAME: &'static str = "Mute";
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<String> { vec![t.owner.clone()] }
     fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
@@ -114,3 +114,19 @@ impl Guest for Component {
     }
 }
 bindings::export!(Component with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The protocol identity this package answers for. This guest keeps a hand-written dispatch
+    /// table, so no `guest!` guard ties its `module!` declaration to the `"probes"` literals in
+    /// its own match arms. The assertion below is that tie.
+    #[test]
+    fn code_refs_are_the_ones_the_host_registers() {
+        assert_eq!((Ticker::MODULE, Ticker::NAME), ("probes", "Ticker"));
+        assert_eq!((Silent::MODULE, Silent::NAME), ("probes", "Silent"));
+        assert_eq!(<Tick as Choice>::NAME, "Tick");
+        assert_eq!(<Mute as Choice>::NAME, "Mute");
+    }
+}
