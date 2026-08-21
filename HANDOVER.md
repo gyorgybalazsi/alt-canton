@@ -207,9 +207,10 @@ Then §14 items 4 and 5: a cross-package test, and typed client commands with a 
 
 ## Housekeeping
 
-- `feature/typed-code-ref` is merged into `main` via PR #22 and still exists locally and on the remote. It
-  is safe to delete.
-- `feature/guest-dispatch-codegen` is merged via PR #20 and is also safe to delete.
+- **No branches to clean up.** `main` is the only branch, local and remote. `feature/typed-code-ref`
+  (PR #22) and `docs/spec-template-identity` (PR #24) were deleted after merging, and
+  `feature/guest-dispatch-codegen` (PR #20) was already gone — an earlier handover claimed it survived,
+  which was wrong.
 - Issue #23 stays open as the record of three accepted gaps. It is not a blocker.
 
 ## Artifacts
