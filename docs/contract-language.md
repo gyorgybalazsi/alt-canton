@@ -26,8 +26,8 @@ Everything is expressed with three traits.
 
 ```rust
 pub trait Template: Serialize + DeserializeOwned {
-    const MODULE: &'static str;                // the package that defines it, e.g. "iou"
-    const NAME: &'static str;                  // its name in that package, e.g. "Iou"
+    const MODULE: &'static str;                // derived by #[template] from module!, e.g. "iou"
+    const NAME: &'static str;                  // derived by #[template] from the type, e.g. "Iou"
     fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
     fn observers(&self) -> Vec<Party> { vec![] }   // may see it (default: none)
     fn precond(&self) -> Result<(), String> { Ok(()) }  // must hold on create, else rejected
@@ -44,7 +44,7 @@ signatory" is a deterministic function of the data. This is the authorization me
 ```rust
 pub trait Choice: Serialize + DeserializeOwned {
     type Tpl: Template;                        // the template this choice lives on
-    const NAME: &'static str;
+    const NAME: &'static str;                  // derived by #[choice] from the type, e.g. "Increment"
     const CONSUMING: bool;                      // does exercising it archive the contract?
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;       // who may exercise it
     fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { vec![] }
@@ -80,12 +80,13 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 `Counter` (`example-contracts/counter/src/lib.rs`):
 
 ```rust
+altcanton_contract::module!("counter");           // once, at the crate root
+
 #[derive(Serialize, Deserialize)]
 pub struct Counter { pub owner: String, pub count: i64 }
 
+#[altcanton_contract::template]
 impl Template for Counter {
-    const MODULE: &'static str = "counter";
-    const NAME: &'static str = "Counter";
     fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> {
         if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
@@ -94,9 +95,9 @@ impl Template for Counter {
 
 #[derive(Serialize, Deserialize)]
 pub struct Increment;                            // no arguments
+#[altcanton_contract::choice]
 impl Choice for Increment {
     type Tpl = Counter;
-    const NAME: &'static str = "Increment";
     const CONSUMING: bool = true;                // archive the old Counter…
     fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
@@ -114,9 +115,9 @@ state and branch on it**. `Iou::FetchAndFlag` (`example-contracts/iou/src/lib.rs
 ```rust
 #[derive(Serialize, Deserialize)]
 pub struct FetchAndFlag { pub other: String }    // another Iou's contract id
+#[altcanton_contract::choice]
 impl Choice for FetchAndFlag {
     type Tpl = Iou;
-    const NAME: &'static str = "FetchAndFlag";
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Iou) -> Vec<String> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<Vec<u8>, String> {
@@ -185,6 +186,41 @@ package is a compile error. So is a second template with the same `MODULE` and `
 listed, and so is a second choice with the same template and `NAME`. Each message names the offending
 type. A dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one
 on purpose.
+
+### Declaring the module, once
+
+A package declares its module name once, at its crate root:
+
+```rust
+altcanton_contract::module!("counter");
+```
+
+`#[altcanton_contract::template]` then derives `Template::MODULE` from that declaration, and
+`Template::NAME` from the type's own name. `#[altcanton_contract::choice]` derives `Choice::NAME` the
+same way. So a name cannot disagree with the type it names, and a rename propagates.
+
+**Invoke `module!` at the crate root, not inside a module.** The derived `MODULE` reads
+`crate::__ALTCANTON_MODULE`, so a nested declaration is not found:
+
+```
+error[E0425]: cannot find value `__ALTCANTON_MODULE` in the crate root
+```
+
+That error means one of two things. Either you have not declared the module yet, or you declared it
+inside a module. One crate carries one module name, which is the point: every template in a package
+shares it.
+
+Both attributes take the trait impl you would write anyway, so `impl Template for Counter` stays in
+your source and rustfmt still formats the body. Neither derives `type Tpl` or `const CONSUMING`,
+because both are your decisions. Writing `const NAME` or `const MODULE` by hand under an attribute is
+an error that says so, because two sources for one name is the defect these attributes remove.
+
+A hand-written `impl Template` with its own constants stays legal, and `guest!` accepts it. The
+attributes are the recommended surface, not the only one.
+
+Each guest also carries one test that pins the code refs the host registers. `just test-contracts`
+runs them, because the guests sit outside the workspace and `cargo test --workspace` does not reach
+them.
 
 `Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
 `altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
@@ -382,7 +418,9 @@ Update this document when any of these change:
   signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
-  its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`);
+  its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`); the `module!` macro;
+- in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
+  including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run recipes;
 - in `crates/altcanton-model/src/fieldmap.rs`: the payload number/shape rules (`lower`) or the native

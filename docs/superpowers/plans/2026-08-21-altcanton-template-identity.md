@@ -1170,3 +1170,38 @@ exist.
 Two spec items are deliberately not implemented. §5.1's `macro_rules!` `template!` and `choice!` are
 not built, because the pilot chose the proc macro. §5.2's `use`-line edit is not made, because the
 spike measured that the imports stay used.
+
+---
+
+## Corrections after execution, 2026-08-21
+
+Five things this plan asserted turned out to be wrong or incomplete. They are recorded here rather
+than edited away, because each one cost a measurement.
+
+1. **`syn` tracks 3, not 2.** The Global Constraints claimed zero new dependencies, measured on
+   `iou`'s lock alone. That measurement was incomplete. `disclosure`'s lock already carried
+   **syn 3.0.3**, and syn 3 removes the negative-impl marker from `ItemImpl::trait_`, so one source
+   cannot compile against both majors. The pilot chose syn 3. The workspace and three older guest
+   locks each gain one syn unit until they update; `disclosure` gains none. `quote` and
+   `proc-macro2` were already present everywhere.
+2. **`altcanton-contract` cannot name itself.** Inside that crate the paths are `crate::module!` and
+   `#[crate::template]`. The guests write `altcanton_contract::`. Both forms are measured working.
+3. **The fmt count falls to 485, it does not stay at 487.** Deleting eight compact-style constant
+   lines from `altcanton-contract` removes two diffs, and `cargo fmt -p altcanton-contract-macros`
+   keeps the new file at zero. The constraint should have said "must not rise".
+4. **The committed fixture hashes are not reproducible with today's toolchain**, so Task 2's
+   comparison against the baseline table carried no information. Measured: a rebuild of the
+   *unmodified* `iou` source gives `8005b6dc…`, not the committed `7ef1a6ab…`. The check with power
+   is different — rebuild the pre-change source **today, under the same dependency graph**, and
+   compare that against the converted build. Under that control the conversion is byte identical for
+   `counter`, `iou` and `disclosure`, and 25 bytes smaller for `probes`. A one-token sabotage of
+   `Iou::signatories` moved the hash, which is what gives the comparison power.
+   The fixtures also move whenever the macro crate's dependency graph changes, because that graph
+   feeds every downstream crate's symbol-mangling hash. The syn 3 bump moved all four for that
+   reason alone.
+5. **`iou` has one test, and it does not cover the signatory set.** While measuring item 4 a
+   sabotaged fixture, whose `Iou::signatories` returned an extra party, was installed by mistake and
+   the whole execution suite still passed 44 of 44. `branching.rs::branches_on_fetched_amount` is
+   the only test that loads `iou.wasm`, and it asserts the created `amount` and nothing else.
+   Conformance cannot catch it either, because it re-runs the same fixture and compares against
+   itself. This is a pre-existing coverage gap, out of scope here, and it needs a filed follow-up.
