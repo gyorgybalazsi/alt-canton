@@ -348,7 +348,8 @@ async fn resolve_contract_rejects_a_node_with_no_template_module() {
     )).await.unwrap();
     let got = store.resolve_contract(&ContractId("old-shape".into())).await;
     // Every `row.get` in `resolve_contract` maps its error to `Backend`, so the
-    // variant alone would not say which column failed. neo4rs names the column.
+    // variant alone would not say which column failed. neo4rs does not name it,
+    // so `resolve_contract` prefixes the property onto the message.
     let Err(altcanton_validation::StoreError::Backend(msg)) = got else {
         panic!("expected a Backend error, got {got:?}")
     };

@@ -76,7 +76,7 @@ crate.
 
 - **No CI exists.** No `.github/workflows`, and `gh pr checks` reports nothing. Every quality claim rests
   on a local run whose output you paste.
-- `cargo fmt --all --check` reports **486 diffs across 68 files**, measured on this branch tip. That is
+- `cargo fmt --all --check` reports **487 diffs across 68 files**, measured at this branch tip. That is
   pre-existing compact style, not drift. Do not "fix" it. (`main` at `744af92` was 450 across 67; an
   earlier handover said 422. Re-measure it rather than quoting one of these.)
 - **`altcanton-contract` is a path dependency of every guest crate.** Editing it changes all four `.wasm`
