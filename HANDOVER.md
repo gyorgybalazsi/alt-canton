@@ -1,9 +1,11 @@
 # Handover — alt-canton, 2026-08-21 (typed `CodeRef` merged; next is the derived-name surface)
 
 **Next task: sub-project 3, the derived-name surface.** The spec is written and verified:
-`docs/superpowers/specs/2026-08-21-altcanton-template-identity-design.md`. It has no plan yet. Start by
-answering §12 item 5 — it asks the pilot one question before a plan is worth writing — then write the
-plan.
+`docs/superpowers/specs/2026-08-21-altcanton-template-identity-design.md`. It has no plan yet.
+
+**Answer §12 item 5 first.** It asks the pilot one question — `macro_rules!` or a proc macro — and a plan
+written against the losing option is wasted work. The spec recommends the proc macro. Its first draft
+recommended the opposite, on a cost that turned out to be false; §10.1 has the corrected numbers.
 
 The pilot asked for this change directly: stop hand-writing `Template::NAME`, `Choice::NAME` and
 `MODULE`. Derive both names from the Rust identifier and declare the module once per crate.
@@ -116,17 +118,35 @@ altcanton_contract::choice!(Archive {
 It removes 22 hand-written string constants across the four guests and adds four `module!` calls. The
 traits keep their constants, so a hand-written impl stays legal and `guest!` does not change.
 
-**Two things in it need the pilot, and §12 item 5 says ask before planning.**
+**The one question for the pilot: `macro_rules!` or a proc macro (§10.1, §12 item 5).**
 
-1. **§10.1, the proc-macro alternative.** `#[template] impl Template for Iou { .. }` reads as ordinary
-   Rust and keeps `impl Template for Iou` greppable, which the `macro_rules!` form does not. Cost: a new
-   proc-macro crate and three dependencies. The spec declines it and says the pilot should overrule if
-   readability matters more. This also closes §14 item 6 of the parent spec, which explicitly deferred
-   this re-evaluation.
-2. **§4.3, the rename hazard.** Deriving a name means renaming a Rust type silently changes the code ref
-   and every contract id hashed from it. The spec's answer is one test per guest pinning the derived pair
-   against a literal. §12 item 2 decides where that test runs, because nothing runs a guest crate's tests
-   today.
+```rust
+#[altcanton_contract::template]          // the proc-macro form
+impl Template for Iou {
+    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+}
+```
+
+The spec's first draft declined the proc macro because it "costs three dependencies". That is false, and
+§12.1 of the codegen spec had already measured why: `syn`, `quote` and `proc-macro2` are compiled by
+every guest build today, because `serde`'s derive is itself a proc macro. The real cost is one new
+workspace crate and zero new dependencies.
+
+With that corrected, the proc macro wins on four counts. It keeps `impl Template for Iou` in the source,
+which the `macro_rules!` form hides. It reads as ordinary Rust. It avoids a second
+`#[allow(clippy::crate_in_macro_def)]`, and so avoids widening the `clippy --fix` footgun below. And it
+can emit an authored error for a forgotten `module!`, which `macro_rules!` cannot.
+
+Against it: one new crate, proc-macro debug ergonomics, and a `macro_rules!` version already measured
+working end to end. This closes §14 item 6 of the codegen spec, which deferred exactly this
+re-evaluation.
+
+**What the verification pass corrected, so you do not re-derive it.** Four blocking findings, all
+measured: `module!` must be invoked at the **crate root**, because `template!` reads `crate::`; a crate
+can therefore carry only one derived module name, so one of `altcanton-contract`'s two test modules stays
+hand-written; §12 item 2's recommended test location does not work, because all four guests are
+`crate-type = ["cdylib"]` and emit no rlib; and a rename is **not** the silent hazard the first draft
+claimed — the existing suite catches it loudly on both paths, with the messages recorded in §4.3.
 
 ## Repo facts worth knowing before you touch anything
 
