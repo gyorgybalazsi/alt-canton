@@ -24,7 +24,7 @@ pub fn template(
     attr: proc_macro::TokenStream,
     item: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    dispatch(attr.into(), item.into(), "template").into()
+    dispatch(attr.into(), item.into(), Which::Template).into()
 }
 
 /// Derives `Choice::NAME` from the type's own name. `type Tpl` and `const CONSUMING` stay in the
@@ -34,12 +34,38 @@ pub fn choice(
     attr: proc_macro::TokenStream,
     item: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    dispatch(attr.into(), item.into(), "choice").into()
+    dispatch(attr.into(), item.into(), Which::Choice).into()
+}
+
+/// Which of the two attributes is expanding. An enum rather than a string, because a string here
+/// would be one more name that can disagree with the thing it names.
+#[derive(Copy, Clone)]
+enum Which {
+    Template,
+    Choice,
+}
+
+impl Which {
+    /// The trait the author's impl block must name.
+    fn trait_name(self) -> &'static str {
+        match self {
+            Which::Template => "Template",
+            Which::Choice => "Choice",
+        }
+    }
+
+    /// The attribute as the author writes it, for the authored errors.
+    fn attr(self) -> &'static str {
+        match self {
+            Which::Template => "template",
+            Which::Choice => "choice",
+        }
+    }
 }
 
 /// Emits the author's item alongside any error, so one mistake in the header does not cascade into
 /// an unsatisfied trait bound at every use site.
-fn dispatch(attr: TokenStream, item: TokenStream, which: &str) -> TokenStream {
+fn dispatch(attr: TokenStream, item: TokenStream, which: Which) -> TokenStream {
     match expand(attr, item.clone(), which) {
         Ok(out) => out,
         Err(e) => {
@@ -49,20 +75,19 @@ fn dispatch(attr: TokenStream, item: TokenStream, which: &str) -> TokenStream {
     }
 }
 
-fn expand(attr: TokenStream, item: TokenStream, which: &str) -> syn::Result<TokenStream> {
+fn expand(attr: TokenStream, item: TokenStream, which: Which) -> syn::Result<TokenStream> {
     let mut item: ItemImpl = syn::parse2(item)?;
     if !attr.is_empty() {
         return Err(Error::new(
             attr.span(),
-            format!("`#[{which}]` takes no arguments"),
+            format!("`#[{}]` takes no arguments", which.attr()),
         ));
     }
-    let is_template = which == "template";
-    expect_trait(&item, if is_template { "Template" } else { "Choice" })?;
+    expect_trait(&item, which.trait_name())?;
     expect_no_const(&item, "NAME", which)?;
     let name = derived_name(&item)?;
     let mut derived: Vec<ImplItem> = Vec::new();
-    if is_template {
+    if matches!(which, Which::Template) {
         expect_no_const(&item, "MODULE", which)?;
         // `crate::` is deliberate. A proc macro's output resolves `crate` against the crate it
         // expands into, which is the author's crate holding the `module!` declaration.
@@ -116,14 +141,17 @@ fn expect_trait(item: &ItemImpl, want: &str) -> syn::Result<()> {
 
 /// Rejects a constant the attribute is about to derive, so the author reads why rather than
 /// rustc's duplicate-definition error.
-fn expect_no_const(item: &ItemImpl, name: &str, attr: &str) -> syn::Result<()> {
+fn expect_no_const(item: &ItemImpl, name: &str, which: Which) -> syn::Result<()> {
     for it in &item.items {
         if let ImplItem::Const(c) = it
             && c.ident == name
         {
             return Err(Error::new(
                 c.ident.span(),
-                format!("`#[{attr}]` derives {name} from the type's name; remove this line"),
+                format!(
+                    "`#[{}]` derives {name} from the type's name; remove this line",
+                    which.attr()
+                ),
             ));
         }
     }
@@ -135,13 +163,13 @@ mod tests {
     use super::*;
     use quote::quote;
 
-    fn ok(item: proc_macro2::TokenStream, which: &str) -> String {
+    fn ok(item: proc_macro2::TokenStream, which: Which) -> String {
         expand(proc_macro2::TokenStream::new(), item, which)
             .expect("the expansion succeeds")
             .to_string()
     }
 
-    fn err(item: proc_macro2::TokenStream, which: &str) -> String {
+    fn err(item: proc_macro2::TokenStream, which: Which) -> String {
         expand(proc_macro2::TokenStream::new(), item, which)
             .expect_err("the expansion fails")
             .to_string()
@@ -151,7 +179,7 @@ mod tests {
     fn template_derives_the_name_from_the_identifier_and_the_module_from_the_crate() {
         let out = ok(
             quote! { impl Template for Iou { fn signatories(&self) -> Vec<String> { vec![] } } },
-            "template",
+            Which::Template,
         );
         assert!(
             out.contains(r#"const NAME : & 'static str = "Iou""#),
@@ -177,7 +205,7 @@ mod tests {
                     fn controllers(&self, t: &Iou) -> Vec<String> { vec![] }
                 }
             },
-            "choice",
+            Which::Choice,
         );
         assert!(
             out.contains(r#"const NAME : & 'static str = "Bump""#),
@@ -192,7 +220,7 @@ mod tests {
     fn a_path_self_type_derives_its_last_segment() {
         let out = ok(
             quote! { impl Template for inner::Nested { fn signatories(&self) -> Vec<String> { vec![] } } },
-            "template",
+            Which::Template,
         );
         assert!(
             out.contains(r#"const NAME : & 'static str = "Nested""#),
@@ -207,7 +235,7 @@ mod tests {
                 #[allow(clippy::needless_return)]
                 impl Template for Iou { fn signatories(&self) -> Vec<String> { return vec![]; } }
             },
-            "template",
+            Which::Template,
         );
         assert!(out.contains("needless_return"), "{out}");
     }
@@ -221,7 +249,7 @@ mod tests {
                     fn signatories(&self) -> Vec<String> { vec![] }
                 }
             },
-            "template",
+            Which::Template,
         );
         assert_eq!(
             out,
@@ -238,7 +266,7 @@ mod tests {
                     fn signatories(&self) -> Vec<String> { vec![] }
                 }
             },
-            "template",
+            Which::Template,
         );
         assert_eq!(
             out,
@@ -251,14 +279,14 @@ mod tests {
         assert_eq!(
             err(
                 quote! { impl Choice for Bump { type Tpl = Iou; } },
-                "template"
+                Which::Template
             ),
             "expected `impl Template for YourType`"
         );
         assert_eq!(
             err(
                 quote! { impl Template for Iou { fn signatories(&self) -> Vec<String> { vec![] } } },
-                "choice"
+                Which::Choice
             ),
             "expected `impl Choice for YourType`"
         );
@@ -267,7 +295,7 @@ mod tests {
     #[test]
     fn an_inherent_impl_is_rejected() {
         assert_eq!(
-            err(quote! { impl Iou { fn helper(&self) {} } }, "template"),
+            err(quote! { impl Iou { fn helper(&self) {} } }, Which::Template),
             "expected `impl Template for YourType`"
         );
     }
@@ -276,7 +304,7 @@ mod tests {
     fn a_generic_template_is_rejected_because_a_name_is_a_wire_identity() {
         let out = err(
             quote! { impl Template for Iou<T> { fn signatories(&self) -> Vec<String> { vec![] } } },
-            "template",
+            Which::Template,
         );
         assert!(out.contains("may not be generic"), "{out}");
     }
@@ -286,7 +314,7 @@ mod tests {
         let out = expand(
             quote! { module = "iou" },
             quote! { impl Template for Iou {} },
-            "template",
+            Which::Template,
         )
         .expect_err("arguments are rejected")
         .to_string();
