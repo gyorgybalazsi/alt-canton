@@ -256,9 +256,8 @@ mod tests {
 
     #[derive(Serialize, Deserialize)]
     pub struct Counter { pub owner: String, pub count: i64 }
+    #[crate::template]
     impl Template for Counter {
-        const MODULE: &'static str = "demo";
-        const NAME: &'static str = "Counter";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
         fn observers(&self) -> Vec<Party> { vec!["watcher".to_string()] }
         fn precond(&self) -> Result<(), String> {
@@ -269,17 +268,16 @@ mod tests {
     /// A template with no choices, so it reaches the table only through `templates`.
     #[derive(Serialize, Deserialize)]
     pub struct Note { pub owner: String }
+    #[crate::template]
     impl Template for Note {
-        const MODULE: &'static str = "demo";
-        const NAME: &'static str = "Note";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     }
 
     #[derive(Serialize, Deserialize)]
     pub struct Bump;
+    #[crate::choice]
     impl Choice for Bump {
         type Tpl = Counter;
-        const NAME: &'static str = "Bump";
         const CONSUMING: bool = true;
         fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
         fn choice_observers(&self, _t: &Counter) -> Vec<Party> { vec!["peer".to_string()] }
@@ -290,9 +288,8 @@ mod tests {
     /// the second: a choice's template must be listed, by type.
     #[derive(Serialize, Deserialize)]
     pub struct Ping { pub owner: String }
+    #[crate::template]
     impl Template for Ping {
-        const MODULE: &'static str = "demo";
-        const NAME: &'static str = "Ping";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
         fn observers(&self) -> Vec<Party> { vec!["listener".to_string()] }
         fn precond(&self) -> Result<(), String> {
@@ -302,9 +299,9 @@ mod tests {
 
     #[derive(Serialize, Deserialize)]
     pub struct Tick;
+    #[crate::choice]
     impl Choice for Tick {
         type Tpl = Ping;
-        const NAME: &'static str = "Tick";
         const CONSUMING: bool = false;
         fn controllers(&self, t: &Ping) -> Vec<Party> { vec![t.owner.clone()] }
         fn exercise(self, _l: &dyn Ledger, _t: Ping) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
@@ -447,6 +444,27 @@ mod tests {
     }
 
     /// Zero, one, more than one — the three answers guard 2 and guard 3 tell apart.
+    #[test]
+    fn a_derived_template_takes_its_name_from_the_identifier_and_its_module_from_the_crate() {
+        assert_eq!((Counter::MODULE, Counter::NAME), ("demo", "Counter"));
+        assert_eq!((Note::MODULE, Note::NAME), ("demo", "Note"));
+        assert_eq!((Ping::MODULE, Ping::NAME), ("demo", "Ping"));
+    }
+
+    #[test]
+    fn a_derived_choice_takes_its_name_and_keeps_its_template_and_consuming_flag() {
+        assert_eq!(<Bump as Choice>::NAME, "Bump");
+        assert_eq!(<Tick as Choice>::NAME, "Tick");
+        // A tuple, not two `assert!`s: clippy rejects an assertion over a constant.
+        assert_eq!(
+            (<Bump as Choice>::CONSUMING, <Tick as Choice>::CONSUMING),
+            (true, false)
+        );
+        // `type Tpl` still pairs a choice with its template, which is what guard 4 reads.
+        fn pairs<C: Choice<Tpl = Counter>>() {}
+        pairs::<Bump>();
+    }
+
     #[test]
     fn count_pair_and_count_triple_distinguish_absent_unique_and_duplicated() {
         let tpls = [("m", "T"), ("m", "U"), ("m", "T")];

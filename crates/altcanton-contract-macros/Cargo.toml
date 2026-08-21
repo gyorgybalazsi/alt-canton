@@ -1,0 +1,14 @@
+[package]
+name = "altcanton-contract-macros"
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# All three already compile in every workspace and guest build, because serde_derive is a proc
+# macro. `full` is the one feature serde_derive does not enable; syn needs it to parse an impl block.
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"
