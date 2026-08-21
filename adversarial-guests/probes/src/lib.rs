@@ -71,8 +71,8 @@ impl Guest for Component {
     }
     fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
         match (code.module.as_str(), code.name.as_str()) {
-            ("probes", "Ticker") => Ok(ac::tpl_signatories::<Ticker>(&ca)),
-            ("probes", "Silent") => Ok(ac::tpl_signatories::<Silent>(&ca)),
+            ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca),
+            ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca),
             // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
             // The module stays `probes`, because purity.rs reaches this arm as
             // `probes#Naughty` and the trap must fire before any registry lookup.
@@ -96,7 +96,7 @@ impl Guest for Component {
     // for it, even though exercise_choice and consuming both know it. See `Mute`.
     fn controllers(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
-            ("probes", "Ticker", "Tick") => Ok(ac::choice_controllers::<Tick>(&ca, &a)),
+            ("probes", "Ticker", "Tick") => ac::choice_controllers::<Tick>(&ca, &a),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.

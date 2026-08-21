@@ -192,7 +192,7 @@ macro_rules! guest {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => Ok($crate::choice_controllers::<$ch>(&ca, &a)),)*
+                        => $crate::choice_controllers::<$ch>(&ca, &a),)*
                     _ => Err(format!("no choice {c}")),
                 }
             }
@@ -201,7 +201,7 @@ macro_rules! guest {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => Ok($crate::choice_observers_of::<$ch>(&ca, &a)),)*
+                        => $crate::choice_observers_of::<$ch>(&ca, &a),)*
                     _ => Err(format!("no choice {c}")),
                 }
             }
@@ -217,18 +217,18 @@ macro_rules! guest {
             fn signatories(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => Ok($crate::tpl_signatories::<$first>(&ca)),
+                        => $crate::tpl_signatories::<$first>(&ca),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => Ok($crate::tpl_signatories::<$tpl>(&ca)),)*
+                        => $crate::tpl_signatories::<$tpl>(&ca),)*
                     _ => Err("unknown template".to_string()),
                 }
             }
             fn observers(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => Ok($crate::tpl_observers::<$first>(&ca)),
+                        => $crate::tpl_observers::<$first>(&ca),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => Ok($crate::tpl_observers::<$tpl>(&ca)),)*
+                        => $crate::tpl_observers::<$tpl>(&ca),)*
                     _ => Err("unknown template".to_string()),
                 }
             }
@@ -443,6 +443,17 @@ mod tests {
             Err("no choice Ghost".into())
         );
         assert_eq!(Component::consuming(demo("Counter"), "Ghost".into()), Err("no choice Ghost".into()));
+    }
+
+    /// The decode failure the four list exports used to swallow. `Bump` is a
+    /// listed choice, so this reaches its arm and fails inside the helper rather
+    /// than falling through. Before the change it answered an empty list, which
+    /// the host reported as an author who computed no parties.
+    #[test]
+    fn an_undecodable_choice_argument_is_reported_not_swallowed() {
+        let err = Component::controllers(demo("Counter"), counter_args(), "Bump".into(), b"[]".to_vec())
+            .unwrap_err();
+        assert!(err.contains("expected"), "message should carry the decode fault, got: {err}");
     }
 
     #[test]

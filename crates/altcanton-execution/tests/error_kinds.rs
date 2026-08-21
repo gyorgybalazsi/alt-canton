@@ -138,3 +138,29 @@ fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
         other => panic!("expected Reject, got {other:?}"),
     }
 }
+
+/// The second fault that used to produce the same misleading rejection. The
+/// choice is real and its argument does not decode, so `choice_controllers`
+/// swallowed the decode error and answered an empty list. `run_choice` would
+/// have reported it, and `controllers` rejects first, so no submitter saw it.
+#[test]
+fn an_undecodable_choice_argument_names_the_decode_fault() {
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+            "t0", "IncrementOther", json!({"wrong_field": 5}))
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => {
+            // The prefix is the host's, and the cause after it is the guest's.
+            assert!(msg.starts_with("Controllers on counter#Counter failed: "),
+                "message should name the export and the code ref, got: {msg}");
+            assert!(msg.contains("missing field"),
+                "message should carry the decode fault, got: {msg}");
+        }
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}
