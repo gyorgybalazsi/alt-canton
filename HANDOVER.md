@@ -86,9 +86,12 @@ the conversion changes no emitted byte.
 `cargo clippy --all-targets` gives the same **seven** pre-existing warnings as `main`, and the new
 crate is clippy-clean.
 
-`cargo fmt --all --check` reports **485** diffs across 68 files, down from 487 on `main`. Deleting
-eight compact-style constant lines removed two diffs, and the new file is fmt-clean. The figure falls
-as constants leave; it must never rise. Re-measure rather than quoting this number.
+`cargo fmt --all --check` reports **486** diffs across 68 files, against 487 before this work. The
+count is not a quality gate, and chasing it is a mistake: this repo is written in a compact style
+that rustfmt disagrees with, and the README says fmt is not enforced. Deleting eight compact constant
+lines removed two diffs; one new compact `let … else` in `branching.rs` added one back. The rule that
+matters is narrower — **never reformat an existing line, and write a new line in the style of the
+file it joins.** Re-measure rather than quoting this number.
 
 ## Decisions the pilot took, so do not re-open them
 
@@ -122,11 +125,13 @@ as constants leave; it must never rise. Re-measure rather than quoting this numb
 - **The fixtures also move when the macro crate's dependency graph changes.** That graph feeds every
   downstream crate's symbol-mangling hash, so the syn 3 bump moved all four fixtures without
   changing a byte of emitted logic. Do not read a changed fixture as a changed behaviour.
-- **`iou` is covered by one test, and it does not check the signatory set.** A guest whose
-  `Iou::signatories` returned an extra party passed the whole execution suite, 44 of 44.
-  `branching.rs::branches_on_fetched_amount` is the only test that loads `iou.wasm`, and it asserts
-  the created `amount` and nothing else. Conformance cannot catch it either, because it re-runs the
-  same fixture and compares it against itself. This gap is pre-existing. **Issue #27 records it.**
+- **Conformance cannot detect a changed guest**, and this cost real coverage. It re-runs the same
+  guest fixture and compares the result against itself, so a changed guest changes both sides
+  equally. `conformance.rs::tampered_signatory_is_nonconformant` tampers with the *recorded
+  transaction*, which is a different check. `iou` had one test reading the created `amount` alone, so
+  a build whose `Iou::signatories` returned an extra party passed the whole suite, 44 of 44. Issue
+  #27 closed that hole for `iou`. **When a guest's behaviour needs cover, only a test that reads the
+  produced transaction gives it.**
 - **`#[deny(unreachable_patterns)]` inside a `macro_rules!` expansion is inert when the macro is
   defined in another crate** (from sub-project 2, still true). Every guest is another crate. So
   `guest!`'s collision guards are `const` assertions, because a const-evaluation panic is a hard
@@ -204,7 +209,7 @@ makes `a_choices_template_is_listed_and_answers` fail. Deleting guard 4 alone go
 - **This work merged as PR #26**, seventeen commits, from `feature/derived-name-surface`. Delete that
   branch after merging, as PRs #20, #22 and #24 were. `main` is otherwise the only branch.
 - Issue #23 stays open as the record of three accepted gaps. It is not a blocker.
-- Issue #27 records the `iou` coverage gap in the traps above. It is not a blocker.
+- Issue #27 is closed: the `iou` party-set assertions landed.
 
 ## Artifacts
 

@@ -30,3 +30,18 @@ fn branches_on_fetched_amount() {
     assert_eq!(created_amount(&run("2#0", 50)), 999); // other bigger
     assert_eq!(created_amount(&run("3#0", 5)), 0);     // other smaller
 }
+
+/// The party rules the `iou` guest computes, and the code ref it stamps on what it creates.
+///
+/// `branches_on_fetched_amount` above reads the created `amount` alone, so it was the only cover
+/// this guest had: a build whose `signatories` returned an extra party passed the whole suite.
+/// Conformance cannot close that, because it re-runs the same guest and compares it against itself.
+#[test]
+fn the_created_iou_carries_its_owner_alone_as_signatory() {
+    let tx = run("2#0", 50);
+    let Action::Exercise(ex) = &tx.roots[0] else { panic!("expected an exercise") };
+    let Action::Create(c) = &ex.consequences[1] else { panic!("expected a create") };
+    assert_eq!(c.signatories.to_vec(), vec![PartyId("alice".into())]);
+    assert!(c.observers.is_empty(), "Iou declares no observer");
+    assert_eq!(c.code_ref, CodeRef::new("iou", "Iou"));
+}
