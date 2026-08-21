@@ -11,10 +11,11 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
 ## Schema at a glance
 
 **Nodes**
-- `(:Created  {contract_id, template_name, offset, ...payload})` — a contract instance.
+- `(:Created  {contract_id, template_module, template_name, offset, ...payload})` — a contract instance.
   `contract_id` is a **64-char lowercase hex SHA-256** string (content-addressed, authenticated — see
   `derive_contract_id` in `crates/altcanton-model/src/ids.rs`), not the old `"{offset}#{index}"`.
-  `template_name` holds the code ref (`"counter#Counter"`, `"iou#Iou"`). The create payload is stored as
+  A code ref is two properties: `template_module` holds the package (`"counter"`, `"iou"`) and
+  `template_name` holds the template (`"Counter"`, `"Iou"`). The create payload is stored as
   **native Neo4j properties**, one per field-map leaf, using dotted paths for nested records (e.g.
   `amount: 100`, `meta.ref: "x"`, `tags: ["x","y"]`) — there is no `create_arguments` JSON blob anymore.
   Query dotted names with backticks: `` WHERE c.`meta.ref` = "x" ``.
@@ -38,7 +39,8 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
 - `(:Exercised|:Fetched)-[:ACTED]->(:Party)`, `(:Exercised)-[:CHOICE_OBSERVER]->(:Party)` — action parties.
 
 > **Ignore these:** the `(:Counter {name:'offset'})` node is an internal **offset allocator**, *not* the
-> demo's Counter contract (contracts are `:Created` nodes with `template_name:'counter#Counter'`).
+> demo's Counter contract (contracts are `:Created` nodes with
+> `template_module:'counter', template_name:'Counter'`).
 > `:Created`/`:Exercised`/`:Fetched` also carry internal `tmp_offset`, `tmp_idx`, and `_lock` properties —
 > implementation scratch; ignore them.
 
@@ -70,14 +72,15 @@ ORDER BY c.offset
 ```cypher
 // ARCHIVED contracts and the exercise that consumed each.
 MATCH (x:Exercised)-[:CONSUMES]->(c:Created)
-RETURN c.contract_id AS archived, c.template_name AS template, x.choice_name AS by_choice
+RETURN c.contract_id AS archived, c.template_module AS module, c.template_name AS template,
+       x.choice_name AS by_choice
 ```
 
 ## The Counter lineage (Act 1)
 
 ```cypher
 // Consuming Increment: old Counter -> exercise -> successor Counter (the create consequence).
-MATCH (old:Created {template_name:'counter#Counter'})<-[:CONSUMES]-(x:Exercised)-[:CONSEQUENCE]->(new:Created)
+MATCH (old:Created {template_module:'counter', template_name:'Counter'})<-[:CONSUMES]-(x:Exercised)-[:CONSEQUENCE]->(new:Created)
 RETURN old.count AS before, x.choice_name AS choice, new.count AS after
 ```
 
@@ -109,19 +112,21 @@ ORDER BY t.offset, a.index
 ```cypher
 // Every exercise: what it targeted and whether it archived it.
 MATCH (x:Exercised)-[:TARGET]->(c:Created)
-RETURN x.choice_name AS choice, x.consuming AS consuming, c.contract_id AS target, c.template_name AS template
+RETURN x.choice_name AS choice, x.consuming AS consuming, c.contract_id AS target,
+       c.template_module AS module, c.template_name AS template
 ORDER BY x.offset
 ```
 
 ```cypher
 // Fetch actions (Act 2: FetchAndFlag reads the other Iou) and what was read.
 MATCH (f:Fetched)-[:TARGET]->(c:Created)
-RETURN c.contract_id AS fetched, c.template_name AS template, c.amount AS amount
+RETURN c.contract_id AS fetched, c.template_module AS module, c.template_name AS template,
+       c.amount AS amount
 ```
 
 ```cypher
 // The value-dependent result: the Iou created by FetchAndFlag (amount 999 because 50 > 10).
-MATCH (c:Created {template_name:'iou#Iou'}) WHERE c.amount = 999
+MATCH (c:Created {template_module:'iou', template_name:'Iou'}) WHERE c.amount = 999
 RETURN c.contract_id AS id, c.amount AS amount
 ```
 
@@ -220,7 +225,7 @@ Run this in **both** browsers. The results differ, and that is the whole point.
 ```cypher
 // Every contract this participant holds, and whether it is still active.
 MATCH (c:Created)
-RETURN c.contract_id AS contract, c.template_name AS template,
+RETURN c.contract_id AS contract, c.template_module AS module, c.template_name AS template,
        NOT EXISTS { (c)<-[:CONSUMES]-() } AS active,
        c{.*} AS properties
 ORDER BY c.offset
@@ -234,7 +239,8 @@ it, and bob gets it by divulgence, because he witnessed the exercise that create
 holds a contract he is not a stakeholder of, which is what divulgence means.
 
 Contract ids are content-addressed, so they are 64 hex characters rather than names. Query by
-template when you want a specific contract: `` MATCH (c:Created {template_name:'disclosure#Shared'}) ``.
+template when you want a specific contract:
+`` MATCH (c:Created {template_module:'disclosure', template_name:'Shared'}) ``.
 
 ```cypher
 // Divulged events: witnessed, but pointing at no contract in this store.

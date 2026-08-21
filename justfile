@@ -51,6 +51,8 @@ demo-layer2-up: neo4j
     cargo run -p altcanton-execution --example demo
 
 # Start the two per-participant Neo4j databases for the Layer 3 demo.
+# Restart these for a clean run: bootstrap() never clears data, and a Created node
+# written before the template_module/template_name split fails to read.
 # alice: browser http://localhost:7474, bolt neo4j://localhost:7687
 # bob:   browser http://localhost:7475, bolt neo4j://localhost:7688
 # Stop `just neo4j` first — alice reuses its ports.
