@@ -201,10 +201,10 @@ makes `a_choices_template_is_listed_and_answers` fail. Deleting guard 4 alone go
 
 ## Housekeeping
 
-- **This work sits on `feature/derived-name-surface`**, ten commits, PR open. `main` is otherwise the
-  only branch.
+- **This work merged as PR #26**, seventeen commits, from `feature/derived-name-surface`. Delete that
+  branch after merging, as PRs #20, #22 and #24 were. `main` is otherwise the only branch.
 - Issue #23 stays open as the record of three accepted gaps. It is not a blocker.
-- Issue #27 records the `iou` coverage gap in the traps above. It is not a blocker for this branch.
+- Issue #27 records the `iou` coverage gap in the traps above. It is not a blocker.
 
 ## Artifacts
 
