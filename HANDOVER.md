@@ -74,6 +74,15 @@ ignored test is the new crate's ````ignore` doc example. Per group: 186 non-Dock
 
 `just test-contracts` runs four more, one per guest, which the workspace run does not reach.
 
+**`just demo-layer3-up` was run on this branch and passed**, against two fresh databases. Alice
+witnessed 4 of 5 transactions and Bob 3 of 5. Bob does not hold `Private`, because he never
+witnessed its creation. `Revealed` is active in both stores, and Bob's store shows one exercise event
+pointing at no contract, which is the divulged exercise whose target he does not hold. Both nodes
+independently rejected `seq=4` and named the same already-archived contract. The party sets the
+derived impls compute are the ones the stores hold. The recipe rebuilt all four fixtures on the way
+through and `git status` stayed empty afterwards, which is a second, independent confirmation that
+the conversion changes no emitted byte.
+
 `cargo clippy --all-targets` gives the same **seven** pre-existing warnings as `main`, and the new
 crate is clippy-clean.
 
