@@ -1,0 +1,10 @@
+error[E0080]: evaluation panicked: guest!: Imported declares a different MODULE from the first listed template
+  --> tests/ui/guard1_foreign_module.rs:40:1
+   |
+40 | / altcanton_contract::guest! {
+41 | |     templates: [Counter, Imported],
+42 | |     choices:   [],
+43 | | }
+   | |_^ evaluation of `_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

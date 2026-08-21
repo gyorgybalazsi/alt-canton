@@ -219,11 +219,23 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Four `const`-evaluated guards reject a table that cannot dispatch. Listing a template from another
-package is a compile error. So is a second template with the same `MODULE` and `NAME` as one already
-listed, and so is a second choice with the same template and `NAME`. Each message names the offending
-type. A dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one
-on purpose.
+Four guards reject a table that cannot dispatch. Listing a template from another package is a compile
+error. So is a second template with the same `MODULE` and `NAME` as one already listed, and so is a
+second choice with the same template and `NAME`. Three of those are `const`-evaluated assertions, and
+the fourth is the `Listed` trait bound described above. Each message names the offending type. A
+dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
+purpose.
+
+Two more rejections cover the invocation form itself. An empty `templates:` list is a compile error,
+because a package with no template exports nothing a host can reach. A missing `choices:` list is one
+too: write `choices: []` to say this package declares none, so a forgotten list cannot pass as a
+deliberate one.
+
+**Every one of those six rejections is a test.** `crates/altcanton-contract/tests/ui/` holds one
+program per rejection, beside the exact error that program must produce, and `tests/compile_fail.rs`
+runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
+Every case was confirmed to fail that way, one rejection at a time, and each removal turns exactly its
+own case red.
 
 ### Declaring the module, once
 
@@ -457,6 +469,8 @@ Update this document when any of these change:
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
   its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`); the `module!` macro;
+- in `crates/altcanton-contract/tests/ui/`: which rejection each case covers, or the stand-in
+  `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world

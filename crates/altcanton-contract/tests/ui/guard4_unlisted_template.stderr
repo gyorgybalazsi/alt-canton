@@ -1,0 +1,31 @@
+error[E0277]: the trait bound `Ping: Listed` is not satisfied
+  --> tests/ui/guard4_unlisted_template.rs:52:1
+   |
+52 | / altcanton_contract::guest! {
+53 | |     templates: [Counter],
+54 | |     choices:   [Tick],
+55 | | }
+   | |_^ unsatisfied trait bound
+   |
+help: the trait `Listed` is not implemented for `Ping`
+  --> tests/ui/guard4_unlisted_template.rs:28:1
+   |
+28 | pub struct Ping {
+   | ^^^^^^^^^^^^^^^
+help: the trait `Listed` is implemented for `Counter`
+  --> tests/ui/guard4_unlisted_template.rs:52:1
+   |
+52 | / altcanton_contract::guest! {
+53 | |     templates: [Counter],
+54 | |     choices:   [Tick],
+55 | | }
+   | |_^
+note: required by a bound in `listed`
+  --> tests/ui/guard4_unlisted_template.rs:52:1
+   |
+52 | / altcanton_contract::guest! {
+53 | |     templates: [Counter],
+54 | |     choices:   [Tick],
+55 | | }
+   | |_^ required by this bound in `listed`
+   = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)
