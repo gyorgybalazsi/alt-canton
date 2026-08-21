@@ -1,0 +1,10 @@
+error: guest! needs at least one template; list every template this package defines
+  --> tests/ui/form_empty_templates_list.rs:9:1
+   |
+ 9 | / altcanton_contract::guest! {
+10 | |     templates: [],
+11 | |     choices:   [],
+12 | | }
+   | |_^
+   |
+   = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)
