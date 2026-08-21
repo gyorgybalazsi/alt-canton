@@ -117,3 +117,24 @@ fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
         other => panic!("expected Reject, got {other:?}"),
     }
 }
+
+/// The defect the error channel exists to fix. `run_exercise` calls `consuming`
+/// first, and before the channel that export answered `false` for an unknown
+/// choice. `controllers` then returned an empty list, and the host rejected with
+/// "Controllers on counter#Counter returned no parties" — correct, and naming
+/// the wrong cause. `consuming` now reports the unknown choice itself.
+#[test]
+fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
+    let mut r = InMemoryContracts::new();
+    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
+            "t0", "Ghost", json!(null))
+        .unwrap_err();
+    match err {
+        ExErr::Reject(msg) => assert_eq!(msg, "Consuming on counter#Counter failed: no choice Ghost"),
+        other => panic!("expected Reject, got {other:?}"),
+    }
+}

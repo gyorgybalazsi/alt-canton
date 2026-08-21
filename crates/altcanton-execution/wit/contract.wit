@@ -18,10 +18,10 @@ world contract {
   use ledger.{code-ref};
   import ledger;
   export exercise-choice: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<u8>, string>;
-  export signatories: func(code: code-ref, contract-arg: list<u8>) -> list<string>;
-  export observers: func(code: code-ref, contract-arg: list<u8>) -> list<string>;
-  export controllers: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> list<string>;
-  export choice-observers: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> list<string>;
-  export consuming: func(code: code-ref, choice: string) -> bool;
+  export signatories: func(code: code-ref, contract-arg: list<u8>) -> result<list<string>, string>;
+  export observers: func(code: code-ref, contract-arg: list<u8>) -> result<list<string>, string>;
+  export controllers: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<string>, string>;
+  export choice-observers: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<string>, string>;
+  export consuming: func(code: code-ref, choice: string) -> result<bool, string>;
   export precond: func(code: code-ref, contract-arg: list<u8>) -> result<_, string>;
 }

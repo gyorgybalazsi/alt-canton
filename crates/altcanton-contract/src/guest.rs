@@ -187,49 +187,49 @@ macro_rules! guest {
                     _ => Err(format!("no choice {c}")),
                 }
             }
-            fn controllers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+            fn controllers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::choice_controllers::<$ch>(&ca, &a),)*
-                    _ => Vec::new(),
+                        => Ok($crate::choice_controllers::<$ch>(&ca, &a)),)*
+                    _ => Err(format!("no choice {c}")),
                 }
             }
-            fn choice_observers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+            fn choice_observers(code: crate::bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::choice_observers_of::<$ch>(&ca, &a),)*
-                    _ => Vec::new(),
+                        => Ok($crate::choice_observers_of::<$ch>(&ca, &a)),)*
+                    _ => Err(format!("no choice {c}")),
                 }
             }
-            fn consuming(code: crate::bindings::CodeRef, c: String) -> bool {
+            fn consuming(code: crate::bindings::CodeRef, c: String) -> Result<bool, String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::choice_consuming::<$ch>(),)*
-                    _ => false,
+                        => Ok($crate::choice_consuming::<$ch>()),)*
+                    _ => Err(format!("no choice {c}")),
                 }
             }
-            fn signatories(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {
+            fn signatories(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => $crate::tpl_signatories::<$first>(&ca),
+                        => Ok($crate::tpl_signatories::<$first>(&ca)),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => $crate::tpl_signatories::<$tpl>(&ca),)*
-                    _ => Vec::new(),
+                        => Ok($crate::tpl_signatories::<$tpl>(&ca)),)*
+                    _ => Err("unknown template".to_string()),
                 }
             }
-            fn observers(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {
+            fn observers(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => $crate::tpl_observers::<$first>(&ca),
+                        => Ok($crate::tpl_observers::<$first>(&ca)),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => $crate::tpl_observers::<$tpl>(&ca),)*
-                    _ => Vec::new(),
+                        => Ok($crate::tpl_observers::<$tpl>(&ca)),)*
+                    _ => Err("unknown template".to_string()),
                 }
             }
             fn precond(code: crate::bindings::CodeRef, ca: Vec<u8>) -> Result<(), String> {
@@ -325,14 +325,14 @@ mod tests {
     #[test]
     fn every_per_choice_export_answers_for_a_listed_choice() {
         let (ca, a) = (counter_args(), encode(&Bump));
-        assert!(Component::consuming(demo("Counter"), "Bump".into()));
+        assert_eq!(Component::consuming(demo("Counter"), "Bump".into()), Ok(true));
         assert_eq!(
             Component::controllers(demo("Counter"), ca.clone(), "Bump".into(), a.clone()),
-            vec!["alice".to_string()]
+            Ok(vec!["alice".to_string()])
         );
         assert_eq!(
             Component::choice_observers(demo("Counter"), ca.clone(), "Bump".into(), a.clone()),
-            vec!["peer".to_string()]
+            Ok(vec!["peer".to_string()])
         );
         assert!(Component::exercise_choice(demo("Counter"), ca, "Bump".into(), a).is_ok());
     }
@@ -340,8 +340,8 @@ mod tests {
     #[test]
     fn every_per_template_export_answers_for_a_listed_template() {
         let ca = counter_args();
-        assert_eq!(Component::signatories(demo("Counter"), ca.clone()), vec!["alice".to_string()]);
-        assert_eq!(Component::observers(demo("Counter"), ca.clone()), vec!["watcher".to_string()]);
+        assert_eq!(Component::signatories(demo("Counter"), ca.clone()), Ok(vec!["alice".to_string()]));
+        assert_eq!(Component::observers(demo("Counter"), ca.clone()), Ok(vec!["watcher".to_string()]));
         assert_eq!(Component::precond(demo("Counter"), ca), Ok(()));
     }
 
@@ -350,16 +350,16 @@ mod tests {
     #[test]
     fn a_choices_template_is_listed_and_answers() {
         let pa = encode(&Ping { owner: "carol".into() });
-        assert_eq!(Component::signatories(demo("Ping"), pa.clone()), vec!["carol".to_string()]);
-        assert_eq!(Component::observers(demo("Ping"), pa.clone()), vec!["listener".to_string()]);
+        assert_eq!(Component::signatories(demo("Ping"), pa.clone()), Ok(vec!["carol".to_string()]));
+        assert_eq!(Component::observers(demo("Ping"), pa.clone()), Ok(vec!["listener".to_string()]));
         assert_eq!(Component::precond(demo("Ping"), pa), Ok(()));
     }
 
     #[test]
     fn a_template_with_no_choices_still_gets_its_rows() {
         let ca = encode(&Note { owner: "bob".into() });
-        assert_eq!(Component::signatories(demo("Note"), ca.clone()), vec!["bob".to_string()]);
-        assert_eq!(Component::observers(demo("Note"), ca.clone()), Vec::<String>::new());
+        assert_eq!(Component::signatories(demo("Note"), ca.clone()), Ok(vec!["bob".to_string()]));
+        assert_eq!(Component::observers(demo("Note"), ca.clone()), Ok(Vec::<String>::new()));
         assert_eq!(Component::precond(demo("Note"), ca), Ok(()));
     }
 
@@ -397,40 +397,52 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_module_stays_silent_on_signatories() {
-        assert_eq!(Component::signatories(foreign("Counter"), counter_args()), Vec::<String>::new());
+    fn a_foreign_module_is_rejected_by_signatories() {
+        assert_eq!(
+            Component::signatories(foreign("Counter"), counter_args()),
+            Err("unknown template".into())
+        );
     }
 
     #[test]
-    fn a_foreign_module_stays_silent_on_consuming() {
-        assert!(!Component::consuming(foreign("Counter"), "Bump".into()));
+    fn a_foreign_module_is_rejected_by_consuming() {
+        assert_eq!(
+            Component::consuming(foreign("Counter"), "Bump".into()),
+            Err("no choice Bump".into())
+        );
     }
 
-    /// A known module with an unknown template name, on a per-choice export.
-    /// Untested in any form before the key gained the module.
+    /// A known module with an unknown template name, on a per-choice export. The
+    /// dispatch key is a triple, so this falls through the same arm as an unknown
+    /// choice, and the guest cannot separate the two. Only the host's code ref
+    /// prefix does, which is why the message names the choice rather than both.
     #[test]
-    fn an_unknown_template_stays_silent_on_controllers() {
+    fn an_unknown_template_is_rejected_by_controllers() {
         let (ca, a) = (counter_args(), encode(&Bump));
-        assert_eq!(Component::controllers(demo("Nope"), ca, "Bump".into(), a), Vec::<String>::new());
+        assert_eq!(
+            Component::controllers(demo("Nope"), ca, "Bump".into(), a),
+            Err("no choice Bump".into())
+        );
     }
 
-    // Sub-project 2's next piece gives these five exports an error channel. Pinning
-    // today's answers makes that change visible in a diff. See the codegen spec §14
-    // item 1.
+    // These five exports had no error channel until the codegen spec's §14 item 1.
+    // Each answered emptily for a key it did not know, and the host could not tell
+    // that apart from an author who computed no parties. The test this replaces was
+    // written to pin that silence, so this rename is the change made visible.
     #[test]
-    fn the_five_channelless_exports_stay_silent_for_now() {
+    fn the_five_exports_report_a_key_they_do_not_know() {
         let (ca, a) = (counter_args(), encode(&Bump));
-        assert_eq!(Component::signatories(demo("Nope"), ca.clone()), Vec::<String>::new());
-        assert_eq!(Component::observers(demo("Nope"), ca.clone()), Vec::<String>::new());
+        assert_eq!(Component::signatories(demo("Nope"), ca.clone()), Err("unknown template".into()));
+        assert_eq!(Component::observers(demo("Nope"), ca.clone()), Err("unknown template".into()));
         assert_eq!(
             Component::controllers(demo("Counter"), ca.clone(), "Ghost".into(), a.clone()),
-            Vec::<String>::new()
+            Err("no choice Ghost".into())
         );
         assert_eq!(
             Component::choice_observers(demo("Counter"), ca, "Ghost".into(), a),
-            Vec::<String>::new()
+            Err("no choice Ghost".into())
         );
-        assert!(!Component::consuming(demo("Counter"), "Ghost".into()));
+        assert_eq!(Component::consuming(demo("Counter"), "Ghost".into()), Err("no choice Ghost".into()));
     }
 
     #[test]

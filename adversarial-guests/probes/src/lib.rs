@@ -69,40 +69,46 @@ impl Guest for Component {
             _ => Err(format!("no choice {c}")),
         }
     }
-    fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Vec<String> {
+    fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
         match (code.module.as_str(), code.name.as_str()) {
-            ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca),
-            ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca),
+            ("probes", "Ticker") => Ok(ac::tpl_signatories::<Ticker>(&ca)),
+            ("probes", "Silent") => Ok(ac::tpl_signatories::<Silent>(&ca)),
             // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
             // The module stays `probes`, because purity.rs reaches this arm as
             // `probes#Naughty` and the trap must fire before any registry lookup.
             ("probes", "Naughty") => {
                 let _ = imports::create(
                     &bindings::CodeRef { module: "probes".into(), name: "Naughty".into() }, &ca);
-                vec!["alice".into()]
+                Ok(vec!["alice".into()])
             }
-            _ => vec![],
+            // Still silent, deliberately. The error channel lets a guest name its
+            // own fault, and this rig proves the host defends itself against one
+            // that does not.
+            _ => Ok(vec![]),
         }
     }
     // Deliberate, in the same way as the missing `Mute` row noted just below: this export
     // ignores its template argument entirely. It is currently harmless only because `Ticker`
     // and `Silent` declare no observer. Adding an observer to either without wiring this
     // export would hide it from every projection.
-    fn observers(_code: bindings::CodeRef, _ca: Vec<u8>) -> Vec<String> { vec![] }
+    fn observers(_code: bindings::CodeRef, _ca: Vec<u8>) -> Result<Vec<String>, String> { Ok(vec![]) }
     // `Mute` deliberately has no arm here: this export falls through to vec![]
     // for it, even though exercise_choice and consuming both know it. See `Mute`.
-    fn controllers(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Vec<String> {
+    fn controllers(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
-            ("probes", "Ticker", "Tick") => ac::choice_controllers::<Tick>(&ca, &a),
-            _ => vec![],
+            ("probes", "Ticker", "Tick") => Ok(ac::choice_controllers::<Tick>(&ca, &a)),
+            // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
+            // empty party set, because that is the fault this rig measures. An
+            // error here would measure the new channel instead.
+            _ => Ok(vec![]),
         }
     }
-    fn choice_observers(_code: bindings::CodeRef, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Vec<String> { vec![] }
-    fn consuming(code: bindings::CodeRef, c: String) -> bool {
+    fn choice_observers(_code: bindings::CodeRef, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
-            ("probes", "Ticker", "Tick") => ac::choice_consuming::<Tick>(),
-            ("probes", "Ticker", "Mute") => ac::choice_consuming::<Mute>(),
-            _ => false,
+            ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
+            ("probes", "Ticker", "Mute") => Ok(ac::choice_consuming::<Mute>()),
+            _ => Ok(false),
         }
     }
     fn precond(code: bindings::CodeRef, ca: Vec<u8>) -> Result<(), String> {

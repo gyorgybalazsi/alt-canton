@@ -46,6 +46,10 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport
         PartyExport::Controllers => b.call_controllers(&mut store, &code, contract_arg, choice, choice_arg),
         PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, &code, contract_arg, choice, choice_arg),
     }.map_err(trap)?;
+    // A guest that cannot answer names its own fault. That is a deterministic
+    // contract logic error, like a failed precondition, so it rejects rather
+    // than trapping.
+    let raw = raw.map_err(|msg| ExErr::Reject(format!("{which:?} on {code_ref} failed: {msg}")))?;
     Ok(raw.into_iter().map(PartyId).collect())
 }
 
@@ -68,7 +72,9 @@ pub fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result
     let comp = component(ctx, &code_ref.module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    b.call_consuming(&mut store, &to_wit(code_ref), choice).map_err(trap)
+    b.call_consuming(&mut store, &to_wit(code_ref), choice)
+        .map_err(trap)?
+        .map_err(|msg| ExErr::Reject(format!("Consuming on {code_ref} failed: {msg}")))
 }
 
 pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8]) -> Result<(), ExErr> {
