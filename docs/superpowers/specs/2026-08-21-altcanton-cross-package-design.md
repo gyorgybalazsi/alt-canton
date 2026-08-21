@@ -251,7 +251,10 @@ Measured in `.claude/worktrees/spike+cross-package`, from `16a5174`.
 - No change to `guest!`'s invocation form, and no change to guards 1, 2 or 3.
 - **Contract id derivation across packages is not examined.** The spike read the
   transactions for structure, not for ids. Nothing suggests a problem, because
-  `derive_contract_id` already hashes the code ref's two fields.
+  `derive_contract_id` already hashes the code ref's two fields. **Issue #34
+  carries this gap**, and names exactly what was not measured: whether an id
+  derived for a foreign template commits to the defining package's module rather
+  than the calling one.
 - **A choice on another package's template stays untested.** Reading the guards it
   cannot compile, which is the intended answer, and no test pins it.
 - Layer 3 is untouched.
