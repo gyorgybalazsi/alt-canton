@@ -100,9 +100,10 @@ fn derived_name(item: &ItemImpl) -> syn::Result<String> {
 }
 
 fn expect_trait(item: &ItemImpl, want: &str) -> syn::Result<()> {
-    let named = item.trait_.as_ref().is_some_and(|(bang, path, _)| {
-        bang.is_none() && path.segments.last().is_some_and(|s| s.ident == want)
-    });
+    let named = item
+        .trait_
+        .as_ref()
+        .is_some_and(|(path, _)| path.segments.last().is_some_and(|s| s.ident == want));
     if named {
         Ok(())
     } else {

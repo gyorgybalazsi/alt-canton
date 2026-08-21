@@ -7,8 +7,10 @@ rust-version.workspace = true
 proc-macro = true
 
 [dependencies]
-# All three already compile in every workspace and guest build, because serde_derive is a proc
-# macro. `full` is the one feature serde_derive does not enable; syn needs it to parse an impl block.
-syn = { version = "2", features = ["full"] }
+# quote and proc-macro2 already compile in every workspace and guest build, because serde_derive is
+# a proc macro. syn tracks 3, which is the major the newest lock in this repo already carries; the
+# older guest locks gain one unit until they update. `full` is the one feature serde_derive does not
+# enable, and syn needs it to parse an impl block.
+syn = { version = "3", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
