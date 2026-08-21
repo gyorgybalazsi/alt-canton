@@ -96,13 +96,18 @@ demo-layer3-up: neo4j-layer3
 test: test-contracts
     cargo test --workspace
 
-# Run each guest crate's own tests on the host target. The guests sit outside the workspace, so
+# Run each example crate's own tests on the host target. They sit outside the workspace, so
 # `cargo test --workspace` does not reach them. Each one pins the code refs the host registers.
+# `token-lib` is a plain library rather than a component, and it is where the `token` package's
+# templates live; `token` and `market` are the components that cross the package boundary.
 test-contracts:
     cd example-contracts/counter && cargo test
     cd example-contracts/iou && cargo test
     cd example-contracts/disclosure && cargo test
     cd adversarial-guests/probes && cargo test
+    cd example-contracts/token-lib && cargo test
+    cd example-contracts/token && cargo test
+    cd example-contracts/market && cargo test
 
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
 lint:
@@ -120,3 +125,7 @@ build-contracts:
     cp adversarial-guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
     cd example-contracts/disclosure && cargo component build --release
     cp example-contracts/disclosure/target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
+    cd example-contracts/token && cargo component build --release
+    cp example-contracts/token/target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
+    cd example-contracts/market && cargo component build --release
+    cp example-contracts/market/target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm

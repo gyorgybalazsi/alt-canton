@@ -1,0 +1,91 @@
+//! The `market` package. It imports the `token` package's Rust types and crosses to it in both
+//! directions: creating one of its templates, and exercising one of its choices.
+//!
+//! **It lists only what it defines.** `Token` and `Transfer` never appear in `guest!` here. The
+//! host asks each component about its own templates alone, and routes every call by the code ref it
+//! receives. Guard 1 rejects a listed template from another module, and that rejection is correct.
+//!
+//! A consequence worth knowing: a package cannot define a choice on another package's template.
+//! Guard 1 rejects the foreign template, and guard 4 requires a choice's template to be listed, so
+//! the two guards close it from both sides. That matches Daml, where choices live with their
+//! template.
+#[allow(warnings)]
+mod bindings;
+
+use altcanton_contract::{self as ac, Choice, Ledger, Template};
+use serde::{Deserialize, Serialize};
+use token_lib::{Token, Transfer};
+
+altcanton_contract::module!("market");
+
+#[derive(Serialize, Deserialize)]
+pub struct Listing {
+    pub seller: String,
+}
+#[altcanton_contract::template]
+impl Template for Listing {
+    fn signatories(&self) -> Vec<String> {
+        vec![self.seller.clone()]
+    }
+}
+
+/// The create direction. `ac::create` passes `Token::MODULE`, which is `"token"` because
+/// `token-lib` declared it, so the host routes the precondition and signatory calls to the `token`
+/// component rather than to this one.
+#[derive(Serialize, Deserialize)]
+pub struct Mint {
+    pub amount: i64,
+}
+#[altcanton_contract::choice]
+impl Choice for Mint {
+    type Tpl = Listing;
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Listing) -> Vec<String> {
+        vec![t.seller.clone()]
+    }
+    fn exercise(self, l: &dyn Ledger, t: Listing) -> Result<Vec<u8>, String> {
+        Ok(ac::create(l, &Token { owner: t.seller, amount: self.amount }).into_bytes())
+    }
+}
+
+/// The exercise direction. `ac::exercise` passes `Transfer::NAME`, and the host routes by the
+/// target contract's own code ref, so `Transfer`'s body runs inside the `token` component.
+#[derive(Serialize, Deserialize)]
+pub struct Resell {
+    pub token: String,
+    pub to: String,
+}
+#[altcanton_contract::choice]
+impl Choice for Resell {
+    type Tpl = Listing;
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Listing) -> Vec<String> {
+        vec![t.seller.clone()]
+    }
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Result<Vec<u8>, String> {
+        ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
+    }
+}
+
+altcanton_contract::guest! {
+    templates: [Listing],
+    choices:   [Mint, Resell],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The protocol identity this package answers for, written down as a fact.
+    #[test]
+    fn code_refs_are_the_ones_the_host_registers() {
+        assert_eq!((Listing::MODULE, Listing::NAME), ("market", "Listing"));
+        assert_eq!(<Mint as Choice>::NAME, "Mint");
+        assert_eq!(<Resell as Choice>::NAME, "Resell");
+
+        // The fact the whole pattern rests on: an imported type keeps its defining package's
+        // module, so `ac::create` sends the host to `token` and not to `market`.
+        assert_eq!((Token::MODULE, Token::NAME), ("token", "Token"));
+        assert_eq!(<Transfer as Choice>::NAME, "Transfer");
+    }
+}

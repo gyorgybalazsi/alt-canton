@@ -5,11 +5,12 @@
 //! dropped their union with `Choice::Tpl` **because** that guard replaced it, so deleting it
 //! re-opens the hole the union used to cover. See issue #23.
 //!
-//! Seven cases, in two families. `guard*` covers the four dispatch-table guards, three of which are
-//! `const`-evaluated assertions and one of which is the `ListedIn` trait bound. Guard 4 gets two
-//! cases: an unlisted template, and a twin type carrying a listed template's `MODULE` and `NAME`.
-//! The twin is the program a key comparison would accept, so it is the case that justifies guard 4's
-//! mechanism. `form*` covers the two `compile_error!` arms that reject a malformed invocation.
+//! Eight cases, in two families. `guard*` covers the four dispatch-table guards, three of which are
+//! `const`-evaluated assertions and one of which is the `ListedIn` trait bound. Guard 4 gets three
+//! cases: an unlisted template, a twin type carrying a listed template's `MODULE` and `NAME`, and a
+//! choice on another package's template. The twin is the program a key comparison would accept, so
+//! it is the case that justifies guard 4's mechanism. `form*` covers the two `compile_error!` arms
+//! that reject a malformed invocation.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:
