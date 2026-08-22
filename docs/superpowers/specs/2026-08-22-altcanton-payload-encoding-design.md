@@ -20,8 +20,9 @@ consumes it, and the Layer 3 wire carries it. JSON leaves the payload path entir
 to act, and a sub-project that adds one settles the encoding first.
 
 Layer 3 sub-project 3c adds one. Its submission service reads a command's arguments off the
-wire and rebuilds what contract code deserializes. 3c is blocked until this lands. §14 item
-5 was checked against the same rule and passed, because serializing is a write path.
+wire and rebuilds what contract code deserializes. 3c is blocked until this lands. The codegen
+spec's §14 item 5 was checked against the same rule and passed, because serializing is a
+write path.
 
 ## 3. Requirements
 
@@ -37,8 +38,9 @@ They hold together because each side needs only its own type knowledge. The host
 closed set of value kinds. The guest handles its own Rust structs, and it compiles per
 package anyway. A new package brings new record shapes, never new kinds.
 
-**One limit follows.** A contract-specific type error can only be a runtime error in the
-host. The goal is a checked, precise error at a defined point, before contract code runs.
+**One limit follows, and the pilot accepted it on 2026-08-22.** A contract-specific type
+error can only be a runtime error in the host. The goal is a checked, precise error at a
+defined point, before contract code runs. Requirement 2 rules out anything stronger.
 
 ## 4. What is measured
 
@@ -87,28 +89,54 @@ chrono 0.4.45 is already in the tree via neo4rs, so it becomes a new **direct** 
 of `altcanton-store`, not a new compiled one.
 
 **The deletion is larger than the addition.** `crates/altcanton-model/src/fieldmap.rs`
-holds 166 lines of production code, and tests begin at line 167. The two JSON inversion
-halves are **109 of those 166**.
+holds 166 lines of production code, and tests begin at line 167. The JSON machinery is
+**126 of those 166**. Lowering to a field map takes 59 lines, rebuilding JSON takes 50, and
+the error type only lowering can raise takes 17.
 
 ## 5. The model
 
-### 5.1 Five kinds, capped at what a Neo4j property holds
+### 5.1 One value model, four forms
+
+"One representation end to end" settles the **model**, not a single byte string. A payload
+is one typed value, and four forms project it. Each is derived mechanically, and tests pin
+the agreement between them.
+
+| Form | Where it is used | Status |
+|---|---|---|
+| Typed leaves, as WIT types | guest to host | new; WIT forbids recursion, so leaves are flat |
+| Dotted native properties | Neo4j | exists; its kinds now cap the model |
+| Canonical bytes | contract id hashing, conformance | exists; gains a `timestamp` tag |
+| Protobuf `FieldEntry` list | the Layer 3 wire | exists; gains a timestamp variant |
+
+**Canonical bytes are the hashing form only.** `canonical_bytes` already sorts leaves and
+writes `path`, tag and value with length prefixes. It does not cross the WIT boundary.
+Sending canonical bytes there would restore `list<u8>`, which requirement 1 rejects because
+the Component Model would then check nothing.
+
+### 5.2 Five kinds, capped at what a Neo4j property holds
 
 Neo4j constrains this, and the pilot chose to be constrained by it rather than to store a
 canonical blob beside the properties.
 
-| Kind | WIT | Neo4j property | Rust types |
+| Kind | WIT scalar variant | Neo4j property | Rust types |
 |---|---|---|---|
-| `boolean` | `bool` | Boolean | `bool` |
-| `num` | `s64` | Integer | `i64`, `i32`, `u32` |
-| `text` | `string` | String | `String`, `PartyId`, `ContractId` |
-| `items` | `list<scalar>` | homogeneous list | `Vec<T>`, `T` a scalar kind |
-| `timestamp` | `s64` | temporal | `Timestamp` |
+| `boolean` | case over `bool` | Boolean | `bool` |
+| `num` | case over `s64` | Integer | `i64`, `i32`, `u32` |
+| `text` | case over `string` | String | `String`, `PartyId`, `ContractId` |
+| `items` | case over `list<scalar>` | homogeneous list | `Vec<T>`, `T` a scalar kind |
+| `timestamp` | case over `s64` | temporal | `Timestamp` |
 
 **Records are not a kind.** They flatten to dotted paths, as today. **`Option` is not a
-kind.** `None` is absence, which the pilot chose knowingly (§5.3).
+kind.** `None` is absence, which the pilot chose knowingly (§5.4).
 
-### 5.2 What is excluded, and why
+**A `Vec` takes one of two forms, and the element type decides which.** A `Vec` of scalars
+becomes a single `items` leaf, which Neo4j stores as one list property. A `Vec` of records
+or of `Vec`s becomes **indexed paths** instead: `xs.0.sku`, `xs.1.sku`. So `Vec<Vec<i64>>`
+and `Vec<Inner>` are both legal, and neither is an `items` leaf. §6.1's
+`Vec<T: PayloadInner>` bound is the authority on what may nest; this table names only the
+scalar case.
+
+### 5.3 What is excluded, and why
 
 - **`f64`, `f32`** — no deterministic hashing, and a non-finite value vanishes silently.
   Now a compile error, which retires #36 by construction.
@@ -119,28 +147,57 @@ kind.** `None` is absence, which the pilot chose knowingly (§5.3).
 - **Maps** — not a property type, and dynamic keys break the dotted-path convention.
 - **Bytes** — Neo4j has ByteArray, and no contract wants it.
 
-### 5.3 `Option` stays, encoded by absence
+### 5.4 `Option` stays, encoded by absence
 
 `Option` is the only payload feature whose encoding depends on absence. Keeping it costs
 nothing to implement and matches Daml's `Optional` in meaning. Daml-LF encodes `None`
 explicitly, and a Neo4j property cannot hold null, so an explicit `None` would need a
 marker property listing absent paths. The pilot chose absence and rejected the marker.
 
-**The consequence, recorded rather than hidden.** A missing property means either `None` or
-a fault. A Cypher query that must tell them apart needs the template's shape to interpret
-the absence.
+**The consequence, accepted by the pilot on 2026-08-22.** A missing property means either
+`None` or a fault. A Cypher query that must tell them apart needs the template's shape to
+interpret the absence. `docs/demo-cypher.md` gains the rule, so a reader querying the graph knows it (§13).
 
 **Two shapes are therefore banned.** `Option<Option<T>>`, because `Some(None)` and `None`
 are the same absence. `Vec<Option<T>>`, for the same reason and independently because a
 Neo4j list's inner type cannot be nullable.
 
-### 5.4 A payload carries its own identity
+### 5.5 A payload carries its own identity
 
 A payload is not a bare set of leaves. It names the type it came from.
 
 ```
-record payload { code: code-ref, choice: option<string>, leaves: list<leaf> }
+variant scalar-leaf {
+  boolean(bool),
+  num(s64),
+  text(string),
+  timestamp(s64),             // microseconds since the Unix epoch, UTC
+}
+
+variant scalar {
+  boolean(bool),
+  num(s64),
+  text(string),
+  items(list<scalar-leaf>),
+  timestamp(s64),
+}
+
+record leaf { path: string, val: scalar }
+
+record payload {
+  code: code-ref,             // the template's code ref, for a choice payload too
+  choice: option<string>,     // set on a choice payload, absent on a template payload
+  leaves: list<leaf>,
+}
 ```
+
+**This block builds.** It was compiled with `cargo component` at `9824086`, together with
+three exports using it. `code-ref` is unchanged from today's `contract.wit`.
+
+`items` cannot carry `scalar` itself, because that would make `scalar` recursive and WIT
+rejects recursion (§4). `scalar-leaf` holds the four non-list cases, so a list stays one
+level deep. A `Vec` of records or of `Vec`s uses indexed paths instead (§5.2), so nothing
+deeper needs a list of lists.
 
 A **template** payload carries that template's code ref. A **choice** payload carries its
 **template's** code ref and the choice name. That is exactly what issue #40 says is
@@ -149,6 +206,18 @@ missing, and it closes #44's crossing hazard at the same point.
 `serde_json::Value` is the same type for every template, which is why a client can pair one
 template's code ref with another's arguments and compile. A payload that says what it is
 cannot be crossed.
+
+**So the typed helpers return one value, not a pair.** `create_args` returns
+`Result<(R, serde_json::Value), _>` today, and the caller assembles the two halves. It
+returns a single payload instead. `exercise_args` does the same. That is what closes #44:
+there is no pair left to cross. The `code_ref` constructor closure disappears with the
+pair. #42 recorded the transposition hazard and was closed by taking that closure. Removing
+the closure means the hazard cannot recur.
+
+**`Command` follows.** `Command::Create { code_ref, args }` in `altcanton-execution` holds
+the same redundancy as the WIT exports. It keeps both fields, and the interpreter asserts
+they agree, for the reason §7 gives. A client that builds the variant by hand is then
+checked rather than trusted.
 
 ## 6. The author surface
 
@@ -177,6 +246,11 @@ do, and the seal makes it unavoidable.
 The **derive's own syntactic check** catches the struct's shape: a unit struct, or a struct
 with no fields. This one is sound syntactically, because the derive sees its own item.
 
+**The public traits change with it.** `Template` and `Choice` require
+`Serialize + DeserializeOwned` today. Those supertraits become the payload traits, so an
+author's struct no longer needs serde derives to be a payload. That is a change to an
+author-facing interface, and `docs/contract-language.md` records it.
+
 ### 6.3 The guest shares no Rust crate with the host
 
 `wit-bindgen` generates the guest's `leaf`, `scalar` and `payload` types from the WIT, and
@@ -188,15 +262,94 @@ that shaped PR #43 holds unchanged, and no shared crate is introduced.
 
 ## 7. The boundary
 
-`crates/altcanton-execution/wit/contract.wit` replaces `list<u8>` in six places with the
-typed payload. `create`, `fetch` and `exercise` on the `ledger` import change with them.
+`crates/altcanton-execution/wit/contract.wit` holds **14 occurrences of `list<u8>` across
+9 lines**. Twelve of them carry a payload and become the typed value:
+
+- `create.args`, and `fetch`'s return, which is the target's arguments;
+- `exercise.arg` on the import;
+- `contract-arg` and `choice-arg` on `exercise-choice`, `controllers` and
+  `choice-observers`;
+- `contract-arg` on `signatories`, `observers` and `precond`.
+
+**The remaining two stay opaque bytes: the return of `exercise` and of `exercise-choice`.**
+Those carry a choice's **result**, and a choice result is not a payload. It is never
+stored, never hashed, and never crosses the Layer 3 wire. Only the guest that made the
+nested call consumes it. `Choice::exercise` returns `Result<Vec<u8>, String>` today, and
+the author picks the bytes. `Archive` returns an empty vector. `Reveal` returns a contract
+id as raw string bytes, not JSON.
+
+**Typing the result channel is out of scope**, and the reason is that boundary. Doing it
+would add an associated `Result` type to the public `Choice` trait for a value the ledger
+never sees. If a later sub-project needs a typed result, it is additive.
 
 **Every export keeps its explicit `code: code-ref` parameter**, and the host asserts that
-it agrees with the payload's own. The redundancy is deliberate. A host wiring bug then
+it agrees with the payload's own. A choice payload is checked twice: its `code` against the
+export's `code`, and its `choice` against the export's `choice` parameter. The redundancy is deliberate. A host wiring bug then
 surfaces at the boundary rather than inside contract code. `consuming` takes no payload, so
 it needs the parameter regardless, and keeping it everywhere leaves one uniform world.
 
-## 8. What gets deleted
+### 7.1 The guest dispatch surface changes with the world
+
+`guest!` generates seven functions whose signatures carry payload bytes today:
+`exercise_choice`, `controllers`, `choice_observers`, `signatories`, `observers`,
+`precond`, and the `Ledger` impl. Each takes `Vec<u8>` and becomes the typed payload.
+
+**The `Ledger` trait changes too.** `create`, `fetch` and `exercise` in
+`crates/altcanton-contract/src/lib.rs` carry `&[u8]` and `Vec<u8>`. That is an
+author-facing interface, and `docs/contract-language.md` records the change (§13).
+
+**Two stand-in `bindings` modules mirror the WIT by hand, and both must move with it.**
+`crates/altcanton-contract/src/bindings.rs` lets `guest!` be exercised without
+`cargo component`, and `crates/altcanton-contract/tests/ui/support/bindings.rs` serves the
+`trybuild` cases. Its own doc comment says the fixture rebuild is what catches drift, so a
+stale stand-in compiles green and fails only inside a real guest.
+
+**The five guards and the `trybuild` cases need a pass.** The guards check names and type
+identity rather than payload types, so they should survive unchanged. "Should" is a
+prediction, and the spike checks it.
+
+## 8. Where the change lands
+
+| Crate or directory | Change |
+|---|---|
+| `altcanton-execution/wit` | 12 of 14 `list<u8>` positions become the typed payload (§7) |
+| `altcanton-contract` | the derive replaces `encode`/`decode`; the two sealed traits; the `Ledger` trait; `guest!`'s seven dispatch functions; both stand-in `bindings` modules; `serde_json` drops |
+| `altcanton-contract-macros` | the field-aware derive and its two syntactic bans |
+| `altcanton-model` | `lower` and `to_json` deleted; `Scalar` gains `Timestamp`; `canonical_bytes` gains a tag; `ids.rs` tests rewritten |
+| `altcanton-proto` | the codec's argument conversion becomes structural; `Value` gains a timestamp variant |
+| `altcanton-store` | `scalar_to_bolt` gains temporal via chrono; `reads.rs` stops rebuilding JSON; `RESERVED_CREATED` becomes load-bearing |
+| `altcanton-view` | `write_props` stops lowering; `RESERVED` becomes load-bearing |
+| `altcanton-execution` | `ResolvedContract.arguments` becomes the leaf list; `Command`'s agreement assertion |
+| `altcanton-participant` | `demo_layer3.rs` builds payloads through the helpers; `tests/apply_loop.rs`. The six guide `.cypher` files read no payload property, so they do not change |
+| `altcanton-testkit` | builds payloads for the suites |
+| `example-contracts`, `adversarial-guests` | five unit structs become braced; new hostile-guest probes |
+| `docs` | `contract-language.md` and `demo-cypher.md` (§13) |
+
+## 9. Flattening moves into the guest, so the host must validate
+
+Today the **host** flattens. `write_props` and `commit.rs` call `lower` on JSON the guest
+supplied, so every field map is well-formed by construction. `flatten` builds every path,
+a `BTreeMap` makes duplicates impossible, and no path is empty.
+
+Under this design the **guest** emits leaves, and a guest is untrusted wasm. The host
+therefore validates what arrives, and the guarantees that used to come free become checks:
+
+- **No duplicate path.** A guest can emit one path twice; `lower` could not.
+- **Well-formed paths.** No empty path, no empty segment, no leading or trailing dot.
+- **No dot inside a field name**, which the payload shape constraint already requires.
+- **No reserved key.** `RESERVED` in `altcanton-view/src/pipeline.rs` and
+  `RESERVED_CREATED` in `altcanton-store/src/commit.rs` already reject a payload key that
+  collides with a structural property. Those checks stop being belt-and-braces and become
+  the only guard.
+
+**This is a real shift in what the host trusts**, and it is the price of moving the typed
+value to the guest side. The alternative keeps flattening in the host. That means the guest
+sends bytes the host parses, which is the opaque boundary requirement 1 rejects.
+
+The two reserved lists are a second duplication beside `scalar_to_bolt`. §19's open point 4
+carries both.
+
+## 10. What gets deleted
 
 The deletions land with the code that replaces them. Two live payload representations could
 diverge silently, which is issue #41's shape.
@@ -205,7 +358,7 @@ diverge silently, which is issue #41's shape.
 |---|---|---|
 | `lower`, `flatten`, `scalar_of`, `is_scalar`, `join` | 59 | JSON to field map |
 | `to_json`, `insert`, `as_index`, `scalar_to_json`, `MAX_ARRAY_INDEX` | 50 | field map to JSON |
-| `LoweringError` | 2 | its two variants become compile errors |
+| `LoweringError`, its `Display` and its `Error` impl | 17 | its two variants become compile errors |
 
 Eight production call sites go with them: `builder.rs`, `codec.rs` twice, `pipeline.rs`
 twice, `commit.rs` twice, and `reads.rs`.
@@ -227,10 +380,15 @@ rather than two conversions agreeing.
 guest depends on that crate by path. So all six fixtures compile it in today, at 185K to
 202K each. That shrink is **predicted, not measured**, and the spike measures it.
 
+**The prediction has one escape.** A choice result is author-chosen bytes (§7), so an
+author may reach for `serde_json` there and keep it in the binary. No example contract
+does today. So the payload path loses serde for certain, and the guest binary loses it
+only while no author uses it for a result.
+
 `canonical_bytes` stays, the `RESERVED` collision check stays, and the rule that a field
 name contains no dot stays, because paths remain property keys.
 
-## 9. Storage and the temporal kind
+## 11. Storage and the temporal kind
 
 `Timestamp` is an `i64` of **microseconds** since the Unix epoch, UTC by construction. An
 `i64` of nanoseconds spans only 1678 to 2262. Micros span roughly ±292,000 years.
@@ -254,10 +412,10 @@ why `applied_seq` stores a next-expected value. A timestamp in the sixteen secon
 the epoch has a seconds field in that range.
 
 `scalar_to_bolt` exists twice, in `altcanton-store/src/commit.rs` and
-`altcanton-view/src/pipeline.rs`. Both gain the temporal case, so they converge or the
-duplication gets recorded with a reason.
+`altcanton-view/src/pipeline.rs`, and both gain the temporal case. §19's open point 4
+carries the duplication.
 
-## 10. Content-addressed identity
+## 12. Content-addressed identity
 
 `canonical_bytes` gains a type tag for `timestamp`, so **contract ids change**. That is free
 today. Every `docker run` in the `justfile` uses `--rm` with no volume, so nothing persists
@@ -267,7 +425,18 @@ The hashing shape does not otherwise change. `PartyId` and `String` both hash as
 safe. A template fixes its own field types, so kinds never vary within one template.
 Across templates, the code ref differs.
 
-## 11. What this closes
+## 13. Documentation
+
+Both of this repo's documentation triggers fire, so both documents change.
+
+- **`docs/contract-language.md`** — the `altcanton-contract` trait surface changes. It covers
+  the derive, the two sealed traits, and every banned field type with its reason. It also
+  covers the removal of the `Serialize + DeserializeOwned` supertraits, the single-payload
+  return from `create_args` and `exercise_args`, and the scaled-integer rule for money.
+- **`docs/demo-cypher.md`** — the store schema changes. It covers the temporal property,
+  and the rule that a missing property means `None` or a fault (§5.4).
+
+## 14. What this closes
 
 | Item | How |
 |---|---|
@@ -278,7 +447,7 @@ Across templates, the code ref differs.
 | #44 | a payload carries its code ref, so the halves cannot be crossed |
 | 3c | unblocked; its `Arguments` message becomes the typed payload |
 
-## 12. Staging
+## 15. Staging
 
 **A spike comes first**, in a throwaway worktree, against one example contract. It measures
 three things this spec asserts or predicts:
@@ -297,7 +466,7 @@ three things this spec asserts or predicts:
 
 The spike's diff measurement may change this split, and that is the point of running it.
 
-## 13. Success criteria
+## 16. Success criteria
 
 1. A contract compiles only with allowed field types, and every ban has a `trybuild` case.
 2. A payload survives guest to store to guest with leaf-list equality.
@@ -306,8 +475,10 @@ The spike's diff measurement may change this split, and that is the point of run
 5. The six fixtures rebuild, and the `serde_json` shrink is measured and recorded.
 6. `just demo-layer3-up` runs and passes, with `exercise_args(&Archive)` working.
 7. #36, #40 and #44 close, and July's Open Points #4 and #5 close.
+8. The host rejects every §9 malformation from a hostile guest, each with its own test.
+9. `docs/contract-language.md` and `docs/demo-cypher.md` both match the tree (§13).
 
-## 14. Testing
+## 17. Testing
 
 **Every assertion must be shown to fail before it is trusted.** A test that cannot fail
 proves nothing.
@@ -323,23 +494,35 @@ proves nothing.
   the submitter rather than the defining package. #44 measured today's wrong message.
 - **Conformance** re-interpretation over a decoded transaction, which is the case 3d needs
   and the one that fails today for every unit-struct choice.
+- **Identity agreement**: the boundary rejects a payload whose code ref disagrees with the
+  export's `code` parameter. The interpreter rejects a `Command::Create` whose two halves
+  disagree. Both assertions are new, in §5.5 and §7.
+- **Contract id vectors**: `crates/altcanton-model/src/ids.rs:198` pins a literal hash that
+  a new type tag changes. Its test helper at line 91 calls `lower`, which this work
+  deletes, so those tests are rewritten rather than re-pinned.
+- **A hostile guest**, in `adversarial-guests/probes`, for each §9 check: a duplicate
+  path, an empty path, an empty segment, a leading dot, and a reserved key. The harness
+  exists for exactly this, and these checks are the only guard once the host stops
+  flattening.
 
-## 15. Non-goals
+## 18. Non-goals
 
 - Sub-project 3c itself. This unblocks it and stops there.
 - The mediator, the confirmation protocol, contract keys.
-- Decimals, maps, bytes, and any kind not in §5.1.
+- Decimals, maps, bytes, and any kind not in §5.2.
 - Changing the transaction tree, validation, authorization or projection.
-- A canonical blob beside the Neo4j properties. The pilot rejected it (§5.1).
+- A canonical blob beside the Neo4j properties. The pilot rejected it (§5.2).
 
-## 16. Open points
+## 19. Open points
 
-1. **The spike's findings may change §12's staging.** That is why it runs first.
+1. **The spike's findings may change §15's staging.** That is why it runs first.
 2. **`i32` and `u32` are proposed as conveniences**, since they always fit an `i64`.
    Restricting to `i64` alone is defensible and smaller.
 3. **The derive's name, and where the two traits live.** `altcanton-contract` is the
    natural home, because a guest must see them.
-4. **Whether `scalar_to_bolt`'s two copies converge.** This work touches both, so the
-   duplication either ends or gets a recorded reason.
+4. **Two duplications, both touched by this work.** `scalar_to_bolt` exists in
+   `altcanton-store/src/commit.rs` and `altcanton-view/src/pipeline.rs`, and the reserved-key
+   lists exist as `RESERVED_CREATED` and `RESERVED` in the same two files. Each pair either
+   converges or gets a recorded reason.
 5. **Structural transaction equality** is July's Open Point #6, and conformance comparison
    over typed leaves may settle it as a side effect. It is not scoped here.
