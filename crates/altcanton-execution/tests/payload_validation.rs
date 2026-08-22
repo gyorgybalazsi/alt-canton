@@ -40,6 +40,42 @@ fn a_dotted_name_is_rejected_because_payloads_are_flat() {
     assert!(err.contains("flat"), "{err}");
 }
 
+/// A leaf named after a structural store property is rejected at the boundary, not
+/// left for the store. A store error stops the node, and the host owes a rejection.
+#[test]
+fn a_reserved_leaf_name_is_rejected_and_named() {
+    let err = payload_from_wit(payload(vec![leaf("contract_id")])).unwrap_err();
+    assert!(err.contains("contract_id") && err.contains("reserved"), "{err}");
+}
+
+/// `_lock` is the subtle one. `altcanton-store` sets it on the target of an exercise
+/// and removes it at the end of the commit, so before the guard existed a payload
+/// field of that name was deleted in silence.
+#[test]
+fn a_leaf_named_lock_is_rejected() {
+    let err = payload_from_wit(payload(vec![leaf("_lock")])).unwrap_err();
+    assert!(err.contains("_lock"), "{err}");
+}
+
+/// The rule holds for a choice argument too, though its keys land under an `arg.`
+/// prefix and cannot collide today. That prefix is one writer's detail rather than a
+/// guarantee, and an author should not have to know which payload makes a name legal.
+#[test]
+fn a_reserved_leaf_name_is_rejected_in_a_choice_payload_too() {
+    let mut p = payload(vec![leaf("offset")]);
+    p.choice = Some("Transfer".into());
+    let err = payload_from_wit(p).unwrap_err();
+    assert!(err.contains("offset") && err.contains("reserved"), "{err}");
+}
+
+/// The control: `choice_name` is not reserved, so it passes. Without this a check
+/// that rejected every name would read the same as one that rejects the eight.
+#[test]
+fn a_leaf_named_choice_name_is_accepted() {
+    let (_, _, args) = payload_from_wit(payload(vec![leaf("choice_name")])).unwrap();
+    assert_eq!(args, fm!{"choice_name" => 1i64});
+}
+
 /// A well-formed payload passes, which is what says the three rules reject something
 /// specific rather than everything.
 #[test]

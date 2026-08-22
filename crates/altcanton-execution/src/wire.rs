@@ -2,8 +2,9 @@
 //!
 //! **This is the trust boundary.** A guest builds its own leaves now, so the
 //! well-formedness `lower` used to guarantee becomes a check here: no empty name, no
-//! dot, no duplicate. Everything a component sends crosses through `payload_from_wit`
-//! or `fieldmap_from_leaves`, and both apply the same three rules.
+//! dot, no duplicate, and no name a store writes structurally. Everything a component
+//! sends crosses through `payload_from_wit` or `fieldmap_from_leaves`, and both apply
+//! the same four rules.
 
 use altcanton_model::fieldmap::{FieldMap, Scalar};
 use altcanton_model::{CodeRef, ContractId};
@@ -66,7 +67,7 @@ pub fn check_agreement(
 
 /// The leaves a component sent, as a field map.
 ///
-/// The three rules are the whole check. A WIT `scalar` has no shape the host cannot
+/// The four rules are the whole check. A WIT `scalar` has no shape the host cannot
 /// hold, so only the *names* need checking.
 pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<FieldMap, String> {
     let mut m = BTreeMap::new();
@@ -77,6 +78,16 @@ pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<Fi
         if leaf.path.contains('.') {
             return Err(format!(
                 "payload leaf name `{}` contains a dot; payloads are flat", leaf.path
+            ));
+        }
+        // A store writes these on the node the payload lands on, so a leaf of the
+        // same name is overwritten, stripped, or both. Rejecting here keeps the
+        // failure a rejection: left to the write path it is a store error, and a
+        // store error stops the node. See `RESERVED_CREATED` for the list.
+        if altcanton_store::commit::RESERVED_CREATED.contains(&leaf.path.as_str()) {
+            return Err(format!(
+                "payload leaf name `{}` is reserved for a structural store property",
+                leaf.path
             ));
         }
         if m.insert(leaf.path.clone(), scalar_from_wit(leaf.val)).is_some() {
