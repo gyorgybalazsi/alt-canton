@@ -1,3 +1,4 @@
+use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, PartyId};
 use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use std::collections::HashMap;
@@ -5,7 +6,7 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub struct ResolvedContract {
     pub code_ref: CodeRef,
-    pub arguments: serde_json::Value,
+    pub arguments: FieldMap,
     pub signatories: Vec<PartyId>,
     pub observers: Vec<PartyId>,
     pub active: bool,
@@ -25,8 +26,8 @@ pub struct InMemoryContracts {
 
 impl InMemoryContracts {
     pub fn new() -> Self { Self::default() }
-    /// Insert an active contract. `args` is the create-arguments JSON.
-    pub fn insert(&mut self, id: &str, code_ref: CodeRef, args: serde_json::Value,
+    /// Insert an active contract. `args` is the create arguments.
+    pub fn insert(&mut self, id: &str, code_ref: CodeRef, args: FieldMap,
         signatories: &[&str], observers: &[&str]) {
         self.map.insert(id.to_string(), ResolvedContract {
             code_ref,
@@ -60,11 +61,11 @@ impl LedgerStore for InMemoryContracts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use altcanton_model::fm;
     #[test]
     fn resolve_and_contract_info_agree() {
         let mut c = InMemoryContracts::new();
-        c.insert("0#0", CodeRef::new("counter", "Counter"), json!({"n":3}), &["alice"], &[]);
+        c.insert("0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 3i64}, &["alice"], &[]);
         let r = c.resolve(&ContractId("0#0".into())).unwrap();
         assert_eq!(r.code_ref, CodeRef::new("counter", "Counter"));
         assert!(r.active);

@@ -100,7 +100,7 @@ impl Neo4jStore {
             }
             if let Some(sc) = bolt_to_scalar(&v) { fm.insert(k, sc); }
         }
-        let arguments = altcanton_model::fieldmap::to_json(&altcanton_model::fieldmap::FieldMap(fm));
+        let arguments = altcanton_model::fieldmap::FieldMap(fm);
         Ok(Some(ContractRow { code_ref, arguments, signatories, observers, active }))
     }
 }
@@ -119,6 +119,13 @@ fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Sca
             let items: Option<Vec<Scalar>> = l.value.iter().map(bolt_to_scalar).collect();
             items.map(Scalar::List)
         }
+        // The write side stores a `Timestamp` as a Neo4j temporal value, so without
+        // this arm a timestamp field would read back as absent: the leaf would vanish
+        // from the reconstructed map, and any id re-derived from it would differ.
+        B::DateTime(dt) => {
+            let fixed: chrono::DateTime<chrono::FixedOffset> = dt.try_into().ok()?;
+            Some(Scalar::Timestamp(fixed.timestamp_micros()))
+        }
         _ => None, // Null / other -> not a payload leaf
     }
 }
@@ -127,7 +134,7 @@ fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Sca
 #[derive(Debug, Clone)]
 pub struct ContractRow {
     pub code_ref: CodeRef,
-    pub arguments: serde_json::Value,
+    pub arguments: altcanton_model::FieldMap,
     pub signatories: Vec<String>,
     pub observers: Vec<String>,
     pub active: bool,

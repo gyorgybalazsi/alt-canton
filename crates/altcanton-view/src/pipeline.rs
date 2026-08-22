@@ -88,8 +88,7 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             Action::Exercise(e) => (&e.argument, "arg."),
             Action::Fetch(_) => continue,
         };
-        let fm = altcanton_model::fieldmap::lower(args).map_err(|e| e.to_string())?;
-        for k in fm.0.keys() {
+        for k in args.0.keys() {
             let key = format!("{prefix}{k}");
             if RESERVED.contains(&key.as_str()) {
                 return Err(format!("payload field `{key}` collides with a structural property"));
@@ -326,11 +325,10 @@ async fn link_target_if_held(
     Ok(())
 }
 
-/// Lower `args` to a field-map and SET them as node properties (keys prefixed by
-/// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
-/// build one props map and `SET n += $props`.
-async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
-    let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(e.to_string()))?;
+/// SET a payload's leaves as node properties (keys prefixed by `prefix`, e.g. "arg."
+/// for exercises). Mirrors altcanton-store's payload write: build one props map and
+/// `SET n += $props`.
+async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, fm: &altcanton_model::FieldMap) -> Result<(), StoreError> {
     if fm.0.is_empty() { return Ok(()); }
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
     for (k, scalar) in fm.0.iter() {
@@ -355,6 +353,15 @@ fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> neo4rs::BoltType {
         Scalar::List(items) => {
             let v: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
             neo4rs::BoltType::from(v)
+        }
+        // A Neo4j temporal value, not an integer, so a Cypher reader sees a datetime.
+        // `BoltDateTime`'s fields are pub(crate) and its only public constructor is
+        // `From<DateTime<FixedOffset>>`, so chrono is unavoidable here.
+        Scalar::Timestamp(t) => {
+            let dt = chrono::DateTime::from_timestamp_micros(*t)
+                .unwrap_or_else(chrono::DateTime::<chrono::Utc>::default)
+                .fixed_offset();
+            neo4rs::BoltType::from(dt)
         }
     }
 }

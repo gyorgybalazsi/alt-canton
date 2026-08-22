@@ -145,8 +145,8 @@ async fn write_action(
              .param("name", c.code_ref.name.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
-            let fm = altcanton_model::fieldmap::lower(&c.arguments)
-                .map_err(|e| StoreError::Backend(format!("payload lowering: {e:?}")))?;
+            // The payload already is a field map, so it goes straight through.
+            let fm = &c.arguments;
             // Reserved-name guard: a top-level payload field named like a structural property
             // would be silently overwritten by `SET n += $props` (and mis-skipped on read).
             // See `RESERVED_CREATED` for what the names are and why `tmp_*` is in the list.
@@ -172,8 +172,7 @@ async fn write_action(
             ).param("choice", ex.choice.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
-            let fm = altcanton_model::fieldmap::lower(&ex.argument)
-                .map_err(|e| StoreError::Backend(format!("choice argument lowering: {e:?}")))?;
+            let fm = &ex.argument;
             // `arg.` prefix guarantees no collision with structural Exercised props
             // (choice_name/offset/tmp_offset/tmp_idx) — none start with `arg.` — so no
             // reserved-name guard is needed here (unlike the Create branch).
@@ -287,6 +286,15 @@ fn scalar_to_bolt(s: &altcanton_model::Scalar) -> neo4rs::BoltType {
             // Neo4j arrays are homogeneous scalars; nested lists are not expected in payloads.
             let vals: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
             vals.into()
+        }
+        // A Neo4j temporal value, not an integer, so a Cypher reader sees a datetime.
+        // `BoltDateTime`'s fields are pub(crate) and its only public constructor is
+        // `From<DateTime<FixedOffset>>`, so chrono is unavoidable here.
+        Timestamp(t) => {
+            let dt = chrono::DateTime::from_timestamp_micros(*t)
+                .unwrap_or_else(chrono::DateTime::<chrono::Utc>::default)
+                .fixed_offset();
+            neo4rs::BoltType::from(dt)
         }
     }
 }
