@@ -186,14 +186,18 @@ macro_rules! guest {
             //     this package by construction. It does **not** subsume guard 4, which separates
             //     two distinct Rust types that share one key.
             //
-            //     Found by review of PR #35, in two halves: the cross-package one first, then the
-            //     same-package one.
+            //     The test is `>= 1`, not `== 1`, on purpose. Guard 2 owns uniqueness, and it runs
+            //     after this one. With `== 1` a template listed *twice* failed here instead, and the
+            //     message told the author to add a row they already had.
+            //
+            //     Found by review of PR #35, in three passes: the cross-package half, the
+            //     same-package half, then the conflation with guard 2.
             $(assert!(
                 $crate::count_pair(
                     TPL_KEYS,
                     <<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                     <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
-                ) == 1,
+                ) >= 1,
                 concat!("guest!: ", stringify!($ch),
                         "'s template is not listed in templates:, so this package would answer for \
                          its choices and not for the template itself")

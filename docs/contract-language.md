@@ -337,6 +337,13 @@ routes correctly but could never commit fails the suite.
 depending on that rlib then fails at link with fourteen duplicate symbols. The rlib carries the first
 package's `export!` symbols, and the second package exports the same WIT names.
 
+**Two components can carry divergent copies of the library.** Each compiles its own, so a package
+whose components are built at different times can have `market.wasm` serializing a `Token` its own
+copy defines while `token.wasm` decodes it with an older one. Adding a field and rebuilding only the
+importer is silent: serde ignores unknown fields, and the `token` component then computes signatories
+from a stale shape. `just build-contracts` rebuilds everything in one pass, so the in-repo workflow is
+safe; a real deployment shipping independently released packages is not. Issue #41 carries it.
+
 **Nothing checks that the component lists every template the library defines.** Add a `Bond` to
 `token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
 `just lint` both stay green. The first `Command::create(&Bond { .. })` then fails at runtime with

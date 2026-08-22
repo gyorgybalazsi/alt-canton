@@ -5,7 +5,7 @@
 //! dropped their union with `Choice::Tpl` **because** that guard replaced it, so deleting it
 //! re-opens the hole the union used to cover. See issue #23.
 //!
-//! Eleven cases, in two families.
+//! Twelve cases, in two families.
 //!
 //! `guard*` covers the five dispatch-table guards. Four are `const`-evaluated assertions; the fifth
 //! is the `ListedIn` trait bound. Guard 1 gets two cases, one per position a foreign template can
@@ -14,6 +14,9 @@
 //! carrying a listed template's `MODULE` and `NAME`, and a choice on another package's template.
 //! The twin is the program a key comparison would accept, so it is the case that justifies guard 4's
 //! mechanism, and guard 1b deliberately does not catch it.
+//!
+//! Guard 2 gets two: a duplicated template, and a duplicated template with a choice on it, which
+//! pins that guard 1b runs first and must not answer guard 2's question.
 //!
 //! `form*` covers the two `compile_error!` arms that reject a malformed invocation.
 //!

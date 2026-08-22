@@ -113,16 +113,19 @@ test-contracts:
 #
 # The example crates need their own invocations. They sit outside the workspace, so
 # `cargo clippy --workspace` never reaches them, and three unused imports once shipped because of
-# that. All seven are clean, so this recipe stays a gate rather than becoming noise.
+# that. All seven are clean, so they carry `-D warnings` and this recipe actually fails on a new one.
+# `cargo clippy` exits 0 on warnings, so without that flag these lines would print and pass.
+#
+# The workspace line cannot carry it: seven warnings stand there on purpose, and the README says so.
 lint:
     cargo clippy --workspace --all-targets
-    cd example-contracts/counter && cargo clippy --all-targets
-    cd example-contracts/iou && cargo clippy --all-targets
-    cd example-contracts/disclosure && cargo clippy --all-targets
-    cd adversarial-guests/probes && cargo clippy --all-targets
-    cd example-contracts/token-lib && cargo clippy --all-targets
-    cd example-contracts/token && cargo clippy --all-targets
-    cd example-contracts/market && cargo clippy --all-targets
+    cd example-contracts/counter && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/iou && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/disclosure && cargo clippy --all-targets -- -D warnings
+    cd adversarial-guests/probes && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/token-lib && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/token && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/market && cargo clippy --all-targets -- -D warnings
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
 build-contracts:

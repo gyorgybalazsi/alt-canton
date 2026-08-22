@@ -245,6 +245,9 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   made that impossible; the marker change removes the restriction on purpose, because it is what lets
   a component serve a library crate's templates. The guards enforce consistency within a declaration,
   not authority over a package name. Same root cause as #37.
+- **#41** — two components can carry divergent copies of one library crate. Rebuilding only the
+  importer is **silent**: serde ignores unknown fields, so the defining component computes party sets
+  from a stale payload shape and nothing errors. The split is what creates two copies.
 - **#40** — `Command::exercise` drops `C::Tpl`, so nothing ties the target contract to the choice.
   It fails loudly today and stops doing so once two packages declare a choice with one name and
   compatible arguments.
