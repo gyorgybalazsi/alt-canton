@@ -143,6 +143,40 @@ Three lines in `docs/contract-language.md` name `Listed` and become false with i
 the guard-4 error it quotes, the guard list under "Keeping this current", and the
 sentence saying the macro reserves two item names, which becomes three.
 
+### 4.3 Guard 1 has to be rewritten with it
+
+**Added on 2026-08-22, after review of PR #35.** This spec claimed the marker change touches guard 4
+alone. It does not.
+
+Guard 1 compared each listed template against the **first** listed one, so the first was never
+checked. That was safe only because of the orphan rule: `impl Listed for X` needed a local `X`, so a
+foreign template could not be listed at all, in any position. The typed-code-ref spec's §7.2 called
+that a bonus. §4 above removes it on purpose, because it is exactly what blocks the pattern.
+
+Removing it opened a hole. Both of these compiled clean:
+
+```rust
+altcanton_contract::module!("market");
+guest! { templates: [token_lib::Token], choices: [] }   // exports another package's whole table
+guest! { templates: [Token, Listing],  choices: [] }    // blames Listing for Token being first
+```
+
+The first is the dangerous one. A crate declaring one package can export another package's entire
+dispatch table. Registered under its own name every call answers "unknown template"; registered
+under the other name it shadows the real component.
+
+**Guard 1 now compares every listed template against `crate::__ALTCANTON_MODULE`.** It states the
+rule instead of inheriting it from coherence, and it names the offending type wherever that type sits
+in the list.
+
+The cost is one requirement: **every crate invoking `guest!` declares `module!`**, including a
+component crate whose templates all come from a library crate. `example-contracts/token` does.
+A missing declaration reports `cannot find value '__ALTCANTON_MODULE' in the crate root`, which is
+the error a misplaced `module!` already gave, and which `docs/contract-language.md` already answers.
+
+`tests/ui/guard1_foreign_module_listed_first.rs` pins the case that slipped through. Removing guard 1
+turns it and `guard1_foreign_module.rs` red, and no other case.
+
 ## 5. A package lists what it defines
 
 Unchanged from §7.2, and now exercised. The importing component crate lists only
