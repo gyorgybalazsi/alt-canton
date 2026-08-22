@@ -15,11 +15,28 @@ canonical encoding **deferred**. This spec takes that deferred decision.
 it, the hash consumes it, and the Layer 3 wire carries it. JSON leaves the payload path
 entirely.
 
-**What still uses serde, and why none of it is a payload.** `altcanton-model` keeps
-`Serialize` and `Deserialize` on the transaction tree — `Transaction`, `Create` and
-`Exercise` — which is host-side structure and never compiles to wasm. Test code keeps
-`serde_json`, and it becomes a dev-dependency of `altcanton-contract`. A choice result
-stays author-chosen bytes (§7), so an author could use JSON there; no example does.
+### 1.1 Where JSON goes, and where serde stays
+
+Every row that carries a **payload** stops being JSON. The last two rows are not payloads,
+and they are the only places serde survives.
+
+| What | Today | After |
+|---|---|---|
+| A payload crossing guest to host | JSON bytes | typed WIT value |
+| A payload in Neo4j | native properties, lowered from JSON | native properties, direct |
+| A payload feeding the contract-id hash | JSON, then lowered | the field map itself |
+| A payload on the Layer 3 wire | protobuf, lowered from JSON | protobuf, direct |
+| A **choice result** | author-chosen bytes | author-chosen bytes, unchanged (§7) |
+| The **transaction tree** | serde-derived | serde-derived, unchanged |
+
+**The transaction tree is host-side structure, not a payload.** `Transaction`, `Create` and
+`Exercise` keep `Serialize` and `Deserialize`, and none of that compiles to wasm.
+
+**A choice result is not a payload either.** It is never stored, never hashed, and never
+crosses the Layer 3 wire. An author could use JSON there. No example contract does.
+
+**In a guest, `serde_json` becomes a dev-dependency.** That is what produced the measured
+46.8% fixture cut. Test code across the host crates keeps it.
 
 ## 2. Why now
 
