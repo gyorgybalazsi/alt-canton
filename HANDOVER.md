@@ -30,8 +30,8 @@ typed", when what §14 bought is a name nobody types twice.
 
 **`create_args` takes the constructor rather than returning a pair of strings, and that is the
 whole safety argument.** The crate cannot build a `CodeRef`, but it can call one. So the module and
-the name reach `CodeRef::new` in the order `create_args` chose, and a client never writes that
-order.
+the name reach `CodeRef::new` in the order `create_args` chose, and on the ordinary call the client
+writes no order at all.
 
 **The dev-dependencies are the point, not an oversight.** No host source names `Template` or
 `Choice`, and no consumer of `altcanton-execution` sees either crate, so a dev-dependency is not a
@@ -41,13 +41,21 @@ type the `token` component compiles. Drop them and that end-to-end proof has to 
 
 ## What this branch costs
 
-**Nothing this branch could not close.** It shipped for nine review rounds returning
-`(&'static str, &'static str, Value)`, with four documents saying a caller could swap the two
-strings and that no helper could stop it. Issue #42 carried that. **The claim was false**, and an
-independent review found the counter-example: take the constructor as an argument. Issue #42 is
-closed and the four documents are corrected. **Do not restore the three-value tuple** — the whole
-reason `create_args` earns its place over writing the pair by hand is that the caller never orders
-the pair.
+**The transposition hazard is closed. A narrower one is not, and saying so precisely matters.**
+
+The branch shipped for nine review rounds returning `(&'static str, &'static str, Value)`, with four
+documents saying a caller could swap the two strings and that no helper could stop it. Issue #42
+carried that. **The second half was false**, and an independent review found the counter-example:
+take the constructor as an argument. Issue #42 is closed and the documents are corrected. **Do not
+restore the three-value tuple.**
+
+**What survives is not the same defect.** The same-typed pair moved from the return position to the
+parameter position rather than disappearing. A caller passing `|m, n| CodeRef::new(n, m)`, or a
+local helper whose parameters run the other way, still gets `ExErr::MissingModule`. That is a
+deliberate act, not a transposition, and it is true of any API taking a callback. The ordinary call
+is `create_args(&tpl, CodeRef::new)`, and it has nothing to transpose. **Write it that way**, and do
+not word this as "the caller never writes that order" — a later review round caught exactly that
+overclaim in five places.
 
 **The two doc samples are `ignore`d.** They name `altcanton_execution::interp::Command` and
 `altcanton_model::CodeRef`, and `altcanton-contract` depends on neither, so neither sample can
@@ -74,8 +82,8 @@ became `10ee097`. Alice witnessed 4 of 5 transactions and bob 3 of 5, bob holds 
 both rejected `seq=4` naming the same archived contract. It was not re-run after round 10, and it
 does not need to be: nothing under `altcanton-participant` or `altcanton-ledger` calls either
 helper, which is grep-checked.
- **The store suite needed
-`-- --test-threads=3`.** At default parallelism it failed 12 of 13 with
+
+**The store suite needed `-- --test-threads=3`.** At default parallelism it failed 12 of 13 with
 `WaitContainer(StartupTimeout)`, which is the container flake the quirks section already records,
 not an assertion failure. The retry passed 13.
 
@@ -152,9 +160,9 @@ made without them.
 ## Review rounds
 
 Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
-self-reads; **round 10 is the only one a different reviewer ran, and it is the one that mattered.**
-Eleven ran and ten found something. Rounds 3, 4, 6 and 11 each found a defect an earlier round's own
-fix had introduced, which is the same pattern PR #35 hit four times.
+self-reads; **rounds 10 and 12 are the two a different reviewer ran, and they are the two that
+mattered.** Twelve ran and eleven found something. Rounds 3, 4, 6, 11 and 12 each found a defect an
+earlier round's own fix had introduced, which is the same pattern PR #35 hit four times.
 
 | Round | What it found | Commit |
 |---|---|---|
@@ -169,6 +177,7 @@ fix had introduced, which is the same pattern PR #35 hit four times.
 | 9 | Two new public functions with no test in their own crate | `5149a19` |
 | 10 | **The swap hazard was closable all along.** Nine rounds said it was not | `063b2eb` |
 | 11 | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
+| 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | below |
 
 **Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
 self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
@@ -178,6 +187,13 @@ constructor as an argument. Each round instead polished the prose describing the
 documents and an issue all asserted an impossibility, and one of them told the next reader not to
 try. **A self-read round inherits its own earlier round's premises.** That is what an outside
 reviewer is for, and it is why nine rounds of the same reader were worth less than one of another.
+
+**Round 12 is the sequel to round 10, and it was also run by a different reviewer.** Round 10's fix
+was right and the sentence describing it was not: "the caller never writes that order" stood in five
+places, and the pair had moved to the parameter position rather than disappearing. **Two independent
+rounds ran on this branch and both found a claim repeated in four or five documents.** That is the
+same shape PR #35's round 4 found. When a sentence appears in five files, none of the five is
+evidence for it.
 
 **Round 2 is the other one worth carrying.** Issue #42 was filed stating an error message derived by
 reasoning, and the reasoning was wrong. The interpreter resolves the module before any guest runs,

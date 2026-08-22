@@ -230,8 +230,9 @@ fn a_client_builds_a_create_command_from_the_template_type() {
             .unwrap();
     let cmd = Command::Create { code_ref, args };
 
-    // Nothing in the two statements above names the package or the template — both halves came from
-    // type. The assertion below does name them, which is the point: it checks what the type
+    // Nothing in the two statements above names the package or the template, and neither orders the
+    // module against the name — `create_args` hands both to `CodeRef::new`. The assertion below
+    // does name them, which is the point: it checks what the type
     // produced against what the package is called.
     let Command::Create { code_ref, .. } = &cmd else { panic!("expected a create command") };
     assert_eq!(*code_ref, CodeRef::new("token", "Token"));

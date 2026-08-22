@@ -466,7 +466,12 @@ is the shape the dispatch-codegen spec's §14 item 5 asked for.
 **Taking the constructor is what puts the module and the name in the right order.** An earlier shape
 returned the pair as two `&'static str` for the client to order. A client writing
 `CodeRef::new(name, module)` compiled, and the command then failed as `ExErr::MissingModule` —
-a submitter's typo reported as a missing package. Now the client never writes that order.
+a submitter's typo reported as a missing package.
+
+**The pair moves to the parameter position rather than disappearing.** A client passing
+`|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still reaches
+that failure. What is gone is the transposition: `create_args(&token, CodeRef::new)` gives the
+client no two same-typed values to put in the wrong order. Write the call that way.
 
 §14 names only `create_args`. `exercise_args` is its counterpart, because a choice name written as a
 string carries the hazard a code ref written as a string did.

@@ -79,13 +79,18 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 /// **The caller passes the constructor, and this calls it.** A `CodeRef` lives in
 /// `altcanton-model`, and this crate must not depend on that crate: the edge would make **every
 /// guest** compile the model crate, `sha2` included, into wasm. Taking the constructor as an
-/// argument keeps the edge out and still puts the module and the name in the right order, because
-/// the caller never writes that order.
+/// argument keeps the edge out and puts the module and the name in the right order on the ordinary
+/// call, `create_args(&tpl, CodeRef::new)`, where the caller writes no order at all.
 ///
 /// **That ordering is the point.** Returning the two as a bare `(&'static str, &'static str)` pair
 /// would let a caller write `CodeRef::new(name, module)`, which compiles and then fails as
-/// `ExErr::MissingModule` — a submitter's typo reported as a missing package. `R` is whatever the
-/// constructor returns, so nothing here has to name it.
+/// `ExErr::MissingModule` — a submitter's typo reported as a missing package.
+///
+/// **The pair does not vanish; it moves to the parameter position.** A caller passing
+/// `|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still gets
+/// that failure. What is gone is the *transposition*: on the ordinary path the caller has no two
+/// same-typed values to put in the wrong order. `R` is whatever the constructor returns, so nothing
+/// here has to name it.
 ///
 /// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
 /// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an
