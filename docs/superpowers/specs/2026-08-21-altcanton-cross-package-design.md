@@ -289,12 +289,19 @@ pattern itself:
 - `altcanton-execution` dev-depends on `altcanton-contract`, so a test can read
   `Template`/`Choice`. The helper itself is `create_args` in
   `altcanton-contract`, where §14 put it, so no host source names either trait.
-  The helper returns the module, the name and the arguments rather than a
-  `Command`, because a `CodeRef` lives in `altcanton-model` and
-  `altcanton-contract` must not depend on that crate — the dependency would make
-  **every guest** compile `altcanton-model` into wasm.
+  It does not return a `Command`, because a `CodeRef` lives in
+  `altcanton-model` and `altcanton-contract` must not depend on that crate — the
+  dependency would make **every guest** compile `altcanton-model` into wasm. It
+  takes the constructor instead: `create_args(&tpl, CodeRef::new)` returns
+  `(R, serde_json::Value)`, where `R` is whatever the caller's constructor
+  returns.
 - `altcanton-execution` dev-depends on `example-contracts/token-lib`, so a test
   can build a command from the very type the `token` component compiles.
+
+**A client crate outside this workspace takes a normal edge to
+`altcanton-contract`**, and to `altcanton-model` for `CodeRef::new`. The two
+dev-only edges above are a fact about this workspace, not about what a submitter
+needs.
 
 **The second edge has a consequence worth knowing.** `token-lib` sits under
 `example-contracts/`, which the root manifest excludes, and it pins its own

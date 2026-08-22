@@ -441,7 +441,12 @@ template, as in Daml, is a convention here rather than something the compiler en
 ### A client builds commands from the same types
 
 The library crate is also what a **submitter** imports. `altcanton-contract` gives a client two
-helpers, so it never writes a code ref beside an untyped `serde_json::Value`:
+helpers, so it never writes a code ref beside an untyped `serde_json::Value`.
+
+**A client crate depends on three of this workspace's crates to build a typed command**, plus the
+package's library crate: `altcanton-contract` for the helpers, `altcanton-model` for `CodeRef`, and
+`altcanton-execution` for `Command`. That is one more than the untyped form needs, and it is the
+cost of the helpers living in the authoring crate rather than beside `Command`.
 
 ```rust
 use altcanton_contract::{create_args, exercise_args};
@@ -463,10 +468,10 @@ on that crate; taking the dependency would make every guest compile the model cr
 included, into wasm. So the helper stays in the authoring crate and the host needs no change, which
 is the shape the dispatch-codegen spec's §14 item 5 asked for.
 
-**Taking the constructor is what puts the module and the name in the right order.** An earlier shape
-returned the pair as two `&'static str` for the client to order. A client writing
-`CodeRef::new(name, module)` compiled, and the command then failed as `ExErr::MissingModule` —
-a submitter's typo reported as a missing package.
+**Taking the constructor is also what puts the module and the name in the right order.** The
+obvious alternative hands the client two `&'static str` to order itself, and
+`CodeRef::new(name, module)` compiles. The command then fails as `ExErr::MissingModule`, which
+reports a submitter's typo as a missing package.
 
 **The pair moves to the parameter position rather than disappearing.** A client passing
 `|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still reaches

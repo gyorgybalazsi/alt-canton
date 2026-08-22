@@ -124,8 +124,14 @@ Each sabotage was run, one at a time, with the file restored from `HEAD` afterwa
   `altcanton-contract`, and `left: CodeRef { module: "Token", name: "token" }` in
   `altcanton-execution`. A client can no longer make this mistake; only an edit to `create_args`
   itself can, which is what the two tests guard.
-- **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Exactly its own unit test turns red,
-  with `left: "Sample" / right: "Bump"`. The create test stays green.
+- **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Both exercise tests turn red:
+  `left: "Sample" / right: "Bump"` in `altcanton-contract`, and `left: "Token" / right: "Transfer"`
+  in `altcanton-execution`, because `Transfer`'s `Tpl` is `Token`. Both create tests stay green.
+
+**Run each sabotage against every crate that could see it.** The reading above first said "exactly
+its own unit test", because it was taken with `cargo test -p altcanton-contract` alone. **A workspace
+run does not save you**: it stops at the first failing target, so the second crate never runs. Name
+the crates and invoke each one.
 
 The fixture A/B carries its own control, described above.
 
@@ -160,9 +166,10 @@ made without them.
 ## Review rounds
 
 Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
-self-reads; **rounds 10 and 12 are the two a different reviewer ran, and they are the two that
-mattered.** Twelve ran and eleven found something. Rounds 3, 4, 6, 11 and 12 each found a defect an
-earlier round's own fix had introduced, which is the same pattern PR #35 hit four times.
+self-reads; **rounds 10, 12 and 13 are the three a different reviewer ran, and each of the three
+found something the self-reads had not.** Thirteen ran and twelve found something. Rounds 3, 4, 6,
+11, 12 and 13 each found a defect an earlier round's own fix had introduced, which is the same
+pattern PR #35 hit four times.
 
 | Round | What it found | Commit |
 |---|---|---|
@@ -177,7 +184,8 @@ earlier round's own fix had introduced, which is the same pattern PR #35 hit fou
 | 9 | Two new public functions with no test in their own crate | `5149a19` |
 | 10 | **The swap hazard was closable all along.** Nine rounds said it was not | `063b2eb` |
 | 11 | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
-| 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | below |
+| 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | `89e9fe3` |
+| 13 | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | below |
 
 **Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
 self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
@@ -194,6 +202,13 @@ places, and the pair had moved to the parameter position rather than disappearin
 rounds ran on this branch and both found a claim repeated in four or five documents.** That is the
 same shape PR #35's round 4 found. When a sentence appears in five files, none of the five is
 evidence for it.
+
+**Round 13, the third independent one, found a wrong measurement rather than wrong prose.** The
+handover said a sabotage reddened "exactly its own unit test". It reddens two, in two crates, and
+the reading had been taken with `cargo test -p altcanton-contract` alone. It also found that round
+11's sweep of the documents missed the cross-package spec, which still described the three-value
+tuple round 10 had replaced — so a reader trusting §9 would write code that does not compile.
+**Three independent rounds, three findings the twelve self-reads had not.**
 
 **Round 2 is the other one worth carrying.** Issue #42 was filed stating an error message derived by
 reasoning, and the reasoning was wrong. The interpreter resolves the module before any guest runs,
