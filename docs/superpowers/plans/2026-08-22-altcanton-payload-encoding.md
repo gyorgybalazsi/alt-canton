@@ -654,7 +654,7 @@ fn main() {}
   which any trait produces and which stays green even if the seal is deleted. The case exists
   to prove an author outside the crate cannot opt a type back in.
 
-- [ ] **Step 2: Write the remaining nine cases**
+- [ ] **Step 2: Write the remaining cases**
 
 Each is the same three lines with a different field or shape:
 
@@ -817,7 +817,7 @@ that catches drift.
 There is no test that can catch a mismatch here, which is the point. Read
 `crates/altcanton-execution/wit/contract.wit` beside each file and confirm every record
 field and every variant case matches, including order. `just build-contracts` in Task 10 is
-the only thing that will catch a mistake, and it is nine tasks away.
+the only thing that will catch a mistake, and that does not happen until Task 10.
 
 - [ ] **Step 3: Commit**
 
