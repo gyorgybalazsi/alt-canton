@@ -279,17 +279,28 @@ missing, and it closes #44's crossing hazard at the same point.
 template's code ref with another's arguments and compile. A payload that says what it is
 cannot be crossed.
 
-**So the typed helpers return one value, not a pair.** `create_args` returns
-`Result<(R, serde_json::Value), _>` today, and the caller assembles the two halves. It
-returns a single payload instead. `exercise_args` does the same. That is what closes #44:
-there is no pair left to cross. The `code_ref` constructor closure disappears with the
-pair. #42 recorded the transposition hazard and was closed by taking that closure. Removing
-the closure means the hazard cannot recur.
+**So the typed helpers hand every part to one constructor call.** `create_args` returns
+`Result<(R, serde_json::Value), _>` today, and the caller assembles the two halves itself.
+It instead takes a constructor and passes all the parts to it at once, derived from one `T`.
 
-**`Command` follows.** `Command::Create { code_ref, args }` in `altcanton-execution` holds
-the same redundancy as the WIT exports. It keeps both fields, and the interpreter asserts
-they agree, for the reason §7 gives. A client that builds the variant by hand is then
-checked rather than trusted.
+**The closure stays, and it is not decoration.** `altcanton-contract` is a **dev**-dependency
+of `altcanton-execution`, so it cannot name `Command` or `CodeRef`. The caller has both
+crates and supplies the constructor. #42 recorded the transposition hazard this shape
+introduced and closed it by taking the constructor rather than two loose strings.
+
+**That is what closes #44.** A client never holds a code ref and an argument set separately,
+so it cannot pair one template's ref with another's values.
+
+**`Command::Create` needs no assertion, and cannot have one.** It carries a `CodeRef`
+beside a `FieldMap`, and a `FieldMap` holds no identity to check against. Nothing is lost,
+because the parts are atomic where a client builds them.
+
+**`Command::Exercise` gains a `code_ref`, and that is what closes #40.** Today it carries
+`{ target, choice, arg }`, and the host resolves the target's own code ref to route the
+call. A client meaning package B's `Transfer` silently gets package A's when both declare
+one. The variant gains the choice's **template** code ref, and the interpreter rejects the
+command when the resolved target disagrees. `exercise_args` supplies that identity, which is
+why it passes the template's module and name beside the choice name.
 
 ## 6. The author surface
 
@@ -450,7 +461,7 @@ prediction, and the spike checks it.
 | `altcanton-proto` | the codec's argument conversion becomes structural; `Value` gains a timestamp variant |
 | `altcanton-store` | `scalar_to_bolt` gains temporal via chrono; `reads.rs` stops rebuilding JSON; `RESERVED_CREATED` becomes load-bearing |
 | `altcanton-view` | `write_props` stops lowering; `RESERVED` becomes load-bearing |
-| `altcanton-execution` | `ResolvedContract.arguments` becomes the leaf list; `Command`'s agreement assertion |
+| `altcanton-execution` | `ResolvedContract.arguments` becomes a `FieldMap`; `Command::Exercise` gains `code_ref` and its check |
 | `altcanton-participant` | `demo_layer3.rs` builds payloads through the helpers; `tests/apply_loop.rs`. The six guide `.cypher` files read no payload property, so they do not change |
 | `altcanton-testkit` | builds payloads for the suites |
 | `example-contracts`, `adversarial-guests` | party fields become `PartyId`; every choice declares `type Result`; new hostile-guest probes |
@@ -570,7 +581,7 @@ Both of this repo's documentation triggers fire, so both documents change.
 - **`docs/contract-language.md`** — the `altcanton-contract` trait surface changes. It covers
   the derive, the three sealed traits, and every banned field type with its reason. It also covers `Choice`'s new `type Result` and `ChoiceResult`, and the `Ledger`
   trait's new signatures. It covers the removal of the `Serialize + DeserializeOwned`
-  supertraits, the single-payload return from `create_args` and `exercise_args`, and the
+  supertraits, the constructor form of `create_args` and `exercise_args`, and the
   scaled-integer rule for money.
 - **`docs/demo-cypher.md`** — the store schema changes. It covers the temporal property,
   and the rule that a missing property means `None` or a fault (§5.4).
@@ -582,7 +593,7 @@ Both of this repo's documentation triggers fire, so both documents change.
 | Open Point #4 (July) | flat-only removes nested records, so an empty one cannot arise; `Option` stays by decision |
 | Open Point #5 (July) | Decimal dies; money is a scaled integer |
 | #36 | `f64` is a compile error, so a non-finite float is unreachable |
-| #40 | a choice payload carries its template's code ref and the choice name |
+| #40 | `Command::Exercise` carries the choice's template code ref, and the interpreter checks it against the resolved target |
 | #44 | a payload carries its code ref, so the halves cannot be crossed |
 | 3c | unblocked; its `Arguments` message becomes the typed payload |
 

@@ -868,13 +868,34 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Resu
     <C::Result as ChoiceResult>::from_leaves(&leaves)
 }
 
-/// The payload a `Command::Create` is built from. One value, so there is no pair
-/// for a client to cross (#44).
-pub fn create_args<T: Template>(tpl: &T) -> Payload { payload_of(tpl) }
+/// Builds a client's command from a template type, through a constructor the caller
+/// supplies.
+///
+/// The closure is not decoration. `altcanton-contract` is a **dev**-dependency of
+/// `altcanton-execution`, so this crate cannot name `Command` or `CodeRef`. The caller
+/// has both crates and passes the constructor in.
+///
+/// It is also what closes #44. Every part arrives in one call, derived from one `T`, so
+/// a client never holds a code ref and an argument set separately and cannot pair one
+/// template's ref with another's values.
+pub fn create_args<T: Template, R>(
+    tpl: &T, make: impl FnOnce(&'static str, &'static str, Vec<Leaf>) -> R,
+) -> R {
+    make(T::MODULE, T::NAME, tpl.leaves())
+}
 
-/// The payload a `Command::Exercise` carries. It names its template and its choice,
-/// which closes #40 and #44 together.
-pub fn exercise_args<C: Choice>(arg: &C) -> Payload { choice_payload(arg) }
+/// The same, for a choice. It passes the **template's** module and name beside the
+/// choice's own name, which is the pairing issue #40 says is missing.
+pub fn exercise_args<C: Choice, R>(
+    arg: &C, make: impl FnOnce(&'static str, &'static str, &'static str, Vec<Leaf>) -> R,
+) -> R {
+    make(
+        <C::Tpl as Template>::MODULE,
+        <C::Tpl as Template>::NAME,
+        <C as Choice>::NAME,
+        arg.leaves(),
+    )
+}
 
 pub fn tpl_signatories<T: Template>(ca: &Payload) -> Result<Vec<Party>, String> {
     Ok(T::from_leaves(ca)?.signatories())
@@ -1033,7 +1054,14 @@ In `transaction.proto`'s `Value` oneof: `int64 timestamp = 5;`
 - [ ] **Step 2: Make the conversion structural and the encode path infallible**
 
 `args_to_proto` takes a `&FieldMap` and returns `Vec<tx::FieldEntry>` with no `Result`.
-`proto_to_args` returns a `FieldMap`. `encode`, `encode_bytes` and `action_to_proto` lose
+`proto_to_args` returns a `FieldMap`. Both gain a timestamp arm:
+
+```rust
+// in scalar_to_proto
+Scalar::Timestamp(t) => tx::value::V::Timestamp(*t),
+// in proto_to_scalar
+tx::value::V::Timestamp(t) => Scalar::Timestamp(*t),
+``` `encode`, `encode_bytes` and `action_to_proto` lose
 their `Result` entirely: lowering was the only thing that could reject, and the payload
 traits now reject at compile time.
 
@@ -1153,23 +1181,51 @@ pub fn payload_from_wit(
     Ok((from_wit(p.code), p.choice, FieldMap(m)))
 }
 
-/// A host payload crossing out to a guest.
+/// A host payload crossing out to a guest. Fallible, because a nested list has
+/// no representation and substituting one silently would hide a host bug.
 pub fn payload_to_wit(
     code: &CodeRef, choice: Option<&str>, fm: &FieldMap,
-) -> crate::host::ledger::Payload {
-    crate::host::ledger::Payload {
+) -> Result<crate::host::ledger::Payload, String> {
+    let leaves = fm.0.iter()
+        .map(|(k, v)| Ok(crate::host::ledger::Leaf { path: k.clone(), val: scalar_to_wit(v)? }))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(crate::host::ledger::Payload {
         code: to_wit(code),
         choice: choice.map(|c| c.to_string()),
-        leaves: fm.0.iter().map(|(k, v)| crate::host::ledger::Leaf {
-            path: k.clone(), val: scalar_to_wit(v),
-        }).collect(),
-    }
+        leaves,
+    })
 }
 ```
 
 Write `scalar_from_wit`, `scalar_to_wit`, `leaf_from_wit` and `leaf_to_wit` as one-to-one
-variant maps. `leaf_to_wit` must reject a `Scalar::List` rather than substitute a value: a
-nested list is not representable and silently replacing one would hide a bug.
+variant maps.
+
+**`leaf_to_wit` and `scalar_to_wit` both return a `Result`, and `payload_to_wit`
+propagates it.** A `Scalar::List`
+cannot be a list element: WIT has no such shape, and Neo4j cannot store one either. An
+infallible signature would force a silent substitution, which hides the bug instead of
+reporting it. So:
+
+```rust
+fn leaf_to_wit(s: &Scalar) -> Result<crate::host::ledger::ScalarLeaf, String> {
+    use crate::host::ledger::ScalarLeaf as W;
+    Ok(match s {
+        Scalar::Bool(b) => W::Boolean(*b),
+        Scalar::Int(i) => W::Num(*i),
+        Scalar::Str(t) => W::Text(t.clone()),
+        Scalar::Timestamp(t) => W::Timestamp(*t),
+        Scalar::List(_) => return Err("a nested list is not representable in a payload".into()),
+    })
+}
+```
+
+`scalar_to_wit` propagates that error from its `Items` arm. `payload_to_wit` therefore
+returns `Result<Payload, String>`. Its callers in `interp.rs` map the error to
+`ExErr::Trap`, because a nested list reaching here is a host bug rather than a contract one.
+
+The three inbound functions — `scalar_from_wit`, `leaf_from_wit` and the leaf loop inside
+`payload_from_wit` — stay infallible for values. A WIT `scalar` has no shape the host cannot
+hold, so only the *names* need checking, which `payload_from_wit` already does.
 
 - [ ] **Step 4: Convert the rest of the host**
 
@@ -1179,7 +1235,8 @@ nested list is not representable and silently replacing one would hide a bug.
 `wasmtime::Error::msg`.
 
 `interp.rs`: the export helpers take `&FieldMap` and build the WIT payload at the call site
-with `payload_to_wit`. `do_fetch` returns `(CodeRef, FieldMap)`, because the guest now
+with `payload_to_wit`. That call is now fallible, so each site uses `?` and maps the error
+with `.map_err(|e| ExErr::Trap(anyhow!(e)))`. `do_fetch` returns `(CodeRef, FieldMap)`, because the guest now
 receives a payload that names its own template. `Command::Create.args` and
 `Command::Exercise.arg` become `FieldMap`.
 
@@ -1211,13 +1268,53 @@ is checked twice: its `code` against the export's `code`, and its `choice` again
 export's `choice` parameter. **`create` is exempt** — it is an import, and the payload is
 the only source there (Task 4).
 
-**`Command` asserts the same thing.** `Command::Create` keeps both `code_ref` and `args`,
-and `run_commands` rejects a command whose halves disagree. A client that builds the variant
-by hand is then checked rather than trusted. That assertion is what makes the redundancy
-worth keeping.
+**`Command::Create` needs no assertion, and cannot have one.** It carries a `CodeRef`
+beside a `FieldMap`, and a `FieldMap` holds no identity to check the `CodeRef` against.
+Nothing is lost: `create_args` hands every part to one constructor call derived from one
+`T`, so the halves are atomic where a client builds them.
+
+**`Command::Exercise` gains a `code_ref`, and that is what closes #40.** Today it carries
+`{ target, choice, arg }`. The host resolves the target's own code ref and calls that
+package's choice. A client meaning package B's `Transfer` silently gets package A's when
+both declare one. The variant becomes `{ target, code_ref, choice, arg }`, where `code_ref`
+names the choice's **template**. The interpreter then rejects a command whose resolved
+target disagrees:
+
+Do the check inside `run_exercise`, which already resolves the target. A second `resolve`
+at the call site would look the contract up twice:
+
+```rust
+pub fn run_exercise(
+    ctx: &InterpCtx, cid: &str, expected: Option<&CodeRef>, choice: &str, arg: FieldMap,
+) -> Result<FieldMap, ExErr> {
+    // ... existing depth guard ...
+    let r = resolve(ctx, cid)?;
+    if let Some(expected) = expected {
+        if &r.code_ref != expected {
+            return Err(ExErr::Reject(format!(
+                "choice {choice} belongs to {expected}, but {cid} is a {}", r.code_ref
+            )));
+        }
+    }
+    // ... rest unchanged ...
+}
+```
+
+`expected` is `Some` for a client command and `None` for a guest's nested exercise, where
+the guest never names a template. `exercise_args`'s constructor supplies that identity,
+which is why it passes the template's module and name beside the choice name.
+
+**Every existing caller of `Command::Exercise` gains the field.** The demo is Task 10; the
+tests are Task 11.
+
+**#42's transposition hazard is unchanged by this work.** A constructor taking two `&str`
+can still be handed them in the wrong order. That is the hazard #42 recorded and closed by
+taking a constructor rather than two loose strings, and this design keeps that shape.
 
 **The result path changes too, and it is easy to overlook.** `run_choice_body` and
-`run_exercise` return `Vec<u8>` today. Both now return `FieldMap`. Task 4 made
+`run_exercise` return `Vec<u8>` today. Both now return `FieldMap`, and `run_exercise` gains
+the `expected: Option<&CodeRef>` parameter above. `Host::exercise` passes `None`, because a
+guest making a nested exercise never names a template. Task 4 made
 `exercise-choice` return `list<leaf>`, and the host has no `Leaf` type of its own — a
 `FieldMap` is already a set of named scalars. `Host::exercise` converts that `FieldMap` back
 to `Vec<ledger::Leaf>` on the way out, through the same helper `payload_to_wit` uses.
@@ -1423,7 +1520,7 @@ by hand. These checks are the only guard once the host stops flattening."
 
 Cover the derive, the three sealed traits, every banned field type with its reason,
 `Choice`'s new `type Result` and `ChoiceResult`, the `Ledger` trait's new signatures, the
-removal of the `Serialize + DeserializeOwned` supertraits, the single-payload return from
+removal of the `Serialize + DeserializeOwned` supertraits, the constructor form of
 `create_args` and `exercise_args`, and the scaled-integer rule for money.
 
 - [ ] **Step 2: Update the Cypher reference**
