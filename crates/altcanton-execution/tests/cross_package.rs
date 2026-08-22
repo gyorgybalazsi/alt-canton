@@ -82,8 +82,8 @@ fn a_call_into_an_unregistered_package_aborts_and_names_it() {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("token"),
-        "the failure should name the package it could not find, got: {msg}"
+        msg.contains("unknown module: token"),
+        "the failure should say which package it could not find, got: {msg}"
     );
 }
 
