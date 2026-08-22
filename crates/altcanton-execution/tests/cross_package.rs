@@ -193,7 +193,9 @@ fn a_package_exercises_another_packages_choice() {
 fn a_client_builds_a_create_command_from_the_template_type() {
     let cmd = Command::create(&Token { owner: "alice".into(), amount: 3 }).unwrap();
 
-    // The code ref came from the type. No string in this test names the package or the template.
+    // Nothing in the line above names the package or the template — the code ref came from the
+    // type. The assertion below does name both, which is the point: it checks what the type
+    // produced against what the package is called.
     let Command::Create { code_ref, .. } = &cmd else { panic!("expected a create command") };
     assert_eq!(*code_ref, CodeRef::new("token", "Token"));
 

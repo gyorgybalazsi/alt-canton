@@ -215,6 +215,11 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   set. Six fixtures now, so slightly worse. Not a blocker.
 - **#34** — cross-package contract id derivation was never examined. Filed by this sub-project, and
   linked from the spec's §12.
+- **#37** — nothing ties a registered module id to the package its component serves. A swapped path
+  or a copy-pasted `module!` starts cleanly and turns a deployment fault into a contract-logic
+  rejection. This work closed the two neighbouring cases — a module registered twice, and one not
+  registered at all — and this is the third. Closing it needs a WIT export naming a component's
+  package, so it is not a small change.
 - **#36** — a non-finite `f64` becomes `null` on the way to the ledger, and the failure is reported as
   a precondition fault, blaming the contract author. Found while reviewing this sub-project's typed
   command constructors: two of the three failure modes their documentation named turned out not to

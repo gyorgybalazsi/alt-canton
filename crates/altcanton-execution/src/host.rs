@@ -123,6 +123,10 @@ impl ComponentRegistry {
             // rejection: every call to the shadowed package comes back "unknown template", as
             // though the guest had no such row. Cross-package work makes multi-component registries
             // the normal case, so this fails at startup where it can still be read.
+            //
+            // Its twin is still silent: nothing ties a registered id to the package the component
+            // behind it actually serves, so a swapped path produces the same misleading symptom.
+            // No WIT export names a component's package, so there is no cheap check here. Issue #37.
             if map.contains_key(&id) {
                 return Err(anyhow!("module {id} is registered twice; each module needs one component"));
             }
