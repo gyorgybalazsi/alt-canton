@@ -7,39 +7,48 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where things stand — 2026-08-22
+## Where things stand — 2026-08-23
 
-**The typed payload boundary is merged**, as PRs #48 and #49. A payload is now a code ref, an
-optional choice name, and a flat list of named scalar leaves; JSON has left the payload path.
-`CHANGELOG.md` carries what changed and why, and PR #49's description carries the measurements
-with the commit they were taken at.
+**PR 3 of the encoding is done**, on `feature/payload-encoding-pr3`. It carries the
+hostile-guest probes, the documentation, and the dedup that spec §19.1 decision 1 left to the
+pilot. It also carries a bug the dedup uncovered.
 
-Measured at `21723a2`, the merge of PR #49, and unchanged by the docs commits since:
+**Two reserved-name lists had drifted, and neither was correct.** Each writer touches one name
+the other does not. `altcanton-store` sets `_lock` on the target of an exercise or a fetch and
+removes it when the commit ends. `altcanton-view` strips `tmp_tx` from every node in the
+transaction, `Created` included. A payload field of either name was destroyed, and the stored
+payload then disagreed with the contract id it was hashed from. Measured before the fix: a
+contract created with `_lock` in its payload read back as `FieldMap({"v": Int(1)})` after one
+non-consuming exercise.
 
-| Group | Now | Before, `7311a81` |
+There is now one list, in `altcanton-store`, holding eight names. It drops `choice_name`, which
+no writer touches on a `Created` node. `altcanton-execution`'s `fieldmap_from_leaves` reads it
+too, so the boundary has a fourth rule beside no-empty-name, no-dot and no-duplicate.
+
+Measured at `bb5cf57` plus the clippy fix, and green in all five groups:
+
+| Group | Now | Before, `21723a2` |
 |---|---|---|
-| non-Docker workspace | 235 passed, 0 failed, 0 ignored | 212, 0, 4 |
-| `altcanton-store` | 15 passed | 13 |
-| `altcanton-view` | 19 passed | 14 |
+| non-Docker workspace | 244 passed, 0 failed, 0 ignored | 235, 0, 0 |
+| `altcanton-store` | 17 passed | 15 |
+| `altcanton-view` | 20 passed | 19 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
 
-**Every contract id in the Layer 3 demo is unchanged**, which is what says the canonical bytes
-survived the rewrite: ids are content-addressed from the payload. `Shared` is still
-`4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`.
+**Only `probes.wasm` moved.** A forced rebuild printed six `Creating component` lines and the
+other five fixtures came out byte-identical, so the unchanged hashes mean something.
 
 ## What is next
 
-- **PR 3 of the encoding** — hostile-guest probes, the remaining documentation, and the
-  optional dedup of `scalar_to_bolt` and the reserved-key lists (spec §19.1 decision 1, still
-  the pilot's). Both copies now carry a `Timestamp` arm and a nested-list rejection, so a dedup
-  has two more reasons and one more risk: they must not drift apart first.
 - **Issue #50** — `leaf` and `path` name a tree the payload no longer has. **Sequenced behind
   issue #30 on purpose**: a WIT rename rebuilds six committed `.wasm` fixtures, and a fixture
   diff means nothing while the build embeds an absolute path. Do not start the rename first.
 - Then **3c** (`feature/layer3-3c-submission-service`, spec written, marked blocked), then **3d**.
 - Open issues carry the rest: #47, #41, #39, #38, #37, #30, #16, #15.
+- **Spec §19.1 decision 2 was answered no.** The deferred payload-encoding decision gets no
+  GitHub issue of its own. The merged spec and the CHANGELOG record the closure, and an issue
+  opened only to close it adds nothing.
 
 ## Evidence the tests can fail
 

@@ -80,5 +80,5 @@ fn the_same_guest_sending_a_well_formed_payload_succeeds() {
             arg: fm!{},
         }],
     );
-    assert!(matches!(tx, Ok(_)), "well-formed exercise must commit: {tx:?}");
+    assert!(tx.is_ok(), "well-formed exercise must commit: {tx:?}");
 }
