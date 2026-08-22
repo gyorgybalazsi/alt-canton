@@ -89,23 +89,26 @@ Measure the suite in five groups, never one command.
 | `just test-contracts` | 7 passed | 7 |
 | `just lint` | exit 0, 7 warnings | the same 7 |
 
-Every row was re-measured at `8e165cf`, and the workspace row again after round 10 changed
-`create_args`. `just demo-layer3-up` ran and passed against two fresh databases, at the tree that
-became `10ee097`. Alice witnessed 4 of 5 transactions and bob 3 of 5, bob holds no `Private`, and
+**Every row was measured at `4d7958d`, the branch head, in one pass.** The rows used to carry
+different commits, and review found the pointer stale: the workspace row had moved four times while
+the sentence naming its commit had not. Re-measure the whole table rather than one row.
+
+`just demo-layer3-up` ran and passed against two fresh databases, at the tree that became
+`10ee097`. Alice witnessed 4 of 5 transactions and bob 3 of 5, bob holds no `Private`, and
 both rejected `seq=4` naming the same archived contract. It was not re-run after round 10, and it
 does not need to be: nothing under `altcanton-participant` or `altcanton-ledger` calls either
 helper, which is grep-checked. **That is also a gap, and issue #45 carries it** — `demo_layer3.rs`
 is the repo's only in-repo submitter and it still writes a code ref and a choice name by hand,
 because the `disclosure` package is one guest crate rather than a library crate plus a component.
 
-**The store suite needed `-- --test-threads=3`.** At default parallelism it failed 12 of 13 with
-`WaitContainer(StartupTimeout)`, which is the container flake the quirks section already records,
-not an assertion failure. The retry passed 13.
-
 The `main` column is PR #35's own measured table, which was taken on the branch that became
 `69d132c`. The ignored figure is derived rather than re-run: this branch's `altcanton_contract`
 doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
 there and one in `altcanton_contract_macros`.
+
+**The store suite needs `-- --test-threads=3`.** At default parallelism it has failed 12 of 13 with
+`WaitContainer(StartupTimeout)`, which is the container flake the quirks section records, not an
+assertion failure.
 
 **The group gains exactly six, and all six are unit tests in `altcanton-contract`.** The two
 item-5 tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move
@@ -168,16 +171,24 @@ eight.** That is what naming the tests buys: a count alone shows neither.
 recipe applies each sabotage, prints the failing test names per crate, and restores the file. It
 refuses to start when `lib.rs` has uncommitted changes, because it restores with `git checkout`.
 
-**A `0` in that output means every test passed, never that nothing was measured.** Three ways it
-could have lied were found by review and closed, and each guard was then made to fire:
+**A `0` in that output means every test passed, never that nothing was measured.** Six ways it could
+have lied were found by review over two rounds and closed, and each guard was made to fire before it
+was trusted:
 
 - A sabotage whose pattern matches nothing is a no-op. `sed` exits 0 on no match, so the recipe
   fails when the file did not change.
+- A pattern that drifts onto a `///` line changes the file without sabotaging anything — both
+  helpers' rustdoc quotes their shapes. The recipe requires a changed line that is code.
 - A sabotage that does not compile used to print `0`, the same as full coverage loss. It prints
   `did not compile`.
+- A run that fails without naming a test — an abort, a `process::exit`, a harness error — used to
+  print `0` too. It prints `failed without naming a test` with the exit status.
 - `cargo test` stops at the first failing target, so a failure in `tests/compile_fail.rs` never
   reached a cell. Every run passes `--no-fail-fast`. Measured: with both targets failing, the plain
   form reports two and `--no-fail-fast` reports three.
+- The `altcanton-execution` column was pinned to one test target, so a helper assertion added to
+  another would never reach a cell. The targets are discovered by grepping that crate's tests for
+  the helper names, and the recipe fails if none names one.
 
 Three readings in this section were wrong before the recipe existed. Two were taken with
 `cargo test -p altcanton-contract` alone — **a workspace run does not save you, because it stops at
@@ -216,11 +227,11 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Twenty rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and ten were run by a different reviewer: 10, and 12 to 20.**
-Nineteen of the twenty found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Twenty-one rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and eleven were run by a different reviewer: 10, and 12 to 21.**
+Twenty of the twenty-one found something; round 5 found nothing.
 
-**Every one of the ten outside rounds found something no self-read had.** That is the number worth
+**Every one of the eleven outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
 measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
 adds came from an outside round, not from the author.**
@@ -246,15 +257,18 @@ adds came from an outside round, not from the author.**
 | 17 | **other** | Four counts in this section contradicting each other, and a rustdoc naming a deleted symbol | `295955d` |
 | 18 | **other** | **A sabotage row stale two commits after it was written**, and a dual impl claiming coverage no test gave | `efbc629` |
 | 19 | **other** | **The table said to run a script the repo did not contain.** Plus: the helpers have no non-test caller | `d7a4ad7` |
-| 20 | **other** | **Three ways the new recipe could report `0` for a measurement that never happened** | below |
+| 20 | **other** | **Three ways the new recipe could report `0` for a measurement that never happened** | `25a5097` |
+| 21 | **other** | **Three more of them**, plus a stale commit pointer under the verified-state table | `4d7958d` |
 
-**Round 20 is the last link in a chain worth reading whole.** Round 13 found a reading taken in one
-crate. Round 16 built a table so readings would stop going stale. Round 18 found a row of that table
-stale. Round 19 found the script the table claimed to come from was not in the repo. Round 20 found
-that the script, once written, could report `0` three different ways when nothing had been measured.
-**Each fix was correct and each one moved the same defect one level down.** A measurement apparatus
-needs the same scrutiny as the thing it measures, and it does not get it for free by being an
-apparatus.
+**Rounds 13 and 16 and 18 to 21 are one chain, and it is the most instructive thing here.** Round 13
+found a reading taken in one crate. Round 16 built a table so readings would stop going stale. Round
+18 found a row of that table stale. Round 19 found the script the table claimed to come from was not
+in the repo. Round 20 found that script, once written, could report `0` three ways when nothing had
+been measured. Round 21 found three more, and a stale commit pointer under the other table.
+**Six fixes, each correct, each moving the same defect one level down.** A measurement apparatus
+needs the same scrutiny as the thing it measures, and it does not get that for free by being an
+apparatus. **Six guards now stand between a `0` and a reader**, and each was made to fire before it
+was trusted.
 
 **Round 19 found the deliverable's real gap, and it took nineteen rounds to surface.** The helpers
 exist so a submitter never writes a code ref or a choice name as a string, and **the repo's only
@@ -352,7 +366,7 @@ is that script now. Re-run it when you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Ten outside rounds ran here and all ten found something ten self-reads had not**,
+  was true. **Eleven outside rounds ran here and all eleven found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
