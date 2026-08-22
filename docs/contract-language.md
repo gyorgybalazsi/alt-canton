@@ -730,8 +730,9 @@ pinned by the exact message an author sees.
   path it is a store error, and a store error stops the node. Substituting a value instead would
   leave the stored payload disagreeing with the contract id it was hashed from.
 - **A client's command gets the same rules.** Command arguments arrive as a field map rather than as
-  leaves, so they miss the leaf path entirely. `Interpreter::run_commands` applies the rules before
-  any component runs, which is where a wrong-template command is already rejected.
+  leaves, so they miss the leaf path entirely. `Interpreter::run_commands` applies the rules to each
+  command before it dispatches, so a bad field name is rejected before any component runs. A
+  wrong-template command is rejected on the same side of that line, in `run_exercise`.
 - **A payload must name the template the host resolved.** A command or a nested exercise naming
   another package's template is rejected before any component runs.
 - **A template's `signatories` and a choice's `controllers` must return at least one party.** An
