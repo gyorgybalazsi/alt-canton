@@ -343,9 +343,11 @@ field, an assertion that the field's type implements `PayloadField`.
 The **bound** catches field types. It resolves aliases, which a macro reading tokens cannot
 do, and the seal makes it unavoidable.
 
-The **derive's own syntactic check** catches the one shape a leaf list cannot carry: a
-tuple struct, whose fields have no names. It is sound syntactically, because the derive sees
-its own item. A unit struct and a fieldless struct are both legal and emit no leaves.
+The **derive's own syntactic check** catches two shapes a leaf list cannot carry: a tuple
+struct, whose fields have no names, and a generic struct, because a payload's identity is its
+field names and types — a wire identity — and a type parameter has no wire meaning. Both are
+sound syntactically, because the derive sees its own item. A unit struct and a fieldless struct
+are both legal and emit no leaves.
 
 **The public traits change with it.** `Template` and `Choice` require
 `Serialize + DeserializeOwned` today. Those supertraits become the payload traits, so an
