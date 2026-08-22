@@ -125,6 +125,9 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 
 - **No CI exists.** No `.github/workflows`, and `gh pr checks` reports nothing. Every quality claim
   rests on a local run whose output you paste.
+- **`cargo clippy --workspace` does not reach the example crates**, because they sit outside the
+  workspace. Three unused imports shipped through that gap. `just lint` now runs clippy in each of the
+  seven example crates as well, and all seven are clean.
 - **The toolchain is pinned** to `1.97.1` in `rust-toolchain.toml`, which also declares the
   `wasm32-wasip1` target. Bump it deliberately, in its own commit.
 - **Keep `rust-src` out of the components list.** It changes the emitted `.wasm` bytes, because rustc

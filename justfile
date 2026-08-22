@@ -110,8 +110,19 @@ test-contracts:
     cd example-contracts/market && cargo test
 
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
+#
+# The example crates need their own invocations. They sit outside the workspace, so
+# `cargo clippy --workspace` never reaches them, and three unused imports once shipped because of
+# that. All seven are clean, so this recipe stays a gate rather than becoming noise.
 lint:
     cargo clippy --workspace --all-targets
+    cd example-contracts/counter && cargo clippy --all-targets
+    cd example-contracts/iou && cargo clippy --all-targets
+    cd example-contracts/disclosure && cargo clippy --all-targets
+    cd adversarial-guests/probes && cargo clippy --all-targets
+    cd example-contracts/token-lib && cargo clippy --all-targets
+    cd example-contracts/token && cargo clippy --all-targets
+    cd example-contracts/market && cargo clippy --all-targets
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
 build-contracts:
