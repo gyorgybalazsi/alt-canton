@@ -87,7 +87,7 @@ mod tests {
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
     use altcanton_model::{CodeRef, ContractId, NonEmpty};
     use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-    use serde_json::json;
+    use altcanton_model::fm;
     use std::collections::HashMap;
 
     struct SigStore(HashMap<String, Vec<&'static str>>);
@@ -107,7 +107,7 @@ mod tests {
     fn accepts_create_authorized_by_submitter_signatory() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
-                signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: json!({}) })
+                signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} })
         ] };
         assert!(check_authorization(&tx, &SigStore(HashMap::new())).is_ok());
     }
@@ -116,7 +116,7 @@ mod tests {
     fn rejects_create_whose_signatory_did_not_authorize() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
-                signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: json!({}) })
+                signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} })
         ] };
         assert!(matches!(check_authorization(&tx, &SigStore(HashMap::new())),
             Err(Rejection { reason: RejectionReason::Unauthorized(_) })));
@@ -130,11 +130,11 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
                 consequences: vec![Action::Create(Create { contract_id: ContractId("c1".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
-                    observers: vec![], arguments: json!({}) })],
+                    observers: vec![], arguments: fm!{} })],
             })
         ] };
         assert!(check_authorization(&tx, &store).is_ok());
@@ -146,7 +146,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Exercise(Exercise {
                 target: ContractId("c1".into()), choice: "Do".into(),
-                actors: NonEmpty::one(p("carol")), choice_observers: vec![], argument: json!({}),
+                actors: NonEmpty::one(p("carol")), choice_observers: vec![], argument: fm!{},
                 consuming: false, consequences: vec![],
             })
         ] };

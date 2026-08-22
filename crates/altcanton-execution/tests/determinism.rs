@@ -2,22 +2,24 @@ use altcanton_model::CodeRef;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::PartyId;
-use serde_json::json;
+use altcanton_model::fm;
 use std::rc::Rc;
 
 fn tick() -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    r.insert("1#0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Rc::new(r))
-        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", json!(null)).unwrap()
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", fm!{}).unwrap()
 }
 
 #[test]
-fn two_runs_are_byte_identical() {
-    let a = serde_json::to_vec(&tick()).unwrap();
-    let b = serde_json::to_vec(&tick()).unwrap();
-    assert_eq!(a, b, "interpretation must be deterministic");
+fn two_runs_produce_the_same_transaction() {
+    // Structural equality, not a byte comparison: the tree no longer derives serde,
+    // because nothing serializes it and the client-facing wire is protobuf. Every
+    // contract id in the tree is content-addressed, so two equal trees were built
+    // from equal payload bytes.
+    assert_eq!(tick(), tick(), "interpretation must be deterministic");
 }
 
 #[test]
@@ -26,7 +28,7 @@ fn mutable_global_does_not_leak_across_calls() {
     let t = tick();
     match &t.roots[0] {
         altcanton_model::transaction::Action::Exercise(ex) => match &ex.consequences[0] {
-            altcanton_model::transaction::Action::Create(c) => assert_eq!(c.arguments["seq"], 1),
+            altcanton_model::transaction::Action::Create(c) => assert_eq!(c.arguments.0["seq"], altcanton_model::Scalar::Int(1)),
             _ => panic!(),
         },
         _ => panic!(),

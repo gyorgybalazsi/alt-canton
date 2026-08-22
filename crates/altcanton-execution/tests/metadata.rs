@@ -24,8 +24,8 @@ fn ctx() -> InterpCtx {
 #[test]
 fn computes_signatories_and_consuming() {
     let ctx = ctx();
-    let args = serde_json::to_vec(&serde_json::json!({"owner":"alice","count":0})).unwrap();
-    let sigs = party_list_export(&ctx, &CodeRef::new("counter", "Counter"), PartyExport::Signatories, &args, "", &[]).unwrap();
+    let args = altcanton_model::fm!{"owner" => "alice", "count" => 0i64};
+    let sigs = party_list_export(&ctx, &CodeRef::new("counter", "Counter"), PartyExport::Signatories, &args, "", &Default::default()).unwrap();
     assert_eq!(sigs, vec![PartyId("alice".into())]);
     assert!(consuming_of(&ctx, &CodeRef::new("counter", "Counter"), "Increment").unwrap());
     assert!(precond(&ctx, &CodeRef::new("counter", "Counter"), &args).is_ok());
@@ -34,6 +34,6 @@ fn computes_signatories_and_consuming() {
 #[test]
 fn precond_rejects_negative_count() {
     let ctx = ctx();
-    let args = serde_json::to_vec(&serde_json::json!({"owner":"alice","count":-1})).unwrap();
+    let args = altcanton_model::fm!{"owner" => "alice", "count" => -1i64};
     assert!(matches!(precond(&ctx, &CodeRef::new("counter", "Counter"), &args), Err(altcanton_execution::interp::ExErr::Reject(_))));
 }

@@ -19,7 +19,7 @@ fn impure_signatories_traps() {
         builder: Rc::new(RefCell::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))),
         depth: Rc::new(Cell::new(0)),
     };
-    let args = serde_json::to_vec(&serde_json::json!({"owner":"alice","seq":0})).unwrap();
-    let r = party_list_export(&ctx, &CodeRef::new("probes", "Naughty"), PartyExport::Signatories, &args, "", &[]);
+    let args = altcanton_model::fm!{"owner" => "alice", "seq" => 0i64};
+    let r = party_list_export(&ctx, &CodeRef::new("probes", "Naughty"), PartyExport::Signatories, &args, "", &Default::default());
     assert!(matches!(r, Err(ExErr::Trap(_))), "impure metadata must trap");
 }

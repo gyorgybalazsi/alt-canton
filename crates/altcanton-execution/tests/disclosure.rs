@@ -4,6 +4,7 @@
 
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{CodeRef, PartyId, Seed};
 use std::rc::Rc;
@@ -20,7 +21,7 @@ fn create_shared() -> Transaction {
     interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("disclosure", "Shared"),
-            args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
+            args: altcanton_model::fm!{"owner" => "alice", "watcher" => "bob", "amount" => 100i64},
         }])
         .unwrap()
 }
@@ -38,7 +39,7 @@ fn owner_and_watcher_must_differ() {
     let err = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("disclosure", "Shared"),
-            args: serde_json::json!({"owner": "alice", "watcher": "alice", "amount": 1}),
+            args: altcanton_model::fm!{"owner" => "alice", "watcher" => "alice", "amount" => 1i64},
         }])
         .unwrap_err();
     assert!(format!("{err:?}").contains("must differ"), "got: {err:?}");
@@ -54,8 +55,9 @@ fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
     let tx = interp(reader)
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
             target: c.contract_id.0.clone(),
+            code_ref: Some(c.code_ref.clone()),
             choice: "Archive".into(),
-            arg: serde_json::json!(null),
+            arg: fm!{},
         }])
         .unwrap();
 
@@ -73,7 +75,7 @@ fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     let created = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("disclosure", "Private"),
-            args: serde_json::json!({"owner": "alice", "amount": 7}),
+            args: altcanton_model::fm!{"owner" => "alice", "amount" => 7i64},
         }])
         .unwrap();
     let Action::Create(c) = &created.roots[0] else { panic!("expected a create") };
@@ -84,8 +86,9 @@ fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     let tx = interp(reader)
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
             target: c.contract_id.0.clone(),
+            code_ref: Some(c.code_ref.clone()),
             choice: "Reveal".into(),
-            arg: serde_json::json!({"to": "bob"}),
+            arg: altcanton_model::fm!{"to" => "bob"},
         }])
         .unwrap();
 

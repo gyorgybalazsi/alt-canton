@@ -12,7 +12,7 @@ fn create(cid: &str, sig: &str, submitter: &str) -> Transaction {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
-            arguments: serde_json::json!({}),
+            arguments: altcanton_model::fm!{},
         })],
     }
 }
@@ -26,7 +26,7 @@ fn exercise_on(cid: &str, actor: &str) -> Transaction {
             choice: "Archive".into(),
             actors: NonEmpty::one(PartyId(actor.into())),
             choice_observers: vec![],
-            argument: serde_json::json!({}),
+            argument: altcanton_model::fm!{},
             consuming: true,
             consequences: vec![],
         })],
@@ -83,7 +83,7 @@ fn every_create_has_at_least_one_informee() {
             code_ref: CodeRef::new("mod", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],   // no observer: signatories alone must carry it
-            arguments: serde_json::json!({}),
+            arguments: altcanton_model::fm!{},
         })],
     };
     let store = FakeStore::new();   // knows no contracts, so it answers Unknown
@@ -111,7 +111,7 @@ fn an_exercise_on_an_unknown_target_still_has_an_informee() {
             choice: "Do".into(),
             actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
-            argument: serde_json::json!({}),
+            argument: altcanton_model::fm!{},
             consuming: false,
             consequences: vec![],
         })],

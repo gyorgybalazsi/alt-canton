@@ -86,7 +86,7 @@ mod tests {
     use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
     use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
     use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-    use serde_json::json;
+    use altcanton_model::fm;
     use std::collections::HashMap;
 
     struct MapStore(HashMap<String, ContractStatus>);
@@ -100,13 +100,13 @@ mod tests {
     fn ex_consuming(target: ContractId) -> Action {
         Action::Exercise(Exercise {
             target, choice: "Archive".into(), actors: NonEmpty::one(PartyId("a".into())),
-            choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![],
+            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![],
         })
     }
     fn create(n: u32) -> Action {
         Action::Create(Create {
             contract_id: ContractId(format!("c{n}")), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: json!({}),
+            signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: fm!{},
         })
     }
     fn fetch(target: ContractId) -> Action {
@@ -118,7 +118,7 @@ mod tests {
         let cid = ContractId("c-new".into());
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![], roots: vec![
             Action::Create(Create { contract_id: cid.clone(), code_ref: CodeRef::new("m", "T"),
-                signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: serde_json::json!({}) }),
+                signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: altcanton_model::fm!{} }),
             ex_consuming(cid.clone()),
         ] };
         // created earlier in preorder, so consuming it is consistent against an empty store

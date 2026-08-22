@@ -1,3 +1,4 @@
+use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
@@ -27,7 +28,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
             observers: vec![],
-            arguments: serde_json::json!({"v": 1}),
+            arguments: fm!{"v" => 1i64},
         })],
     }
 }
@@ -41,7 +42,7 @@ fn archive_tx(cid: &str, sig: &str) -> Transaction {
             choice: "Archive".into(),
             actors: NonEmpty::one(PartyId(sig.into())),
             choice_observers: vec![],
-            argument: serde_json::json!({}),
+            argument: fm!{},
             consuming: true,
             consequences: vec![],
         })],
@@ -95,7 +96,7 @@ async fn divulged_targets_stored_without_edges() {
             choice: "Look".into(),
             actors: NonEmpty::one(PartyId("dan".into())),
             choice_observers: vec![PartyId("carol".into())], // carol witnesses this exercise
-            argument: serde_json::json!({}),
+            argument: fm!{},
             consuming: false,
             consequences: vec![Action::Fetch(Fetch {
                 target: ContractId("c0".into()),      // carol does not hold c0 (witnessed via divulgence)
@@ -126,14 +127,14 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(sig.into())),
                 observers: vec![],
-                arguments: serde_json::json!({"v": 1}),
+                arguments: fm!{"v" => 1i64},
             }),
             Action::Exercise(Exercise {
                 target: ContractId(cid.into()),
                 choice: "Archive".into(),
                 actors: NonEmpty::one(PartyId(sig.into())),
                 choice_observers: vec![],
-                argument: serde_json::json!({}),
+                argument: fm!{},
                 consuming: true,
                 consequences: vec![],
             }),
@@ -174,7 +175,7 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
     apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
-    assert_eq!(row.arguments, serde_json::json!({"v": 1}));
+    assert_eq!(row.arguments, fm!{"v" => 1i64});
     assert_eq!(row.code_ref, CodeRef::new("m", "T"));
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
@@ -243,14 +244,14 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             choice: "Split".into(),
             actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
-            argument: serde_json::json!({}),
+            argument: fm!{},
             consuming: false,
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("bob".into())),
                 observers: vec![],
-                arguments: serde_json::json!({}),
+                arguments: fm!{},
             })],
         })],
     };
@@ -269,7 +270,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
     assert_eq!(row.get::<String>("cid").unwrap(), "c9");
 }
 
-fn create_with_payload(cid: &str, sig: &str, args: serde_json::Value) -> Transaction {
+fn create_with_payload(cid: &str, sig: &str, args: altcanton_model::FieldMap) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
@@ -292,7 +293,7 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     for key in ["offset", "contract_id", "template_module", "template_name", "tmp_tx", "tmp_offset"] {
-        let tx = create_with_payload("cx", "alice", serde_json::json!({key: 1}));
+        let tx = create_with_payload("cx", "alice", fm!{key => 1i64});
         let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
