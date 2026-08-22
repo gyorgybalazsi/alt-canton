@@ -204,9 +204,13 @@ sabotage:
       # signal this recipe exists to prevent. The sed strips both formatters' separators — terse
       # writes `name --- FAILED`, the default writes `test name ... FAILED` — so dropping the `-q`
       # below while debugging does not corrupt the names.
+      # `-E`: `\|` is a GNU extension that BSD sed takes literally, so a BRE alternation silently
+      # matches nothing here and leaves the separator in every name. Both seds support `-E`.
+      # `LC_ALL=C sort`: collation of `_` differs between a developer's UTF-8 locale and a CI
+      # container's C locale, which would reintroduce the spurious diff the sort removes.
       red=$(printf '%s\n' "$out" | grep 'FAILED$' \
-        | sed -e 's/^test //' -e 's/^tests:://' -e 's/ \(---\|\.\.\.\) FAILED$//' -e 's/ FAILED$//' \
-        | sort | sed 's/^/`/;s/$/`/' | paste -sd, - | sed 's/,/, /g')
+        | sed -E -e 's/^test //' -e 's/^tests:://' -e 's/ (---|\.\.\.) FAILED$//' \
+        | LC_ALL=C sort | sed 's/^/`/;s/$/`/' | paste -sd, - | sed 's/,/, /g')
       # A target that aborts prints `error: test failed` with no `test result: FAILED` of its own.
       # Comparing the two counts catches a target that died without naming a test, including when a
       # different target did name one — where counting only the named failures reads as a full pass.
@@ -226,9 +230,11 @@ sabotage:
     # helper assertion added to another target would otherwise never reach a cell.
     # `-maxdepth 1` and `-name '*.rs'`: `tests/common/mod.rs` would yield `--test mod`, which is not
     # a target, and `tests/fixtures/*.wasm` are scanned by a recursive grep for no reason.
+    # `|| true`: with no match `grep -l` exits 1, and under `set -euo pipefail` that kills the recipe
+    # at this assignment — before the check below could say why. The guard has to be reachable.
     exec_targets=$(find crates/altcanton-execution/tests -maxdepth 1 -name '*.rs' \
-      -exec grep -l 'create_args\|exercise_args' {} + \
-      | xargs -n1 basename | sed 's/\.rs$//' | sort)
+      -exec grep -l 'create_args\|exercise_args' {} + 2>/dev/null \
+      | xargs -n1 basename | sed 's/\.rs$//' | LC_ALL=C sort || true)
     if [ -z "$exec_targets" ]; then
       echo "no altcanton-execution test target names a helper; the table's second column is empty" >&2
       exit 1
