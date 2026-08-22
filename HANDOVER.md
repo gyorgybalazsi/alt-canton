@@ -105,9 +105,11 @@ that is not a code change.
 
 Each sabotage was run, one at a time, with the file restored from `HEAD` afterwards and checked.
 
-- **Hand `T::NAME` and `T::MODULE` to the constructor in that order inside `create_args`.** The
-  unit test turns red with `left: ("Sample", "sample")`. A client can no longer make this mistake;
-  only an edit to `create_args` itself can, which is what the test guards.
+- **Hand `T::NAME` and `T::MODULE` to the constructor in that order inside `create_args`.** Both
+  create tests turn red and both name the halves: `left: ("Sample", "sample")` in
+  `altcanton-contract`, and `left: CodeRef { module: "Token", name: "token" }` in
+  `altcanton-execution`. A client can no longer make this mistake; only an edit to `create_args`
+  itself can, which is what the two tests guard.
 - **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Exactly its own unit test turns red,
   with `left: "Sample" / right: "Bump"`. The create test stays green.
 

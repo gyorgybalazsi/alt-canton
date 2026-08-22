@@ -215,10 +215,13 @@ fn a_package_exercises_another_packages_choice() {
 // component compiles, because `token-lib` is a plain library crate both can depend on. That
 // sharing is what the library crate bought beyond the cross-package path itself.
 //
-// `create_args` and `exercise_args` live in `altcanton-contract` and return the *parts*. They
-// cannot return a `Command`, because a `Command` carries an `altcanton_model::CodeRef` and the
-// authoring crate does not depend on the model crate — taking that dependency would make every
-// guest compile it into wasm. So the host needs no change, which is what §14 item 5 said.
+// `create_args` and `exercise_args` live in `altcanton-contract`. Neither returns a `Command`,
+// because a `Command` carries an `altcanton_model::CodeRef` and the authoring crate does not depend
+// on the model crate — taking that dependency would make every guest compile it into wasm. So the
+// host needs no change, which is what §14 item 5 said.
+//
+// `create_args` takes `CodeRef::new` and calls it. That is how it can order the module and the name
+// without naming the type they go into.
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {
