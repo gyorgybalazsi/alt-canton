@@ -95,11 +95,28 @@ pub fn party_strings(parties: Vec<Party>) -> Vec<String> {
 }
 
 pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(&payload_of(tpl)) }
+/// Reads a contract and decodes it as `T`.
+///
+/// **The identity check here has two real sources**, unlike the one `ToPayload::from_leaves`
+/// deliberately omits. The caller names `T`; the host answers with the contract it resolved
+/// for `cid`, which names itself. `from_leaves` has only the payload it was handed, so a
+/// check there could compare a value with itself; this one cannot.
+///
+/// Without it a fetch across templates succeeds whenever the field names happen to line up.
+/// Measured on this repo's own contracts: `fetch::<Iou>` against a `token#Token` returned an
+/// `Iou` carrying the Token's `amount`, because `Token` has both `owner` and `amount`.
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> {
+    let p = l.fetch(cid)?;
+    if p.module != T::MODULE || p.name != T::NAME {
+        return Err(format!(
+            "contract {cid} is a {}#{}, but it was fetched as a {}#{}",
+            p.module, p.name, T::MODULE, T::NAME,
+        ));
+    }
     // Qualified on purpose. `#[derive(Payload)]` implements `ToPayload` *and*
     // `ChoiceResult`, and both declare `from_leaves`, so a bare `T::from_leaves`
     // is an E0034 ambiguity on every derived type. The same holds at each call below.
-    <T as ToPayload>::from_leaves(&l.fetch(cid)?)
+    <T as ToPayload>::from_leaves(&p)
 }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String> {
     let leaves = l.exercise(cid, <C as Choice>::NAME, &choice_payload(arg))?;
