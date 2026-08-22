@@ -94,9 +94,8 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 ///
 /// **Nothing types the returned arguments against the returned code ref.** With two templates in
 /// scope a client can assemble one template's code ref beside the other's arguments, because
-/// `serde_json::Value` is one type for every template. The deleted `Command::create` returned an
-/// atomic `Command` and could not be crossed. Issue #44 carries it. Destructure and use field-init
-/// shorthand, as the sample above does.
+/// `serde_json::Value` is one type for every template. Issue #44 carries it. Destructure and use
+/// field-init shorthand, as the sample above does.
 ///
 /// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
 /// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an

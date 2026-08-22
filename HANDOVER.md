@@ -127,9 +127,9 @@ either `?` with `.unwrap()` left the whole workspace green. `Vast { big: i128 }`
 It implements `Template` and `Choice` both, which the `Template` rustdoc says is legal, so one type
 serves both helpers and the dual impl gets an example at the same time.
 
-**Three of these five tests came from a reviewer other than the author**, and each closed a
-documented behaviour no test could falsify. Grep the rustdoc for what it promises and ask which test
-would go red if the promise broke.
+**Three of the five came from a reviewer other than the author**, and each closed a documented
+behaviour no test could falsify. Grep the rustdoc for what it promises and ask which test would go
+red if the promise broke.
 
 **The six `.wasm` fixtures are untouched, and that was measured rather than assumed.** Both functions
 are generic and no guest calls either, so nothing is monomorphized into a guest. A same-path A/B
@@ -147,7 +147,7 @@ that is not a code change.
 ## Evidence the tests can fail
 
 Each sabotage was run one at a time, against **both** crates by name, with the file restored from
-`HEAD` afterwards and checked. Every count below is a reading, not an inference. The suite holds four
+`HEAD` afterwards and checked. Every count below is a reading, not an inference. The suite holds five
 `create_args`/`exercise_args` tests in `altcanton-contract` and two in `altcanton-execution`.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` |
@@ -196,82 +196,68 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
-self-reads; **rounds 10 and 12 to 16 are the six a different reviewer ran, and each of the six found
-something the self-reads had not.** Sixteen ran and fifteen found something. Rounds 3, 4, 6, and 11
-to 16 each found a defect an earlier round's own fix had introduced, which is the same pattern
-PR #35 hit four times. **The self-reads found wording. The outside rounds found every design gap,
-every wrong measurement and every untestable promise.**
+Copilot review is not enabled on this repo and the repo has no CI. **Seventeen rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and seven were run by a different reviewer: 10, and 12 to 17.**
+Sixteen of the seventeen found something; round 5 found nothing.
 
-| Round | What it found | Commit |
-|---|---|---|
-| 1 | Four wording defects, including a summary line contradicting its own next sentence | `0bb0b10` |
-| 2 | Two claims about runtime behaviour nobody had run | `f695763` |
-| 3 | A rustdoc paragraph narrating a past pull request | `62ddd8c` |
-| 4 | "choice" used in its everyday sense in a document where it is a domain term | `62ddd8c` |
-| 5 | Nothing. Sentence length checked against the house rule and left alone | — |
-| 6 | A wrong reason given for why the `guest!` doc sample is ignored | `9b06d0b` |
-| 7 | `exercise_args` documented no failure case while `create_args` did | `4c28f8d` |
-| 8 | Issue #40's title named a symbol this branch deletes | issue edit |
-| 9 | Two new public functions with no test in their own crate | `5149a19` |
-| 10 | **The swap hazard was closable all along.** Nine rounds said it was not | `063b2eb` |
-| 11 | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
-| 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | `89e9fe3` |
-| 13 | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | `eba253c` |
-| 14 | **A mis-pairing hazard the deleted constructors did not have, named by no document.** Plus a client-edge count contradicting itself across two files | `55efc50` |
-| 15 | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | `1ba7eca` |
-| 16 | **Both helpers' `Err` branch had no test**, and round 15's own fix left three sabotage readings stale | below |
+**Every one of the seven outside rounds found something no self-read had.** That is the number worth
+carrying. The self-reads found wording. The outside rounds found the design gap, both wrong
+measurements, the unnamed hazard, and all three untestable promises. **Three of the five tests this
+branch adds came from an outside round, not from the author.**
 
-**Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
-self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
-swap hazard because it cannot build a `CodeRef`. The premise is true and the conclusion does not
-follow. The crate cannot build a `CodeRef`, but it can *call* one, so `create_args` takes the
-constructor as an argument. Each round instead polished the prose describing the gap, until four
-documents and an issue all asserted an impossibility, and one of them told the next reader not to
-try. **A self-read round inherits its own earlier round's premises.** That is what an outside
-reviewer is for, and it is why nine rounds of the same reader were worth less than one of another.
+| Round | Reader | What it found | Commit |
+|---|---|---|---|
+| 1 | self | Four wording defects, including a summary line contradicting its own next sentence | `0bb0b10` |
+| 2 | self | Two claims about runtime behaviour nobody had run | `f695763` |
+| 3 | self | A rustdoc paragraph narrating a past pull request | `62ddd8c` |
+| 4 | self | "choice" used in its everyday sense in a document where it is a domain term | `62ddd8c` |
+| 5 | self | Nothing. Sentence length checked against the house rule and left alone | — |
+| 6 | self | A wrong reason given for why the `guest!` doc sample is ignored | `9b06d0b` |
+| 7 | self | `exercise_args` documented no failure case while `create_args` did | `4c28f8d` |
+| 8 | self | Issue #40's title named a symbol this branch deletes | issue edit |
+| 9 | self | Two new public functions with no test in their own crate | `5149a19` |
+| 10 | **other** | **The swap hazard was closable all along.** Nine rounds said it was not | `063b2eb` |
+| 11 | self | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
+| 12 | **other** | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | `89e9fe3` |
+| 13 | **other** | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | `eba253c` |
+| 14 | **other** | **A mis-pairing hazard the deleted constructors did not have, named by no document** | `55efc50` |
+| 15 | **other** | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | `1ba7eca` |
+| 16 | **other** | **Both helpers' `Err` branch had no test**, and round 15's own fix left three sabotage readings stale | `ea87f24` |
+| 17 | **other** | Four counts in this section contradicting each other, and a rustdoc naming a deleted symbol | below |
 
-**Round 12 is the sequel to round 10, and it was also run by a different reviewer.** Round 10's fix
-was right and the sentence describing it was not: "the caller never writes that order" stood in five
-places, and the pair had moved to the parameter position rather than disappearing. **Two independent
-rounds ran on this branch and both found a claim repeated in four or five documents.** That is the
-same shape PR #35's round 4 found. When a sentence appears in five files, none of the five is
-evidence for it.
-
-**Round 13, the third independent one, found a wrong measurement rather than wrong prose.** The
-handover said a sabotage reddened "exactly its own unit test". It reddens two, in two crates, and
-the reading had been taken with `cargo test -p altcanton-contract` alone. It also found that round
-11's sweep of the documents missed the cross-package spec, which still described the three-value
-tuple round 10 had replaced — so a reader trusting §9 would write code that does not compile.
-**Three independent rounds, three findings the twelve self-reads had not.**
-
-**Round 14, the fourth independent one, found a hazard rather than a description of one.** Every
-document enumerated the residual hazards and all of them missed that returning a pair lets a client
-cross it. Issue #44 now carries it. The same round found round 13's *own* fix contradicting itself:
-the spec said a client takes two crate edges and the authoring guide said three, in one pull
-request.
-
-**Round 15, the fifth independent one, found a test that could not fail.** `exercise_args`' unit
-test used `Bump`, a fieldless choice, so discarding the argument entirely left the suite green at
-21 passed. That is the repo's own first rule, missed by the round that wrote the test and by four
-rounds after it. It also found that round 14's hazard applies to `exercise_args` and that four
-documents had scoped it to templates.
-
-**Round 16, the sixth independent one, found the same defect class twice over.** Neither helper's
-`Err` branch had a test, though the rustdoc and the authoring guide both promise the helpers return
-rather than panic — the identical gap round 15 had just closed on the argument half. And round 15's
-own fix left three sabotage readings stale, one of them wrong in exactly the way round 13 had
-called out, four lines below the warning this document carries about it. The readings are now a
-table, taken per crate.
-
-**Every independent round has found something the self-reads did not, six for six.** That ratio is
-the finding. Twelve self-reads found wording; four outside rounds found a closable design gap, an
-overclaim, a wrong measurement and an unnamed hazard.
+**Round 10 is the one worth carrying.** Nine self-read rounds accepted a premise none of them
+tested: that `altcanton-contract` cannot close the swap hazard, because it cannot build a `CodeRef`.
+The premise is true and the conclusion does not follow. The crate cannot *build* a `CodeRef`, but it
+can *call* one, so `create_args` takes the constructor as an argument. Each round instead polished
+the prose describing the gap, until four documents and an issue all asserted an impossibility, and
+one of them told the next reader not to try. **A self-read round inherits its own earlier round's
+premises.** That is what an outside reviewer is for.
 
 **Round 2 is the other one worth carrying.** Issue #42 was filed stating an error message derived by
 reasoning, and the reasoning was wrong. The interpreter resolves the module before any guest runs,
 so a swapped code ref never reaches a precondition. A throwaway test that panics with the real error
 took two minutes and corrected four documents at once.
+
+### The three patterns the outside rounds kept finding
+
+**A claim repeated in several documents is not evidence.** Round 12 found "the caller never writes
+that order" standing in five places when the pair had only moved to the parameter position. Round 13
+found the cross-package spec still describing a return shape round 10 had replaced. Round 14 found
+every document scoping a hazard to templates when it applies to choices too. Round 17 found four
+counts in this very section disagreeing with each other and with its own table. **When a sentence
+appears in five files, none of the five is evidence for it** — go read the code.
+
+**A promise in a rustdoc needs a test that goes red when the promise breaks.** Round 15 found
+`exercise_args`' argument half pinned by a fieldless choice, so discarding the argument left the
+suite green. Round 16 found neither helper's `Err` branch tested, though three documents promise they
+return rather than panic; replacing either `?` with `.unwrap()` left the whole workspace green.
+**Grep the rustdoc for what it promises and ask which test would go red.**
+
+**A measured count goes stale the moment a test is added.** Round 13 found a sabotage reading taken
+in one crate of two. Round 16 found three readings stale after round 15 added a test — one of them
+wrong in exactly the way round 13 had called out, four lines below this document's own warning
+against it. The readings are a table now, one row per sabotage and one column per crate, because a
+prose sentence per sabotage is what kept going stale.
 
 ## Repo facts worth knowing before you touch anything
 
@@ -321,7 +307,8 @@ took two minutes and corrected four documents at once.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. Get one round from a reader who did not write the code.
+  was true. **Seven outside rounds ran here and all seven found something ten self-reads had not**,
+  so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
   `ExErr::MissingModule("Token")`: the interpreter resolves the module before any guest runs, so no
