@@ -702,12 +702,21 @@ Recorded so nobody re-opens them by accident, and so the pilot can veto any of t
 
 - **`num` accepts `i64` only**, not `i32` or `u32`. Daml has one integer type, and one
   numeric type in payloads is clearer for an author than three. One trait impl either way.
-- **The derive is `#[derive(Payload)]`**, re-exported from `altcanton-contract` as
-  `DerivePayload` so it does not clash with the `Payload` struct. All three sealed traits
-  live in `altcanton-contract`, the only possible home, because a guest must see them.
-- **A single bad field currently produces three diagnostics** — from the field assertion,
-  the write path and the read path. The spike measured it. The derive suppresses the
-  redundant two so an author sees one error per mistake.
+- **The derive is `#[derive(Payload)]`**, re-exported under its own name. An earlier draft
+  aliased it to avoid a clash with the `Payload` struct; there is no clash, because a derive
+  lives in the macro namespace and a struct in the type namespace. serde ships trait
+  `Serialize` beside derive `Serialize` the same way. All three sealed traits live in
+  `altcanton-contract`, the only possible home, because a guest must see them.
+- **A single bad field produces three diagnostics**, and this design accepts that. They come
+  from the field assertion, the write path and the read path, and the ten `trybuild` cases
+  pin all three. An earlier draft of this section claimed the derive suppresses the
+  redundant two; it does not, and no task ever implemented it — the claim was written from
+  a spike measurement and never checked against the derive. The first diagnostic names the
+  offending type, which is the one an author reads.
+  **A follow-up worth measuring:** moving the bounds onto the `impl` itself as a
+  `where` clause may collapse them to one per bad field, because the body's uses would then
+  be satisfied by the clause. That is unverified, and changing it after the `.stderr` files
+  land costs a full regenerate-and-re-read of all ten.
 
 ### 19.3 Named, not scoped
 

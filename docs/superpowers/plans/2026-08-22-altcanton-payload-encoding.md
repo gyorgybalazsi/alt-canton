@@ -232,7 +232,10 @@ macro_rules! scalar_kind {
                 }
             }
             fn to_leaf_scalar(&self) -> ScalarLeaf {
-                match self.to_scalar() {
+                // Disambiguated: this macro implements `to_scalar` for both
+                // `PayloadScalar` and `PayloadInner` on the same type, so a bare
+                // `self.to_scalar()` is E0034.
+                match <$t as PayloadScalar>::to_scalar(self) {
                     Scalar::Boolean(b) => ScalarLeaf::Boolean(b),
                     Scalar::Num(n) => ScalarLeaf::Num(n),
                     Scalar::Text(t) => ScalarLeaf::Text(t),
@@ -429,7 +432,7 @@ Some(vec![]) writes an empty list property, so the two stay distinct."
 
 **Interfaces:**
 - Consumes: Task 1's `PayloadField`, `ToPayload`, `Leaf`, `Payload`.
-- Produces: `#[derive(Payload)]`, re-exported from `altcanton-contract` as `DerivePayload`.
+- Produces: `#[derive(Payload)]`, re-exported from `altcanton-contract` under its own name.
   Task 8's example contracts use it.
 
 - [ ] **Step 1: Write the failing test**
@@ -441,7 +444,7 @@ Append to the existing `#[cfg(test)] mod tests` in `crates/altcanton-contract-ma
 fn a_unit_struct_derives_and_emits_no_leaf() {
     let out = payload_impl(syn::parse_quote! { pub struct Archive; }).unwrap().to_string();
     assert!(out.contains("impl :: altcanton_contract :: ToPayload for Archive"), "{out}");
-    assert_eq!(out.matches("assert_field").count(), 0, "{out}");
+    assert_eq!(out.matches("assert_field ::").count(), 0, "{out}");
 }
 
 #[test]
@@ -458,7 +461,10 @@ fn derive_emits_one_assertion_and_one_leaf_per_field() {
     let out = payload_impl(syn::parse_quote! {
         pub struct Iou { pub owner: String, pub amount: i64 }
     }).unwrap().to_string();
-    assert_eq!(out.matches("assert_field").count(), 2, "{out}");
+    // Count the call form. The bare identifier appears twice per field — once
+    // declaring the local fn, once calling it — so counting it would pin an
+    // implementation detail rather than "one assertion per field".
+    assert_eq!(out.matches("assert_field ::").count(), 2, "{out}");
     assert!(out.contains("\"owner\""), "{out}");
     assert!(out.contains("\"amount\""), "{out}");
 }
@@ -489,6 +495,9 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     };
     // The struct's own shape is checked here rather than by a trait bound. The
     // derive sees its own item, so no type alias can hide its shape.
+    // A generic struct is rejected, for the reason `derived_name` rejects a generic
+    // template: a payload's identity is its field names and types, which is a wire
+    // identity, and a type parameter has no wire meaning.
     // A unit struct and a fieldless struct are both fine. They were banned in an
     // earlier draft because serde could not deserialize a unit struct from the `{}`
     // the field map returned. This derive uses no serde and no JSON: it emits no
@@ -510,10 +519,12 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     for f in fields {
         let id = f.ident.as_ref().expect("named");
         let ty = &f.ty;
-        let path = id.to_string();
-        if path.contains('.') {
-            return Err(Error::new(id.span(), "a payload field name cannot contain a dot"));
-        }
+        // No dot check: `f.ident` is a `syn::Ident`, which cannot contain one.
+        let path = syn::ext::IdentExt::unraw(id).to_string();
+        // `unraw` matters: a raw identifier such as `r#type` would otherwise reach the
+        // wire as the literal path "r#type", which passes every host check the design
+        // specifies and lands in Neo4j as a property nobody meant. A `syn::Ident` cannot
+        // contain a dot, so no dot check is needed — but it can be raw.
         asserts.push(quote! {
             const _: fn() = || {
                 fn assert_field<T: ::altcanton_contract::PayloadField>() {}
@@ -578,7 +589,9 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
 In `crates/altcanton-contract/src/lib.rs`, extend the existing re-export line:
 
 ```rust
-pub use altcanton_contract_macros::{choice, template, Payload as DerivePayload};
+// No alias needed: a derive lives in the macro namespace and the `Payload` struct in
+// the type namespace, exactly as serde ships trait `Serialize` beside derive `Serialize`.
+pub use altcanton_contract_macros::{choice, template, Payload};
 ```
 
 - [ ] **Step 5: Run the tests and watch them pass**
@@ -617,13 +630,29 @@ the derive sees its own item."
 Create `crates/altcanton-contract/tests/ui/payload_float.rs`:
 
 ```rust
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub rate: f64 }
 
 fn main() {}
 ```
+
+**Four things the case files must get right**, found while executing this plan:
+
+- **The harness needs no edit.** `tests/compile_fail.rs` globs `tests/ui/*.rs`. Its **doc
+  comment** is the only change there: it maps the existing `guard*` and `form*` families and
+  gains a `payload*` one. **Do not add a count** — that file says a number in its prose went
+  stale four times, once per case added.
+- **Every case opens with a `//!` block** saying which rule it defends and what would go
+  wrong if that rule vanished. See `tests/ui/guard2_duplicate_template_key.rs` for the style.
+- **No `#[path = "support/bindings.rs"]` line.** Unlike the `guard*` cases, these exercise
+  only the derive and the traits, never the dispatch table.
+- **`payload_downstream_impl.rs` must supply both method bodies.** `PayloadField` declares
+  `to_leaf` and `from_leaf`, so an empty impl fails twice: E0046 for the missing items and
+  E0277 for the sealed supertrait. Left empty, its `.stderr` pins "you forgot two methods",
+  which any trait produces and which stays green even if the seal is deleted. The case exists
+  to prove an author outside the crate cannot opt a type back in.
 
 - [ ] **Step 2: Write the remaining nine cases**
 
@@ -638,7 +667,7 @@ Each is the same three lines with a different field or shape:
 | `payload_nested_option.rs` | `pub x: Option<Option<String>>` |
 | `payload_vec_of_option.rs` | `pub x: Vec<Option<String>>` |
 | `payload_vec_of_vec.rs` | `pub x: Vec<Vec<i64>>` |
-| `payload_nested_record.rs` | a second `#[derive(DerivePayload)] struct Inner { pub a: i64 }`, then `pub inner: Inner` |
+| `payload_nested_record.rs` | a second `#[derive(Payload)] struct Inner { pub a: i64 }`, then `pub inner: Inner` |
 | `payload_downstream_impl.rs` | `pub struct Sneaky(f64);` then `impl altcanton_contract::PayloadField for Sneaky {}` |
 
 - [ ] **Step 3: Generate the expected output and read the diff**
@@ -1400,7 +1429,7 @@ the only remaining guard."
 
 - [ ] **Step 1: Convert every contract**
 
-For each: replace `#[derive(Serialize, Deserialize)]` with `#[derive(DerivePayload)]`, drop
+For each: replace `#[derive(Serialize, Deserialize)]` with `#[derive(Payload)]`, drop
 the `serde` imports and dependencies, change every party field from `String` to `PartyId`,
 and add `type Result = ...` to every `Choice` impl. Measured across the repo, that is `()`
 for two choices and `ContractId` for seven.
