@@ -189,9 +189,9 @@ evidence.** The recipe uses `sed -E`, which both seds support.
 recipe applies each sabotage, prints the failing test names per crate, and restores the file. It
 refuses to start when `lib.rs` has uncommitted changes, because it restores with `git checkout`.
 
-**A `0` in that output means every test passed, never that nothing was measured.** Six ways it could
-have lied were found by review over two rounds and closed, and each guard was made to fire before it
-was trusted:
+**A `0` in that output means every test passed, never that nothing was measured.** Eight ways it
+could have lied were found by review over four rounds and closed, and each guard was made to fire
+before it was trusted. The recipe's own header lists the same eight:
 
 - A sabotage whose pattern matches nothing is a no-op. `sed` exits 0 on no match, so the recipe
   fails when the file did not change.
@@ -211,10 +211,13 @@ was trusted:
 - **The recipe exits non-zero when any cell is not a count**, so a scripted freshness check can
   tell an unmeasured row from a measured one without parsing the table.
 - The crates and the test targets were both pinned, so a helper assertion added elsewhere would
-  never reach a cell. The targets are discovered by grepping that crate's tests for
-  the helper names, and the recipe fails if none names one. It looks only at `*.rs` at depth 1: a
-  recursive grep would turn `tests/common/mod.rs` into `--test mod`, which is not a target, and the
-  whole column would read `did not build`.
+  never reach a cell. Both are discovered now, over `src`, `tests` and `examples`. A crate whose
+  only helper use is an example gets a cell reading `no test names a helper` — a reading, not a
+  silence, and the state issue #45 describes. Target discovery looks only at `*.rs` at depth 1: a
+  recursive grep would turn `tests/common/mod.rs` into `--test mod`, which is not a target.
+- A crate that names a helper through a path that is not a target used to fall through to an
+  unfiltered run of every target in it, so its container-flaky ones reported as reds attributed to
+  the sabotage. The recipe refuses and names the file.
 
 Three readings in this section were wrong before the recipe existed. Two were taken with
 `cargo test -p altcanton-contract` alone — **a workspace run does not save you, because it stops at
@@ -253,11 +256,11 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Twenty-five rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and fifteen were run by a different reviewer: 10, and 12 to
-25.** Twenty-four of the twenty-five found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Twenty-six rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and sixteen were run by a different reviewer: 10, and 12 to
+26.** Twenty-five of the twenty-six found something; round 5 found nothing.
 
-**Every one of the fifteen outside rounds found something no self-read had.** That is the number worth
+**Every one of the sixteen outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
 measurements, the unnamed hazard, every untestable promise, and the one library defect. **Five of the seven tests
 this branch adds came from an outside round, not from the author.**
@@ -288,7 +291,8 @@ this branch adds came from an outside round, not from the author.**
 | 22 | **other** | **Six more**, including a recipe whose output no reader could paste into the table it fed | `73a2040` |
 | 23 | **other** | **The recipe's output was nondeterministic**, so every re-run diffed against the table for no reason | `7032e82` |
 | 24 | **other** | **Round 23's own fix used GNU-only `sed` and corrupted every name in the committed table** | `f254293` |
-| 25 | **other** | **`create_args` ran the caller's constructor when serialization failed** | below |
+| 25 | **other** | **`create_args` ran the caller's constructor when serialization failed** | `1e51929` |
+| 26 | **other** | **A crate the recipe could not pin fell through to measuring every target in it** | below |
 
 **Rounds 13 and 16 and 18 to 21 are one chain, and it is the most instructive thing here.** Round 13
 found a reading taken in one crate. Round 16 built a table so readings would stop going stale. Round
@@ -415,7 +419,7 @@ is that script now. Re-run it when you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Fifteen outside rounds ran here and all fifteen found something ten self-reads had not**,
+  was true. **Sixteen outside rounds ran here and all sixteen found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives

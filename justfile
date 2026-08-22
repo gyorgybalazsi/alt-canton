@@ -154,7 +154,7 @@ build-contracts:
 # replace the whole block between the header row and the blank line after it. Do not edit a cell:
 # three hand-taken readings in that section went stale as tests arrived, which is why this exists.
 #
-# **A 0 must mean "every test passed", never "nothing was measured."** Six ways it could have lied
+# **A 0 must mean "every test passed", never "nothing was measured."** Eight ways it could have lied
 # and no longer can:
 #
 #   1. A sabotage whose pattern matches nothing is a no-op. `sed` exits 0 on no match, so `subst`
@@ -166,8 +166,14 @@ build-contracts:
 #   4. A run that fails without naming a test — an abort, a `process::exit`, a harness error —
 #      prints `failed without naming a test`. It is reported even when another target did name one.
 #   5. `cargo test` stops at the first failing target, so every run passes `--no-fail-fast`.
-#   6. The `altcanton-execution` targets are discovered rather than hardcoded, so a helper assertion
-#      added to another target still reaches a cell.
+#   6. The crates and their test targets are discovered rather than hardcoded, so a helper assertion
+#      added anywhere still reaches a cell. A crate whose only helper use is an example gets a cell
+#      saying no test names a helper, which is a reading rather than a silence.
+#   7. A crate that names a helper through a path that is not a target — `tests/common/mod.rs`, say —
+#      would fall through to an unfiltered run of every target in it, reporting unrelated failures as
+#      this sabotage's. The recipe refuses instead, naming the file.
+#   8. The recipe exits non-zero when any cell is not a count, so a scripted freshness check can tell
+#      an unmeasured row from a measured one without parsing the table.
 #
 # **The output is deterministic**, so a re-run that differs from the committed table means something
 # changed. libtest reports failures in completion order, which varies under parallelism, so the
@@ -233,8 +239,15 @@ sabotage:
     # once issue #45 splits `disclosure`, altcanton-participant is the obvious next one.
     # `|| true`: with no match `grep -l` exits 1, and under `set -euo pipefail` that would kill the
     # recipe at the assignment, before the guard below could say why.
-    helper_crates=$(grep -rl --include='*.rs' 'create_args\|exercise_args' crates/*/src crates/*/tests \
-      2>/dev/null | cut -d/ -f2 | LC_ALL=C sort -u || true)
+    # `examples` too: issue #45's demo is the next helper caller and it lives there. A crate whose
+    # only helper use is an example has no test to redden, and a 0 in its cell says exactly that.
+    # `example-contracts/` is deliberately out of scope — those crates sit outside the workspace, so
+    # `cargo test -p` cannot reach them, and `just test-contracts` covers them separately.
+    # `cut -d/ -f2` takes the directory name as the package name. Every crate here matches; one that
+    # did not would read `did not build` with cargo's own "package not found" on stderr.
+    helper_crates=$(grep -rl --include='*.rs' 'create_args\|exercise_args' \
+      crates/*/src crates/*/tests crates/*/examples 2>/dev/null \
+      | cut -d/ -f2 | LC_ALL=C sort -u || true)
     if [ -z "$helper_crates" ]; then
       echo "no crate names a helper; there is nothing to measure" >&2
       exit 1
@@ -246,14 +259,47 @@ sabotage:
         -exec grep -l 'create_args\|exercise_args' {} + 2>/dev/null \
         | xargs -n1 basename | sed 's/\.rs$//' | LC_ALL=C sort || true
     }
+    # How to measure each crate, decided once. A crate whose helper use is under `tests/` is pinned
+    # to the targets naming a helper. One whose use is in `src/` is measured whole, because its
+    # helper tests are unit tests. One whose use is only an example has no test to redden, and its
+    # cell says so — that is issue #45's state, and it belongs in the table rather than out of it.
+    # Anything else matched through a path `targets_of` cannot turn into a target, `tests/common/
+    # mod.rs` say, and an unfiltered run of every target would report unrelated failures as this
+    # sabotage's. Refuse rather than measure that.
+    mode_of() {
+      local t; t=$(targets_of "$1")
+      if [ -n "$t" ]; then echo "targets:$t"; return; fi
+      if grep -rq --include='*.rs' 'create_args\|exercise_args' "crates/$1/src" 2>/dev/null; then
+        echo whole; return
+      fi
+      if grep -rq --include='*.rs' 'create_args\|exercise_args' "crates/$1/examples" 2>/dev/null; then
+        echo untested; return
+      fi
+      echo unmeasurable
+    }
+    for c in $helper_crates; do
+      if [ "$(mode_of "$c")" = unmeasurable ]; then
+        echo "crate $c names a helper, but not in src/, examples/, or a tests/*.rs target: $(
+          grep -rl --include='*.rs' 'create_args\|exercise_args' "crates/$c" 2>/dev/null | paste -sd, -
+        )" >&2
+        echo "measuring every target in it would report unrelated failures as this sabotage's" >&2
+        exit 1
+      fi
+    done
     # One markdown row, ready to paste over the matching row in HANDOVER.md. A cell that is not a
     # count sets `unmeasured`, so the recipe exits non-zero and a scripted check can tell.
     unmeasured=0
     report() {
-      local row="| $1" c cell
+      local row="| $1" c cell mode
       for c in $helper_crates; do
-        cell=$(reds "$c" $(targets_of "$c"))
-        case "$cell" in 0|*red:*) ;; *) unmeasured=1 ;; esac
+        mode=$(mode_of "$c")
+        case "$mode" in
+          untested) cell="no test names a helper" ;;
+          whole)    cell=$(reds "$c") ;;
+          *)        cell=$(reds "$c" ${mode#targets:}) ;;
+        esac
+        # "no test names a helper" is a reading, not a gap in the measurement: nothing guards it.
+        case "$cell" in 0|*red:*|"no test names a helper") ;; *) unmeasured=1 ;; esac
         row="$row | $cell"
       done
       echo "$row |"
