@@ -467,8 +467,9 @@ which is the shape the dispatch-codegen spec's §14 item 5 asked for.
 string carries the hazard a code ref written as a string did.
 
 Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
-Rust value. They return the error rather than panicking: a helper a submitter is told to prefer
-should not be less robust than the pair it replaces.
+Rust value. They return the error rather than panicking, because a client writing the untyped pair
+calls `serde_json::to_value` itself and handles that `Result`. A helper that panicked would leave
+the client no recourse.
 
 **Serialization fails less often than you would expect, and that is the sharp edge.** Measured
 against `serde_json` 1: an out-of-range `i128` errors, but a non-finite `f64` becomes `null` and an

@@ -78,9 +78,8 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 ///
 /// **It returns the parts rather than a `Command`**, because a `Command` carries an
 /// `altcanton_model::CodeRef` and this crate does not depend on `altcanton-model`. Taking that
-/// dependency would make **every guest** compile the model crate, `sha2` included, into wasm. The
-/// codegen spec's §14 item 5 specified this shape and said the change needs no host change; an
-/// earlier attempt put constructors on `Command` instead, and this restores what was specified.
+/// dependency would make **every guest** compile the model crate, `sha2` included, into wasm. So the
+/// caller assembles the variant, and no host source has to name `Template`.
 ///
 /// **The module and the name are both `&'static str`, so a caller can swap them.** Writing
 /// `CodeRef::new(name, module)` compiles. Nothing here can close that, because only the caller
