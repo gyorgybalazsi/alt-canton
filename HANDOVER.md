@@ -68,7 +68,13 @@ Measure the suite in five groups, never one command.
 | `just test-contracts` | 7 passed | 7 |
 | `just lint` | exit 0, 7 warnings | the same 7 |
 
-Every row was re-measured at `8e165cf`, the branch head. **The store suite needed
+Every row was re-measured at `8e165cf`, and the workspace row again after round 10 changed
+`create_args`. `just demo-layer3-up` ran and passed against two fresh databases, at the tree that
+became `10ee097`. Alice witnessed 4 of 5 transactions and bob 3 of 5, bob holds no `Private`, and
+both rejected `seq=4` naming the same archived contract. It was not re-run after round 10, and it
+does not need to be: nothing under `altcanton-participant` or `altcanton-ledger` calls either
+helper, which is grep-checked.
+ **The store suite needed
 `-- --test-threads=3`.** At default parallelism it failed 12 of 13 with
 `WaitContainer(StartupTimeout)`, which is the container flake the quirks section already records,
 not an assertion failure. The retry passed 13.
@@ -145,9 +151,10 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI, so every round below is a
-self-read. **Nine ran and seven found something.** Rounds 3, 4 and 6 each found a defect an earlier
-round's own fix had introduced, which is the same pattern PR #35 hit four times.
+Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
+self-reads; **round 10 is the only one a different reviewer ran, and it is the one that mattered.**
+Eleven ran and ten found something. Rounds 3, 4, 6 and 11 each found a defect an earlier round's own
+fix had introduced, which is the same pattern PR #35 hit four times.
 
 | Round | What it found | Commit |
 |---|---|---|
@@ -160,7 +167,8 @@ round's own fix had introduced, which is the same pattern PR #35 hit four times.
 | 7 | `exercise_args` documented no failure case while `create_args` did | `4c28f8d` |
 | 8 | Issue #40's title named a symbol this branch deletes | issue edit |
 | 9 | Two new public functions with no test in their own crate | `5149a19` |
-| 10 | **The swap hazard was closable all along.** Nine rounds said it was not | see below |
+| 10 | **The swap hazard was closable all along.** Nine rounds said it was not | `063b2eb` |
+| 11 | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
 
 **Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
 self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
