@@ -629,6 +629,22 @@ pub struct Bad { pub rate: f64 }
 fn main() {}
 ```
 
+**Four things the case files must get right**, found while executing this plan:
+
+- **The harness needs no edit.** `tests/compile_fail.rs` globs `tests/ui/*.rs`. Its **doc
+  comment** is the only change there: it maps the existing `guard*` and `form*` families and
+  gains a `payload*` one. **Do not add a count** — that file says a number in its prose went
+  stale four times, once per case added.
+- **Every case opens with a `//!` block** saying which rule it defends and what would go
+  wrong if that rule vanished. See `tests/ui/guard2_duplicate_template_key.rs` for the style.
+- **No `#[path = "support/bindings.rs"]` line.** Unlike the `guard*` cases, these exercise
+  only the derive and the traits, never the dispatch table.
+- **`payload_downstream_impl.rs` must supply both method bodies.** `PayloadField` declares
+  `to_leaf` and `from_leaf`, so an empty impl fails twice: E0046 for the missing items and
+  E0277 for the sealed supertrait. Left empty, its `.stderr` pins "you forgot two methods",
+  which any trait produces and which stays green even if the seal is deleted. The case exists
+  to prove an author outside the crate cannot opt a type back in.
+
 - [ ] **Step 2: Write the remaining nine cases**
 
 Each is the same three lines with a different field or shape:
