@@ -60,7 +60,7 @@ Measure the suite in five groups, never one command. Every row measured at the b
 |---|---|---|
 | non-Docker workspace | **235 passed**, 0 failed, 0 ignored | 212, 0, 4 |
 | `altcanton-store` | **15 passed** | 13 |
-| `altcanton-view` | **18 passed** | 14 |
+| `altcanton-view` | **19 passed** | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
@@ -239,3 +239,12 @@ helper call, and the recipe's grep cannot tell the two apart.
   precisely so "identical" could mean something.
 - **Never append a command after the one being measured.**
 - **State a measured number with the commit it was measured at.**
+- **Sum a suite's counts with a pattern anchored to the whole line.** `awk -F'[ ;]' '{p+=$4}'`
+  over `cargo test` output read 17 where the suite had 19, because a crate runs several
+  targets and the field split is not stable across their result lines. Use
+  `grep -oE '^test result: ok\. [0-9]+ passed'`. A test count that is quietly low looks
+  exactly like tests that were lost.
+- **Run one Docker suite at a time.** Running `altcanton-view` and `altcanton-store` back to
+  back left containers piled up, and three store tests failed with
+  `WaitContainer(StartupTimeout)`. They pass when the store runs alone. That is the flake this
+  file already records, and it reads like a code failure if you do not know it.
