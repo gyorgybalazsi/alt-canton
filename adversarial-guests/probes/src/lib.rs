@@ -59,6 +59,42 @@ impl Choice for Mute {
     fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<(), String> { Ok(()) }
 }
 
+/// Hands the host leaves `#[derive(Payload)]` cannot produce. The derive emits one
+/// leaf per field, named after the field, so it can make none of these four. The
+/// payload is therefore built by hand, which is the whole point of the probe.
+///
+/// `Ledger::create` traps on a rejection rather than answering `Err`, so this guest
+/// cannot swallow the host's verdict. Each `which` selects one malformation, and
+/// `tests/hostile_payload.rs` asserts the message names the offending leaf.
+#[derive(Payload)]
+pub struct Malformed { pub which: i64 }
+#[altcanton_contract::choice]
+impl Choice for Malformed {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
+        // Each payload below is a valid `Ticker` apart from one leaf name. Without
+        // that single fault the create would succeed, so the host's rejection can
+        // only come from the name rule under test.
+        let num = |p: &str| ac::Leaf { path: p.into(), val: ac::Scalar::Num(1) };
+        let owner = ac::Leaf { path: "owner".into(), val: ac::Scalar::Text("alice".into()) };
+        let seq = ac::Leaf { path: "seq".into(), val: ac::Scalar::Num(0) };
+        let leaves = match self.which {
+            // The same name twice. `seq` is present, so nothing else is missing.
+            0 => vec![owner.clone(), owner, seq],
+            1 => vec![owner, seq, num("")],             // no name at all
+            2 => vec![owner, seq, num("owner.inner")],  // a dot, so not flat
+            _ => vec![owner, seq, num("_lock")],        // a structural store property
+        };
+        l.create(&Payload {
+            module: "probes".into(), name: "Ticker".into(), choice: None, leaves,
+        });
+        Ok(())
+    }
+}
+
 struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
@@ -89,6 +125,8 @@ impl Guest for Component {
                 ac::run_choice::<Tick>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Mute") =>
                 ac::run_choice::<Mute>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Malformed") =>
+                ac::run_choice::<Malformed>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             _ => Err(format!("no choice {c}")),
         }
     }
@@ -136,6 +174,8 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") =>
                 ac::choice_controllers::<Tick>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Malformed") =>
+                ac::choice_controllers::<Malformed>(&ca, &a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
@@ -147,6 +187,7 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
             ("probes", "Ticker", "Mute") => Ok(ac::choice_consuming::<Mute>()),
+            ("probes", "Ticker", "Malformed") => Ok(ac::choice_consuming::<Malformed>()),
             _ => Ok(false),
         }
     }
