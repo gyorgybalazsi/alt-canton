@@ -5,9 +5,22 @@
 //! dropped their union with `Choice::Tpl` **because** that guard replaced it, so deleting it
 //! re-opens the hole the union used to cover. See issue #23.
 //!
-//! Six cases, in two families. `guard*` covers the four dispatch-table guards, three of which are
-//! `const`-evaluated assertions and one of which is the `Listed` trait bound. `form*` covers the two
-//! `compile_error!` arms that reject a malformed invocation.
+//! Two families of case. **Deliberately no count here**: a number in prose went stale four times
+//! during this file's own review, once per case added. `ls tests/ui/*.rs` is the count.
+//!
+//! `guard*` covers the five dispatch-table guards. Four are `const`-evaluated assertions; the fifth
+//! is the `ListedIn` trait bound. Guard 1 gets two cases, one per position a foreign template can
+//! sit in. Guard 1b gets two, because a hand-written marker reaches both another package's template
+//! and an unlisted one of this package's own. Guard 4 gets three: an unlisted template, a twin type
+//! carrying a listed template's `MODULE` and `NAME`, and a choice on another package's template.
+//! The twin is the program a key comparison would accept, so it is the case that justifies guard 4's
+//! mechanism, and guard 1b deliberately does not catch it.
+//!
+//! Guard 2 gets two: a duplicated template, and a duplicated template with a choice on it, which
+//! pins that guard 1b runs first and must not answer guard 2's question.
+//!
+//! `form*` covers the two `compile_error!` arms that reject a malformed invocation, and the missing
+//! `module!` declaration that guard 1 made a requirement of invoking `guest!` at all.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:

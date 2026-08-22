@@ -303,12 +303,23 @@ because the host never asks this component about it. Nothing needs generating fo
 
 ### 7.3 What is missing, and where it goes
 
+> **Closed on 2026-08-21.** Sub-project 5 landed the authoring pattern and the test. See
+> `docs/superpowers/specs/2026-08-21-altcanton-cross-package-design.md`, which supersedes this
+> section. The paragraph below is the state this spec was written in, kept for the record.
+
 No authoring pattern exists, because all four guests define their templates inside the guest crate. No
 test exercises the path: every test registers exactly one component, and `examples/demo.rs:48` registers
 two but never crosses between them.
 
 This spec records §7.1 as read from the code. Sub-project 2 proves it with a test, alongside the library
 crate that typed client commands need; see §14, items 4 and 5.
+
+**What actually landed.** A package that other packages import keeps its templates in a plain library
+crate, because a guest cannot be depended on as an rlib — its `export!` symbols collide with the
+importer's. `guest!`'s marker gained a type parameter, `ListedIn<AltcantonGuest>`, so guard 4 keeps
+checking type identity and reaches across crates. `example-contracts/token-lib`, `token` and `market`
+are the pattern, and `crates/altcanton-execution/tests/cross_package.rs` asserts both directions of the
+tree rather than that the call succeeded.
 
 ## 8. What stays hand-written, and why
 

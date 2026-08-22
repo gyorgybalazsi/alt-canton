@@ -8,6 +8,9 @@ altcanton-model = { path = "../altcanton-model" }
 altcanton-validation = { path = "../altcanton-validation" }
 altcanton-store = { path = "../altcanton-store" }
 altcanton-ledger = { path = "../altcanton-ledger" }
+# For Command::create / Command::exercise, which derive a code ref from the template or choice
+# type. The host is never compiled to wasm, so this costs no guest any bytes.
+altcanton-contract = { path = "../altcanton-contract" }
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 anyhow.workspace = true
@@ -18,3 +21,6 @@ tokio.workspace = true
 testcontainers.workspace = true
 testcontainers-modules.workspace = true
 altcanton-testkit = { path = "../altcanton-testkit" }
+# The `token` package's templates, so a test can build a command from the very type the
+# `token` component compiles. That sharing is what §14 item 5 is about.
+token-lib = { path = "../../example-contracts/token-lib" }

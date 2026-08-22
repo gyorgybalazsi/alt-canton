@@ -1,7 +1,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 
 mod guest;
-pub use guest::{count_pair, count_triple, str_eq, Listed};
+pub use guest::{count_pair, count_triple, str_eq, ListedIn};
 pub use altcanton_contract_macros::{choice, template};
 
 /// Declares this package's module name, once per crate.

@@ -1,0 +1,31 @@
+error[E0277]: the trait bound `twin::Counter: ListedIn<AltcantonGuest>` is not satisfied
+  --> tests/ui/guard4_twin_type.rs:64:1
+   |
+64 | / altcanton_contract::guest! {
+65 | |     templates: [Counter],
+66 | |     choices:   [Bump],
+67 | | }
+   | |_^ unsatisfied trait bound
+   |
+help: the trait `ListedIn<AltcantonGuest>` is not implemented for `twin::Counter`
+  --> tests/ui/guard4_twin_type.rs:39:5
+   |
+39 |     pub struct Counter {
+   |     ^^^^^^^^^^^^^^^^^^
+help: the trait `ListedIn<AltcantonGuest>` is implemented for `Counter`
+  --> tests/ui/guard4_twin_type.rs:64:1
+   |
+64 | / altcanton_contract::guest! {
+65 | |     templates: [Counter],
+66 | |     choices:   [Bump],
+67 | | }
+   | |_^
+note: required by a bound in `listed`
+  --> tests/ui/guard4_twin_type.rs:64:1
+   |
+64 | / altcanton_contract::guest! {
+65 | |     templates: [Counter],
+66 | |     choices:   [Bump],
+67 | | }
+   | |_^ required by this bound in `listed`
+   = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

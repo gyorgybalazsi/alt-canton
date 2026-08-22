@@ -1,0 +1,31 @@
+error[E0277]: the trait bound `Imported: ListedIn<AltcantonGuest>` is not satisfied
+  --> tests/ui/guard4_choice_on_a_foreign_template.rs:62:1
+   |
+62 | / altcanton_contract::guest! {
+63 | |     templates: [Listing],
+64 | |     choices:   [Grab],
+65 | | }
+   | |_^ unsatisfied trait bound
+   |
+help: the trait `ListedIn<AltcantonGuest>` is not implemented for `Imported`
+  --> tests/ui/guard4_choice_on_a_foreign_template.rs:37:1
+   |
+37 | pub struct Imported {
+   | ^^^^^^^^^^^^^^^^^^^
+help: the trait `ListedIn<AltcantonGuest>` is implemented for `Listing`
+  --> tests/ui/guard4_choice_on_a_foreign_template.rs:62:1
+   |
+62 | / altcanton_contract::guest! {
+63 | |     templates: [Listing],
+64 | |     choices:   [Grab],
+65 | | }
+   | |_^
+note: required by a bound in `listed`
+  --> tests/ui/guard4_choice_on_a_foreign_template.rs:62:1
+   |
+62 | / altcanton_contract::guest! {
+63 | |     templates: [Listing],
+64 | |     choices:   [Grab],
+65 | | }
+   | |_^ required by this bound in `listed`
+   = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

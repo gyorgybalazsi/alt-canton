@@ -176,10 +176,10 @@ altcanton_contract::guest! {
 `templates` lists every template the package defines, including ones with no choices. `choices` needs
 no template annotation, because `Choice::Tpl` carries the pairing. Listing every template is enforced,
 not asked for: a choice whose `Choice::Tpl` is absent from the list fails to compile with `the trait
-bound '_: Listed' is not satisfied`, which names the type to add.
+bound '_: ListedIn<AltcantonGuest>' is not satisfied`, which names the type to add.
 
-The macro reserves two item names in your crate: `HostLedger` and `Component`. If you already define
-either, you get a duplicate-definition error.
+The macro reserves three item names in your crate: `HostLedger`, `Component` and `AltcantonGuest`.
+If you already define any of them, you get a duplicate-definition error.
 
 ### Every export can report a fault
 
@@ -219,21 +219,28 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Four guards reject a table that cannot dispatch. Listing a template from another package is a compile
-error. So is a second template with the same `MODULE` and `NAME` as one already listed, and so is a
-second choice with the same template and `NAME`. Three of those are `const`-evaluated assertions, and
-the fourth is the `Listed` trait bound described above. Each message names the offending type. A
-dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
-purpose.
+Five guards reject a table that cannot dispatch.
+
+- **Listing a template from another package** is a compile error. Guard 1 compares every listed
+  template's `MODULE` against this crate's `module!` declaration, so the rule holds wherever the
+  offending entry sits in the list.
+- **A choice whose template has no row in `templates:`** is one too, by guard 1b.
+- **A second template with the same `MODULE` and `NAME`** as one already listed, by guard 2, and **a
+  second choice with the same template and `NAME`**, by guard 3.
+
+Four of those are `const`-evaluated assertions, and the fifth is the `ListedIn` trait bound described
+above. Each message names the offending type. A dispatch table written by hand gets none of that,
+which is why `adversarial-guests/` writes one on purpose.
 
 Two more rejections cover the invocation form itself. An empty `templates:` list is a compile error,
 because a package with no template exports nothing a host can reach. A missing `choices:` list is one
 too: write `choices: []` to say this package declares none, so a forgotten list cannot pass as a
 deliberate one.
 
-**Every one of those six rejections is a test.** `crates/altcanton-contract/tests/ui/` holds one
-program per rejection, beside the exact error that program must produce, and `tests/compile_fail.rs`
-runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
+**Every rejection `guest!` makes is a test** — the five guards, the two `compile_error!` arms, and
+the missing `module!` declaration. `crates/altcanton-contract/tests/ui/` holds one program per case,
+beside the exact error it must produce, and several rejections need more than one case to pin.
+`tests/compile_fail.rs` runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
 Every case was confirmed to fail that way, one rejection at a time, and each removal turns exactly its
 own case red.
 
@@ -244,6 +251,9 @@ A package declares its module name once, at its crate root:
 ```rust
 altcanton_contract::module!("counter");
 ```
+
+`guest!` reads that declaration too, for guard 1, so **every crate invoking `guest!` declares it** —
+including a component crate whose templates all come from a library crate.
 
 `#[altcanton_contract::template]` then derives `Template::MODULE` from that declaration, and
 `Template::NAME` from the type's own name. `#[altcanton_contract::choice]` derives `Choice::NAME` the
@@ -277,6 +287,202 @@ them.
 `[package.metadata.component]` block pointing at the shared WIT.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
+
+## Importing another package
+
+A contract can create another package's template, and it can exercise another package's choice. Both
+directions work by naming that package's Rust types. The host already routes every export call by the
+code ref it receives, so neither direction needs a host change.
+
+### The imported package needs two crates
+
+A package that other packages import keeps its templates in a **plain library crate**. A thin
+component crate lists them and defines nothing.
+
+```rust
+// example-contracts/token-lib/src/lib.rs — the library crate
+altcanton_contract::module!("token");
+
+#[derive(Serialize, Deserialize)]
+pub struct Token { pub issuer: String, pub owner: String, pub amount: i64 }
+#[altcanton_contract::template]
+impl Template for Token { /* … */ }
+```
+
+```rust
+// example-contracts/token/src/lib.rs — the component crate
+use token_lib::{Token, Transfer};
+
+altcanton_contract::module!("token");   // guard 1 reads this; see below
+altcanton_contract::guest! { templates: [Token], choices: [Transfer] }
+```
+
+**A component crate declares `module!` even when it defines no template.** Guard 1 compares every
+listed template's `MODULE` against that declaration, so a crate cannot serve a package it does not
+name. Without the declaration you get `cannot find value '__ALTCANTON_MODULE' in the crate root`,
+the same error a misplaced `module!` already gives.
+
+`module!` places the constant at the **library** crate's root, and `#[template]` reads it there. So
+`Token::MODULE` is `"token"` whichever crate imports the type, which is exactly what an import needs.
+
+**Note who signs the token.** The issuer is the signatory and the owner is an observer. If the owner
+signed it, a transfer would create a contract signed by the *recipient*, and the recipient authorizes
+nothing at that point in the tree — Layer 1 rejects it with
+`create signatories: PartyId("bob") not authorized`. With the issuer signing, a transfer changes an
+observer and leaves the signatory alone, and the issuer is in scope because it signs the token being
+consumed. Daml reaches the same place through propose-and-accept when the holder must sign.
+
+`crates/altcanton-execution/tests/cross_package.rs` runs `validate` on both directions, so a tree that
+routes correctly but could never commit fails the suite.
+
+**The templates cannot stay in the component crate.** A guest can declare
+`crate-type = ["cdylib", "rlib"]`, and `cargo component` does produce both artifacts. A second guest
+depending on that rlib then fails at link with fourteen duplicate symbols. The rlib carries the first
+package's `export!` symbols, and the second package exports the same WIT names.
+
+**Two components can carry divergent copies of the library.** Each compiles its own, so a package
+whose components are built at different times can have `market.wasm` serializing a `Token` its own
+copy defines while `token.wasm` decodes it with an older one. Adding a field and rebuilding only the
+importer is silent: serde ignores unknown fields, and the `token` component then computes signatories
+from a stale shape. `just build-contracts` rebuilds everything in one pass, so the in-repo workflow is
+safe; a real deployment shipping independently released packages is not. Issue #41 carries it.
+
+**Nothing checks that the component lists every template the library defines.** Add a `Bond` to
+`token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
+`just lint` both stay green. The first `Command::create(&Bond { .. })` then fails at runtime with
+`Precondition on token#Bond failed: unknown template`, which blames the template rather than the
+missing list entry. The split is what makes it forgettable — when the templates and the `guest!`
+invocation shared a file, the omission was visible in one diff. Issue #39 carries it. **Edit the two
+crates together.**
+
+### The importing package
+
+It depends on the library crate and uses the types directly:
+
+```rust
+use token_lib::{Token, Transfer};
+
+// the create direction
+Ok(ac::create(l, &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
+    .into_bytes())
+
+// the exercise direction
+ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
+```
+
+`ac::create` passes `Token::MODULE`, so the host routes the precondition and signatory calls to the
+`token` component rather than to this one. `ac::exercise` passes only a contract id and
+`Transfer::NAME`; the host resolves that id to its own code ref and routes by that.
+
+`example-contracts/market` is this shape, and
+`crates/altcanton-execution/tests/cross_package.rs` asserts both directions of the resulting tree.
+
+### A package lists what it defines
+
+`market`'s `guest!` lists `Listing`, `Mint` and `Resell`. `Token` and `Transfer` never appear there.
+The host asks each component about its own templates alone.
+
+### A crate that declares a different package cannot define a choice on your template
+
+Three guards close that, and a ui case pins each:
+
+- Leave the foreign template out of `templates:`, and guard 4 rejects the choice with
+  `the trait bound 'Token: ListedIn<AltcantonGuest>' is not satisfied`.
+- List it instead, and guard 1 rejects the template with
+  `guest!: Token belongs to a different package than this crate's module!() declares`.
+- Hand-write `impl ListedIn<AltcantonGuest> for Token {}` to satisfy guard 4 without listing
+  anything, and guard 1b rejects the choice with
+  `guest!: Steal's template is not listed in templates:, so this package would answer for its
+  choices and not for the template itself`.
+
+The third is there because `ListedIn` takes a type parameter, which is what makes the cross-package
+pattern legal and also makes the impl writable by hand.
+
+**Writing that impl by hand voids guard 4.** A twin type whose marker you hand-write satisfies the
+bound, and guard 1b passes because the twin's *key* is listed, so the component answers the
+per-template exports as one type and the per-choice exports as the other. No guard can close that:
+type identity needs a trait bound, and the trait must be implementable in your crate for the
+cross-package pattern to work at all. The guards catch mistakes; they cannot catch an author
+subverting their own dispatch table. Issue #38 carries it. The bare `Listed` it replaced was not
+writable — `impl Listed for Token` needed a local `Token`, and the orphan rule rejected the rest.
+Guard 1b reads `choices:` and asks whether each choice's template has a row in `templates:`, so it
+does not depend on the marker at all. **It catches the same-package case too**: hand-write the marker
+for one of your own templates and leave it out of `templates:`, and the component would answer for
+that template's choices while having no row for the template itself.
+
+**A crate that declares the *same* package is a different matter, and the guards do not stop it.**
+`module!` is self-declared. A crate writing `altcanton_contract::module!("token")` is part of package
+`token` as far as the compiler is concerned, so it may list `token`'s templates and define its own
+choices on them:
+
+```rust
+altcanton_contract::module!("token");        // this crate defines no template
+use token_lib::{Token, Transfer};
+
+#[altcanton_contract::choice]
+impl Choice for Steal { type Tpl = Token; /* … */ }   // compiles
+
+altcanton_contract::guest! { templates: [Token], choices: [Transfer, Steal] }
+```
+
+Guard 1 passes, because `Token::MODULE` equals what this crate declares. Guard 1b passes for the same
+reason. Guard 4 passes, because `Token` is listed. Measured on 2026-08-22.
+
+**So the guards enforce consistency within a declaration, not authority over a package name.** They
+keep one `guest!` invocation coherent. They cannot tell you whether a crate is entitled to call
+itself `token`, and neither can the host: the registry maps a module name to whichever component an
+operator points it at. Package identity is a deployment fact, not a compile-time one. Issue #38
+carries it.
+
+Within one package this is the ordinary shape and not an attack: `token`'s own component lists
+`token-lib`'s templates and could reasonably add a choice. The rule that a choice lives with its
+template, as in Daml, is a convention here rather than something the compiler enforces.
+
+### A client builds commands from the same types
+
+The library crate is also what a **submitter** imports. `altcanton_execution::interp::Command` has
+two typed constructors, so a client never writes a code ref beside an untyped `serde_json::Value`:
+
+```rust
+use token_lib::{Token, Transfer};
+
+Command::create(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 })?
+Command::exercise("2#0", &Transfer { to: "bob".into() })?
+```
+
+Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
+Rust value. The untyped form reports the same failure through `ExErr::Trap`, so the typed one returns
+it rather than aborting.
+
+**Serialization fails less often than you would expect, and that is the sharp edge.** Measured
+against `serde_json` 1: an out-of-range `i128` errors, but a non-finite `f64` becomes `null` and an
+integer map key becomes a string, both silently. So `Command::create` returns `Ok` for a template
+holding `f64::NAN`, and the null reaches the *defining* package's `precond`, which fails to decode it
+and reports as though the contract author were at fault. That coercion predates the typed
+constructors and applies equally to the untyped form. Issue #36 carries it.
+
+`Command::create` reads `T::MODULE` and `T::NAME` from the template type. `Command::exercise` reads
+the choice's `NAME` from the choice type, and never names its template: the host resolves the
+target's own code ref and routes by that.
+
+**That removes the code-ref typo hazard, not the wrong-target one.** `Command::exercise` drops
+`C::Tpl`, so nothing checks that `target` holds a contract the choice belongs to. Today a mismatch
+fails loudly — `no choice Transfer` — because no other package declares that name. Once two packages
+each declare a choice with the same `NAME` and structurally compatible arguments, the same call would
+run the *other* package's choice with the argument decoded as its type. Name a choice for what it
+does to its own template, and the collision stays unlikely. Issue #40 carries it.
+
+Writing the pair by hand is the hazard the guests carried before `guest!` derived their dispatch. A
+typo in either half compiles, and the host then rejects a command naming code nobody wrote.
+
+`Command`'s variants stay public, so the untyped form is still there for a client that has only
+strings — one reading a code ref off the wire, for instance.
+
+### When a package does not need the split
+
+A package nothing imports keeps its templates and its `guest!` in one crate. `counter`, `iou`,
+`disclosure` and `probes` all do, and they stay that way. Split a package when another package needs
+to name its types, and not before.
 
 ## The boundary: a typed ABI carrying an opaque payload
 
@@ -450,7 +656,9 @@ and the sorted signatory and observer sets — so two creates with identical dat
   [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
 - **One package per component** by convention: every template a guest lists declares the same `MODULE`,
   and the host registers one component under that module name. `guest!` rejects a listed template from
-  another module, so the convention is enforced inside an invocation.
+  another module, so the convention is enforced inside an invocation. The templates themselves may live
+  in another crate — see [importing another package](#importing-another-package) — but they still belong
+  to one package.
 - **A hand-written dispatch table is unguarded.** Inside a `guest!` invocation two templates can no
   longer share a `(MODULE, NAME)` key, and neither can two choices share a `(MODULE, NAME, choice)`
   key: `const` assertions reject both, naming the offending type. A choice's template must also be
@@ -468,9 +676,13 @@ Update this document when any of these change:
   signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
   `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
   `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
-  its guards (`str_eq`, `count_pair`, `count_triple`, `Listed`); the `module!` macro;
+  its guards (`str_eq`, `count_pair`, `count_triple`, `ListedIn`); the `module!` macro;
 - in `crates/altcanton-contract/tests/ui/`: which rejection each case covers, or the stand-in
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
+- in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
+  document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
+- in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, and the `Command::create` /
+  `Command::exercise` constructors a client builds typed commands with;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world

@@ -55,31 +55,49 @@ pub const fn count_triple(
     count
 }
 
-/// Marks a template as listed in a `guest!` invocation's `templates:` list.
+/// Marks a template as listed by one particular `guest!` invocation.
 ///
 /// The macro implements it for every listed template, then asserts the bound for every listed
 /// choice's `Choice::Tpl`. That is what makes the list type-level. A string comparison would let
 /// two different Rust types with the same `MODULE` and `NAME` satisfy each other, and then one
 /// export family would answer as one type while another answered as the other. Never implement
 /// this by hand.
-pub trait Listed {}
+///
+/// **The type parameter is what makes this work across crates.** A component crate that merely
+/// imports its templates cannot write `impl Listed for Token`: the trait is foreign and so is the
+/// type, which the orphan rule rejects with `E0117`. `impl ListedIn<AltcantonGuest> for Token`
+/// names a local type in the parameter position, which the rule permits. So a package's templates
+/// can live in a plain library crate that a guest and another package both import, and guard 4
+/// keeps checking type identity rather than comparing two strings.
+pub trait ListedIn<G> {}
 
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
 /// The four per-choice exports iterate `choices`; the three per-template exports iterate
-/// `templates`. Four `const`-evaluated guards keep the two lists honest: every listed template
-/// belongs to one module, no two templates share a dispatch key, no two choices share one, and
-/// every listed choice's template is itself listed.
+/// `templates`. Five guards keep the two lists honest: every listed template belongs to the package
+/// this crate's `module!` declares, every listed choice's template has a row in `templates:`, no two
+/// templates share a dispatch key, no two choices share one, and every listed choice's template is
+/// itself listed by type identity. The first four are `const`-evaluated assertions; the fifth is a
+/// trait bound.
+///
+/// Guard 1b exists because `ListedIn` can be implemented by hand, where the bare `Listed` could not.
+/// It asks by dispatch key what guard 4 asks by type identity, so a hand-written marker cannot
+/// export choice keys for a template the package never lists.
+///
+/// **The calling crate must declare `module!`**, even when every template it lists is defined in
+/// another crate. Guard 1 reads that declaration.
 ///
 /// A duplicate `match` arm is *not* what catches a colliding key. rustc suppresses
 /// `unreachable_patterns` for code expanded from a macro defined in another crate, which every
 /// guest is, so `#[deny(unreachable_patterns)]` inside this expansion would be inert. A
 /// const-evaluation panic is a hard error and crosses the crate boundary. See the design spec §7.5.
 ///
-/// `templates` lists what this package defines, never what it imports.
+/// `templates` lists what this **package** defines, never what another package defines. A component
+/// crate that merely imports its package's templates from a library crate still lists them — that is
+/// the cross-package shape, and `example-contracts/token` is it.
 ///
-/// The expansion declares `HostLedger` and `Component` in the calling crate, and it resolves the
-/// generated bindings at `crate::bindings`.
+/// The expansion declares `HostLedger`, `Component` and `AltcantonGuest` in the calling crate, and
+/// it resolves the generated bindings at `crate::bindings`.
 ///
 /// ```ignore
 /// altcanton_contract::guest! {
@@ -104,8 +122,11 @@ macro_rules! guest {
         choices:   [$($ch:ty),* $(,)?]
         $(,)?
     ) => {
-        impl $crate::Listed for $first {}
-        $(impl $crate::Listed for $tpl {})*
+        /// Names this `guest!` invocation, so `ListedIn` can carry a type local to the calling
+        /// crate and the orphan rule permits listing another crate's template.
+        struct AltcantonGuest;
+        impl $crate::ListedIn<AltcantonGuest> for $first {}
+        $(impl $crate::ListedIn<AltcantonGuest> for $tpl {})*
 
         const _: () = {
             const TPL_KEYS: &[(&str, &str)] = &[
@@ -118,14 +139,77 @@ macro_rules! guest {
                    <$ch as $crate::Choice>::NAME),)*
             ];
 
-            // 1. every listed template belongs to this package's module.
+            // 1. every listed template belongs to the package this crate declares.
+            //
+            //    Compared against `crate::__ALTCANTON_MODULE`, not against the first listed
+            //    template. Comparing against the first left the first itself unchecked, and while
+            //    the marker was the bare `Listed` the orphan rule covered that gap by accident:
+            //    `impl Listed for X` needed a local `X`, so a foreign template could not be listed
+            //    at all. `ListedIn<AltcantonGuest>` removes that accident on purpose, so the guard
+            //    has to state the rule itself. See the cross-package design spec §4.
+            //
+            //    This is why every crate invoking `guest!` declares `module!`, including one whose
+            //    templates all come from a library crate. A missing declaration reports
+            //    `cannot find value '__ALTCANTON_MODULE' in the crate root`, the same error
+            //    `#[template]` already gives.
+            assert!(
+                $crate::str_eq(<$first as $crate::Template>::MODULE, crate::__ALTCANTON_MODULE),
+                concat!("guest!: ", stringify!($first),
+                        " belongs to a different package than this crate's module!() declares")
+            );
             $(assert!(
-                $crate::str_eq(
-                    <$tpl as $crate::Template>::MODULE,
-                    <$first as $crate::Template>::MODULE,
-                ),
+                $crate::str_eq(<$tpl as $crate::Template>::MODULE, crate::__ALTCANTON_MODULE),
                 concat!("guest!: ", stringify!($tpl),
-                        " declares a different MODULE from the first listed template")
+                        " belongs to a different package than this crate's module!() declares")
+            );)*
+
+            // 1b. every listed choice's template has a row in `templates:`.
+            //
+            //     Guard 4 below asks the same question by type identity, through a trait bound. This
+            //     asks it by dispatch key, through a `const`, and the difference is what makes it
+            //     worth having: guard 4's bound is satisfiable by hand.
+            //     `ListedIn<AltcantonGuest>` takes a type parameter local to the calling crate,
+            //     which is what lets a component list a library crate's templates — and which also
+            //     makes `impl ListedIn<AltcantonGuest> for Whatever {}` a line anyone can write. The
+            //     bare `Listed` it replaced could not be written: it needed a local type, and the
+            //     orphan rule rejected the rest with `E0117`.
+            //
+            //     So without this, a crate could hand-write the marker for a template it never
+            //     lists and export that template's choice keys anyway. `exercise_choice` and
+            //     `controllers` would answer for `("demo", "Hidden", "Poke")` while `signatories`
+            //     and `precond` had no row for `("demo", "Hidden")` — the exact incoherence guard 4
+            //     exists to prevent, and the reason the per-template exports were allowed to drop
+            //     their union with `Choice::Tpl`.
+            //
+            //     Membership subsumes a module comparison: guard 1 already pins every listed
+            //     template to this crate's `module!`, so a choice's template that is listed is in
+            //     this package by construction. It does **not** subsume guard 4, which separates
+            //     two distinct Rust types that share one key.
+            //
+            //     **One member of this family stays open, and no guard closes it.** A twin type
+            //     whose marker is hand-written passes both: guard 1b because the twin's *key* is
+            //     listed, guard 4 because the impl exists. The component then answers the
+            //     per-template exports as one type and the per-choice exports as the other.
+            //     Separating them needs type identity, type identity needs a trait bound, and the
+            //     trait must be implementable in the guest crate or the cross-package pattern stops
+            //     working. Issue #38 carries it. Do not add a sixth guard here expecting to close
+            //     it — measure first.
+            //
+            //     The test is `>= 1`, not `== 1`, on purpose. Guard 2 owns uniqueness, and it runs
+            //     after this one. With `== 1` a template listed *twice* failed here instead, and the
+            //     message told the author to add a row they already had.
+            //
+            //     Found by review of PR #35, in three passes: the cross-package half, the
+            //     same-package half, then the conflation with guard 2.
+            $(assert!(
+                $crate::count_pair(
+                    TPL_KEYS,
+                    <<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                    <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
+                ) >= 1,
+                concat!("guest!: ", stringify!($ch),
+                        "'s template is not listed in templates:, so this package would answer for \
+                         its choices and not for the template itself")
             );)*
 
             // 2. no two listed templates share a dispatch key.
@@ -157,7 +241,12 @@ macro_rules! guest {
             // 4. every listed choice's template is itself listed, by type identity
             //    rather than by name. This is what makes the per-template list
             //    sufficient, so the exports need no union with Choice::Tpl.
-            const fn listed<T: $crate::Listed>() {}
+            //    Two distinct Rust types can share a MODULE and a NAME, because
+            //    `#[template]` derives NAME from the identifier and two modules of
+            //    one crate can each define a `Counter`. A key comparison would
+            //    accept the wrong one, and then one export family would answer as
+            //    one type while another answered as the other.
+            const fn listed<T: $crate::ListedIn<AltcantonGuest>>() {}
             $(listed::<<$ch as $crate::Choice>::Tpl>();)*
         };
 

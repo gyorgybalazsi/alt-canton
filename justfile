@@ -96,17 +96,36 @@ demo-layer3-up: neo4j-layer3
 test: test-contracts
     cargo test --workspace
 
-# Run each guest crate's own tests on the host target. The guests sit outside the workspace, so
+# Run each example crate's own tests on the host target. They sit outside the workspace, so
 # `cargo test --workspace` does not reach them. Each one pins the code refs the host registers.
+# `token-lib` is a plain library rather than a component, and it is where the `token` package's
+# templates live; `token` and `market` are the components that cross the package boundary.
 test-contracts:
     cd example-contracts/counter && cargo test
     cd example-contracts/iou && cargo test
     cd example-contracts/disclosure && cargo test
     cd adversarial-guests/probes && cargo test
+    cd example-contracts/token-lib && cargo test
+    cd example-contracts/token && cargo test
+    cd example-contracts/market && cargo test
 
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
+#
+# The example crates need their own invocations. They sit outside the workspace, so
+# `cargo clippy --workspace` never reaches them, and three unused imports once shipped because of
+# that. All seven are clean, so they carry `-D warnings` and this recipe actually fails on a new one.
+# `cargo clippy` exits 0 on warnings, so without that flag these lines would print and pass.
+#
+# The workspace line cannot carry it: seven warnings stand there on purpose, and the README says so.
 lint:
     cargo clippy --workspace --all-targets
+    cd example-contracts/counter && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/iou && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/disclosure && cargo clippy --all-targets -- -D warnings
+    cd adversarial-guests/probes && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/token-lib && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/token && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/market && cargo clippy --all-targets -- -D warnings
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
 build-contracts:
@@ -120,3 +139,7 @@ build-contracts:
     cp adversarial-guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
     cd example-contracts/disclosure && cargo component build --release
     cp example-contracts/disclosure/target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
+    cd example-contracts/token && cargo component build --release
+    cp example-contracts/token/target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
+    cd example-contracts/market && cargo component build --release
+    cp example-contracts/market/target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
