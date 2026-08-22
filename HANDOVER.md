@@ -133,15 +133,20 @@ helper call, and the recipe's grep cannot tell the two apart.
   `Template: Serialize + DeserializeOwned`, `Result<Vec<u8>, String>` choice bodies, and
   `#[derive(Serialize, Deserialize)]` on every sample. A reader following it writes code that
   does not compile. The plan schedules documentation for PR 3, Task 14.
-- **Issue #23's item 2 is closed by construction.** An empty module or name no longer decodes
-  from the wire without notice: `payload_from_wit` checks the leaf names, and `check_agreement`
-  checks the code ref against what the host resolved. The issue should be re-read.
+- **Issue #23's item 2 is untouched**, and an earlier draft of this file claimed otherwise. A peer
+  can still send `CodeRef { module: "", name: "" }` and it decodes:
+  `an_empty_module_and_name_decode_successfully` still passes. The new boundary's only
+  `is_empty()` check is on a **leaf path**, and `check_agreement` compares a *caller's* claim
+  against a *resolved* code ref — a received transaction reaches neither, because 3b does not
+  re-interpret. Sub-project 3d still carries the verdict path that would close it.
 - **No hostile guest probes the boundary yet.** PR 3, Task 13 adds one. Every check here is
   exercised by a well-behaved guest or by a unit test on the pure function.
 - **Issues #39, #41 and #47 are untouched.**
-- **Issue #36 changes shape and should be re-read.** A non-finite float can no longer reach a
-  payload at all: `f64` is not a `PayloadField`, and `tests/ui/payload_float.rs` pins the
-  rejection. The issue described a run-time `null` that no longer exists.
+- **Issue #36 is closed by this branch.** A non-finite float can no longer reach a payload:
+  `f64` is not a `PayloadField`, neither `Scalar` enum has a float variant, and
+  `tests/ui/payload_float.rs`, `payload_float_alias.rs` and `payload_map.rs` pin all three of
+  its measured coercions as compile errors. Money is a scaled integer or a decimal string,
+  which `docs/contract-language.md` states.
 
 ## What is left in the encoding project
 
