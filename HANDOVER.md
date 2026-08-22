@@ -54,7 +54,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `69d132c` |
 |---|---|---|
-| non-Docker workspace | 205 passed, 0 failed, **4 ignored** | 205, 0, 2 |
+| non-Docker workspace | **207 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -66,10 +66,15 @@ The `main` column is PR #35's own measured table, which was taken on the branch 
 doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
 there and one in `altcanton_contract_macros`.
 
-**No count moves and no test is added.** The two item-5 tests are the same two, rewritten to call the
-helpers. The two extra ignored tests are the two new `ignore`d doc samples. A branch that adds no
-test is the right shape here: the behaviour under test is unchanged, and only the crate it lives in
-moved.
+**The group gains exactly two, and both are unit tests in `altcanton-contract`.** The two item-5
+tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move no
+count. The two extra ignored tests are the two new `ignore`d doc samples.
+
+**The two unit tests exist because the only coverage was in another crate.** `cross_package.rs`
+proves the helpers end to end, and it reaches them through a dev-dependency this branch's own
+handover tells you not to drop. The pilot's rule is a unit test per new function, and these are two
+new public functions. `create_args_reads_all_three_parts_from_the_template_type` pins the order of
+the module and the name, which is the order issue #42 is about.
 
 **The six `.wasm` fixtures are untouched, and that was measured rather than assumed.** Both functions
 are generic and no guest calls either, so nothing is monomorphized into a guest. A same-path A/B
@@ -85,9 +90,15 @@ that is not a code change.
 
 ## Evidence the tests can fail
 
-**Swapping `T::MODULE` and `T::NAME` inside `create_args` turns the create test red**, and the
-failure names both halves: `left: CodeRef { module: "Token", name: "token" }`. That was run, not
-reasoned about. The file was restored from `HEAD` afterwards and checked.
+Each sabotage was run, one at a time, with the file restored from `HEAD` afterwards and checked.
+
+- **Swap `T::MODULE` and `T::NAME` inside `create_args`.** Both create tests turn red and both name
+  the halves: `left: CodeRef { module: "Token", name: "token" }` in `altcanton-execution`, and
+  `left: "Sample" / right: "sample"` in `altcanton-contract`.
+- **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Exactly its own unit test turns red,
+  with `left: "Sample" / right: "Bump"`. The create test stays green.
+
+The fixture A/B carries its own control, described above.
 
 ## Decisions taken while the pilot slept
 

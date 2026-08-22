@@ -194,4 +194,24 @@ mod tests {
         let made: Sample = serde_json::from_slice(&created[0].2).unwrap();
         assert_eq!(made.count, 5);
     }
+
+    // The order of the first two is load-bearing, because a caller passes them to
+    // `CodeRef::new(module, name)` and both are `&'static str`. Issue #42.
+    #[test]
+    fn create_args_reads_all_three_parts_from_the_template_type() {
+        let (module, name, args) = create_args(&Sample { owner: "alice".into(), count: 4 }).unwrap();
+        assert_eq!(module, "sample");
+        assert_eq!(name, "Sample");
+        assert_eq!(args, serde_json::json!({ "owner": "alice", "count": 4 }));
+    }
+
+    // `Bump` carries no field, so this pins the name half. The argument half is pinned end to end
+    // by `altcanton-execution`'s `cross_package.rs`, where `Transfer { to: "bob" }` reaches the
+    // created contract as its owner.
+    #[test]
+    fn exercise_args_reads_the_choice_name_from_the_choice_type() {
+        let (choice, arg) = exercise_args(&Bump).unwrap();
+        assert_eq!(choice, "Bump");
+        assert_eq!(arg, serde_json::Value::Null);
+    }
 }
