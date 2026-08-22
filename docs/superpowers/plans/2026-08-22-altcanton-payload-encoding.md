@@ -17,6 +17,7 @@
 - **Payloads are flat.** A field name is one identifier and carries no dot. Nested records, `Vec<Record>` and `Vec<Vec<T>>` are compile errors.
 - **`altcanton-contract` must never depend on `altcanton-model`.** Every guest would then compile `altcanton-model`, `sha2` included, into wasm.
 - **`Party` becomes `PartyId`.** `pub type Party = String` today, so an author who typed a field as `PartyId` could not return it from `signatories()`. The alias changes, the four party-returning trait methods return `Vec<PartyId>`, and every contract's party field becomes `PartyId`. Without this the domain newtypes buy nothing.
+- **Two `PartyId` types exist, and they are not the same type.** `altcanton_contract::PartyId` is the guest's; `altcanton_model::PartyId` is the host's. They convert at the boundary, exactly as `CodeRef` already does.
 - **Two `Scalar` enums exist, and they are not the same type.** `altcanton_contract::Scalar` mirrors the WIT and names its integer case `Num`. `altcanton_model::Scalar` is the host's, and names it `Int`. They are converted at the boundary, exactly as `CodeRef` already is. Do not try to share one enum: that would put `altcanton-model` into every guest.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line. Write a new line in the style of the file it joins.
@@ -70,6 +71,8 @@ PR 2 starts.**
 - `crates/altcanton-proto/proto/transaction.proto`, `src/codec.rs`.
 - `crates/altcanton-execution/src/{host,interp,builder,reader,wire}.rs`.
 - `crates/altcanton-store/src/{commit,reads}.rs`, `crates/altcanton-view/src/pipeline.rs`.
+- Test payload sites across `altcanton-ledger`, `altcanton-validation`, `altcanton-proto`
+  and `altcanton-view` (Task 11).
 - The five guest crates and two library crates under `example-contracts/`.
 
 ---
@@ -1066,8 +1069,9 @@ could reject a float or an oversized int."
 Create `crates/altcanton-execution/tests/payload_validation.rs`:
 
 ```rust
-use altcanton_execution::wire::payload_from_wit;
+use altcanton_execution::wire::{check_agreement, payload_from_wit};
 use altcanton_execution::host::ledger;
+use altcanton_model::CodeRef;
 
 fn leaf(path: &str) -> ledger::Leaf {
     ledger::Leaf { path: path.into(), val: ledger::Scalar::Num(1) }
@@ -1096,6 +1100,24 @@ fn an_empty_name_is_rejected() {
 fn a_dotted_name_is_rejected_because_payloads_are_flat() {
     let err = payload_from_wit(payload(vec![leaf("a.b")])).unwrap_err();
     assert!(err.contains("flat"), "{err}");
+}
+
+#[test]
+fn a_payload_naming_another_template_is_rejected() {
+    // The host resolved `m#T`; the payload claims `m#Other`. That is the wiring
+    // bug the redundant export parameter exists to catch.
+    let err = check_agreement(
+        &CodeRef::new("m", "T"), &CodeRef::new("m", "Other"), None, None,
+    ).unwrap_err();
+    assert!(err.contains("m#T") && err.contains("m#Other"), "{err}");
+}
+
+#[test]
+fn a_choice_payload_naming_another_choice_is_rejected() {
+    let err = check_agreement(
+        &CodeRef::new("m", "T"), &CodeRef::new("m", "T"), Some("Archive"), Some("Reveal"),
+    ).unwrap_err();
+    assert!(err.contains("Archive") && err.contains("Reveal"), "{err}");
 }
 ```
 
@@ -1160,6 +1182,39 @@ nested list is not representable and silently replacing one would hide a bug.
 with `payload_to_wit`. `do_fetch` returns `(CodeRef, FieldMap)`, because the guest now
 receives a payload that names its own template. `Command::Create.args` and
 `Command::Exercise.arg` become `FieldMap`.
+
+**The exports assert that the two code refs agree.** Each export receives a `code` the host
+resolved independently and a payload that names itself. `wire.rs` gains a pure function so
+the rule is testable without a guest:
+
+```rust
+/// The host resolved one code ref; the payload names another. They must match.
+/// Kept pure so the rule has a unit test rather than only an end-to-end one.
+pub fn check_agreement(
+    resolved: &CodeRef, payload_code: &CodeRef,
+    export_choice: Option<&str>, payload_choice: Option<&str>,
+) -> Result<(), String> {
+    if resolved != payload_code {
+        return Err(format!("payload names {payload_code}, but the host resolved {resolved}"));
+    }
+    if export_choice != payload_choice {
+        return Err(format!(
+            "payload names choice {payload_choice:?}, but the export was called with {export_choice:?}"
+        ));
+    }
+    Ok(())
+}
+```
+
+`interp.rs` calls it before each export and maps the error to `ExErr::Reject`. A choice payload
+is checked twice: its `code` against the export's `code`, and its `choice` against the
+export's `choice` parameter. **`create` is exempt** — it is an import, and the payload is
+the only source there (Task 4).
+
+**`Command` asserts the same thing.** `Command::Create` keeps both `code_ref` and `args`,
+and `run_commands` rejects a command whose halves disagree. A client that builds the variant
+by hand is then checked rather than trusted. That assertion is what makes the redundancy
+worth keeping.
 
 **The result path changes too, and it is easy to overlook.** `run_choice_body` and
 `run_exercise` return `Vec<u8>` today. Both now return `FieldMap`. Task 4 made
@@ -1290,7 +1345,7 @@ git commit -m "test: build payloads with fm! instead of json!"
 
 ### Task 12: The PR 2 gate
 
-Nothing to write. PR 2 is the first time any test runs against this design, so the run
+Nothing to write. PR 2 is the first time any test runs against this design. The run
 deserves its own gate rather than a step buried inside another task.
 
 - [ ] **Step 1: Run every group**
@@ -1417,7 +1472,7 @@ git commit -m "refactor: one scalar_to_bolt and one reserved-key list"
 | §9 host validation | 9 |
 | §10 deletions | 7, 8 |
 | §11 storage and temporal | 9 |
-| §12 identity | 7 |
+| §12 identity | 6, 9 |
 | §13 documentation | 14 |
 | §17 testing | 3, 9, 11, 13 |
 
@@ -1429,12 +1484,16 @@ git commit -m "refactor: one scalar_to_bolt and one reserved-key list"
   `PayloadInner`, `PayloadField`, `ToPayload`, `ChoiceResult`, `RESULT_LEAF`. Tasks 2, 5, 6,
   9 and 13 use them.
 - Task 7 defines `FieldMap` and `fm!`. Tasks 9 and 11 use them.
-- Task 9 defines `payload_from_wit` and `payload_to_wit`. Task 13 uses them.
+- Task 9 defines `payload_from_wit`, `payload_to_wit` and `check_agreement`. Task 13 uses
+  the first two.
 
-**Two things this plan does not know.**
-
-The `ChoiceResult` blanket impl in Task 1 may hit E0119. Task 1 says what to do if it does.
+**One thing this plan does not know.**
 
 No test has ever run against this design. Both spikes proved it compiles, and Task 12 is the
 first time the suite runs. Expect Task 12 to find things, and treat that as the plan working
 rather than failing.
+
+**Two things it knows and has already handled.** `ChoiceResult` uses explicit impls rather
+than a blanket, because a blanket would overlap the `()` impl. And the unit-struct ban an
+earlier draft carried is gone, because it was a property of serde over JSON rather than of
+unit structs.

@@ -178,6 +178,11 @@ canonical blob beside the properties.
 **`Option` is not a kind either.** `None` is absence, which the pilot chose knowingly
 (§5.4).
 
+**Two `PartyId` types exist, and they are not the same type.**
+`altcanton_contract::PartyId` is the guest's, and `altcanton_model::PartyId` is the host's.
+They convert at the boundary, exactly as `CodeRef` already does. Sharing one would put
+`altcanton-model` into every guest, which §6.3 forbids.
+
 **`Party` stops being `String`.** `altcanton-contract` declares `pub type Party = String`
 today, and `Template::signatories` returns `Vec<Party>`. An author who typed a field as
 `PartyId` could then not return it. So the alias becomes `PartyId`, the four
@@ -385,11 +390,15 @@ pub trait Choice: ToPayload {
 }
 ```
 
-`ChoiceResult` is implemented for `()`, which emits an empty leaf list, and for any
-`PayloadField`, which emits **one leaf named `result`**. Naming it here matters: two
-implementations that picked different names would not interoperate. So `type Result = ()`
+`ChoiceResult` is implemented for `()`, which emits an empty leaf list, and for a fixed
+list of field types, each emitting **one leaf named `result`**. Naming it here matters: two
+implementations that picked different names would not interoperate. The derive also emits
+`ChoiceResult` for the struct it processes, so a result may carry more than one value.
+
+It cannot be blanket-implemented for every `PayloadField`, because that impl would overlap
+the `()` one and coherence cannot prove `()` is not a `PayloadField`. So `type Result = ()`
 and `type Result = ContractId` both work with no wrapper struct, which covers all nine
-cases.
+cases in the repo.
 
 **A leaf list rather than `option<scalar>`**, because it reuses the payload vocabulary and
 leaves room for a result with more than one value. That costs nothing today and avoids a
@@ -680,8 +689,9 @@ Recorded so nobody re-opens them by accident, and so the pilot can veto any of t
 
 - **`num` accepts `i64` only**, not `i32` or `u32`. Daml has one integer type, and one
   numeric type in payloads is clearer for an author than three. One trait impl either way.
-- **The derive is `#[derive(Payload)]`**, and both sealed traits live in
-  `altcanton-contract`. That crate is the only possible home, because a guest must see them.
+- **The derive is `#[derive(Payload)]`**, re-exported from `altcanton-contract` as
+  `DerivePayload` so it does not clash with the `Payload` struct. All three sealed traits
+  live in `altcanton-contract`, the only possible home, because a guest must see them.
 - **A single bad field currently produces three diagnostics** — from the field assertion,
   the write path and the read path. The spike measured it. The derive suppresses the
   redundant two so an author sees one error per mistake.
