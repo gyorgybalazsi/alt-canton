@@ -92,6 +92,12 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 /// same-typed values to put in the wrong order. `R` is whatever the constructor returns, so nothing
 /// here has to name it.
 ///
+/// **Nothing types the returned arguments against the returned code ref.** With two templates in
+/// scope a client can assemble one template's code ref beside the other's arguments, because
+/// `serde_json::Value` is one type for every template. The deleted `Command::create` returned an
+/// atomic `Command` and could not be crossed. Issue #44 carries it. Destructure and use field-init
+/// shorthand, as the sample above does.
+///
 /// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
 /// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an
 /// integer map key silently becomes a string. Issue #36 carries that.
@@ -116,6 +122,11 @@ pub fn create_args<T: Template, R>(
 ///
 /// §14 names only `create_args`. This is its counterpart, because a choice name written as a
 /// string carries the hazard a code ref written as a string did.
+///
+/// **Nothing types the returned argument against the returned name.** With two choices in scope a
+/// client can assemble one choice's name beside the other's argument, exactly as it can cross
+/// `create_args`' pair. Issue #44 carries both. Destructure and use field-init shorthand, as the
+/// sample above does.
 ///
 /// Fails when the author's choice type does not serialize to JSON, on the terms `create_args`
 /// describes.
@@ -172,6 +183,17 @@ mod tests {
         }
     }
 
+    // Carries a field, unlike `Bump`, so `exercise_args`' argument half has something to pin.
+    #[derive(Serialize, Deserialize)] struct Rename { to: String }
+    impl Choice for Rename {
+        type Tpl = Sample; const NAME: &'static str = "Rename"; const CONSUMING: bool = false;
+        fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<Vec<u8>, String> {
+            let next = Sample { owner: self.to, count: t.count };
+            Ok(create(l, &next).into_bytes())
+        }
+    }
+
     // A flat 3-tuple, not a nested pair: `RefCell<Vec<((String, String), Vec<u8>)>>`
     // trips clippy::type_complexity.
     #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, String, Vec<u8>)>> }
@@ -211,11 +233,17 @@ mod tests {
         assert_eq!(args, serde_json::json!({ "owner": "alice", "count": 4 }));
     }
 
-    // `Bump` carries no field, so this pins the name half. The argument half is pinned end to end
-    // by `altcanton-execution`'s `cross_package.rs`, where `Transfer { to: "bob" }` reaches the
-    // created contract as its owner.
     #[test]
-    fn exercise_args_reads_the_choice_name_from_the_choice_type() {
+    fn exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type() {
+        let (choice, arg) = exercise_args(&Rename { to: "bob".into() }).unwrap();
+        assert_eq!(choice, "Rename");
+        assert_eq!(arg, serde_json::json!({ "to": "bob" }));
+    }
+
+    // `Bump` carries no field, so it cannot pin the argument half at all: discarding `arg` and
+    // answering `Value::Null` left this crate's suite green. `Rename` exists to close that.
+    #[test]
+    fn exercise_args_answers_null_for_a_fieldless_choice() {
         let (choice, arg) = exercise_args(&Bump).unwrap();
         assert_eq!(choice, "Bump");
         assert_eq!(arg, serde_json::Value::Null);

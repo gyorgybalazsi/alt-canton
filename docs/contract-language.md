@@ -478,14 +478,21 @@ reports a submitter's typo as a missing package.
 that failure. What is gone is the transposition: `create_args(&token, CodeRef::new)` gives the
 client no two same-typed values to put in the wrong order. Write the call that way.
 
-**Returning a pair costs one hazard the old constructor did not have.** A `Command::create(&tpl)`
-that returned the whole variant could not be mis-assembled. With two templates in scope, a client
-can pair one template's code ref with the other's arguments, because `serde_json::Value` is the same
-type for every template. Measured: that gives
-`Precondition on token#Token failed: missing field 'issuer'`, which blames the defining package for
-the submitter's mistake. **Destructure and use field-init shorthand**, as the sample above does, and
-crossing the pair takes a deliberate rename rather than a transposition. Issue #44 carries it, and
-says why widening the constructor to close it would re-open issue #42's.
+**Returning a pair costs one hazard the old constructors did not have, and it applies to both
+helpers.** `Command::create(&tpl)` and `Command::exercise(target, &arg)` each returned the whole
+variant and could not be mis-assembled. Now a client with two templates in scope can pair one
+template's code ref with the other's arguments, and a client with two choices in scope can pair one
+choice's name with the other's argument. Measured, both blame the defining package for the
+submitter's mistake: `Precondition on token#Token failed: missing field 'issuer'` and
+`Controllers on token#Token failed: missing field 'to'`.
+
+**Two structurally compatible payloads make it silent.** The command then creates a contract with
+another template's values, or runs a choice against another choice's argument, and nothing errors.
+That is the tail issue #40 describes, reached by a different route.
+
+**Destructure and use field-init shorthand**, as the sample above does, and crossing a pair takes a
+deliberate rename rather than a transposition. Issue #44 carries both halves, and says why widening
+the constructor to close the create half would re-open issue #42's.
 
 §14 names only `create_args`. `exercise_args` is its counterpart, because a choice name written as a
 string carries the hazard a code ref written as a string did.

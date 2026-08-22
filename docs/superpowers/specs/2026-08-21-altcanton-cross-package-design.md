@@ -293,8 +293,8 @@ pattern itself:
   `altcanton-model` and `altcanton-contract` must not depend on that crate — the
   dependency would make **every guest** compile `altcanton-model` into wasm. It
   takes the constructor instead: `create_args(&tpl, CodeRef::new)` returns
-  `(R, serde_json::Value)`, where `R` is whatever the caller's constructor
-  returns.
+  `Result<(R, serde_json::Value), serde_json::Error>`, where `R` is whatever the
+  caller's constructor returns.
 - `altcanton-execution` dev-depends on `example-contracts/token-lib`, so a test
   can build a command from the very type the `token` component compiles.
 

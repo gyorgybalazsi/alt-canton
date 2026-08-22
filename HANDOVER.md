@@ -49,13 +49,18 @@ carried that. **The second half was false**, and an independent review found the
 take the constructor as an argument. Issue #42 is closed and the documents are corrected. **Do not
 restore the three-value tuple.**
 
-**Returning a pair costs a hazard the constructors did not have, and issue #44 carries it.** With
-two templates in scope a client can pair one template's code ref with the other's arguments;
-`serde_json::Value` is the same type for every template. Measured:
-`Precondition on token#Token failed: missing field 'issuer'`, which blames the defining package for
-the submitter's mistake. **Do not close it by widening the constructor to take the arguments too** —
-that hands `CodeRef::new(m, n)` back to the client and re-opens issue #42's transposition. #44 says
-so.
+**Returning a pair costs a hazard the constructors did not have, on both helpers, and issue #44
+carries it.** A client with two templates in scope can pair one template's code ref with the other's
+arguments; one with two choices in scope can pair one choice's name with the other's argument.
+Measured: `Precondition on token#Token failed: missing field 'issuer'` and
+`Controllers on token#Token failed: missing field 'to'`. Both blame the defining package for the
+submitter's mistake, and two structurally compatible payloads make it silent instead. **Do not close
+it by widening the constructor to take the arguments too** — that hands `CodeRef::new(m, n)` back to
+the client and re-opens issue #42's transposition. #44 says so.
+
+**Four documents scoped that hazard to templates for one round**, because the round that found it
+found it on the create side. `exercise_args` returns a pair too. When a hazard comes from a shape,
+check every function that has the shape.
 
 **What survives of #42 is not the same defect.** The same-typed pair moved from the return position
 to the parameter position rather than disappearing. A caller passing `|m, n| CodeRef::new(n, m)`, or a
@@ -77,7 +82,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `69d132c` |
 |---|---|---|
-| non-Docker workspace | **207 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
+| non-Docker workspace | **208 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -100,15 +105,21 @@ The `main` column is PR #35's own measured table, which was taken on the branch 
 doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
 there and one in `altcanton_contract_macros`.
 
-**The group gains exactly two, and both are unit tests in `altcanton-contract`.** The two item-5
-tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move no
-count. The two extra ignored tests are the two new `ignore`d doc samples.
+**The group gains exactly three, and all three are unit tests in `altcanton-contract`.** The two
+item-5 tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move
+no count. The two extra ignored tests are the two new `ignore`d doc samples.
 
 **The two unit tests exist because the only coverage was in another crate.** `cross_package.rs`
 proves the helpers end to end, and it reaches them through a dev-dependency this branch's own
 handover tells you not to drop. The pilot's rule is a unit test per new function, and these are two
 new public functions. `create_args_hands_the_module_and_the_name_to_the_constructor_in_order` pins
 the order the constructor receives, which is the order that used to be the caller's to get wrong.
+
+**`exercise_args` needed a second test and a new choice type.** Its first test used `Bump`, which
+carries no field, so it pinned nothing about the argument: **discarding `arg` and answering
+`Value::Null` left the crate's suite green at 21 passed.** That was measured, not reasoned about.
+`Rename { to }` now pins the argument half, and `Bump` keeps its own test for the fieldless answer.
+A test written against a fieldless type tests half a function.
 
 **The six `.wasm` fixtures are untouched, and that was measured rather than assumed.** Both functions
 are generic and no guest calls either, so nothing is monomorphized into a guest. A same-path A/B
@@ -132,6 +143,10 @@ Each sabotage was run, one at a time, with the file restored from `HEAD` afterwa
   `altcanton-contract`, and `left: CodeRef { module: "Token", name: "token" }` in
   `altcanton-execution`. Both exercise tests stay green. A client can no longer make this mistake;
   only an edit to `create_args` itself can, which is what the two tests guard.
+- **Discard `arg` inside `exercise_args` and answer `Value::Null`.** Only
+  `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` turns red, with
+  `left: Null / right: Object {"to": String("bob")}`. Before that test existed, this sabotage
+  reddened nothing.
 - **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Both exercise tests turn red:
   `left: "Sample" / right: "Bump"` in `altcanton-contract`, and `left: "Token" / right: "Transfer"`
   in `altcanton-execution`, because `Transfer`'s `Tpl` is `Token`. Both create tests stay green.
@@ -174,10 +189,10 @@ made without them.
 ## Review rounds
 
 Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
-self-reads; **rounds 10, 12, 13 and 14 are the four a different reviewer ran, and each of the four
-found something the self-reads had not.** Fourteen ran and thirteen found something. Rounds 3, 4, 6,
-11, 12, 13 and 14 each found a defect an earlier round's own fix had introduced, which is the same
-pattern PR #35 hit four times.
+self-reads; **rounds 10, 12, 13, 14 and 15 are the five a different reviewer ran, and each of the
+five found something the self-reads had not.** Fifteen ran and fourteen found something. Rounds 3,
+4, 6, 11, 12, 13, 14 and 15 each found a defect an earlier round's own fix had introduced, which is
+the same pattern PR #35 hit four times.
 
 | Round | What it found | Commit |
 |---|---|---|
@@ -194,7 +209,8 @@ pattern PR #35 hit four times.
 | 11 | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
 | 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | `89e9fe3` |
 | 13 | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | `eba253c` |
-| 14 | **A mis-pairing hazard the deleted constructors did not have, named by no document.** Plus a client-edge count contradicting itself across two files | below |
+| 14 | **A mis-pairing hazard the deleted constructors did not have, named by no document.** Plus a client-edge count contradicting itself across two files | `55efc50` |
+| 15 | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | below |
 
 **Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
 self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
@@ -225,7 +241,13 @@ cross it. Issue #44 now carries it. The same round found round 13's *own* fix co
 the spec said a client takes two crate edges and the authoring guide said three, in one pull
 request.
 
-**Every independent round has found something the self-reads did not, four for four.** That ratio is
+**Round 15, the fifth independent one, found a test that could not fail.** `exercise_args`' unit
+test used `Bump`, a fieldless choice, so discarding the argument entirely left the suite green at
+21 passed. That is the repo's own first rule, missed by the round that wrote the test and by four
+rounds after it. It also found that round 14's hazard applies to `exercise_args` and that four
+documents had scoped it to templates.
+
+**Every independent round has found something the self-reads did not, five for five.** That ratio is
 the finding. Twelve self-reads found wording; four outside rounds found a closable design gap, an
 overclaim, a wrong measurement and an unnamed hazard.
 
@@ -351,10 +373,10 @@ took two minutes and corrected four documents at once.
 - **#41** — two components can carry divergent copies of one library crate. Rebuilding only the
   importer is **silent**: serde ignores unknown fields, so the defining component computes party sets
   from a stale payload shape and nothing errors. The split is what creates two copies.
-- **#44** — a client can pair one template's code ref with another's arguments, because
-  `create_args` returns them separately and `serde_json::Value` is one type for every template.
-  Filed by this branch, and it is what returning a pair costs. It fails hard and names the missing
-  field, but the message blames the defining package's precondition.
+- **#44** — a client can cross the two parts either helper returns: one template's code ref with
+  another's arguments, or one choice's name with another's argument. Filed by this branch, and it is
+  what returning a pair costs. It fails hard and names the missing field, but the message blames the
+  defining package. Two structurally compatible payloads make it silent.
 - **#40** — `exercise_args` drops `C::Tpl`, so nothing ties the target contract to the choice.
   It fails loudly today and stops doing so once two packages declare a choice with one name and
   compatible arguments. The hazard moved from `Command::exercise` with the helper.
