@@ -16,11 +16,10 @@ altcanton_contract::module!("demo");
 mod bindings;
 
 use altcanton_contract::{Choice, Ledger, Party, Template};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Counter {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 #[altcanton_contract::template]
 impl Template for Counter {
@@ -31,11 +30,10 @@ impl Template for Counter {
 
 pub mod inner {
     use altcanton_contract::{Party, Template};
-    use serde::{Deserialize, Serialize};
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(altcanton_contract::Payload)]
     pub struct Counter {
-        pub owner: String,
+        pub owner: altcanton_contract::PartyId,
     }
     #[altcanton_contract::template]
     impl Template for Counter {
@@ -45,17 +43,18 @@ pub mod inner {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Tick;
 #[altcanton_contract::choice]
 impl Choice for Tick {
     type Tpl = Counter;
+    type Result = ();
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Counter) -> Vec<Party> {
         vec![t.owner.clone()]
     }
-    fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> {
-        Ok(Vec::new())
+    fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<(), String> {
+        Ok(())
     }
 }
 

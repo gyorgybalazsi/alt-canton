@@ -10,11 +10,10 @@ altcanton_contract::module!("demo");
 mod bindings;
 
 use altcanton_contract::{Party, Template};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Counter {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 #[altcanton_contract::template]
 impl Template for Counter {
@@ -25,11 +24,10 @@ impl Template for Counter {
 
 pub mod inner {
     use altcanton_contract::{Party, Template};
-    use serde::{Deserialize, Serialize};
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(altcanton_contract::Payload)]
     pub struct Counter {
-        pub owner: String,
+        pub owner: altcanton_contract::PartyId,
     }
     #[altcanton_contract::template]
     impl Template for Counter {

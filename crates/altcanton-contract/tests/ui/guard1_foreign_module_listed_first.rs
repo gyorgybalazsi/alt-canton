@@ -19,13 +19,12 @@ altcanton_contract::module!("market");
 mod bindings;
 
 use altcanton_contract::{Party, Template};
-use serde::{Deserialize, Serialize};
 
 /// Stands in for a template another package defines. Hand-written, because only a hand-written
 /// impl can declare a `MODULE` this crate's `module!` does not.
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Imported {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 impl Template for Imported {
     const MODULE: &'static str = "token";
