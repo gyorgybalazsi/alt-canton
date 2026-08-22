@@ -197,11 +197,15 @@ pub enum Command {
 impl Command {
     /// A create command for `tpl`, whose code ref comes from the template type itself.
     ///
-    /// Fails only when the author's type does not serialize to JSON — a map with non-string keys, a
-    /// non-finite float, an `i128`. `run_commands` already reports that as `ExErr::Trap` for the
-    /// untyped form, so this returns the error rather than aborting the process. A typed
-    /// constructor a submitter is told to prefer should not be less robust than the pair it
-    /// replaces.
+    /// Fails when the author's type does not serialize to JSON. `run_commands` already reports that
+    /// as `ExErr::Trap` for the untyped form, so this returns the error rather than aborting the
+    /// process: a typed constructor a submitter is told to prefer should not be less robust than
+    /// the pair it replaces.
+    ///
+    /// **Fewer values fail than you would expect.** Measured against `serde_json` 1: an out-of-range
+    /// `i128` errors, but a non-finite `f64` silently becomes `null` and an integer map key silently
+    /// becomes a string. No check here would help, because `Command::Create` built by hand carries
+    /// the same `null`; the rule belongs with the payload rules in `altcanton-model`. Issue #36.
     pub fn create<T: altcanton_contract::Template>(tpl: &T) -> Result<Self, serde_json::Error> {
         Ok(Command::Create {
             code_ref: CodeRef::new(T::MODULE, T::NAME),

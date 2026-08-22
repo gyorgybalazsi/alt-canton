@@ -7,6 +7,11 @@ first, as PRs #31 and #32.
 **Read the "Decisions taken while the pilot slept" section.** This sub-project ran autonomously after
 the plan was verified, and every judgment call is listed there for you to overrule.
 
+**It was then reviewed twice, and both rounds found real defects.** Round 1 found that the marker
+change had silently broken guard 1. Round 2 found two defects that round 1's own fixes introduced —
+a doc quoting a message the fix had replaced, and a doc naming three failure modes of which two were
+not failures. Re-reviewing after fixing is what caught them.
+
 ## Where the project is
 
 Layers 1 and 2 merged. Layer 3 sub-projects 3a (PR #13) and 3b (PR #17) merged. The guest-dispatch
@@ -61,7 +66,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `5f5fb77` |
 |---|---|---|
-| non-Docker workspace | **204 passed, 0 failed, 2 ignored** | 198, 0, 2 |
+| non-Docker workspace | **205 passed, 0 failed, 2 ignored** | 198, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -72,9 +77,9 @@ Measure the suite in five groups, never one command.
 transactions and bob 3 of 5, bob holds no `Private`, and both rejected `seq=4` naming the same
 archived contract. `git status` was empty afterwards.
 
-**The workspace group gains exactly six**, all from `cross_package.rs`: two for item 4, two for
-item 5, and two the PR review added — the defining package running the precondition, and a call into
-an unregistered package. The three new example crates sit outside the workspace, and every `trybuild`
+**The workspace group gains exactly seven**, all from `cross_package.rs`: two for item 4, two for
+item 5, and three the two review rounds added — the defining package running the precondition, a call
+into an unregistered package, and one module registered twice. The three new example crates sit outside the workspace, and every `trybuild`
 case shares one `#[test]`, so neither moves a count.
 
 ## Decisions taken while the pilot slept
@@ -210,6 +215,10 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   set. Six fixtures now, so slightly worse. Not a blocker.
 - **#34** — cross-package contract id derivation was never examined. Filed by this sub-project, and
   linked from the spec's §12.
+- **#36** — a non-finite `f64` becomes `null` on the way to the ledger, and the failure is reported as
+  a precondition fault, blaming the contract author. Found while reviewing this sub-project's typed
+  command constructors: two of the three failure modes their documentation named turned out not to
+  be failures at all. The coercion predates this work and applies equally to the untyped path.
 
 ## Housekeeping
 

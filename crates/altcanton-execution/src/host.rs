@@ -118,6 +118,14 @@ impl ComponentRegistry {
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut map = HashMap::new();
         for (id, path) in components {
+            // A duplicate module id used to overwrite silently, last one wins. Registering two
+            // components under one name is a deployment fault, and the symptom is a contract-logic
+            // rejection: every call to the shadowed package comes back "unknown template", as
+            // though the guest had no such row. Cross-package work makes multi-component registries
+            // the normal case, so this fails at startup where it can still be read.
+            if map.contains_key(&id) {
+                return Err(anyhow!("module {id} is registered twice; each module needs one component"));
+            }
             map.insert(id, Component::from_file(&engine, &path)?);
         }
         Ok(Self { engine, linker, components: map })

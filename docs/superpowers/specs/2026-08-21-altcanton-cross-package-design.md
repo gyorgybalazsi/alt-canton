@@ -233,7 +233,7 @@ they cover both directions.
   produces a `Create` whose code ref names `token`.
 - One asserts the exercise direction produces a nested `Exercise` on the `token`
   package, whose own consequence creates a `Token`.
-- Two `trybuild` cases cover guard 4: a choice whose template is unlisted, and a
+- **Three** `trybuild` cases cover guard 4 (this said two before the work ran): a choice whose template is unlisted, and a
   twin type sharing a listed template's `MODULE` and `NAME`. The second is the
   case a key comparison accepts, so it is the one that justifies the design.
 
@@ -289,8 +289,12 @@ Measured in `.claude/worktrees/spike+cross-package`, from `16a5174`.
   carries this gap**, and names exactly what was not measured: whether an id
   derived for a foreign template commits to the defining package's module rather
   than the calling one.
-- **A choice on another package's template stays untested.** Reading the guards it
-  cannot compile, which is the intended answer, and no test pins it.
+- ~~**A choice on another package's template stays untested.**~~ **Closed during implementation.**
+  Both ways of trying it were measured, and each is rejected by a different guard.
+  `tests/ui/guard4_choice_on_a_foreign_template.rs` pins the unlisted form, and
+  `tests/ui/guard1_foreign_module.rs` pins the listed one. The plan expected a two-crate fixture to
+  be needed and pre-authorised filing an issue instead; a hand-written `impl Template` declares
+  `MODULE` directly, so one file expresses it.
 - Layer 3 is untouched.
 
 ## 13. Open points for the plan

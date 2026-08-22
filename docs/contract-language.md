@@ -358,7 +358,7 @@ Two guards close this from opposite sides, and a ui case pins each:
 - Leave the foreign template out of `templates:`, and guard 4 rejects the choice with
   `the trait bound 'Token: ListedIn<AltcantonGuest>' is not satisfied`.
 - List it instead, and guard 1 rejects the template with
-  `guest!: Token declares a different MODULE from the first listed template`.
+  `guest!: Token belongs to a different package than this crate's module!() declares`.
 
 That matches Daml, where a choice lives with its template. It falls out of the guards rather than
 being a rule anything adds.
@@ -376,8 +376,15 @@ Command::exercise("2#0", &Transfer { to: "bob".into() })?
 ```
 
 Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
-Rust value — a map with non-string keys, a non-finite float, an `i128`. The untyped form reports the
-same failure through `ExErr::Trap`, so the typed one returns it rather than aborting.
+Rust value. The untyped form reports the same failure through `ExErr::Trap`, so the typed one returns
+it rather than aborting.
+
+**Serialization fails less often than you would expect, and that is the sharp edge.** Measured
+against `serde_json` 1: an out-of-range `i128` errors, but a non-finite `f64` becomes `null` and an
+integer map key becomes a string, both silently. So `Command::create` returns `Ok` for a template
+holding `f64::NAN`, and the null reaches the *defining* package's `precond`, which fails to decode it
+and reports as though the contract author were at fault. That coercion predates the typed
+constructors and applies equally to the untyped form. Issue #36 carries it.
 
 `Command::create` reads `T::MODULE` and `T::NAME` from the template type. `Command::exercise` reads
 the choice's `NAME` from the choice type, and never names its template: the host resolves the

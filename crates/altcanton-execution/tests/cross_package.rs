@@ -56,6 +56,32 @@ fn a_package_creates_another_packages_template() {
     assert_eq!(token.signatories.to_vec(), vec![PartyId("alice".into())]);
 }
 
+/// Registering two components under one module id fails at startup.
+///
+/// This is the mirror of the test below, and it used to be the silent one. `HashMap::insert` let
+/// the last entry win, so a deployment with a copy-pasted key started cleanly and every call to the
+/// shadowed package came back `unknown template` — a contract-logic rejection standing in for a
+/// deployment fault. Registering one component per module only became the normal case with
+/// cross-package work, which is why this had never bitten.
+#[test]
+fn registering_one_module_twice_fails_at_startup() {
+    // `Interpreter` is not `Debug`, so `unwrap_err` is unavailable; this also gives a readable
+    // failure if the guard is ever removed.
+    let err = match Interpreter::new(vec![
+        ("token".into(), "tests/fixtures/token.wasm".into()),
+        ("token".into(), "tests/fixtures/market.wasm".into()),
+    ]) {
+        Ok(_) => panic!("registering one module twice should not succeed"),
+        Err(e) => e,
+    };
+
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("module token is registered twice"),
+        "startup should name the duplicated module, got: {msg}"
+    );
+}
+
 /// A cross-package call into a package the host has not registered aborts the transaction, and the
 /// message names the module it could not find.
 ///
