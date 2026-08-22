@@ -349,11 +349,11 @@ safe; a real deployment shipping independently released packages is not. Issue #
 
 **Nothing checks that the component lists every template the library defines.** Add a `Bond` to
 `token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
-`just lint` both stay green. The first `Command::create(&Bond { .. })` then fails at runtime with
-`Precondition on token#Bond failed: unknown template`, which blames the template rather than the
-missing list entry. The split is what makes it forgettable — when the templates and the `guest!`
-invocation shared a file, the omission was visible in one diff. Issue #39 carries it. **Edit the two
-crates together.**
+`just lint` both stay green. The first command built from `create_args(&Bond { .. }, CodeRef::new)`
+then fails at runtime with `Precondition on token#Bond failed: unknown template`, which blames the
+template rather than the missing list entry. The split is what makes it forgettable — when the templates and the
+`guest!` invocation shared a file, the omission was visible in one diff. Issue #39 carries it.
+**Edit the two crates together.**
 
 ### The importing package
 
@@ -440,40 +440,95 @@ template, as in Daml, is a convention here rather than something the compiler en
 
 ### A client builds commands from the same types
 
-The library crate is also what a **submitter** imports. `altcanton_execution::interp::Command` has
-two typed constructors, so a client never writes a code ref beside an untyped `serde_json::Value`:
+The library crate is also what a **submitter** imports. `altcanton-contract` gives a client two
+helpers, so it never writes a code ref beside an untyped `serde_json::Value`.
+
+**A client crate depends on three of this workspace's crates to build a typed command**, plus the
+package's library crate: `altcanton-contract` for the helpers, `altcanton-model` for `CodeRef`, and
+`altcanton-execution` for `Command`. That is one more than the untyped form needs, and it is the
+cost of the helpers living in the authoring crate rather than beside `Command`.
+
+**The Layer 3 demo does not do this yet, and it is the first thing most readers run.**
+`crates/altcanton-participant/examples/demo_layer3.rs` still writes
+`CodeRef::new("disclosure", "Shared")` and `choice: "Reveal".into()` by hand. It cannot use the
+helpers, because they need the template and choice *types* and the `disclosure` package is a single
+guest crate rather than a library crate plus a component. Issue #45 carries the split that would fix
+it. **Copy this section, not the demo.**
 
 ```rust
+use altcanton_contract::{create_args, exercise_args};
+use altcanton_execution::interp::Command;
+use altcanton_model::CodeRef;
 use token_lib::{Token, Transfer};
 
-Command::create(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 })?
-Command::exercise("2#0", &Transfer { to: "bob".into() })?
+let (code_ref, args) =
+    create_args(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 }, CodeRef::new)?;
+let create = Command::Create { code_ref, args };
+
+let (choice, arg) = exercise_args(&Transfer { to: "bob".into() })?;
+let exercise = Command::Exercise { target: "2#0".into(), choice: choice.into(), arg };
 ```
 
+**`create_args` takes the constructor, and the client passes `CodeRef::new`.** It cannot build a
+`CodeRef` itself. A `CodeRef` lives in `altcanton-model`, and `altcanton-contract` does not depend
+on that crate; taking the dependency would make every guest compile the model crate, `sha2`
+included, into wasm. So the helper stays in the authoring crate and the host needs no change, which
+is the shape the dispatch-codegen spec's §14 item 5 asked for.
+
+**Taking the constructor is also what puts the module and the name in the right order.** The
+obvious alternative hands the client two `&'static str` to order itself, and
+`CodeRef::new(name, module)` compiles. The command then fails as `ExErr::MissingModule`, which
+reports a submitter's typo as a missing package.
+
+**The pair moves to the parameter position rather than disappearing.** A client passing
+`|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still reaches
+that failure. What is gone is the transposition: `create_args(&token, CodeRef::new)` gives the
+client no two same-typed values to put in the wrong order. Write the call that way.
+
+**Returning a pair costs one hazard, and it applies to both helpers.** An atomic constructor that
+returned the whole `Command` could not be mis-assembled. A client with two templates in scope can
+pair one template's code ref with the other's arguments, and a client with two choices in scope can
+pair one
+choice's name with the other's argument. Measured, both blame the defining package for the
+submitter's mistake: `Precondition on token#Token failed: missing field 'issuer'` and
+`Controllers on token#Token failed: missing field 'to'`.
+
+**Two structurally compatible payloads make it silent.** The command then creates a contract with
+another template's values, or runs a choice against another choice's argument, and nothing errors.
+That is the tail issue #40 describes, reached by a different route.
+
+**Destructure and use field-init shorthand**, as the sample above does, and crossing a pair takes a
+deliberate rename rather than a transposition. Issue #44 carries both halves, and says why widening
+the constructor to close the create half would re-open issue #42's.
+
+§14 names only `create_args`. `exercise_args` is its counterpart, because a choice name written as a
+string carries the hazard a code ref written as a string did.
+
 Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
-Rust value. The untyped form reports the same failure through `ExErr::Trap`, so the typed one returns
-it rather than aborting.
+Rust value. They return the error rather than panicking, because a client writing the untyped pair
+calls `serde_json::to_value` itself and handles that `Result`. A helper that panicked would leave
+the client no recourse.
 
 **Serialization fails less often than you would expect, and that is the sharp edge.** Measured
 against `serde_json` 1: an out-of-range `i128` errors, but a non-finite `f64` becomes `null` and an
-integer map key becomes a string, both silently. So `Command::create` returns `Ok` for a template
+integer map key becomes a string, both silently. So `create_args` returns `Ok` for a template
 holding `f64::NAN`, and the null reaches the *defining* package's `precond`, which fails to decode it
-and reports as though the contract author were at fault. That coercion predates the typed
-constructors and applies equally to the untyped form. Issue #36 carries it.
+and reports as though the contract author were at fault. That coercion predates the helpers and
+applies equally to the untyped form. Issue #36 carries it.
 
-`Command::create` reads `T::MODULE` and `T::NAME` from the template type. `Command::exercise` reads
-the choice's `NAME` from the choice type, and never names its template: the host resolves the
-target's own code ref and routes by that.
+`create_args` reads `T::MODULE` and `T::NAME` from the template type and hands them to the
+constructor in that order. `exercise_args` reads the choice's `NAME` from the choice type, and never
+names its template: the host resolves the target's own code ref and routes by that.
 
-**That removes the code-ref typo hazard, not the wrong-target one.** `Command::exercise` drops
-`C::Tpl`, so nothing checks that `target` holds a contract the choice belongs to. Today a mismatch
-fails loudly — `no choice Transfer` — because no other package declares that name. Once two packages
-each declare a choice with the same `NAME` and structurally compatible arguments, the same call would
-run the *other* package's choice with the argument decoded as its type. Name a choice for what it
-does to its own template, and the collision stays unlikely. Issue #40 carries it.
+**That removes the code-ref typo hazard, not the wrong-target one.** `exercise_args` drops `C::Tpl`,
+so nothing checks that `target` holds a contract the choice belongs to. Today a mismatch fails
+loudly — `no choice Transfer` — because no other package declares that name. Once two packages each
+declare a choice with the same `NAME` and structurally compatible arguments, the same call would run
+the *other* package's choice with the argument decoded as its type. Name a choice for what it does
+to its own template, and the collision stays unlikely. Issue #40 carries it.
 
-Writing the pair by hand is the hazard the guests carried before `guest!` derived their dispatch. A
-typo in either half compiles, and the host then rejects a command naming code nobody wrote.
+Writing both halves by hand is the hazard the guests carried before `guest!` derived their dispatch.
+A typo in either half compiles.
 
 `Command`'s variants stay public, so the untyped form is still there for a client that has only
 strings — one reading a code ref off the wire, for instance.
@@ -673,16 +728,17 @@ and the sorted signatory and observer sets — so two creates with identical dat
 Update this document when any of these change:
 
 - in `crates/altcanton-contract/src/lib.rs`: the `Template` / `Choice` / `Ledger` trait method sets or
-  signatures; the typed helpers (`create` / `fetch` / `exercise`) or the dispatch helpers (`run_choice`,
-  `tpl_signatories`, `choice_controllers`, `choice_observers_of`, `choice_consuming`, `tpl_observers`,
-  `tpl_precond`, `encode`/`decode`); the `guest!` macro's invocation form, its reserved item names, and
-  its guards (`str_eq`, `count_pair`, `count_triple`, `ListedIn`); the `module!` macro;
+  signatures; the typed helpers (`create` / `fetch` / `exercise`), the client helpers (`create_args`,
+  `exercise_args`) or the dispatch helpers (`run_choice`, `tpl_signatories`, `choice_controllers`,
+  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `encode`/`decode`); the
+  `guest!` macro's invocation form, its reserved item names, and its guards (`str_eq`, `count_pair`,
+  `count_triple`, `ListedIn`); the `module!` macro;
 - in `crates/altcanton-contract/tests/ui/`: which rejection each case covers, or the stand-in
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
 - in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
   document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
-- in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, and the `Command::create` /
-  `Command::exercise` constructors a client builds typed commands with;
+- in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, which a client assembles from
+  what `create_args` and `exercise_args` return;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world

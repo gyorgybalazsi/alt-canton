@@ -10,6 +10,7 @@
 //! `market` defines `Listing` and imports the `token` package's Rust types from `token-lib`.
 //! `Mint` creates a `Token`; `Resell` exercises `Transfer` on one.
 
+use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -213,14 +214,25 @@ fn a_package_exercises_another_packages_choice() {
 // These two build the command from the Rust type instead, and from the *same* type the `token`
 // component compiles, because `token-lib` is a plain library crate both can depend on. That
 // sharing is what the library crate bought beyond the cross-package path itself.
+//
+// `create_args` and `exercise_args` live in `altcanton-contract`. Neither returns a `Command`,
+// because a `Command` carries an `altcanton_model::CodeRef` and the authoring crate does not depend
+// on the model crate — taking that dependency would make every guest compile it into wasm. So the
+// host needs no change, which is what §14 item 5 said.
+//
+// `create_args` takes `CodeRef::new` and calls it. That is how it can order the module and the name
+// without naming the type they go into.
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {
-    let cmd = Command::create(&Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 })
-        .unwrap();
+    let (code_ref, args) =
+        create_args(&Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 }, CodeRef::new)
+            .unwrap();
+    let cmd = Command::Create { code_ref, args };
 
-    // Nothing in the line above names the package or the template — the code ref came from the
-    // type. The assertion below does name both, which is the point: it checks what the type
+    // Nothing in the two statements above names the package or the template, and neither orders the
+    // module against the name — `create_args` hands both to `CodeRef::new`. The assertion below
+    // does name them, which is the point: it checks what the type
     // produced against what the package is called.
     let Command::Create { code_ref, .. } = &cmd else { panic!("expected a create command") };
     assert_eq!(*code_ref, CodeRef::new("token", "Token"));
@@ -240,7 +252,8 @@ fn a_client_builds_a_create_command_from_the_template_type() {
 fn a_client_builds_an_exercise_command_from_the_choice_type() {
     // The choice name came from the type, and the choice's template never appears: the host
     // resolves the target's own code ref and routes by that.
-    let cmd = Command::exercise("2#0", &Transfer { to: "bob".into() }).unwrap();
+    let (choice_name, arg) = exercise_args(&Transfer { to: "bob".into() }).unwrap();
+    let cmd = Command::Exercise { target: "2#0".into(), choice: choice_name.into(), arg };
     let Command::Exercise { choice, .. } = &cmd else { panic!("expected an exercise command") };
     assert_eq!(choice, "Transfer");
 
