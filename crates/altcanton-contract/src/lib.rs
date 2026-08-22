@@ -110,6 +110,9 @@ pub fn create_args<T: Template>(
 ///
 /// §14 names only `create_args`. This is its counterpart, because a choice name written as a
 /// string carries the hazard a code ref written as a string did.
+///
+/// Fails when the author's choice type does not serialize to JSON, on the terms `create_args`
+/// describes.
 pub fn exercise_args<C: Choice>(
     arg: &C,
 ) -> Result<(&'static str, serde_json::Value), serde_json::Error> {
