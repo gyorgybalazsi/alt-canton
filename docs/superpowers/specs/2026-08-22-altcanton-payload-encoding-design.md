@@ -88,6 +88,11 @@ before.
 chrono 0.4.45 is already in the tree via neo4rs, so it becomes a new **direct** dependency
 of `altcanton-store`, not a new compiled one.
 
+**Dropping serde nearly halves a fixture.** Measured by the spike on branch
+`spike/payload-encoding`: `counter_guest.wasm` goes from 196,168 bytes to 104,356, a 46.8%
+cut. Both are clean release builds in one worktree at one path, because issue #30 records
+that the fixtures are path-dependent.
+
 **The deletion is larger than the addition.** `crates/altcanton-model/src/fieldmap.rs`
 holds 166 lines of production code, and tests begin at line 167. The JSON machinery is
 **126 of those 166**. Lowering to a field map takes 59 lines, rebuilding JSON takes 50, and
@@ -229,6 +234,11 @@ checked rather than trusted.
 - **`PayloadField`** — may be a payload field. Implemented for every `PayloadInner`, and
   for `Option<T: PayloadInner>`.
 
+**Each inner type carries both impls, emitted by a macro.** A blanket
+`impl<T: PayloadInner> PayloadField for T` overlaps the `Option<T>` impl. Coherence does not
+reason about sealing, so it cannot see that `Option<U>` is never a `PayloadInner`. The
+spike hit this.
+
 Both seal through a private supertrait, so an author cannot opt a type back in.
 `#[diagnostic::on_unimplemented]` supplies the wording, and the pinned 1.97.1 toolchain
 carries it.
@@ -259,6 +269,12 @@ today through `to_wit`.
 
 So `altcanton-contract` still needs **no** dependency on `altcanton-model`. The constraint
 that shaped PR #43 holds unchanged, and no shared crate is introduced.
+
+**But a hand-written conversion sits between the two sides.** `altcanton-contract` cannot
+name `crate::bindings`, so it owns its own `Payload`, `Leaf`, `Scalar` and `ScalarLeaf`, and
+the `guest!` expansion converts. That is the same reason `CodeRef` is built inside the
+expansion today rather than passed through. The spike measured the conversion at about 90
+lines, and every guest binary carries a copy.
 
 ## 7. The boundary
 
@@ -378,7 +394,8 @@ rather than two conversions agreeing.
 
 **`serde_json` should leave the guests.** It is a direct dependency of `altcanton-contract`, and every
 guest depends on that crate by path. So all six fixtures compile it in today, at 185K to
-202K each. That shrink is **predicted, not measured**, and the spike measures it.
+202K each. The spike measured it for one guest: **196,168 bytes to 104,356**, a 46.8% cut. The other
+five are predicted from that, not measured.
 
 **The prediction has one escape.** A choice result is author-chosen bytes (§7), so an
 author may reach for `serde_json` there and keep it in the binary. No example contract
@@ -449,13 +466,14 @@ Both of this repo's documentation triggers fire, so both documents change.
 
 ## 15. Staging
 
-**A spike comes first**, in a throwaway worktree, against one example contract. It measures
-three things this spec asserts or predicts:
+**The spike has run**, on branch `spike/payload-encoding`, against `counter`. It answered
+all three questions, and `SPIKE-FINDINGS.md` on that branch carries the detail.
 
-1. Whether the derive survives a real guest. A green `cargo test -p altcanton-contract`
-   does not prove it, because the `bindings` module there is a hand-written stand-in.
-2. The fixture size change from dropping `serde_json`.
-3. The real diff size, which decides the staging below.
+1. The derive survives a real guest, and all three bans fire there with their wording.
+2. The fixture falls 46.8%, from 196,168 bytes to 104,356.
+3. The guest half is about 390 hand-written lines across 7 files, plus one regenerated
+   `bindings.rs` per guest. **The host half is unmeasured**, and stage 3 below is where
+   `lower` and `to_json` actually die, so it deserves its own spike before planning.
 
 **Then ordered pull requests**, each deleting the JSON path it replaces:
 
@@ -524,5 +542,8 @@ proves nothing.
    `altcanton-store/src/commit.rs` and `altcanton-view/src/pipeline.rs`, and the reserved-key
    lists exist as `RESERVED_CREATED` and `RESERVED` in the same two files. Each pair either
    converges or gets a recorded reason.
-5. **Structural transaction equality** is July's Open Point #6, and conformance comparison
+5. **One bad field produces three diagnostics** — from the assertion, the write path and
+   the read path. The spike measured it. Worth suppressing so an author sees one error per
+   mistake.
+6. **Structural transaction equality** is July's Open Point #6, and conformance comparison
    over typed leaves may settle it as a side effect. It is not scoped here.
