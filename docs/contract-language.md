@@ -351,17 +351,42 @@ ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
 `market`'s `guest!` lists `Listing`, `Mint` and `Resell`. `Token` and `Transfer` never appear there.
 The host asks each component about its own templates alone.
 
-### A package cannot define a choice on another package's template
+### A crate that declares a different package cannot define a choice on your template
 
-Two guards close this from opposite sides, and a ui case pins each:
+Two guards close that from opposite sides, and a ui case pins each:
 
 - Leave the foreign template out of `templates:`, and guard 4 rejects the choice with
   `the trait bound 'Token: ListedIn<AltcantonGuest>' is not satisfied`.
 - List it instead, and guard 1 rejects the template with
   `guest!: Token belongs to a different package than this crate's module!() declares`.
 
-That matches Daml, where a choice lives with its template. It falls out of the guards rather than
-being a rule anything adds.
+**A crate that declares the *same* package is a different matter, and the guards do not stop it.**
+`module!` is self-declared. A crate writing `altcanton_contract::module!("token")` is part of package
+`token` as far as the compiler is concerned, so it may list `token`'s templates and define its own
+choices on them:
+
+```rust
+altcanton_contract::module!("token");        // this crate defines no template
+use token_lib::{Token, Transfer};
+
+#[altcanton_contract::choice]
+impl Choice for Steal { type Tpl = Token; /* … */ }   // compiles
+
+altcanton_contract::guest! { templates: [Token], choices: [Transfer, Steal] }
+```
+
+Guard 1 passes, because `Token::MODULE` equals what this crate declares. Guard 4 passes, because
+`Token` is listed. Measured on 2026-08-22.
+
+**So the guards enforce consistency within a declaration, not authority over a package name.** They
+keep one `guest!` invocation coherent. They cannot tell you whether a crate is entitled to call
+itself `token`, and neither can the host: the registry maps a module name to whichever component an
+operator points it at. Package identity is a deployment fact, not a compile-time one. Issue #38
+carries it.
+
+Within one package this is the ordinary shape and not an attack: `token`'s own component lists
+`token-lib`'s templates and could reasonably add a choice. The rule that a choice lives with its
+template, as in Daml, is a convention here rather than something the compiler enforces.
 
 ### A client builds commands from the same types
 

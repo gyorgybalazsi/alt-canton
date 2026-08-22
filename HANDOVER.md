@@ -7,10 +7,14 @@ first, as PRs #31 and #32.
 **Read the "Decisions taken while the pilot slept" section.** This sub-project ran autonomously after
 the plan was verified, and every judgment call is listed there for you to overrule.
 
-**It was then reviewed twice, and both rounds found real defects.** Round 1 found that the marker
+**It was then reviewed four times, and every round found something.** Round 1 found that the marker
 change had silently broken guard 1. Round 2 found two defects that round 1's own fixes introduced —
 a doc quoting a message the fix had replaced, and a doc naming three failure modes of which two were
-not failures. Re-reviewing after fixing is what caught them.
+not failures. Round 3 found no correctness bugs. Round 4 found that a claim repeated in four places
+was false: the guards stop a crate declaring a *different* package, and nothing stops one declaring
+the *same* package. **Re-reviewing after fixing is what caught rounds 2 and 4**, and round 4's finding
+is the same shape as round 1's — the marker change removed an accidental protection, and the first fix
+closed only half of it.
 
 ## Where the project is
 
@@ -215,6 +219,13 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   set. Six fixtures now, so slightly worse. Not a blocker.
 - **#34** — cross-package contract id derivation was never examined. Filed by this sub-project, and
   linked from the spec's §12.
+- **#38** — `module!` is self-declared, so a crate writing `module!("token")` is part of package
+  `token` to the compiler and may define choices on its templates. Until this work the orphan rule
+  made that impossible; the marker change removes the restriction on purpose, because it is what lets
+  a component serve a library crate's templates. The guards enforce consistency within a declaration,
+  not authority over a package name. Same root cause as #37.
+- **#39** — nothing checks that a component lists every template its library crate defines. Add one to
+  `token-lib` and forget it in `token`, and everything compiles and stays green.
 - **#37** — nothing ties a registered module id to the package its component serves. A swapped path
   or a copy-pasted `module!` starts cleanly and turns a deployment fault into a contract-logic
   rejection. This work closed the two neighbouring cases — a module registered twice, and one not

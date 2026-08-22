@@ -87,7 +87,9 @@ pub trait ListedIn<G> {}
 /// guest is, so `#[deny(unreachable_patterns)]` inside this expansion would be inert. A
 /// const-evaluation panic is a hard error and crosses the crate boundary. See the design spec §7.5.
 ///
-/// `templates` lists what this package defines, never what it imports.
+/// `templates` lists what this **package** defines, never what another package defines. A component
+/// crate that merely imports its package's templates from a library crate still lists them — that is
+/// the cross-package shape, and `example-contracts/token` is it.
 ///
 /// The expansion declares `HostLedger`, `Component` and `AltcantonGuest` in the calling crate, and
 /// it resolves the generated bindings at `crate::bindings`.

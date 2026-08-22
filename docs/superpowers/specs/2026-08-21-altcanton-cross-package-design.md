@@ -189,11 +189,19 @@ altcanton_contract::guest! { templates: [Listing], choices: [Mint, Resell] }
 `Token` and `Transfer` are never listed there. The host asks each component about
 its own templates alone, and routes every call by the code ref it receives.
 
-A package therefore cannot define a choice on another package's template. Guard 1
-rejects a listed template from another module, and a choice's template must be
-listed. That matches Daml, where choices live with their template. It is a
-consequence of the guards rather than a rule this spec adds, and §12 records that
-it is untested.
+A crate that declares a *different* package therefore cannot define a choice on this
+package's template. Guard 1 rejects a listed template from another module, and a
+choice's template must be listed, so the two close it from opposite sides.
+
+**A crate declaring the same package can**, and the guards do not stop it.
+`module!` is self-declared, so a crate writing `module!("token")` is part of
+package `token` to the compiler, may list `token`'s templates, and may define its
+own choices on them. Measured on 2026-08-22, after review round 4 of PR #35: the
+program compiles and `cargo component build` produces a component. Before the
+marker change the orphan rule made it impossible, which is why this section
+originally claimed more than it now can. **Issue #38 carries it**, and it shares a
+root cause with #37: nothing binds a crate, or a registered id, to the package it
+claims.
 
 ## 6. How far the split goes
 

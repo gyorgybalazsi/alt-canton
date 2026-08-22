@@ -5,10 +5,13 @@
 //! host asks each component about its own templates alone, and routes every call by the code ref it
 //! receives. Guard 1 rejects a listed template from another module, and that rejection is correct.
 //!
-//! A consequence worth knowing: a package cannot define a choice on another package's template.
-//! Guard 1 rejects the foreign template, and guard 4 requires a choice's template to be listed, so
-//! the two guards close it from both sides. That matches Daml, where choices live with their
-//! template.
+//! A consequence worth knowing: this crate cannot define a choice on `token`'s template, because it
+//! declares a different package. Guard 1 rejects the foreign template, and guard 4 requires a
+//! choice's template to be listed, so the two guards close it from both sides.
+//!
+//! A crate declaring `module!("token")` is another matter — the guards treat it as part of that
+//! package. `module!` is self-declared, so package identity is a deployment fact rather than a
+//! compile-time one. Issue #38.
 #[allow(warnings)]
 mod bindings;
 
