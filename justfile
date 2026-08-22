@@ -150,13 +150,24 @@ build-contracts:
 # go red in each crate. A cell that reads 0 where the table says otherwise means a test stopped
 # guarding what it was written to guard.
 #
-# Run it whenever you add a test to either crate, and paste the output into the table. Three
-# hand-taken readings in that section went stale as tests arrived, which is why this exists.
+# Run it whenever you add a test to either crate. **It prints the table's rows as markdown**, so
+# replace the whole block between the header row and the blank line after it. Do not edit a cell:
+# three hand-taken readings in that section went stale as tests arrived, which is why this exists.
 #
-# **A 0 must mean "every test passed", never "nothing was measured."** Three ways it could have lied
-# and no longer can: a sabotage whose pattern matches nothing is a no-op, so `subst` fails when the
-# file does not change; a crate that fails to compile prints `did not compile` rather than 0; and
-# `cargo test` stops at the first failing target, so every run passes `--no-fail-fast`.
+# **A 0 must mean "every test passed", never "nothing was measured."** Six ways it could have lied
+# and no longer can:
+#
+#   1. A sabotage whose pattern matches nothing is a no-op. `sed` exits 0 on no match, so `subst`
+#      fails when the file does not change.
+#   2. A pattern that drifts onto a `///` line changes the file without sabotaging anything, because
+#      both helpers' rustdoc quotes their shapes. `subst` requires a changed line that is code.
+#   3. A crate that fails to build prints `did not build` rather than 0, and the probe's own error
+#      goes to stderr so the cause is visible rather than guessed at.
+#   4. A run that fails without naming a test — an abort, a `process::exit`, a harness error —
+#      prints `failed without naming a test`. It is reported even when another target did name one.
+#   5. `cargo test` stops at the first failing target, so every run passes `--no-fail-fast`.
+#   6. The `altcanton-execution` targets are discovered rather than hardcoded, so a helper assertion
+#      added to another target still reaches a cell.
 #
 # It edits `crates/altcanton-contract/src/lib.rs` in place and restores it with `git checkout`, so
 # it refuses to start when that file has uncommitted changes.
@@ -168,39 +179,56 @@ sabotage:
       echo "refusing to run: $lib has uncommitted changes, and this recipe restores it with git checkout" >&2
       exit 1
     fi
+    # Prints one table cell: a count and the tests that went red, or why the reading is not a count.
     reds() {
       local args=(-q -p "$1" --no-fail-fast)
       shift
       local t; for t in "$@"; do args+=(--test "$t"); done
-      if ! cargo test "${args[@]}" --no-run >/dev/null 2>&1; then
-        echo "did not compile"
+      local probe
+      if ! probe=$(cargo test "${args[@]}" --no-run 2>&1); then
+        # Any cargo failure lands here, not only a compile error, so print it rather than name a
+        # cause. A lock conflict and a type error must not read the same in the table.
+        printf '%s\n' "$probe" | tail -3 >&2
+        echo "did not build"
         return
       fi
-      local out status red
+      local out status red n failed_targets reported_targets
       out=$(cargo test "${args[@]}" 2>&1) && status=0 || status=$?
+      n=$(printf '%s\n' "$out" | grep -c 'FAILED$' || true)
       red=$(printf '%s\n' "$out" | grep 'FAILED$' \
-        | sed -e 's/^test //' -e 's/^tests:://' -e 's/ *-* *FAILED$//' | paste -sd, -)
-      if [ -z "$red" ] && [ "$status" -ne 0 ]; then
-        # The run failed and named no test: an abort, a process::exit, a harness error. Reporting 0
-        # here would say "measured, nothing caught it" about a run that measured nothing.
+        | sed -e 's/^test //' -e 's/^tests:://' -e 's/ *-* *FAILED$//' | sed 's/^/`/;s/$/`/' | paste -sd, - | sed 's/,/, /g')
+      # A target that aborts prints `error: test failed` with no `test result: FAILED` of its own.
+      # Comparing the two counts catches a target that died without naming a test, including when a
+      # different target did name one — where counting only the named failures reads as a full pass.
+      failed_targets=$(printf '%s\n' "$out" | grep -c '^error: test failed' || true)
+      reported_targets=$(printf '%s\n' "$out" | grep -c '^test result: FAILED' || true)
+      if [ "$failed_targets" -gt "$reported_targets" ]; then
+        echo "a target failed without naming a test (exit $status)${red:+; others: $red}"
+        return
+      fi
+      if [ "$status" -ne 0 ] && [ "$n" -eq 0 ]; then
         echo "failed without naming a test (exit $status)"
         return
       fi
-      echo "${red:-0}"
+      if [ "$n" -eq 0 ]; then echo 0; else echo "$n red: $red"; fi
     }
     # Measure every altcanton-execution test target that names a helper, not a hardcoded one: a
     # helper assertion added to another target would otherwise never reach a cell.
-    exec_targets=$(grep -rl 'create_args\|exercise_args' crates/altcanton-execution/tests/ \
+    # `-maxdepth 1` and `-name '*.rs'`: `tests/common/mod.rs` would yield `--test mod`, which is not
+    # a target, and `tests/fixtures/*.wasm` are scanned by a recursive grep for no reason.
+    exec_targets=$(find crates/altcanton-execution/tests -maxdepth 1 -name '*.rs' \
+      -exec grep -l 'create_args\|exercise_args' {} + \
       | xargs -n1 basename | sed 's/\.rs$//' | sort)
     if [ -z "$exec_targets" ]; then
       echo "no altcanton-execution test target names a helper; the table's second column is empty" >&2
       exit 1
     fi
+    # One markdown row, ready to paste over the matching row in HANDOVER.md.
     report() {
-      echo "  $1"
-      echo "    altcanton-contract:  $(reds altcanton-contract)"
-      echo "    altcanton-execution: $(reds altcanton-execution $exec_targets)"
+      echo "| $1 | $(reds altcanton-contract) | $(reds altcanton-execution $exec_targets) |"
     }
+    echo "| Sabotage | \`altcanton-contract\` | \`altcanton-execution\` |"
+    echo "|---|---|---|"
     # `sed -i` differs between BSD and GNU, and getting it wrong leaves a stray `lib.rs-e` behind.
     # `sed` exits 0 when its pattern matches nothing, so check the file actually changed: a drifted
     # pattern would otherwise measure an unsabotaged tree and report a green suite as lost coverage.
@@ -219,16 +247,16 @@ sabotage:
     }
     trap 'git checkout -- "$lib"; rm -f "$lib.tmp"' EXIT
     subst 's/Ok((code_ref(T::MODULE, T::NAME)/Ok((code_ref(T::NAME, T::MODULE)/'
-    report "S1 hand T::NAME, T::MODULE to the constructor in create_args"
+    report "Hand \`T::NAME\`, \`T::MODULE\` to the constructor in \`create_args\`"
     git checkout -- "$lib"
     subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/let _ = arg; Ok((<C as Choice>::NAME, serde_json::Value::Null))/'
-    report "S2 discard arg in exercise_args, answer Value::Null"
+    report "Discard \`arg\` in \`exercise_args\`, answer \`Value::Null\`"
     git checkout -- "$lib"
     subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/Ok((<C as Choice>::Tpl::NAME, serde_json::to_value(arg)?))/'
-    report "S3 read <C as Choice>::Tpl::NAME in exercise_args"
+    report "Read \`<C as Choice>::Tpl::NAME\` in \`exercise_args\`"
     git checkout -- "$lib"
     subst 's/serde_json::to_value(tpl)?))/serde_json::to_value(tpl).unwrap()))/'
-    report "S4 replace create_args' ? with .unwrap()"
+    report "Replace \`create_args\`' \`?\` with \`.unwrap()\`"
     git checkout -- "$lib"
     subst 's/serde_json::to_value(arg)?))/serde_json::to_value(arg).unwrap()))/'
-    report "S5 replace exercise_args' ? with .unwrap()"
+    report "Replace \`exercise_args\`' \`?\` with \`.unwrap()\`"

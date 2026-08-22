@@ -89,7 +89,7 @@ Measure the suite in five groups, never one command.
 | `just test-contracts` | 7 passed | 7 |
 | `just lint` | exit 0, 7 warnings | the same 7 |
 
-**Every row was measured at `4d7958d`, the branch head, in one pass.** The rows used to carry
+**Every row was measured in one pass at the commit this file was last edited for.** The rows used to carry
 different commits, and review found the pointer stale: the workspace row had moved four times while
 the sentence naming its commit had not. Re-measure the whole table rather than one row.
 
@@ -153,19 +153,23 @@ that is not a code change.
 
 Each sabotage was run one at a time, against **both** crates by name, with the file restored from
 `HEAD` afterwards and checked byte-identical. **Every cell below was re-read at this commit by one
-recipe**, `just sabotage`, because a reading taken by hand goes stale the moment a test is added. The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` and two in
+recipe**, `just sabotage`, because a reading taken by hand goes stale the moment a test is added.
+The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` and two in
 `altcanton-execution`.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` |
 |---|---|---|
-| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_…`, `each_helper_reads_…` | 1 red: `a_client_builds_a_create_command_…` |
-| Discard `arg` in `exercise_args`, answer `Value::Null` | 2 red: `exercise_args_reads_…`, `exercise_args_returns_…` | 1 red: `a_client_builds_an_exercise_command_…` |
-| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 3 red: `exercise_args_reads_…`, `exercise_args_answers_null_…`, `each_helper_reads_…` | 1 red: `a_client_builds_an_exercise_command_…` |
-| Replace `create_args`' `?` with `.unwrap()` | 1 red: `create_args_returns_…` | 0 |
-| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: `exercise_args_returns_…` | 0 |
+| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_the_module_and_the_name_to_the_constructor_in_order`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both` | 1 red: `a_client_builds_a_create_command_from_the_template_type` |
+| Discard `arg` in `exercise_args`, answer `Value::Null` | 2 red: `exercise_args_returns_the_serialization_error_rather_than_panicking`, `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` |
+| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 3 red: `exercise_args_answers_null_for_a_fieldless_choice`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` |
+| Replace `create_args`' `?` with `.unwrap()` | 1 red: `create_args_returns_the_serialization_error_rather_than_panicking` | 0 |
+| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: `exercise_args_returns_the_serialization_error_rather_than_panicking` | 0 |
 
 **Each of the eight helper tests is reddened by at least one sabotage, and no sabotage reddens all
-eight.** That is what naming the tests buys: a count alone shows neither.
+eight.** That is what naming the tests buys: a count alone shows neither. The rows above are the
+recipe's own output, pasted whole. It prints markdown for that reason: an earlier form printed a
+different shape from the table, so a reader had to hand-transcribe, which is the staleness the
+recipe exists to prevent.
 
 **`just sabotage` produces this table. Re-run it whenever you add a test; do not edit a cell.** The
 recipe applies each sabotage, prints the failing test names per crate, and restores the file. It
@@ -179,16 +183,22 @@ was trusted:
   fails when the file did not change.
 - A pattern that drifts onto a `///` line changes the file without sabotaging anything — both
   helpers' rustdoc quotes their shapes. The recipe requires a changed line that is code.
-- A sabotage that does not compile used to print `0`, the same as full coverage loss. It prints
-  `did not compile`.
+- A sabotage that does not build used to print `0`, the same as full coverage loss. It prints
+  `did not build`, and the probe's own error goes to stderr — a lock conflict and a type error must
+  not read the same in a table.
 - A run that fails without naming a test — an abort, a `process::exit`, a harness error — used to
-  print `0` too. It prints `failed without naming a test` with the exit status.
+  print `0` too. It says so with the exit status. **It says so even when another target did name a
+  failing test**, which would otherwise read as a complete measurement: a target that aborts prints
+  `error: test failed` with no `test result: FAILED` of its own, and the recipe compares those two
+  counts.
 - `cargo test` stops at the first failing target, so a failure in `tests/compile_fail.rs` never
   reached a cell. Every run passes `--no-fail-fast`. Measured: with both targets failing, the plain
   form reports two and `--no-fail-fast` reports three.
 - The `altcanton-execution` column was pinned to one test target, so a helper assertion added to
   another would never reach a cell. The targets are discovered by grepping that crate's tests for
-  the helper names, and the recipe fails if none names one.
+  the helper names, and the recipe fails if none names one. It looks only at `*.rs` at depth 1: a
+  recursive grep would turn `tests/common/mod.rs` into `--test mod`, which is not a target, and the
+  whole column would read `did not build`.
 
 Three readings in this section were wrong before the recipe existed. Two were taken with
 `cargo test -p altcanton-contract` alone — **a workspace run does not save you, because it stops at
@@ -227,11 +237,11 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Twenty-one rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and eleven were run by a different reviewer: 10, and 12 to 21.**
-Twenty of the twenty-one found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Twenty-two rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and twelve were run by a different reviewer: 10, and 12 to 22.**
+Twenty-one of the twenty-two found something; round 5 found nothing.
 
-**Every one of the eleven outside rounds found something no self-read had.** That is the number worth
+**Every one of the twelve outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
 measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
 adds came from an outside round, not from the author.**
@@ -259,13 +269,18 @@ adds came from an outside round, not from the author.**
 | 19 | **other** | **The table said to run a script the repo did not contain.** Plus: the helpers have no non-test caller | `d7a4ad7` |
 | 20 | **other** | **Three ways the new recipe could report `0` for a measurement that never happened** | `25a5097` |
 | 21 | **other** | **Three more of them**, plus a stale commit pointer under the verified-state table | `4d7958d` |
+| 22 | **other** | **Six more**, including a recipe whose output no reader could paste into the table it fed | below |
 
 **Rounds 13 and 16 and 18 to 21 are one chain, and it is the most instructive thing here.** Round 13
 found a reading taken in one crate. Round 16 built a table so readings would stop going stale. Round
 18 found a row of that table stale. Round 19 found the script the table claimed to come from was not
 in the repo. Round 20 found that script, once written, could report `0` three ways when nothing had
 been measured. Round 21 found three more, and a stale commit pointer under the other table.
-**Six fixes, each correct, each moving the same defect one level down.** A measurement apparatus
+Round 22 found the recipe's header still claiming three guards where six stood, a target
+discovery that would break on a `tests/common/mod.rs`, and — the one that matters —
+**a recipe whose output no reader could paste into the table it fed**, because it printed a
+different shape. It prints markdown now, and the table above is its output pasted whole.
+**Seven fixes, each correct, each moving the same defect one level down.** A measurement apparatus
 needs the same scrutiny as the thing it measures, and it does not get that for free by being an
 apparatus. **Six guards now stand between a `0` and a reader**, and each was made to fire before it
 was trusted.
@@ -366,7 +381,7 @@ is that script now. Re-run it when you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Eleven outside rounds ran here and all eleven found something ten self-reads had not**,
+  was true. **Twelve outside rounds ran here and all twelve found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
@@ -375,7 +390,7 @@ is that script now. Re-run it when you add a test; do not edit a cell.
   that panics with the real error takes two minutes.
 - **A `0` from a measurement script must mean "measured, found nothing", never "did not measure".**
   `just sabotage` could report `0` three ways without measuring: a pattern that matched nothing, a
-  sabotage that did not compile, and `cargo test` stopping at the first failing target. All three
+  sabotage that did not build, and `cargo test` stopping at the first failing target. All three
   are closed and each guard was made to fire before it was trusted.
 - **A comparison needs a control that says it can detect anything.** This branch's fixture A/B
   reported "identical", which is also what a build that never re-ran reports. A one-character change
