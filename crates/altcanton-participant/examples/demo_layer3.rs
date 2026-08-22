@@ -32,7 +32,13 @@
 //! consuming flags and the content-addressed ids are all the contracts' own
 //! work rather than this file's. Run `just build-contracts` first, or use
 //! `just demo-layer3-up`, which does it for you.
+//!
+//! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
+//! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
+//! package name or a choice name as a string — including the interpreter registration, which reads
+//! `Shared::MODULE`. That is what those helpers are for.
 
+use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::{Action, Transaction};
@@ -42,6 +48,8 @@ use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
+use altcanton_contract::Template as _;
+use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -92,7 +100,10 @@ fn author(known: &[Authored], seed: u8, commands: &[Command]) -> Result<Transact
         let obs: Vec<&str> = c.observers.iter().map(|s| s.as_str()).collect();
         reader.insert(&c.id, c.code_ref.clone(), c.args.clone(), &sigs, &obs);
     }
-    let interp = Interpreter::new(vec![("disclosure".into(), wasm_path().into())])?
+    // `Shared::MODULE`, not `"disclosure"`. Guard 1 makes the component's `module!` match the
+    // library's, so this is the last place a package name could have been written by hand — and a
+    // wrong one here fails at runtime with `MissingModule`, which no test covers.
+    let interp = Interpreter::new(vec![(Shared::MODULE.into(), wasm_path().into())])?
         .with_reader(Rc::new(reader));
     interp
         .run_commands(vec![party("alice")], Seed([seed; 32]), commands)
@@ -120,10 +131,11 @@ fn scenario() -> Result<Scenario, BoxError> {
     let mut known: Vec<Authored> = Vec::new();
     let mut steps: Vec<(String, Transaction)> = Vec::new();
 
-    let shared_tx = author(&known, 0, &[Command::Create {
-        code_ref: CodeRef::new("disclosure", "Shared"),
-        args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
-    }])?;
+    let (code_ref, args) = create_args(
+        &Shared { owner: "alice".into(), watcher: "bob".into(), amount: 100 },
+        CodeRef::new,
+    )?;
+    let shared_tx = author(&known, 0, &[Command::Create { code_ref, args }])?;
     record(&shared_tx, &mut known);
     let shared = known.last().expect("Shared was created").id.clone();
     steps.push((
@@ -131,10 +143,8 @@ fn scenario() -> Result<Scenario, BoxError> {
         shared_tx,
     ));
 
-    let private_tx = author(&known, 1, &[Command::Create {
-        code_ref: CodeRef::new("disclosure", "Private"),
-        args: serde_json::json!({"owner": "alice", "amount": 7}),
-    }])?;
+    let (code_ref, args) = create_args(&Private { owner: "alice".into(), amount: 7 }, CodeRef::new)?;
+    let private_tx = author(&known, 1, &[Command::Create { code_ref, args }])?;
     record(&private_tx, &mut known);
     let private = known.last().expect("Private was created").id.clone();
     steps.push((
@@ -142,10 +152,11 @@ fn scenario() -> Result<Scenario, BoxError> {
         private_tx,
     ));
 
+    let (choice, arg) = exercise_args(&Reveal { to: "bob".into() })?;
     let reveal_tx = author(&known, 2, &[Command::Exercise {
         target: private.clone(),
-        choice: "Reveal".into(),
-        arg: serde_json::json!({"to": "bob"}),
+        choice: choice.into(),
+        arg,
     }])?;
     record(&reveal_tx, &mut known);
     let revealed = known.last().expect("Reveal created a Revealed").id.clone();
@@ -158,11 +169,13 @@ fn scenario() -> Result<Scenario, BoxError> {
         reveal_tx,
     ));
 
+    // One `exercise_args(&Archive)` serves both archivals below. The choice's own template never
+    // reaches the command: the host resolves the target's code ref and routes by that.
+    let (choice, arg) = exercise_args(&Archive)?;
     let archive_tx = author(&known, 3, &[Command::Exercise {
         target: shared.clone(),
-        choice: "Archive".into(),
-        // `Archive` is a unit struct, so its argument is null rather than {}.
-        arg: serde_json::json!(null),
+        choice: choice.into(),
+        arg: arg.clone(),
     }])?;
     steps.push((
         "archive the Shared contract — a consuming exercise informs the target's \
@@ -177,9 +190,8 @@ fn scenario() -> Result<Scenario, BoxError> {
     // real double spend from a stale view, not a synthetic one.
     let replay_tx = author(&known, 4, &[Command::Exercise {
         target: shared.clone(),
-        choice: "Archive".into(),
-        // `Archive` is a unit struct, so its argument is null rather than {}.
-        arg: serde_json::json!(null),
+        choice: choice.into(),
+        arg,
     }])?;
     steps.push((
         "archive it again from a stale view — both participants hold it archived, \
@@ -191,7 +203,12 @@ fn scenario() -> Result<Scenario, BoxError> {
 
     Ok(Scenario {
         steps,
-        contracts: vec![("Shared", shared), ("Private", private), ("Revealed", revealed)],
+        // The captions come from the types too, so a rename cannot leave the printout lying.
+        contracts: vec![
+            (Shared::NAME, shared),
+            (Private::NAME, private),
+            (Revealed::NAME, revealed),
+        ],
     })
 }
 

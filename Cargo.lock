@@ -94,11 +94,13 @@ dependencies = [
 name = "altcanton-participant"
 version = "0.1.0"
 dependencies = [
+ "altcanton-contract",
  "altcanton-execution",
  "altcanton-model",
  "altcanton-proto",
  "altcanton-sync",
  "altcanton-view",
+ "disclosure-lib",
  "neo4rs",
  "serde_json",
  "testcontainers",
@@ -893,6 +895,14 @@ dependencies = [
  "libc",
  "redox_users",
  "winapi",
+]
+
+[[package]]
+name = "disclosure-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "serde",
 ]
 
 [[package]]

@@ -98,11 +98,13 @@ test: test-contracts
 
 # Run each example crate's own tests on the host target. They sit outside the workspace, so
 # `cargo test --workspace` does not reach them. Each one pins the code refs the host registers.
-# `token-lib` is a plain library rather than a component, and it is where the `token` package's
-# templates live; `token` and `market` are the components that cross the package boundary.
+# `token-lib` and `disclosure-lib` are plain libraries rather than components, and they are where
+# their packages' templates live; `token` and `market` are the components that cross the package
+# boundary, and `disclosure` is the component the Layer 3 demo drives.
 test-contracts:
     cd example-contracts/counter && cargo test
     cd example-contracts/iou && cargo test
+    cd example-contracts/disclosure-lib && cargo test
     cd example-contracts/disclosure && cargo test
     cd adversarial-guests/probes && cargo test
     cd example-contracts/token-lib && cargo test
@@ -113,7 +115,7 @@ test-contracts:
 #
 # The example crates need their own invocations. They sit outside the workspace, so
 # `cargo clippy --workspace` never reaches them, and three unused imports once shipped because of
-# that. All seven are clean, so they carry `-D warnings` and this recipe actually fails on a new one.
+# that. All eight are clean, so they carry `-D warnings` and this recipe actually fails on a new one.
 # `cargo clippy` exits 0 on warnings, so without that flag these lines would print and pass.
 #
 # The workspace line cannot carry it: seven warnings stand there on purpose, and the README says so.
@@ -121,6 +123,7 @@ lint:
     cargo clippy --workspace --all-targets
     cd example-contracts/counter && cargo clippy --all-targets -- -D warnings
     cd example-contracts/iou && cargo clippy --all-targets -- -D warnings
+    cd example-contracts/disclosure-lib && cargo clippy --all-targets -- -D warnings
     cd example-contracts/disclosure && cargo clippy --all-targets -- -D warnings
     cd adversarial-guests/probes && cargo clippy --all-targets -- -D warnings
     cd example-contracts/token-lib && cargo clippy --all-targets -- -D warnings
