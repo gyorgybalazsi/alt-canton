@@ -402,3 +402,39 @@ async fn resolve_contract_rejects_a_node_with_no_template_module() {
     };
     assert!(msg.contains("template_module"), "the error should name the property, got: {msg}");
 }
+
+/// `_lock` is not a structural property a reader sees, so it is easy to miss.
+/// This module sets it on the target of an exercise or a fetch and removes it at
+/// the end of the commit. Before it joined the reserved list, a contract created
+/// with a `_lock` payload field kept the field until something targeted it, and
+/// the first exercise deleted it: `resolve_contract` returned
+/// `FieldMap({"v": Int(1)})` where the payload held `_lock` too. The id was
+/// hashed from the payload that still had it.
+#[tokio::test]
+async fn a_payload_field_named_lock_is_rejected_rather_than_silently_deleted() {
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-lock".into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"_lock" => 7i64, "v" => 1i64} })] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("_lock"), "{err:?}");
+}
+
+/// `tmp_tx` marks an `altcanton-view` `Transaction` node, and that module strips
+/// it from every node in the transaction. This module never writes it, so the
+/// guard here protects a contract the other writer would later damage.
+#[tokio::test]
+async fn a_payload_field_named_tmp_tx_is_rejected() {
+    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-tmp-tx".into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"tmp_tx" => 7i64} })] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("tmp_tx"), "{err:?}");
+}

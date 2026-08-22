@@ -292,7 +292,10 @@ fn create_with_payload(cid: &str, sig: &str, args: altcanton_model::FieldMap) ->
 async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    for key in ["offset", "contract_id", "template_module", "template_name", "tmp_tx", "tmp_offset"] {
+    // The literal list, not `RESERVED_CREATED` itself. Reading the constant would
+    // make the test agree with any list, including a wrong one.
+    for key in ["offset", "contract_id", "template_module", "template_name", "tmp_offset",
+                "tmp_idx", "tmp_tx", "_lock"] {
         let tx = create_with_payload("cx", "alice", fm!{key => 1i64});
         let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
         assert!(
@@ -305,6 +308,21 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
             .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 0"))
             .await.unwrap();
     }
+}
+
+/// `choice_name` was on this module's reserved list and is not on the shared one.
+/// It belongs to an `Exercised` node, and no writer sets or removes it on a
+/// `Created` node, so a payload may use the name. This is the widening the
+/// converged list brought, and it needs its own evidence.
+#[tokio::test]
+async fn a_payload_field_named_choice_name_applies_and_reads_back() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let tx = create_with_payload("c0", "alice", fm!{"choice_name" => "Transfer", "v" => 1i64});
+    assert!(matches!(apply_sequenced(&store, 0, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+
+    let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
+    assert_eq!(row.arguments, fm!{"choice_name" => "Transfer", "v" => 1i64});
 }
 
 /// A peer can put any i64 in a timestamp leaf, and chrono cannot represent every one.

@@ -16,6 +16,7 @@
 //! roots — see the tree-wiring step below.
 
 use crate::store::ParticipantStore;
+use altcanton_store::commit::{scalar_to_bolt, RESERVED_CREATED};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -24,15 +25,6 @@ use altcanton_validation::{
 };
 use neo4rs::query;
 use std::collections::BTreeSet;
-
-/// Structural properties an event node carries. A payload field with one of
-/// these names would overwrite it, so it is rejected rather than written.
-/// `tmp_*` are transient markers this module strips before commit; a payload
-/// field named after one would be stripped with them and vanish in silence.
-const RESERVED: &[&str] = &[
-    "contract_id", "template_module", "template_name", "choice_name", "offset", "tmp_offset",
-    "tmp_idx", "tmp_tx",
-];
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ApplyOutcome {
@@ -96,7 +88,7 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
                 return Err("a payload field has an empty name".to_string());
             }
             let key = format!("{prefix}{k}");
-            if RESERVED.contains(&key.as_str()) {
+            if RESERVED_CREATED.contains(&key.as_str()) {
                 return Err(format!("payload field `{key}` collides with a structural property"));
             }
             // Same reason as the reserved names: left to the write path an unrepresentable
@@ -362,7 +354,7 @@ async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, fm
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
     for (k, scalar) in fm.0.iter() {
         let key = format!("{prefix}{k}");
-        if RESERVED.contains(&key.as_str()) {
+        if RESERVED_CREATED.contains(&key.as_str()) {
             return Err(StoreError::Backend(format!("payload key `{key}` collides with a structural property")));
         }
         props.insert(key, scalar_to_bolt(scalar)?);
@@ -371,35 +363,4 @@ async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, fm
         .param("s", s).param("i", idx as i64).param("props", props))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     Ok(())
-}
-
-fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> Result<neo4rs::BoltType, StoreError> {
-    use altcanton_model::fieldmap::Scalar;
-    Ok(match s {
-        Scalar::Int(i) => neo4rs::BoltType::from(*i),
-        Scalar::Bool(b) => neo4rs::BoltType::from(*b),
-        Scalar::Str(x) => neo4rs::BoltType::from(x.clone()),
-        Scalar::List(items) => {
-            // Neo4j refuses a collection inside a collection; see altcanton-store's copy.
-            let v: Vec<neo4rs::BoltType> = items.iter()
-                .map(|it| match it {
-                    Scalar::List(_) => Err(StoreError::Backend(
-                        "a nested list is not storable as a Neo4j property".into())),
-                    other => scalar_to_bolt(other),
-                })
-                .collect::<Result<_, _>>()?;
-            neo4rs::BoltType::from(v)
-        }
-        // Fallible for the reason altcanton-store's copy records: chrono cannot represent
-        // every i64 of micros, and substituting the epoch would store a value the contract
-        // id was not hashed from.
-        Scalar::Timestamp(t) => {
-            let dt = chrono::DateTime::from_timestamp_micros(*t).ok_or_else(|| {
-                StoreError::Backend(format!(
-                    "timestamp {t} is outside the range a Neo4j temporal value can hold"
-                ))
-            })?;
-            neo4rs::BoltType::from(dt.fixed_offset())
-        }
-    })
 }
