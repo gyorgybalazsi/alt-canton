@@ -16,6 +16,8 @@
 - **`num` accepts `i64` only.** Not `i32`, not `u32`. Confirmed by the pilot 2026-08-22.
 - **Payloads are flat.** A field name is one identifier and carries no dot. Nested records, `Vec<Record>` and `Vec<Vec<T>>` are compile errors.
 - **`altcanton-contract` must never depend on `altcanton-model`.** Every guest would then compile `altcanton-model`, `sha2` included, into wasm.
+- **`Party` becomes `PartyId`.** `pub type Party = String` today, so an author who typed a field as `PartyId` could not return it from `signatories()`. The alias changes, the four party-returning trait methods return `Vec<PartyId>`, and every contract's party field becomes `PartyId`. Without this the domain newtypes buy nothing.
+- **Two `Scalar` enums exist, and they are not the same type.** `altcanton_contract::Scalar` mirrors the WIT and names its integer case `Num`. `altcanton_model::Scalar` is the host's, and names it `Int`. They are converted at the boundary, exactly as `CodeRef` already is. Do not try to share one enum: that would put `altcanton-model` into every guest.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line. Write a new line in the style of the file it joins.
 - **Never append a command after the one being measured.** `just build-contracts > log 2>&1; echo "EXIT=$?"` reports success whatever the recipe does.
@@ -36,8 +38,8 @@ host and every guest in the same commit. Stages 2 and 3 of the spec cannot be se
 | PR | Contents | Green on its own |
 |---|---|---|
 | **PR 1** | The payload vocabulary: value types, three sealed traits, the derive, `trybuild` cases | yes, purely additive |
-| **PR 2** | The boundary: WIT, `guest!`, host, model, proto, store, view, examples, fixtures | yes, but large |
-| **PR 3** | Test conversion, hostile-guest probes, documentation | yes |
+| **PR 2** | The boundary: WIT, `guest!`, host, model, proto, store, view, contracts, fixtures, test conversion | yes, but large |
+| **PR 3** | Hostile-guest probes, documentation, optional dedup | yes |
 
 **PR 2 is large — roughly 650 hand-written lines — and that is deliberate.** The
 alternative is expand-and-contract: add typed exports beside the byte ones, migrate, then
@@ -348,24 +350,35 @@ impl ChoiceResult for () {
     fn from_leaves(_: &[Leaf]) -> Result<Self, String> { Ok(()) }
 }
 
-impl<T: PayloadField> ChoiceResult for T {
-    fn to_leaves(&self) -> Vec<Leaf> {
-        match self.to_leaf() {
-            Some(v) => vec![Leaf { path: RESULT_LEAF.to_string(), val: v }],
-            None => Vec::new(),
+// Explicit impls, not a blanket `impl<T: PayloadField> ChoiceResult for T`.
+// A blanket would overlap the `()` impl, because coherence cannot prove that
+// `()` is not a `PayloadField`. The spike hit this shape of problem once with
+// PayloadField itself.
+macro_rules! choice_result {
+    ($($t:ty),*) => { $(
+        impl ChoiceResult for $t {
+            fn to_leaves(&self) -> Vec<Leaf> {
+                match <$t as PayloadField>::to_leaf(self) {
+                    Some(v) => vec![Leaf { path: RESULT_LEAF.to_string(), val: v }],
+                    None => Vec::new(),
+                }
+            }
+            fn from_leaves(leaves: &[Leaf]) -> Result<Self, String> {
+                <$t as PayloadField>::from_leaf(
+                    leaves.iter().find(|l| l.path == RESULT_LEAF).map(|l| &l.val))
+            }
         }
-    }
-    fn from_leaves(leaves: &[Leaf]) -> Result<Self, String> {
-        T::from_leaf(leaves.iter().find(|l| l.path == RESULT_LEAF).map(|l| &l.val))
-    }
+    )* };
 }
+
+choice_result!(bool, i64, String, PartyId, ContractId, Timestamp);
+choice_result!(Option<bool>, Option<i64>, Option<String>, Option<PartyId>, Option<ContractId>, Option<Timestamp>);
+choice_result!(Vec<bool>, Vec<i64>, Vec<String>, Vec<PartyId>, Vec<ContractId>, Vec<Timestamp>);
 ```
 
-**Note on the last two impls.** `impl<T: PayloadField> ChoiceResult for T` and
-`impl ChoiceResult for ()` overlap only if `()` is a `PayloadField`. It is not, and nothing
-can make it one, because `sealed::Field` is private. If rustc still reports E0119, replace
-the blanket impl with one `ChoiceResult` impl per concrete scalar type, exactly as
-`scalar_kind!` does for the other traits. The spike hit this shape of problem once.
+**`ChoiceResult` covers a fixed list on purpose.** A result type outside that list is a
+compile error naming the missing impl. Every result in the repo is `()` or `ContractId`, so
+the list is generous already. Extend it in `payload.rs` if a contract needs more.
 
 - [ ] **Step 4: Wire the module in**
 
@@ -422,21 +435,19 @@ Append to the existing `#[cfg(test)] mod tests` in `crates/altcanton-contract-ma
 
 ```rust
 #[test]
-fn derive_rejects_a_unit_struct_by_name() {
-    let out = payload_impl(syn::parse_quote! { pub struct Archive; })
-        .unwrap_err()
-        .to_compile_error()
-        .to_string();
-    assert!(out.contains("cannot be a unit struct"), "{out}");
+fn a_unit_struct_derives_and_emits_no_leaf() {
+    let out = payload_impl(syn::parse_quote! { pub struct Archive; }).unwrap().to_string();
+    assert!(out.contains("impl :: altcanton_contract :: ToPayload for Archive"), "{out}");
+    assert_eq!(out.matches("assert_field").count(), 0, "{out}");
 }
 
 #[test]
-fn derive_rejects_a_struct_with_no_fields() {
-    let out = payload_impl(syn::parse_quote! { pub struct Empty {} })
+fn derive_rejects_a_tuple_struct_because_a_leaf_needs_a_name() {
+    let out = payload_impl(syn::parse_quote! { pub struct Wrong(i64); })
         .unwrap_err()
         .to_compile_error()
         .to_string();
-    assert!(out.contains("give it a field"), "{out}");
+    assert!(out.contains("named fields"), "{out}");
 }
 
 #[test]
@@ -474,20 +485,19 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
         return Err(Error::new(input.ident.span(), "a payload must be a struct"));
     };
     // The struct's own shape is checked here rather than by a trait bound. The
-    // derive sees its own item, so no type alias can hide a unit or fieldless
-    // struct from it.
+    // derive sees its own item, so no type alias can hide its shape.
+    // A unit struct and a fieldless struct are both fine. They were banned in an
+    // earlier draft because serde could not deserialize a unit struct from the `{}`
+    // the field map returned. This derive uses no serde and no JSON: it emits no
+    // leaves and reconstructs the value from the type, so nothing is ambiguous.
+    // A tuple struct is still rejected, because a leaf needs a field name.
+    let empty = syn::punctuated::Punctuated::new();
     let fields = match &data.fields {
-        syn::Fields::Named(f) if !f.named.is_empty() => &f.named,
-        syn::Fields::Unit => return Err(Error::new(
-            input.ident.span(),
-            "a payload cannot be a unit struct: it has no representation. Write `struct X { .. }`",
-        )),
-        syn::Fields::Named(_) => return Err(Error::new(
-            input.ident.span(),
-            "a payload struct with no fields vanishes when stored; give it a field",
-        )),
+        syn::Fields::Named(f) => &f.named,
+        syn::Fields::Unit => &empty,
         syn::Fields::Unnamed(_) => return Err(Error::new(
-            input.ident.span(), "a payload must have named fields",
+            input.ident.span(),
+            "a payload must have named fields: a leaf needs a name, and a tuple field has none",
         )),
     };
 
@@ -518,6 +528,11 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
         });
     }
 
+    let ctor = match &data.fields {
+        syn::Fields::Unit => quote! { Self },
+        _ => quote! { Self { #(#reads)* } },
+    };
+
     Ok(quote! {
         #(#asserts)*
         impl ::altcanton_contract::ToPayload for #name {
@@ -529,7 +544,26 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
             fn from_leaves(p: &::altcanton_contract::Payload)
                 -> ::std::result::Result<Self, ::std::string::String>
             {
-                Ok(Self { #(#reads)* })
+                Ok(#ctor)
+            }
+        }
+        // A derived struct is also usable as a choice result, so a result may
+        // carry more than one value. `ChoiceResult` cannot be blanket-implemented
+        // for `ToPayload` types, because that would overlap the scalar impls.
+        impl ::altcanton_contract::ChoiceResult for #name {
+            fn to_leaves(&self) -> ::std::vec::Vec<::altcanton_contract::Leaf> {
+                ::altcanton_contract::ToPayload::leaves(self)
+            }
+            fn from_leaves(leaves: &[::altcanton_contract::Leaf])
+                -> ::std::result::Result<Self, ::std::string::String>
+            {
+                let p = ::altcanton_contract::Payload {
+                    module: ::std::string::String::new(),
+                    name: ::std::string::String::new(),
+                    choice: ::std::option::Option::None,
+                    leaves: leaves.to_vec(),
+                };
+                <Self as ::altcanton_contract::ToPayload>::from_leaves(&p)
             }
         }
     })
@@ -564,8 +598,8 @@ the derive sees its own item."
 ### Task 3: A `trybuild` case per ban
 
 **Files:**
-- Create: `crates/altcanton-contract/tests/ui/payload_unit_struct.rs`,
-  `payload_fieldless_struct.rs`, `payload_float.rs`, `payload_float_alias.rs`,
+- Create: `crates/altcanton-contract/tests/ui/payload_tuple_struct.rs`,
+  `payload_float.rs`, `payload_float_alias.rs`,
   `payload_u64.rs`, `payload_map.rs`, `payload_nested_option.rs`,
   `payload_vec_of_option.rs`, `payload_vec_of_vec.rs`, `payload_nested_record.rs`,
   `payload_downstream_impl.rs`
@@ -588,14 +622,13 @@ pub struct Bad { pub rate: f64 }
 fn main() {}
 ```
 
-- [ ] **Step 2: Write the remaining ten cases**
+- [ ] **Step 2: Write the remaining nine cases**
 
 Each is the same three lines with a different field or shape:
 
 | File | Body |
 |---|---|
-| `payload_unit_struct.rs` | `pub struct Bad;` |
-| `payload_fieldless_struct.rs` | `pub struct Bad {}` |
+| `payload_tuple_struct.rs` | `pub struct Bad(i64);` |
 | `payload_float_alias.rs` | `pub type Money = f64;` then `pub rate: Money` |
 | `payload_u64.rs` | `pub n: u64` |
 | `payload_map.rs` | `pub m: std::collections::HashMap<String, i64>` |
@@ -622,8 +655,9 @@ Expected: PASS. All cases share one `#[test]`, so the test count does not move.
 
 - [ ] **Step 5: Prove the cases can fail**
 
-Remove the `assert_field` emission from Task 2's derive. Run the harness. Expect the field-type
-cases to go red and the two shape cases to stay green. Restore it and confirm green.
+Remove the `assert_field` emission from Task 2's derive. Run the harness. Expect the
+field-type cases to go red and the tuple-struct case to stay green. Restore it and confirm
+green.
 
 - [ ] **Step 6: Commit**
 
@@ -631,7 +665,7 @@ cases to go red and the two shape cases to stay green. Restore it and confirm gr
 git add crates/altcanton-contract/tests/ui crates/altcanton-contract/tests/compile_fail.rs
 git commit -m "test(contract): pin every payload rejection
 
-Eleven cases, one per ban. The alias case is the one that matters: it
+Ten cases, one per ban. The alias case is the one that matters: it
 names f64 while pointing at Money, which a syntactic check in the derive
 could not do. The downstream case fails on the sealed supertrait rather
 than the orphan rule."
@@ -746,7 +780,14 @@ Both stand in for what `cargo component` generates. Give each the same shapes Ta
 and fails only inside a real guest, so `just build-contracts` in Task 10 is the only thing
 that catches drift.
 
-- [ ] **Step 2: Commit**
+- [ ] **Step 2: Check both stand-ins against the WIT, field by field**
+
+There is no test that can catch a mismatch here, which is the point. Read
+`crates/altcanton-execution/wit/contract.wit` beside each file and confirm every record
+field and every variant case matches, including order. `just build-contracts` in Task 10 is
+the only thing that will catch a mistake, and it is nine tasks away.
+
+- [ ] **Step 3: Commit**
 
 ```bash
 git add crates/altcanton-contract/src/bindings.rs crates/altcanton-contract/tests/ui/support/bindings.rs
@@ -776,6 +817,10 @@ pub trait Ledger {
     fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
 }
+
+// `Party` is now `PartyId`, not `String`. Without that an author who typed a
+// field as PartyId could not return it here.
+pub type Party = PartyId;
 
 pub trait Template: ToPayload {
     const MODULE: &'static str;
@@ -867,6 +912,11 @@ map.
 Each `Vec<u8>` payload parameter becomes `crate::bindings::Payload`, converted on entry with
 the module from Step 2. `exercise_choice` returns `Vec<crate::bindings::Leaf>`.
 
+**Two conversions are easy to miss.** The four party-returning exports declare
+`result<list<string>, string>` in the WIT, while the helpers now return `Vec<PartyId>`. The
+expansion maps `PartyId` to `String` on the way out. And `run_choice` returns
+`Vec<$crate::Leaf>`, which the expansion converts to `Vec<crate::bindings::Leaf>`.
+
 - [ ] **Step 4: Prove the crate still builds and its tests pass**
 
 Run: `cargo test -p altcanton-contract`
@@ -921,6 +971,9 @@ impl From<i64> for Scalar { fn from(v: i64) -> Self { Scalar::Int(v) } }
 impl From<bool> for Scalar { fn from(v: bool) -> Self { Scalar::Bool(v) } }
 impl From<&str> for Scalar { fn from(v: &str) -> Self { Scalar::Str(v.to_string()) } }
 impl From<String> for Scalar { fn from(v: String) -> Self { Scalar::Str(v) } }
+
+// No `From<i64>` for Timestamp: i64 already means Int. A test that wants a
+// timestamp writes `Scalar::Timestamp(micros)` directly.
 ```
 
 Add the `Timestamp` arm to `put_scalar` with tag `0x05`:
@@ -1108,12 +1161,31 @@ with `payload_to_wit`. `do_fetch` returns `(CodeRef, FieldMap)`, because the gue
 receives a payload that names its own template. `Command::Create.args` and
 `Command::Exercise.arg` become `FieldMap`.
 
+**The result path changes too, and it is easy to overlook.** `run_choice_body` and
+`run_exercise` return `Vec<u8>` today. Both now return `FieldMap`. Task 4 made
+`exercise-choice` return `list<leaf>`, and the host has no `Leaf` type of its own — a
+`FieldMap` is already a set of named scalars. `Host::exercise` converts that `FieldMap` back
+to `Vec<ledger::Leaf>` on the way out, through the same helper `payload_to_wit` uses.
+
+**Validate a result's leaves the same way.** They come from the same untrusted guest, so
+reuse the empty-name, dotted-name and duplicate-name checks. Being a result rather than a
+payload makes them no more trustworthy.
+
+`Exercise`'s recorded consequences are unaffected. Only the returned value changes.
+
 `builder.rs`: `record_create` loses its `Result` and calls `canonical_bytes(&arguments)`
 directly. `reader.rs`: `ResolvedContract.arguments` becomes `FieldMap`.
 
 `commit.rs` and `pipeline.rs`: the payload already **is** the field map, so pass it straight
 through. Add the `Timestamp` arm to both copies of `scalar_to_bolt`, writing a `BoltDateTime`
-at offset zero through chrono. `reads.rs`: return the `FieldMap` it built, and drop the JSON
+at offset zero through chrono.
+
+Add `chrono = "0.4"` to the root `[workspace.dependencies]` table, then
+`chrono = { workspace = true }` to `crates/altcanton-store/Cargo.toml`. Every shared
+dependency in this repo goes through that table. It is already in the lock file via
+`neo4rs`, so this is a new **direct** dependency, not a new compiled one. `BoltDateTime`'s
+fields are `pub(crate)`, and its only public constructor is
+`From<chrono::DateTime<FixedOffset>>`, so there is no way around chrono here. `reads.rs`: return the `FieldMap` it built, and drop the JSON
 reconstruction.
 
 - [ ] **Step 5: Run the validation tests and watch them pass**
@@ -1148,9 +1220,14 @@ the only remaining guard."
 - [ ] **Step 1: Convert every contract**
 
 For each: replace `#[derive(Serialize, Deserialize)]` with `#[derive(DerivePayload)]`, drop
-the `serde` imports and dependencies, give every unit struct a field, and add
-`type Result = ...` to every `Choice` impl. Measured across the repo, that is `()` for two
-choices and `ContractId` for seven.
+the `serde` imports and dependencies, change every party field from `String` to `PartyId`,
+and add `type Result = ...` to every `Choice` impl. Measured across the repo, that is `()`
+for two choices and `ContractId` for seven.
+
+**Unit structs stay unit structs.** `Archive`, `Increment`, `Recur`, `Tick` and `Mute` need
+no dummy field. The derive emits no leaves for them and rebuilds them from the type. This is
+the bug that started the whole encoding project, and the encoding fixes it with no
+author-visible workaround.
 
 - [ ] **Step 2: Rebuild every fixture**
 
@@ -1166,7 +1243,57 @@ Run: `ls -l crates/altcanton-execution/tests/fixtures/*.wasm`
 The spike measured `counter` at 196,168 bytes before and 104,356 after. Record all six in
 the PR body.
 
-- [ ] **Step 4: Run every group**
+- [ ] **Step 4: Commit**
+
+```bash
+git add example-contracts adversarial-guests crates/altcanton-testkit crates/altcanton-execution/tests/fixtures
+git commit -m "refactor(contracts): move every guest to the typed payload
+
+Party fields become PartyId, so an author cannot pass a contract id
+where a party belongs. Every choice declares its result type: two
+return nothing and seven return a contract id. Unit structs stay unit
+structs; the derive rebuilds them from the type."
+```
+
+**Do not run the suite yet.** The tests still build payloads with `json!`, so it cannot be
+green until Task 11.
+
+### Task 11: Convert the remaining payload sites
+
+**This task is in PR 2, not PR 3.** The suite cannot go green without it, and PR 2 must be
+green at its end.
+
+**Files:**
+- Modify: the test and example files holding the value-carrying `json!` payload sites
+
+- [ ] **Step 1: Find them**
+
+Run: `rg -n "arguments: json!|argument: json!|args: json!|arg: json!" crates/`
+The spike measured 60 sites, of which 43 were an empty `json!({})` and 17 carried values.
+
+- [ ] **Step 2: Convert the empty ones mechanically**
+
+`json!({})` becomes `altcanton_model::fm!{}`. Inside `altcanton-model` itself write
+`crate::fm!{}` — the spike got this wrong once and turned 24 errors into 126.
+
+- [ ] **Step 3: Convert the value-carrying ones**
+
+`json!({"owner": "alice", "amount": 100})` becomes
+`fm!{"owner" => "alice", "amount" => 100}`.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add crates
+git commit -m "test: build payloads with fm! instead of json!"
+```
+
+### Task 12: The PR 2 gate
+
+Nothing to write. PR 2 is the first time any test runs against this design, so the run
+deserves its own gate rather than a step buried inside another task.
+
+- [ ] **Step 1: Run every group**
 
 ```
 cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger
@@ -1174,54 +1301,33 @@ cargo test -p altcanton-store
 cargo test -p altcanton-view -- --test-threads=3
 cargo test -p altcanton-ledger
 just test-contracts
-just lint
 ```
 
-- [ ] **Step 5: Run the demo**
+- [ ] **Step 2: Lint**
+
+Run: `just lint`
+Expected: exit 0. It runs clippy in each of the seven example crates as well, because
+`cargo clippy --workspace` does not reach crates outside the workspace.
+
+- [ ] **Step 3: Run the demo**
 
 Run: `just demo-layer3-up`
 Expected: five transactions, two graphs, and both participants rejecting `seq=4`.
 Afterwards: `pkill -f demo_layer3` then `just neo4j-layer3-stop`. Use `git -C <path> status`
 to check the tree — a `cd` inside a `just` recipe leaks into the next shell command.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 4: Record the numbers**
 
-```bash
-git add example-contracts adversarial-guests crates/altcanton-testkit crates/altcanton-execution/tests/fixtures
-git commit -m "refactor(contracts): move every guest to the typed payload
+Put all six fixture sizes and all five test-group counts in the PR body, each with the
+commit they were measured at.
 
-Five unit structs gain a field, because a unit struct has no payload
-representation. Every choice declares its result type: two return
-nothing and seven return a contract id."
-```
-
-**PR 2 ends here.** It is green only now. Open the PR with all six fixture sizes in the body.
+**PR 2 ends here.** It is green only now.
 
 ---
 
-# PR 3 — tests, probes and documentation
+# PR 3 — probes, documentation and cleanup
 
-### Task 11: Convert the remaining payload sites
-
-**Files:**
-- Modify: the test and example files holding the 17 value-carrying `json!` payload sites
-
-- [ ] **Step 1: Find them**
-
-Run: `rg -n "arguments: json!|argument: json!|args: json!|arg: json!" crates/`
-
-- [ ] **Step 2: Convert each with `fm!`**
-
-`json!({"owner": "alice", "amount": 100})` becomes `fm!{"owner" => "alice", "amount" => 100}`.
-
-- [ ] **Step 3: Run every group and commit**
-
-```bash
-git add crates
-git commit -m "test: build payloads with fm! instead of json!"
-```
-
-### Task 12: The hostile guest
+### Task 13: The hostile guest
 
 **Files:**
 - Create: `adversarial-guests/probes/src/malformed.rs`
@@ -1253,7 +1359,7 @@ The derive cannot produce these, so the probe writes its ToPayload impl
 by hand. These checks are the only guard once the host stops flattening."
 ```
 
-### Task 13: Documentation
+### Task 14: Documentation
 
 **Files:**
 - Modify: `docs/contract-language.md`, `docs/demo-cypher.md`, `CHANGELOG.md`
@@ -1276,7 +1382,7 @@ git add docs CHANGELOG.md
 git commit -m "docs: record the typed payload surface"
 ```
 
-### Task 14: The two duplications
+### Task 15: The two duplications
 
 **Only if the pilot said to fold them in** (spec §19.1 point 1). If not, skip this task and
 record the reason in the PR body.
@@ -1312,23 +1418,23 @@ git commit -m "refactor: one scalar_to_bolt and one reserved-key list"
 | §10 deletions | 7, 8 |
 | §11 storage and temporal | 9 |
 | §12 identity | 7 |
-| §13 documentation | 13 |
-| §17 testing | 3, 9, 11, 12 |
+| §13 documentation | 14 |
+| §17 testing | 3, 9, 11, 13 |
 
-§19.1's two decisions appear as Task 14 and as a PR body note.
+§19.1's two decisions appear as Task 15 and as a PR body note.
 
 **Type consistency.** Names defined once and reused with the same spelling:
 
 - Task 1 defines `Payload`, `Leaf`, `Scalar`, `ScalarLeaf`, `PayloadScalar`,
   `PayloadInner`, `PayloadField`, `ToPayload`, `ChoiceResult`, `RESULT_LEAF`. Tasks 2, 5, 6,
-  9 and 12 use them.
+  9 and 13 use them.
 - Task 7 defines `FieldMap` and `fm!`. Tasks 9 and 11 use them.
-- Task 9 defines `payload_from_wit` and `payload_to_wit`. Task 12 uses them.
+- Task 9 defines `payload_from_wit` and `payload_to_wit`. Task 13 uses them.
 
 **Two things this plan does not know.**
 
 The `ChoiceResult` blanket impl in Task 1 may hit E0119. Task 1 says what to do if it does.
 
-No test has ever run against this design. Both spikes proved it compiles, and Task 10 is the
-first time the suite runs. Expect Task 10 to find things, and treat that as the plan working
+No test has ever run against this design. Both spikes proved it compiles, and Task 12 is the
+first time the suite runs. Expect Task 12 to find things, and treat that as the plan working
 rather than failing.

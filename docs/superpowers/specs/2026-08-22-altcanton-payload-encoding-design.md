@@ -101,7 +101,12 @@ field map is forced rather than chosen.
 **A unit struct rejects what the field map returns.** `null` decodes; `{}` fails with
 "invalid type: map, expected unit struct". `Archive`, `Increment`, `Recur`, `Tick` and
 `Mute` are unit structs, and `demo_layer3.rs` now calls `exercise_args(&Archive)` through
-the typed helpers.
+the typed helpers. That failure is what forced this whole decision.
+
+**It is a failure of serde over JSON, not of unit structs.** The derive uses neither. For
+`struct Archive;` it emits no leaves and rebuilds the value from the type, so nothing is
+ambiguous and no contract needs a dummy field. The encoding fixes the bug that prompted it,
+with no author-visible workaround.
 
 **`Option` already round-trips, and the July design overstates its ambiguity.**
 `Option<Vec<i64>>` distinguishes `None` from `Some(vec![])`: an empty list is a *present*
@@ -172,6 +177,12 @@ canonical blob beside the properties.
 **Records are not a kind, and a payload field cannot be one.** Nothing nests (§5.2 below).
 **`Option` is not a kind either.** `None` is absence, which the pilot chose knowingly
 (§5.4).
+
+**`Party` stops being `String`.** `altcanton-contract` declares `pub type Party = String`
+today, and `Template::signatories` returns `Vec<Party>`. An author who typed a field as
+`PartyId` could then not return it. So the alias becomes `PartyId`, the four
+party-returning trait methods return `Vec<PartyId>`, and every contract's party field
+changes with them. Without that the domain newtypes buy nothing.
 
 **Payloads are flat, and this is the decision that simplifies everything else.** A field
 name is one identifier. It carries no dot, because nothing nests. A `Vec` of scalars is one
@@ -315,8 +326,9 @@ field, an assertion that the field's type implements `PayloadField`.
 The **bound** catches field types. It resolves aliases, which a macro reading tokens cannot
 do, and the seal makes it unavoidable.
 
-The **derive's own syntactic check** catches the struct's shape: a unit struct, or a struct
-with no fields. This one is sound syntactically, because the derive sees its own item.
+The **derive's own syntactic check** catches the one shape a leaf list cannot carry: a
+tuple struct, whose fields have no names. It is sound syntactically, because the derive sees
+its own item. A unit struct and a fieldless struct are both legal and emit no leaves.
 
 **The public traits change with it.** `Template` and `Choice` require
 `Serialize + DeserializeOwned` today. Those supertraits become the payload traits, so an
@@ -424,7 +436,7 @@ prediction, and the spike checks it.
 |---|---|
 | `altcanton-execution/wit` | all 14 `list<u8>` positions become typed: 12 payloads, and 2 result returns as leaf lists (§7) |
 | `altcanton-contract` | the derive replaces `encode`/`decode`; the three sealed traits and `ChoiceResult`; `Choice` gains `type Result`; the `Ledger` trait; `guest!`'s seven dispatch functions; both stand-in `bindings` modules; `serde_json` drops |
-| `altcanton-contract-macros` | the field-aware derive and its two syntactic bans |
+| `altcanton-contract-macros` | the field-aware derive and its tuple-struct rejection |
 | `altcanton-model` | `lower` and `to_json` deleted; `Scalar` gains `Timestamp`; `canonical_bytes` gains a tag; the transaction tree loses its serde derives; `ids.rs` tests rewritten |
 | `altcanton-proto` | the codec's argument conversion becomes structural; `Value` gains a timestamp variant |
 | `altcanton-store` | `scalar_to_bolt` gains temporal via chrono; `reads.rs` stops rebuilding JSON; `RESERVED_CREATED` becomes load-bearing |
@@ -432,7 +444,7 @@ prediction, and the spike checks it.
 | `altcanton-execution` | `ResolvedContract.arguments` becomes the leaf list; `Command`'s agreement assertion |
 | `altcanton-participant` | `demo_layer3.rs` builds payloads through the helpers; `tests/apply_loop.rs`. The six guide `.cypher` files read no payload property, so they do not change |
 | `altcanton-testkit` | builds payloads for the suites |
-| `example-contracts`, `adversarial-guests` | five unit structs become braced; every choice declares `type Result`; new hostile-guest probes |
+| `example-contracts`, `adversarial-guests` | party fields become `PartyId`; every choice declares `type Result`; new hostile-guest probes |
 | `docs` | `contract-language.md` and `demo-cypher.md` (§13) |
 
 ## 9. Flattening moves into the guest, so the host must validate
@@ -558,7 +570,7 @@ Both of this repo's documentation triggers fire, so both documents change.
 
 | Item | How |
 |---|---|
-| Open Point #4 (July) | the empty-record case becomes a compile error; `Option` stays by decision |
+| Open Point #4 (July) | flat-only removes nested records, so an empty one cannot arise; `Option` stays by decision |
 | Open Point #5 (July) | Decimal dies; money is a scaled integer |
 | #36 | `f64` is a compile error, so a non-finite float is unreachable |
 | #40 | a choice payload carries its template's code ref and the choice name |
@@ -616,16 +628,17 @@ and the fixtures rebuilt. So "it holds together" is proven and "it works" is not
 proves nothing.
 
 - **`trybuild` cases**, one per rejection. The list is `f64`, an alias to `f64`, `u64`,
-  a map, `Option<Option<T>>`, `Vec<Option<T>>`, a unit struct, and a fieldless struct. One
-  more case attempts a downstream impl, to prove the seal holds.
+  a map, `Option<Option<T>>`, `Vec<Option<T>>`, `Vec<Vec<T>>`, a nested record, and a tuple
+  struct. One more case attempts a downstream impl, to prove the seal holds.
 - **Round-trip property test** over a generated value space, covering every kind, nesting,
   empty lists, `None`, and a record inside a list.
 - **Temporal**: offset normalization, sub-microsecond rejection, and a pre-epoch timestamp
   against issue #16.
 - **Identity**: a crossed create and a crossed exercise both fail, and the message blames
   the submitter rather than the defining package. #44 measured today's wrong message.
-- **Conformance** re-interpretation over a decoded transaction, which is the case 3d needs
-  and the one that fails today for every unit-struct choice.
+- **Conformance** re-interpretation over a decoded transaction, which is the case 3d needs.
+  It fails today for every unit-struct choice, so it is also the regression test for the bug
+  that prompted this work.
 - **Identity agreement**: the boundary rejects a payload whose code ref disagrees with the
   export's `code` parameter. The interpreter rejects a `Command::Create` whose two halves
   disagree. Both assertions are new, in §5.5 and §7.
