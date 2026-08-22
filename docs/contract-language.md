@@ -707,15 +707,23 @@ pinned by the exact message an author sees.
 
 **Rejected by the host — violating these makes the commit fail:**
 
-- **A leaf name must be non-empty, dot-free, and unique within a payload.** The guest builds its own
-  leaves now, so the well-formedness the old JSON lowering guaranteed is a check at the boundary
-  (`crates/altcanton-execution/src/wire.rs`). A choice *result* gets the same three checks: it comes
-  from the same untrusted guest.
-- **Reserved top-level names.** A top-level *create* field must not be named `contract_id`,
-  `template_module`, `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the
-  `Created` node's structural properties and the commit rejects it
-  (`crates/altcanton-store/src/commit.rs`). Choice arguments do not need this guard: they are stored
-  under an `arg.` prefix, which cannot collide with an `Exercised` node's structural properties.
+- **A leaf name must be non-empty, dot-free, unique within a payload, and not reserved.** The guest
+  builds its own leaves now, so the well-formedness the old JSON lowering guaranteed is a check at
+  the boundary (`crates/altcanton-execution/src/wire.rs`). A choice *result* gets the same four
+  checks: it comes from the same untrusted guest.
+- **Reserved names.** A payload field must not be named `contract_id`, `template_module`,
+  `template_name`, `offset`, `tmp_offset`, `tmp_idx`, `tmp_tx`, or `_lock`. A store writes each of
+  these on the node a payload lands on, so a field of the same name is overwritten, stripped, or
+  both. `crates/altcanton-store/src/commit.rs` holds the one list, and both the boundary and the
+  commit read it.
+
+  The rule covers **every** payload, not only a create. A choice argument is stored under an `arg.`
+  prefix and cannot collide today, but that prefix is one writer's detail rather than a guarantee,
+  and you should not have to know which payload makes a name legal.
+
+  `_lock` is the one to remember. It is not a property any query returns, and before it joined the
+  list a contract created with a `_lock` field lost that field to the first exercise or fetch that
+  touched it. The stored payload then disagreed with the contract id it was hashed from.
 - **A payload must name the template the host resolved.** A command or a nested exercise naming
   another package's template is rejected before any component runs.
 - **A template's `signatories` and a choice's `controllers` must return at least one party.** An

@@ -16,9 +16,8 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
   `derive_contract_id` in `crates/altcanton-model/src/ids.rs`), not the old `"{offset}#{index}"`.
   A code ref is two properties: `template_module` holds the package (`"counter"`, `"iou"`) and
   `template_name` holds the template (`"Counter"`, `"Iou"`). The create payload is stored as
-  **native Neo4j properties**, one per field-map leaf, using dotted paths for nested records (e.g.
-  `amount: 100`, `meta.ref: "x"`, `tags: ["x","y"]`) — there is no `create_arguments` JSON blob anymore.
-  Query dotted names with backticks: `` WHERE c.`meta.ref` = "x" ``.
+  **native Neo4j properties**, one per leaf (e.g. `amount: 100`, `tags: ["x","y"]`) — there is no
+  `create_arguments` JSON blob anymore. Payloads are flat, so a property name never carries a dot.
 - `(:Exercised {choice_name, consuming, offset, ...arg-payload})` — a choice exercise. The choice argument
   is stored the same way as a Created payload, but every property is prefixed `arg.` (e.g. `` arg.to ``,
   `` arg.qty `` — illustrative names for the `arg.`-prefix scheme; the demo's actual choices use fields
@@ -28,6 +27,36 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
 - `(:Transaction {offset, seed})` — one committed transaction. `seed` is the submitter-supplied seed
   (`Seed::ZERO` in this demo) folded into every contract id minted by the transaction.
 - `(:Party {party_id})` — a party (`"alice"`, `"bob"`).
+
+**What a payload property holds**
+
+A leaf becomes one property, and its type maps straight onto a Neo4j type.
+
+| Payload type | Neo4j property |
+|---|---|
+| `bool` | boolean |
+| `i64` | integer |
+| `String`, `PartyId`, `ContractId` | string |
+| `Timestamp` | **datetime**, not an integer |
+| `Vec<T>` | list of the above |
+
+`Timestamp` is the one that surprises a reader. It is stored as a Neo4j temporal value, so a query
+compares it with `datetime(...)` rather than with a number, and the browser renders it as a date.
+The host rejects a timestamp outside the range a temporal value can hold rather than substituting
+one, because a substituted value would disagree with the contract id the payload was hashed from.
+
+**A missing property means one of two things.** Either the field was `Option::None`, which writes no
+leaf at all, or the node predates the property. An empty `Vec` is *not* absence: it writes a present
+property holding an empty list. That is the distinction the old JSON encoding could not make.
+
+Reading a structural property is different. `template_module` missing from a `Created` node is a
+fault rather than a `None`, and `resolve_contract` reports it instead of returning an empty module.
+
+**Reserved names.** Eight names never appear as payload properties, because a writer uses each one
+structurally: `contract_id`, `template_module`, `template_name`, `offset`, `tmp_offset`, `tmp_idx`,
+`tmp_tx`, and `_lock`. `crates/altcanton-store/src/commit.rs` holds the list. The last two are
+transient — you will not see them on a committed node, because the commit strips them — which is
+exactly why a payload field of either name would be destroyed.
 
 **Relationships**
 - `(:Party)-[:REQUESTED]->(:Transaction)` — submitters.
