@@ -55,19 +55,15 @@ pub fn check_agreement(
     resolved: &CodeRef, claimed: Option<&CodeRef>,
     called_choice: &str, claimed_choice: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(claimed) = claimed {
-        if claimed != resolved {
-            return Err(format!(
-                "choice {called_choice} belongs to {claimed}, but the target is a {resolved}"
-            ));
-        }
+    if let Some(claimed) = claimed.filter(|c| *c != resolved) {
+        return Err(format!(
+            "choice {called_choice} belongs to {claimed}, but the target is a {resolved}"
+        ));
     }
-    if let Some(claimed_choice) = claimed_choice {
-        if claimed_choice != called_choice {
-            return Err(format!(
-                "payload names choice {claimed_choice}, but the exercise called {called_choice}"
-            ));
-        }
+    if let Some(claimed_choice) = claimed_choice.filter(|c| *c != called_choice) {
+        return Err(format!(
+            "payload names choice {claimed_choice}, but the exercise called {called_choice}"
+        ));
     }
     Ok(())
 }

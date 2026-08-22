@@ -110,7 +110,6 @@ fn guest_leaf_scalar(s: altcanton_contract::ScalarLeaf) -> Scalar {
 #[cfg(test)]
 mod canon_tests {
     use super::*;
-    use crate::fm;
 
     #[test]
     fn key_order_is_irrelevant_to_bytes() {

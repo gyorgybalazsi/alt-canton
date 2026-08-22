@@ -467,13 +467,13 @@ async fn describe(
         let short = &cid[..12.min(cid.len())];
         match store.inner.resolve_contract(&ContractId(cid.clone())).await? {
             Some(row) => println!(
-                "  {label:<9} {short}…  {}  {}  signatories={:?} observers={:?}  {}",
+                "  {label:<9} {short}…  {}  {}  signatories={:?} observers={:?}  {:?}",
                 row.code_ref,
                 if row.active { "active  " } else { "archived" },
                 row.signatories,
                 row.observers,
                 // `FieldMap` has no `Display`; `Debug` prints the leaves readably.
-                format!("{:?}", row.arguments.0),
+                row.arguments.0,
             ),
             None => println!("  {label:<9} {short}…  not held — {name} never witnessed its creation"),
         }
