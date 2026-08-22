@@ -61,6 +61,11 @@ Measure the suite in five groups, never one command.
 | `just test-contracts` | 7 passed | 7 |
 | `just lint` | exit 0, 7 warnings | the same 7 |
 
+Every row was re-measured at `8e165cf`, the branch head. **The store suite needed
+`-- --test-threads=3`.** At default parallelism it failed 12 of 13 with
+`WaitContainer(StartupTimeout)`, which is the container flake the quirks section already records,
+not an assertion failure. The retry passed 13.
+
 The `main` column is PR #35's own measured table, which was taken on the branch that became
 `69d132c`. The ignored figure is derived rather than re-run: this branch's `altcanton_contract`
 doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
@@ -224,6 +229,9 @@ took two minutes and corrected four documents at once.
 - **The store and view suites start one Neo4j container per test.** Thirteen tests, thirteen
   containers, all booting at once at 80–120% CPU each. That survives an idle machine and fails on a
   busy one. `-- --test-threads=3` is the reliable fallback. This is a latent flake with no issue yet.
+  **It fired again on 2026-08-22**, on an idle machine with no other containers running: 12 of 13
+  failed with `WaitContainer(StartupTimeout)` and the same command at three threads passed 13. Use
+  three threads by default rather than treating the fallback as exceptional.
 - **A `cd` inside a `just` recipe can leak into the next shell command.** Use `git -C <path>` or
   absolute paths after running one.
 - A stray `crates/altcanton-execution/src/bindings.rs` appears when cargo-component resolves the host
