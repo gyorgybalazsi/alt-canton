@@ -17,14 +17,29 @@ use serde::{Deserialize, Serialize};
 
 altcanton_contract::module!("token");
 
+/// The issuer signs a token; the owner merely holds it.
+///
+/// **That split is what makes a transfer authorizable.** If the owner were the signatory, moving a
+/// token would create a contract signed by the recipient, and the recipient authorizes nothing at
+/// that point in the tree. Layer 1 rejects it: `create signatories: PartyId("bob") not authorized`.
+/// Measured, before this shape replaced it.
+///
+/// With the issuer signing, a transfer changes an observer and leaves the signatory alone. The
+/// issuer is in scope because it signs the token being consumed. Daml reaches the same place through
+/// propose-and-accept when the holder must sign; this is the simpler half of that story, and it is
+/// the one a cross-package example needs.
 #[derive(Serialize, Deserialize)]
 pub struct Token {
+    pub issuer: String,
     pub owner: String,
     pub amount: i64,
 }
 #[altcanton_contract::template]
 impl Template for Token {
     fn signatories(&self) -> Vec<String> {
+        vec![self.issuer.clone()]
+    }
+    fn observers(&self) -> Vec<String> {
         vec![self.owner.clone()]
     }
     /// Only this package defines this rule. A test in `altcanton-execution` mints a zero amount from
@@ -49,7 +64,8 @@ impl Choice for Transfer {
         vec![t.owner.clone()]
     }
     fn exercise(self, l: &dyn Ledger, t: Token) -> Result<Vec<u8>, String> {
-        Ok(ac::create(l, &Token { owner: self.to, amount: t.amount }).into_bytes())
+        // The issuer carries over. Only the holder changes, and the holder is an observer.
+        Ok(ac::create(l, &Token { issuer: t.issuer, owner: self.to, amount: t.amount }).into_bytes())
     }
 }
 

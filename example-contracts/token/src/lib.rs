@@ -37,8 +37,9 @@ mod tests {
     /// covers that: the other four define every template they list.
     #[test]
     fn the_guest_answers_for_a_template_another_crate_defines() {
-        let args = encode(&Token { owner: "alice".into(), amount: 5 });
-        assert_eq!(Component::signatories(code("Token"), args.clone()), Ok(vec!["alice".to_string()]));
+        let args = encode(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 5 });
+        assert_eq!(Component::signatories(code("Token"), args.clone()), Ok(vec!["acme".to_string()]));
+        assert_eq!(Component::observers(code("Token"), args.clone()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::consuming(code("Token"), "Transfer".into()), Ok(true));
         assert_eq!(
             Component::controllers(code("Token"), args, "Transfer".into(), encode(&Transfer { to: "bob".into() })),

@@ -14,6 +14,7 @@ use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_validation::validate;
 use serde_json::json;
 use std::rc::Rc;
 use token_lib::{Token, Transfer};
@@ -30,14 +31,30 @@ fn alice() -> Vec<PartyId> {
     vec![PartyId("alice".into())]
 }
 
-#[test]
-fn a_package_creates_another_packages_template() {
+/// The facts both directions run against. Built fresh each call, because `validate` needs a store of
+/// its own beside the one the interpreter read from.
+///
+/// `acme` issues the token and `alice` holds it. That split is load-bearing: a token signed by its
+/// holder cannot be transferred, because the new contract would be signed by a recipient who has
+/// authorized nothing at that point in the tree. See the note on `Token` in `token-lib`.
+fn facts() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
     r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
+    r.insert(
+        "2#0",
+        CodeRef::new("token", "Token"),
+        json!({"issuer":"acme","owner":"alice","amount":7}),
+        &["acme"],
+        &["alice"],
+    );
+    r
+}
 
+#[test]
+fn a_package_creates_another_packages_template() {
     let tx = Interpreter::new(both_components())
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Rc::new(facts()))
         .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", json!({"amount": 7}))
         .unwrap();
 
@@ -54,6 +71,11 @@ fn a_package_creates_another_packages_template() {
     assert_eq!(token.arguments["amount"], 7);
     // The signatories are the ones the `token` component computed, not the ones `market` would.
     assert_eq!(token.signatories.to_vec(), vec![PartyId("alice".into())]);
+
+    // And the tree the interpreter built is one Layer 1 accepts. Without this the suite could not
+    // tell a routable transaction from a committable one, which is how an unauthorized create
+    // survived review three times.
+    validate(&tx, &facts()).expect("the create direction must produce a valid Layer 1 transaction");
 }
 
 /// Registering two components under one module id fails at startup.
@@ -141,13 +163,9 @@ fn the_defining_package_runs_the_precondition() {
 
 #[test]
 fn a_package_exercises_another_packages_choice() {
-    let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
-    r.insert("2#0", CodeRef::new("token", "Token"), json!({"owner":"alice","amount":7}), &["alice"], &[]);
-
     let tx = Interpreter::new(both_components())
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Rc::new(facts()))
         .run_exercise_command(
             alice(),
             Seed::ZERO,
@@ -177,7 +195,14 @@ fn a_package_exercises_another_packages_choice() {
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
     assert_eq!(moved.arguments["owner"], "bob");
     assert_eq!(moved.arguments["amount"], 7);
-    assert_eq!(moved.signatories.to_vec(), vec![PartyId("bob".into())]);
+
+    // The issuer carries over and still signs; only the holder changed, and a holder is an observer.
+    // That is what makes the transfer authorizable at all.
+    assert_eq!(moved.signatories.to_vec(), vec![PartyId("acme".into())]);
+    assert_eq!(moved.observers, vec![PartyId("bob".into())]);
+
+    validate(&tx, &facts())
+        .expect("the exercise direction must produce a valid Layer 1 transaction");
 }
 
 // --- §14 item 5: typed client commands -------------------------------------------------------
@@ -191,7 +216,8 @@ fn a_package_exercises_another_packages_choice() {
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {
-    let cmd = Command::create(&Token { owner: "alice".into(), amount: 3 }).unwrap();
+    let cmd = Command::create(&Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 })
+        .unwrap();
 
     // Nothing in the line above names the package or the template — the code ref came from the
     // type. The assertion below does name both, which is the point: it checks what the type
@@ -212,9 +238,6 @@ fn a_client_builds_a_create_command_from_the_template_type() {
 
 #[test]
 fn a_client_builds_an_exercise_command_from_the_choice_type() {
-    let mut r = InMemoryContracts::new();
-    r.insert("2#0", CodeRef::new("token", "Token"), json!({"owner":"alice","amount":7}), &["alice"], &[]);
-
     // The choice name came from the type, and the choice's template never appears: the host
     // resolves the target's own code ref and routes by that.
     let cmd = Command::exercise("2#0", &Transfer { to: "bob".into() }).unwrap();
@@ -223,7 +246,7 @@ fn a_client_builds_an_exercise_command_from_the_choice_type() {
 
     let tx = Interpreter::new(both_components())
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Rc::new(facts()))
         .run_commands(alice(), Seed::ZERO, &[cmd])
         .unwrap();
 

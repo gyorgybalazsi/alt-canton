@@ -13,4 +13,3 @@ edition = "2024"
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"

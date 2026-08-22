@@ -299,7 +299,7 @@ component crate lists them and defines nothing.
 altcanton_contract::module!("token");
 
 #[derive(Serialize, Deserialize)]
-pub struct Token { pub owner: String, pub amount: i64 }
+pub struct Token { pub issuer: String, pub owner: String, pub amount: i64 }
 #[altcanton_contract::template]
 impl Template for Token { /* … */ }
 ```
@@ -320,6 +320,16 @@ the same error a misplaced `module!` already gives.
 `module!` places the constant at the **library** crate's root, and `#[template]` reads it there. So
 `Token::MODULE` is `"token"` whichever crate imports the type, which is exactly what an import needs.
 
+**Note who signs the token.** The issuer is the signatory and the owner is an observer. If the owner
+signed it, a transfer would create a contract signed by the *recipient*, and the recipient authorizes
+nothing at that point in the tree — Layer 1 rejects it with
+`create signatories: PartyId("bob") not authorized`. With the issuer signing, a transfer changes an
+observer and leaves the signatory alone, and the issuer is in scope because it signs the token being
+consumed. Daml reaches the same place through propose-and-accept when the holder must sign.
+
+`crates/altcanton-execution/tests/cross_package.rs` runs `validate` on both directions, so a tree that
+routes correctly but could never commit fails the suite.
+
 **The templates cannot stay in the component crate.** A guest can declare
 `crate-type = ["cdylib", "rlib"]`, and `cargo component` does produce both artifacts. A second guest
 depending on that rlib then fails at link with fourteen duplicate symbols. The rlib carries the first
@@ -333,7 +343,8 @@ It depends on the library crate and uses the types directly:
 use token_lib::{Token, Transfer};
 
 // the create direction
-Ok(ac::create(l, &Token { owner: t.seller, amount: self.amount }).into_bytes())
+Ok(ac::create(l, &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
+    .into_bytes())
 
 // the exercise direction
 ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
@@ -396,7 +407,7 @@ two typed constructors, so a client never writes a code ref beside an untyped `s
 ```rust
 use token_lib::{Token, Transfer};
 
-Command::create(&Token { owner: "alice".into(), amount: 3 })?
+Command::create(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 })?
 Command::exercise("2#0", &Transfer { to: "bob".into() })?
 ```
 
@@ -414,6 +425,13 @@ constructors and applies equally to the untyped form. Issue #36 carries it.
 `Command::create` reads `T::MODULE` and `T::NAME` from the template type. `Command::exercise` reads
 the choice's `NAME` from the choice type, and never names its template: the host resolves the
 target's own code ref and routes by that.
+
+**That removes the code-ref typo hazard, not the wrong-target one.** `Command::exercise` drops
+`C::Tpl`, so nothing checks that `target` holds a contract the choice belongs to. Today a mismatch
+fails loudly — `no choice Transfer` — because no other package declares that name. Once two packages
+each declare a choice with the same `NAME` and structurally compatible arguments, the same call would
+run the *other* package's choice with the argument decoded as its type. Name a choice for what it
+does to its own template, and the collision stays unlikely.
 
 Writing the pair by hand is the hazard the guests carried before `guest!` derived their dispatch. A
 typo in either half compiles, and the host then rejects a command naming code nobody wrote.

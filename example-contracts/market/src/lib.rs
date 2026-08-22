@@ -47,7 +47,9 @@ impl Choice for Mint {
         vec![t.seller.clone()]
     }
     fn exercise(self, l: &dyn Ledger, t: Listing) -> Result<Vec<u8>, String> {
-        Ok(ac::create(l, &Token { owner: t.seller, amount: self.amount }).into_bytes())
+        // The seller issues to itself, so the create needs only the seller's authority.
+        Ok(ac::create(l, &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
+            .into_bytes())
     }
 }
 

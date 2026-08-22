@@ -110,7 +110,6 @@ version = "0.1.0"
 dependencies = [
  "altcanton-contract",
  "serde",
- "serde_json",
 ]
 
 [[package]]

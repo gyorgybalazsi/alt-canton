@@ -12,9 +12,18 @@ change had silently broken guard 1. Round 2 found two defects that round 1's own
 a doc quoting a message the fix had replaced, and a doc naming three failure modes of which two were
 not failures. Round 3 found no correctness bugs. Round 4 found that a claim repeated in four places
 was false: the guards stop a crate declaring a *different* package, and nothing stops one declaring
-the *same* package. **Re-reviewing after fixing is what caught rounds 2 and 4**, and round 4's finding
-is the same shape as round 1's — the marker change removed an accidental protection, and the first fix
-closed only half of it.
+the *same* package. **Round 5 found the one that mattered most**: the flagship example built a
+transaction Layer 1 rejects. `Transfer` created a token signed by its recipient, who authorizes
+nothing at that point in the tree, so `validate` returned
+`Unauthorized("create signatories: PartyId(\"bob\") not authorized")`. Four rounds had passed over it,
+because every cross-package test asserted the shape of the tree and none ran `validate`.
+
+**That is the lesson worth carrying.** A test that checks what the interpreter produced does not check
+that the ledger would accept it. `crates/altcanton-execution/tests/validation.rs` had the pattern all
+along and the new suite did not use it. Both directions now call `validate`.
+
+**Re-reviewing after fixing is what caught rounds 2, 4 and 5**, and rounds 1 and 4 are the same shape
+— the marker change removed an accidental protection, and the first fix closed only half of it.
 
 ## Where the project is
 
@@ -142,6 +151,14 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 
 - **No CI exists.** No `.github/workflows`, and `gh pr checks` reports nothing. Every quality claim
   rests on a local run whose output you paste.
+- **A test that asserts the transaction tree does not assert the ledger would accept it.** Run
+  `altcanton_validation::validate` over what the interpreter produced, as
+  `crates/altcanton-execution/tests/validation.rs` does. The cross-package suite went four review
+  rounds asserting shape alone while its flagship example built an unauthorized transaction.
+- **The guest example crates pin their own `Cargo.lock`**, so `token-lib` resolves `serde_json`
+  1.0.151 standalone while the workspace resolves 1.0.150 for the same crate as a dev-dependency.
+  No behavioural difference for these types, but it is real skew across the boundary that
+  dev-dependency creates.
 - **`cargo clippy --workspace` does not reach the example crates**, because they sit outside the
   workspace. Three unused imports shipped through that gap. `just lint` now runs clippy in each of the
   seven example crates as well, and all seven are clean.
