@@ -5,6 +5,7 @@
 //! whole ledger, and no contract is active in one store and archived in the
 //! other.
 
+use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::{
@@ -90,7 +91,7 @@ fn create_c0() -> Transaction {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![PartyId("bob".into())],
-            arguments: serde_json::json!({"amount": 42}),
+            arguments: fm!{"amount" => 42i64},
         })],
     }
 }
@@ -104,7 +105,7 @@ fn create_c1_private() -> Transaction {
             code_ref: CodeRef::new("m", "Private"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: serde_json::json!({"amount": 7}),
+            arguments: fm!{"amount" => 7i64},
         })],
     }
 }
@@ -118,7 +119,7 @@ fn archive(cid: &str) -> Transaction {
             choice: "Archive".into(),
             actors: NonEmpty::one(PartyId("alice".into())),
             choice_observers: vec![],
-            argument: serde_json::json!({}),
+            argument: fm!{},
             consuming: true,
             consequences: vec![],
         })],
@@ -153,7 +154,7 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
     ] {
         let resp = submitter.submit(SubmitRequest {
             sender: "submitter".into(),
-            payload: codec::encode_bytes(&tx).unwrap(),
+            payload: codec::encode_bytes(&tx),
         }).await.unwrap().into_inner();
         assert_eq!(resp.sequence, expected);
     }

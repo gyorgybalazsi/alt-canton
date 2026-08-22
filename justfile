@@ -327,20 +327,24 @@ sabotage:
       fi
     }
     trap 'git checkout -- "$lib"; rm -f "$lib.tmp"' EXIT
-    subst 's/Ok((code_ref(T::MODULE, T::NAME)/Ok((code_ref(T::NAME, T::MODULE)/'
+    # The two `?` sabotages are gone with the typed payload: `leaves()` is total, so
+    # neither helper returns a `Result` any more and there is no `?` left to break.
+    # Two leaf sabotages replace them, because the leaves are what the `Result` used
+    # to carry.
+    subst 's/make(T::MODULE, T::NAME, tpl.leaves())/make(T::NAME, T::MODULE, tpl.leaves())/'
     report "Hand \`T::NAME\`, \`T::MODULE\` to the constructor in \`create_args\`"
     git checkout -- "$lib"
-    subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/let _ = arg; Ok((<C as Choice>::NAME, serde_json::Value::Null))/'
-    report "Discard \`arg\` in \`exercise_args\`, answer \`Value::Null\`"
+    subst 's/make(T::MODULE, T::NAME, tpl.leaves())/make(T::MODULE, T::NAME, Vec::new())/'
+    report "Discard the template's leaves in \`create_args\`"
     git checkout -- "$lib"
-    subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/Ok((<C as Choice>::Tpl::NAME, serde_json::to_value(arg)?))/'
-    report "Read \`<C as Choice>::Tpl::NAME\` in \`exercise_args\`"
+    subst 's/^        arg\.leaves(),$/        Vec::new(),/'
+    report "Discard the choice's leaves in \`exercise_args\`"
     git checkout -- "$lib"
-    subst 's/serde_json::to_value(tpl)?;/serde_json::to_value(tpl).unwrap();/'
-    report "Replace \`create_args\`' \`?\` with \`.unwrap()\`"
+    subst 's/^        <C::Tpl as Template>::NAME,$/        <C as Choice>::NAME,/'
+    report "Pass the choice's own name where \`exercise_args\` owes the template's"
     git checkout -- "$lib"
-    subst 's/serde_json::to_value(arg)?))/serde_json::to_value(arg).unwrap()))/'
-    report "Replace \`exercise_args\`' \`?\` with \`.unwrap()\`"
+    subst 's/^        <C::Tpl as Template>::MODULE,$/        <C::Tpl as Template>::NAME,/'
+    report "Pass the template's name where \`exercise_args\` owes its module"
     if [ "$unmeasured" -ne 0 ]; then
       echo "at least one cell is not a count, so the table is not a complete reading" >&2
       exit 1

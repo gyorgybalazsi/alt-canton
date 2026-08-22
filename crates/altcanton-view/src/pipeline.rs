@@ -88,12 +88,40 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             Action::Exercise(e) => (&e.argument, "arg."),
             Action::Fetch(_) => continue,
         };
-        let fm = altcanton_model::fieldmap::lower(args).map_err(|e| e.to_string())?;
-        for k in fm.0.keys() {
+        for (k, v) in args.0.iter() {
+            // Neo4j: `Neo.ClientError.Schema.TokenNameError`. The codec rejects this on
+            // the way in, so a peer's transaction cannot carry one; this keeps the rule
+            // with its two neighbours for a locally-built transaction.
+            if k.is_empty() {
+                return Err("a payload field has an empty name".to_string());
+            }
             let key = format!("{prefix}{k}");
             if RESERVED.contains(&key.as_str()) {
                 return Err(format!("payload field `{key}` collides with a structural property"));
             }
+            // Same reason as the reserved names: left to the write path an unrepresentable
+            // timestamp is a store error, and a store error stops the node.
+            if let altcanton_model::fieldmap::Scalar::Timestamp(t) = v
+                && chrono::DateTime::from_timestamp_micros(*t).is_none()
+            {
+                return Err(format!(
+                    "payload field `{key}` holds timestamp {t}, which is outside the \
+                     range a Neo4j temporal value can hold"
+                ));
+            }
+            // Neo4j refuses a collection inside a collection, and a peer can send one:
+            // `proto_to_scalar` recurses into `ValueList`. Same reasoning as above — a
+            // store error stops the node, so this rejects the transaction instead.
+            if let altcanton_model::fieldmap::Scalar::List(items) = v
+                && items.iter().any(|i| matches!(i, altcanton_model::fieldmap::Scalar::List(_)))
+            {
+                return Err(format!(
+                    "payload field `{key}` holds a nested list, which Neo4j cannot store \
+                     as a property"
+                ));
+            }
+            // Same reason as the reserved names: left to the write path an unrepresentable
+            // timestamp is a store error, and a store error stops the node.
         }
     }
     Ok(())
@@ -326,11 +354,10 @@ async fn link_target_if_held(
     Ok(())
 }
 
-/// Lower `args` to a field-map and SET them as node properties (keys prefixed by
-/// `prefix`, e.g. "arg." for exercises). Mirrors altcanton-store's payload write:
-/// build one props map and `SET n += $props`.
-async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, args: &serde_json::Value) -> Result<(), StoreError> {
-    let fm = altcanton_model::fieldmap::lower(args).map_err(|e| StoreError::Backend(e.to_string()))?;
+/// SET a payload's leaves as node properties (keys prefixed by `prefix`, e.g. "arg."
+/// for exercises). Mirrors altcanton-store's payload write: build one props map and
+/// `SET n += $props`.
+async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, fm: &altcanton_model::FieldMap) -> Result<(), StoreError> {
     if fm.0.is_empty() { return Ok(()); }
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
     for (k, scalar) in fm.0.iter() {
@@ -338,7 +365,7 @@ async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, ar
         if RESERVED.contains(&key.as_str()) {
             return Err(StoreError::Backend(format!("payload key `{key}` collides with a structural property")));
         }
-        props.insert(key, scalar_to_bolt(scalar));
+        props.insert(key, scalar_to_bolt(scalar)?);
     }
     txn.run(query("MATCH (n {tmp_offset:$s, tmp_idx:$i}) SET n += $props")
         .param("s", s).param("i", idx as i64).param("props", props))
@@ -346,15 +373,33 @@ async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, ar
     Ok(())
 }
 
-fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> neo4rs::BoltType {
+fn scalar_to_bolt(s: &altcanton_model::fieldmap::Scalar) -> Result<neo4rs::BoltType, StoreError> {
     use altcanton_model::fieldmap::Scalar;
-    match s {
+    Ok(match s {
         Scalar::Int(i) => neo4rs::BoltType::from(*i),
         Scalar::Bool(b) => neo4rs::BoltType::from(*b),
         Scalar::Str(x) => neo4rs::BoltType::from(x.clone()),
         Scalar::List(items) => {
-            let v: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
+            // Neo4j refuses a collection inside a collection; see altcanton-store's copy.
+            let v: Vec<neo4rs::BoltType> = items.iter()
+                .map(|it| match it {
+                    Scalar::List(_) => Err(StoreError::Backend(
+                        "a nested list is not storable as a Neo4j property".into())),
+                    other => scalar_to_bolt(other),
+                })
+                .collect::<Result<_, _>>()?;
             neo4rs::BoltType::from(v)
         }
-    }
+        // Fallible for the reason altcanton-store's copy records: chrono cannot represent
+        // every i64 of micros, and substituting the epoch would store a value the contract
+        // id was not hashed from.
+        Scalar::Timestamp(t) => {
+            let dt = chrono::DateTime::from_timestamp_micros(*t).ok_or_else(|| {
+                StoreError::Backend(format!(
+                    "timestamp {t} is outside the range a Neo4j temporal value can hold"
+                ))
+            })?;
+            neo4rs::BoltType::from(dt.fixed_offset())
+        }
+    })
 }

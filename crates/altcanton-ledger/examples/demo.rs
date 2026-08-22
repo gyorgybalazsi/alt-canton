@@ -15,7 +15,7 @@ use altcanton_ledger::validate_and_commit;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use altcanton_store::Neo4jStore;
-use serde_json::json;
+use altcanton_model::fm;
 use std::env;
 
 fn party(s: &str) -> PartyId {
@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             code_ref: CodeRef::new("demo", "Iou"),
             signatories: NonEmpty::one(party("alice")),
             observers: vec![party("bob")],
-            arguments: json!({ "issuer": "alice", "owner": "bob", "amount": 100 }),
+            arguments: fm!{"issuer" => "alice", "owner" => "bob", "amount" => 100i64},
         })],
     };
     let c1 = validate_and_commit(&store, &tx1)
@@ -60,14 +60,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             choice: "AddInterest".into(),
             actors: NonEmpty::one(party("alice")),
             choice_observers: vec![party("bob")],
-            argument: json!({ "rate_bps": 500 }),
+            argument: fm!{"rate_bps" => 500i64},
             consuming: false,
             consequences: vec![Action::Create(Create {
                 contract_id: ContractId("c1".into()),
                 code_ref: CodeRef::new("demo", "Receipt"),
                 signatories: NonEmpty::one(party("alice")),
                 observers: vec![],
-                arguments: json!({ "note": "interest added" }),
+                arguments: fm!{"note" => "interest added"},
             })],
         })],
     };
@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             choice: "Archive".into(),
             actors: NonEmpty::one(party("alice")),
             choice_observers: vec![],
-            argument: json!({}),
+            argument: fm!{},
             consuming: true,
             consequences: vec![],
         })],

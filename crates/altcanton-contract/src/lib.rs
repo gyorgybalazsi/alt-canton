@@ -1,5 +1,3 @@
-use serde::{Serialize, de::DeserializeOwned};
-
 mod guest;
 pub use guest::{count_pair, count_triple, str_eq, ListedIn};
 pub use altcanton_contract_macros::{choice, template, Payload};
@@ -35,16 +33,23 @@ crate::module!("demo");
 #[cfg(test)]
 pub mod bindings;
 
-pub type Party = String;
+// `#[derive(Payload)]` emits `::altcanton_contract::` paths, so this crate's own test
+// module cannot use the derive without naming itself.
+#[cfg(test)]
+extern crate self as altcanton_contract;
+
+/// A party. The alias is `PartyId`, not `String`, so an author who types a field as
+/// `PartyId` can return it from `signatories()` without unwrapping it.
+pub type Party = PartyId;
 
 pub trait Ledger {
-    fn create(&self, module: &str, name: &str, args: &[u8]) -> String;
-    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;
-    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
+    fn create(&self, args: &Payload) -> String;
+    fn fetch(&self, cid: &str) -> Result<Payload, String>;
+    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
 }
 
-pub trait Template: Serialize + DeserializeOwned {
+pub trait Template: ToPayload {
     /// The package that defines this template.
     const MODULE: &'static str;
     /// Its name inside that package. `Choice` also declares a `NAME`, so a type
@@ -55,267 +60,302 @@ pub trait Template: Serialize + DeserializeOwned {
     fn precond(&self) -> Result<(), String> { Ok(()) }
 }
 
-pub trait Choice: Serialize + DeserializeOwned {
+pub trait Choice: ToPayload {
     type Tpl: Template;
+    /// What the choice body returns. `()` emits no leaf; any payload field emits one
+    /// named `result`; a derived struct emits its own. Nothing crosses as bytes.
+    type Result: ChoiceResult;
     const NAME: &'static str;
     const CONSUMING: bool;
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;
     fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { Vec::new() }
-    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Vec<u8>, String>;
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Self::Result, String>;
 }
 
-pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { serde_json::to_vec(v).expect("serialize") }
-pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> { serde_json::from_slice(b).map_err(|e| e.to_string()) }
+/// A template's payload: its leaves, named by its own code ref.
+pub fn payload_of<T: Template>(tpl: &T) -> Payload {
+    Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: None, leaves: tpl.leaves() }
+}
 
-pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::MODULE, T::NAME, &encode(tpl)) }
-pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
-pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
+/// A choice argument's payload: its leaves, named by its **template's** code ref and its
+/// own choice name. That pairing is what issue #40 says is missing, and the host checks it.
+pub fn choice_payload<C: Choice>(arg: &C) -> Payload {
+    Payload {
+        module: <C::Tpl as Template>::MODULE.into(),
+        name: <C::Tpl as Template>::NAME.into(),
+        choice: Some(<C as Choice>::NAME.into()),
+        leaves: arg.leaves(),
+    }
+}
 
-/// The code ref and the arguments a `Command::Create` is built from, taken from the template type.
+/// The party list an export answers with. The WIT declares `list<string>`, and the
+/// helpers below return `Vec<PartyId>`, so one of the two has to give.
+pub fn party_strings(parties: Vec<Party>) -> Vec<String> {
+    parties.into_iter().map(|p| p.0).collect()
+}
+
+pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(&payload_of(tpl)) }
+/// Reads a contract and decodes it as `T`.
 ///
-/// A submitter used to write a code ref beside an untyped `serde_json::Value`, which is the same
-/// pair the guests wrote before `guest!` derived their dispatch. A typo in either half compiled.
-/// Both halves now come from `T`:
+/// **The identity check here has two real sources**, unlike the one `ToPayload::from_leaves`
+/// deliberately omits. The caller names `T`; the host answers with the contract it resolved
+/// for `cid`, which names itself. `from_leaves` has only the payload it was handed, so a
+/// check there could compare a value with itself; this one cannot.
+///
+/// Without it a fetch across templates succeeds whenever the field names happen to line up.
+/// Measured on this repo's own contracts: `fetch::<Iou>` against a `token#Token` returned an
+/// `Iou` carrying the Token's `amount`, because `Token` has both `owner` and `amount`.
+pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> {
+    let p = l.fetch(cid)?;
+    if p.module != T::MODULE || p.name != T::NAME {
+        return Err(format!(
+            "contract {cid} is a {}#{}, but it was fetched as a {}#{}",
+            p.module, p.name, T::MODULE, T::NAME,
+        ));
+    }
+    // Qualified on purpose. `#[derive(Payload)]` implements `ToPayload` *and*
+    // `ChoiceResult`, and both declare `from_leaves`, so a bare `T::from_leaves`
+    // is an E0034 ambiguity on every derived type. The same holds at each call below.
+    <T as ToPayload>::from_leaves(&p)
+}
+pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String> {
+    let leaves = l.exercise(cid, <C as Choice>::NAME, &choice_payload(arg))?;
+    <C::Result as ChoiceResult>::from_leaves(&leaves)
+}
+
+/// The parts a client's `Command::Create` is built from, taken from the template type and
+/// handed to a constructor the caller supplies.
 ///
 /// ```ignore
-/// let (code_ref, args) = altcanton_contract::create_args(&Token { .. }, CodeRef::new)?;
-/// Command::Create { code_ref, args }
+/// let cmd = altcanton_contract::create_args(&Token { .. }, |module, name, leaves| {
+///     Command::Create { code_ref: CodeRef::new(module, name), args: leaves.into() }
+/// });
 /// ```
 ///
-/// **The caller passes the constructor, and this calls it.** A `CodeRef` lives in
-/// `altcanton-model`, and this crate must not depend on that crate: the edge would make **every
-/// guest** compile the model crate, `sha2` included, into wasm. Taking the constructor as an
-/// argument keeps the edge out and puts the module and the name in the right order on the ordinary
-/// call, `create_args(&tpl, CodeRef::new)`, where the caller writes no order at all.
+/// **The caller passes the constructor, and this calls it.** A `CodeRef` and a `Command`
+/// live in other crates, and this crate must not depend on `altcanton-model`: the edge would
+/// make **every guest** compile that crate, `sha2` included, into wasm. Taking the constructor
+/// as an argument keeps the edge out.
 ///
-/// **That ordering is the point.** Returning the two as a bare `(&'static str, &'static str)` pair
-/// would let a caller write `CodeRef::new(name, module)`, which compiles and then fails as
-/// `ExErr::MissingModule` — a submitter's typo reported as a missing package.
+/// **Every part arrives in one call, derived from one `T`.** A client never holds a code ref
+/// and an argument set separately, so it cannot pair one template's ref with another's values.
+/// That is what closes issue #44.
 ///
-/// **The pair does not vanish; it moves to the parameter position.** A caller passing
-/// `|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still gets
-/// that failure. What is gone is the *transposition*: on the ordinary path the caller has no two
-/// same-typed values to put in the wrong order. `R` is whatever the constructor returns, so nothing
-/// here has to name it.
-///
-/// **The constructor does not run when serialization fails.** `create_args` serializes first, so a
-/// caller passing a constructor with a side effect — interning the code ref, bumping a metric —
-/// does not see that effect for a command it never gets.
-///
-/// **Nothing types the returned arguments against the returned code ref.** With two templates in
-/// scope a client can assemble one template's code ref beside the other's arguments, because
-/// `serde_json::Value` is one type for every template. Issue #44 carries it. Destructure and use
-/// field-init shorthand, as the sample above does.
-///
-/// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
-/// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an
-/// integer map key silently becomes a string. Issue #36 carries that.
+/// It cannot fail. `leaves()` is total, because the payload traits reject at compile time
+/// whatever `serde_json` used to reject at run time.
 pub fn create_args<T: Template, R>(
-    tpl: &T, code_ref: impl FnOnce(&'static str, &'static str) -> R,
-) -> Result<(R, serde_json::Value), serde_json::Error> {
-    // Serialize first. A tuple evaluates left to right, so calling the constructor before this can
-    // fail would run a caller's side effect for a command that is never built.
-    let args = serde_json::to_value(tpl)?;
-    Ok((code_ref(T::MODULE, T::NAME), args))
+    tpl: &T, make: impl FnOnce(&'static str, &'static str, Vec<Leaf>) -> R,
+) -> R {
+    make(T::MODULE, T::NAME, tpl.leaves())
 }
 
-/// The choice name and the argument a `Command::Exercise` carries, taken from the choice type.
-///
-/// It does not return the `target`. Only the caller knows which contract it means.
+/// The same, for a choice. It passes the **template's** module and name beside the choice's
+/// own name, which is the pairing issue #40 says is missing.
 ///
 /// ```ignore
-/// let (choice, arg) = altcanton_contract::exercise_args(&Transfer { .. })?;
-/// Command::Exercise { target: cid.into(), choice: choice.into(), arg }
+/// let cmd = altcanton_contract::exercise_args(&Transfer { .. }, |module, name, choice, leaves| {
+///     Command::Exercise { target, code_ref: Some(CodeRef::new(module, name)),
+///                         choice: choice.into(), arg: leaves.into() }
+/// });
 /// ```
-///
-/// The choice's template never appears, because the host resolves the target's own code ref and
-/// routes by that. **So this removes the typo hazard, not the wrong-target one**: nothing here ties
-/// `target` to a contract the choice belongs to. Issue #40 carries that.
-///
-/// §14 names only `create_args`. This is its counterpart, because a choice name written as a
-/// string carries the hazard a code ref written as a string did.
-///
-/// **Nothing types the returned argument against the returned name.** With two choices in scope a
-/// client can assemble one choice's name beside the other's argument, exactly as it can cross
-/// `create_args`' pair. Issue #44 carries both. Destructure and use field-init shorthand, as the
-/// sample above does.
-///
-/// Fails when the author's choice type does not serialize to JSON, on the terms `create_args`
-/// describes.
-pub fn exercise_args<C: Choice>(
-    arg: &C,
-) -> Result<(&'static str, serde_json::Value), serde_json::Error> {
-    Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))
+pub fn exercise_args<C: Choice, R>(
+    arg: &C, make: impl FnOnce(&'static str, &'static str, &'static str, Vec<Leaf>) -> R,
+) -> R {
+    make(
+        <C::Tpl as Template>::MODULE,
+        <C::Tpl as Template>::NAME,
+        <C as Choice>::NAME,
+        arg.leaves(),
+    )
 }
 
-// These four propagate a decode failure rather than answering emptily. An
-// undecodable argument used to reach the host as an empty party set, which the
-// host reported as an author who computed no parties.
-pub fn tpl_signatories<T: Template>(ca: &[u8]) -> Result<Vec<Party>, String> { Ok(decode::<T>(ca)?.signatories()) }
-pub fn tpl_observers<T: Template>(ca: &[u8]) -> Result<Vec<Party>, String> { Ok(decode::<T>(ca)?.observers()) }
-pub fn tpl_precond<T: Template>(ca: &[u8]) -> Result<(), String> { decode::<T>(ca)?.precond() }
-// The contract argument decodes first in both, matching `run_choice` below. When
-// both arguments are malformed, every export then reports the same one.
-pub fn choice_controllers<C: Choice>(ca: &[u8], a: &[u8]) -> Result<Vec<Party>, String> {
-    let tpl = decode::<C::Tpl>(ca)?;
-    Ok(decode::<C>(a)?.controllers(&tpl))
+// These propagate a decode failure rather than answering emptily. An undecodable
+// argument used to reach the host as an empty party set, which the host reported as
+// an author who computed no parties.
+pub fn tpl_signatories<T: Template>(ca: &Payload) -> Result<Vec<Party>, String> {
+    Ok(<T as ToPayload>::from_leaves(ca)?.signatories())
 }
-pub fn choice_observers_of<C: Choice>(ca: &[u8], a: &[u8]) -> Result<Vec<Party>, String> {
-    let tpl = decode::<C::Tpl>(ca)?;
-    Ok(decode::<C>(a)?.choice_observers(&tpl))
+pub fn tpl_observers<T: Template>(ca: &Payload) -> Result<Vec<Party>, String> {
+    Ok(<T as ToPayload>::from_leaves(ca)?.observers())
+}
+pub fn tpl_precond<T: Template>(ca: &Payload) -> Result<(), String> {
+    <T as ToPayload>::from_leaves(ca)?.precond()
+}
+// The contract argument decodes first in all three, matching `run_choice` below. When
+// both arguments are malformed, every export then reports the same one.
+pub fn choice_controllers<C: Choice>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
+    let tpl = <C::Tpl as ToPayload>::from_leaves(ca)?;
+    Ok(<C as ToPayload>::from_leaves(a)?.controllers(&tpl))
+}
+pub fn choice_observers_of<C: Choice>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
+    let tpl = <C::Tpl as ToPayload>::from_leaves(ca)?;
+    Ok(<C as ToPayload>::from_leaves(a)?.choice_observers(&tpl))
 }
 pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
-pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &[u8], a: &[u8]) -> Result<Vec<u8>, String> {
-    let tpl = decode::<C::Tpl>(ca)?;
-    decode::<C>(a)?.exercise(l, tpl)
+pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &Payload, a: &Payload) -> Result<Vec<Leaf>, String> {
+    let tpl = <C::Tpl as ToPayload>::from_leaves(ca)?;
+    Ok(<C as ToPayload>::from_leaves(a)?.exercise(l, tpl)?.to_leaves())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use serde::{Serialize, Deserialize};
 
-    // Hand-written on purpose. A hand-written impl stays legal, and this is the example that
-    // proves it: a crate carries one derived module name, and `guest.rs`'s test module already
-    // claims "demo".
-    #[derive(Serialize, Deserialize)] struct Sample { owner: String, count: i64 }
+    fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
+
+    // Hand-written `Template`/`Choice` impls on purpose. A hand-written impl stays legal, and
+    // this is the example that proves it: a crate carries one derived module name, and
+    // `guest.rs`'s test module already claims "demo". Only `ToPayload` is derived.
+    #[derive(Payload)] struct Sample { owner: PartyId, count: i64 }
     impl Template for Sample {
         const MODULE: &'static str = "sample";
         const NAME: &'static str = "Sample";
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     }
-    #[derive(Serialize, Deserialize)] struct Bump;
+    #[derive(Payload)] struct Bump;
     impl Choice for Bump {
-        type Tpl = Sample; const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
+        type Tpl = Sample; type Result = ContractId;
+        const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<Vec<u8>, String> {
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId, String> {
             let next = Sample { owner: t.owner, count: t.count + 1 };
-            Ok(create(l, &next).into_bytes())
+            Ok(ContractId(create(l, &next)))
         }
     }
 
-    // Carries a field, unlike `Bump`, so `exercise_args`' argument half has something to pin.
-    #[derive(Serialize, Deserialize)] struct Rename { to: String }
+    // Carries a field, unlike `Bump`, so `exercise_args`' leaf half has something to pin.
+    #[derive(Payload)] struct Rename { to: PartyId }
     impl Choice for Rename {
-        type Tpl = Sample; const NAME: &'static str = "Rename"; const CONSUMING: bool = false;
+        type Tpl = Sample; type Result = ContractId;
+        const NAME: &'static str = "Rename"; const CONSUMING: bool = false;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<Vec<u8>, String> {
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId, String> {
             let next = Sample { owner: self.to, count: t.count };
-            Ok(create(l, &next).into_bytes())
+            Ok(ContractId(create(l, &next)))
         }
     }
 
-    // Serializing an `i128` outside `i64`/`u64` fails, which is the case both helpers' rustdoc
-    // names. Without it their `Err` branch has no test: replacing either `?` with `.unwrap()` left
-    // the whole workspace green.
-    //
-    // It implements both traits, which the `Template` rustdoc says is legal, and the two `NAME`s
-    // differ on purpose. A helper reading the other trait's constant would answer `VastChoice`
-    // where `Vast` is expected, or the reverse, so the dual impl is covered rather than merely
+    // Implements both traits, which the `Template` rustdoc says is legal, and the two `NAME`s
+    // differ on purpose. A helper reading the other trait's constant would answer `DualChoice`
+    // where `Dual` is expected, or the reverse, so the dual impl is covered rather than merely
     // present.
-    #[derive(Serialize, Deserialize)] struct Vast { big: i128 }
-    impl Template for Vast {
+    #[derive(Payload)] struct Dual { tag: String }
+    impl Template for Dual {
         const MODULE: &'static str = "sample";
-        const NAME: &'static str = "Vast";
+        const NAME: &'static str = "Dual";
         fn signatories(&self) -> Vec<Party> { Vec::new() }
     }
-    impl Choice for Vast {
-        type Tpl = Sample; const NAME: &'static str = "VastChoice"; const CONSUMING: bool = false;
+    impl Choice for Dual {
+        type Tpl = Sample; type Result = ();
+        const NAME: &'static str = "DualChoice"; const CONSUMING: bool = false;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, _l: &dyn Ledger, _t: Sample) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+        fn exercise(self, _l: &dyn Ledger, _t: Sample) -> Result<(), String> { Ok(()) }
     }
 
-    // A flat 3-tuple, not a nested pair: `RefCell<Vec<((String, String), Vec<u8>)>>`
-    // trips clippy::type_complexity.
-    #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, String, Vec<u8>)>> }
+    #[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>> }
     impl Ledger for MockLedger {
-        fn create(&self, module: &str, name: &str, args: &[u8]) -> String {
+        fn create(&self, args: &Payload) -> String {
             let mut c = self.created.borrow_mut();
-            c.push((module.into(), name.into(), args.to_vec()));
+            c.push(args.clone());
             format!("local:{}", c.len() - 1)
         }
-        fn fetch(&self, _cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
-        fn exercise(&self, _cid: &str, _ch: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
+        fn fetch(&self, _cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
+        fn exercise(&self, _cid: &str, _ch: &str, _a: &Payload) -> Result<Vec<Leaf>, String> {
+            Err("no exercise".into())
+        }
         fn log(&self, _msg: &str) {}
+    }
+
+    fn sample(owner: &str, count: i64) -> Payload {
+        payload_of(&Sample { owner: party(owner), count })
     }
 
     #[test]
     fn author_choice_runs_against_mock_ledger() {
         let l = MockLedger::default();
-        let ca = encode(&Sample { owner: "alice".into(), count: 4 });
-        let a = encode(&Bump);
+        let ca = sample("alice", 4);
+        let a = choice_payload(&Bump);
         assert!(choice_consuming::<Bump>());
-        assert_eq!(choice_controllers::<Bump>(&ca, &a), Ok(vec!["alice".to_string()]));
+        assert_eq!(choice_controllers::<Bump>(&ca, &a), Ok(vec![party("alice")]));
         let out = run_choice::<Bump>(&l, &ca, &a).unwrap();
-        assert_eq!(out, b"local:0");
+        assert_eq!(out, vec![Leaf { path: RESULT_LEAF.into(), val: Scalar::Text("local:0".into()) }]);
         let created = l.created.borrow();
-        assert_eq!((&created[0].0[..], &created[0].1[..]), ("sample", "Sample"));
-        let made: Sample = serde_json::from_slice(&created[0].2).unwrap();
-        assert_eq!(made.count, 5);
+        assert_eq!((&created[0].module[..], &created[0].name[..]), ("sample", "Sample"));
+        assert_eq!(created[0].get("count"), Some(&Scalar::Num(5)));
     }
 
-    // The caller passes the constructor and never orders the pair itself. That is what closes the
-    // swap hazard: this crate cannot build a `CodeRef`, but it can call one.
+    /// A template payload names itself and no choice; a choice payload names its
+    /// **template** and its own choice. The host compares both against what it resolved.
     #[test]
-    fn create_args_hands_the_module_and_the_name_to_the_constructor_in_order() {
-        let (pair, args) =
-            create_args(&Sample { owner: "alice".into(), count: 4 }, |m, n| (m, n)).unwrap();
-        assert_eq!(pair, ("sample", "Sample"));
-        assert_eq!(args, serde_json::json!({ "owner": "alice", "count": 4 }));
+    fn a_template_payload_and_a_choice_payload_name_different_things() {
+        let tpl = payload_of(&Sample { owner: party("alice"), count: 1 });
+        assert_eq!((&tpl.module[..], &tpl.name[..], tpl.choice.as_deref()), ("sample", "Sample", None));
+        let arg = choice_payload(&Rename { to: party("bob") });
+        assert_eq!(
+            (&arg.module[..], &arg.name[..], arg.choice.as_deref()),
+            ("sample", "Sample", Some("Rename")),
+        );
+    }
+
+    // The caller passes the constructor and never orders the parts itself. That is what closes
+    // the swap hazard: this crate cannot build a `CodeRef`, but it can call one.
+    #[test]
+    fn create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order() {
+        let (module, name, leaves) =
+            create_args(&Sample { owner: party("alice"), count: 4 }, |m, n, l| (m, n, l));
+        assert_eq!((module, name), ("sample", "Sample"));
+        // Declaration order, not sorted. The host sorts into a `BTreeMap` at the
+        // boundary, so leaf order on the wire carries no meaning.
+        assert_eq!(leaves, vec![
+            Leaf { path: "owner".into(), val: Scalar::Text("alice".into()) },
+            Leaf { path: "count".into(), val: Scalar::Num(4) },
+        ]);
     }
 
     #[test]
-    fn exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type() {
-        let (choice, arg) = exercise_args(&Rename { to: "bob".into() }).unwrap();
-        assert_eq!(choice, "Rename");
-        assert_eq!(arg, serde_json::json!({ "to": "bob" }));
+    fn exercise_args_passes_the_templates_key_beside_the_choices_own_name() {
+        let (module, name, choice, leaves) =
+            exercise_args(&Rename { to: party("bob") }, |m, n, c, l| (m, n, c, l));
+        assert_eq!((module, name, choice), ("sample", "Sample", "Rename"));
+        assert_eq!(leaves, vec![Leaf { path: "to".into(), val: Scalar::Text("bob".into()) }]);
     }
 
-    // `Vast` implements `Template` and `Choice` with different `NAME`s, so this pins that each
+    // `Dual` implements `Template` and `Choice` with different `NAME`s, so this pins that each
     // helper reads its own trait's constant on a type carrying both.
     #[test]
     fn each_helper_reads_its_own_traits_name_on_a_type_implementing_both() {
-        let (pair, _) = create_args(&Vast { big: 1 }, |m, n| (m, n)).unwrap();
-        assert_eq!(pair, ("sample", "Vast"));
-        let (choice, _) = exercise_args(&Vast { big: 1 }).unwrap();
-        assert_eq!(choice, "VastChoice");
+        let (module, name, _) = create_args(&Dual { tag: "x".into() }, |m, n, l| (m, n, l));
+        assert_eq!((module, name), ("sample", "Dual"));
+        // The template half of `exercise_args` is `Dual::Tpl`, which is `Sample`, not `Dual`.
+        let (tm, tn, choice, _) = exercise_args(&Dual { tag: "x".into() }, |m, n, c, l| (m, n, c, l));
+        assert_eq!((tm, tn, choice), ("sample", "Sample", "DualChoice"));
     }
 
-    // The constructor is a caller's code and may have a side effect, so it must not run for a
-    // command the caller never receives. A tuple evaluates left to right, which is what would run
-    // it before the `?`.
+    // `Bump` carries no field, so it cannot pin the leaf half at all: discarding the argument
+    // and answering an empty list left this crate's suite green. `Rename` exists to close that.
     #[test]
-    fn create_args_does_not_call_the_constructor_when_serialization_fails() {
-        let called = std::cell::Cell::new(false);
-        let out = create_args(&Vast { big: i128::MAX }, |m, n| {
-            called.set(true);
-            (m, n)
-        });
-        assert!(out.is_err());
-        assert!(!called.get(), "the constructor ran for a command that was never built");
-    }
-
-    // Both helpers promise to return the error rather than panic. Replacing either `?` with
-    // `.unwrap()` left the whole workspace green until these two existed.
-    #[test]
-    fn create_args_returns_the_serialization_error_rather_than_panicking() {
-        let err = create_args(&Vast { big: i128::MAX }, |m, n| (m, n)).unwrap_err();
-        assert!(err.to_string().contains("out of range"), "got: {err}");
-    }
-
-    #[test]
-    fn exercise_args_returns_the_serialization_error_rather_than_panicking() {
-        let err = exercise_args(&Vast { big: i128::MAX }).unwrap_err();
-        assert!(err.to_string().contains("out of range"), "got: {err}");
-    }
-
-    // `Bump` carries no field, so it cannot pin the argument half at all: discarding `arg` and
-    // answering `Value::Null` left this crate's suite green. `Rename` exists to close that.
-    #[test]
-    fn exercise_args_answers_null_for_a_fieldless_choice() {
-        let (choice, arg) = exercise_args(&Bump).unwrap();
+    fn exercise_args_answers_no_leaf_for_a_fieldless_choice() {
+        let (_, _, choice, leaves) = exercise_args(&Bump, |m, n, c, l| (m, n, c, l));
         assert_eq!(choice, "Bump");
-        assert_eq!(arg, serde_json::Value::Null);
+        assert!(leaves.is_empty());
+    }
+
+    // A missing leaf is the decode failure the four dispatch helpers propagate. Answering
+    // emptily instead would reach the host as an author who computed no parties.
+    #[test]
+    fn a_dispatch_helper_returns_the_decode_error_rather_than_an_empty_party_set() {
+        let missing = Payload {
+            module: "sample".into(), name: "Sample".into(), choice: None,
+            leaves: vec![Leaf { path: "count".into(), val: Scalar::Num(1) }],
+        };
+        let err = tpl_signatories::<Sample>(&missing).unwrap_err();
+        assert!(err.contains("owner"), "got: {err}");
+    }
+
+    // The WIT says `list<string>` and the trait says `Vec<PartyId>`. One conversion, one place.
+    #[test]
+    fn party_strings_unwraps_each_party_in_order() {
+        assert_eq!(party_strings(vec![party("alice"), party("bob")]), vec!["alice", "bob"]);
     }
 }

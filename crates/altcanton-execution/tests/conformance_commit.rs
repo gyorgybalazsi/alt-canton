@@ -27,7 +27,7 @@ async fn conformance_and_commit_commits_a_faithful_tx() {
             vec![PartyId("alice".into())],
             Seed::ZERO,
             &CodeRef::new("counter", "Counter"),
-            serde_json::json!({"owner":"alice","count":0}),
+            altcanton_model::fm!{"owner" => "alice", "count" => 0i64},
         )
         .unwrap();
 
@@ -56,11 +56,11 @@ async fn conformance_and_commit_rejects_tampered_before_commit() {
             vec![PartyId("alice".into())],
             Seed::ZERO,
             &CodeRef::new("counter", "Counter"),
-            serde_json::json!({"owner":"alice","count":0}),
+            altcanton_model::fm!{"owner" => "alice", "count" => 0i64},
         )
         .unwrap();
     if let Action::Create(c) = &mut tx.roots[0] {
-        c.arguments = serde_json::json!({"owner":"alice","count":42});
+        c.arguments = altcanton_model::fm!{"owner" => "alice", "count" => 42i64};
     }
 
     let err = conformance_and_commit(&interp, &store, &tx).await.unwrap_err();
@@ -96,7 +96,7 @@ async fn conformance_and_commit_surfaces_layer1_rejection() {
             vec![PartyId("bob".into())],
             Seed::ZERO,
             &CodeRef::new("counter", "Counter"),
-            serde_json::json!({"owner":"alice","count":0}),
+            altcanton_model::fm!{"owner" => "alice", "count" => 0i64},
         )
         .unwrap();
 

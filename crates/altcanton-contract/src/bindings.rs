@@ -1,18 +1,22 @@
 //! See the module comment in `lib.rs`. Signatures mirror `wit/contract.wit`.
 #![allow(dead_code)]
 
-/// wit-bindgen aliases the record at the bindings root, so the `guest!` macro
-/// can name it `crate::bindings::CodeRef`. Mirror that.
+/// wit-bindgen aliases three types at the bindings root, so the `guest!` macro can
+/// name them `crate::bindings::CodeRef`, `::Payload` and `::Leaf`. Mirror that.
+/// `Scalar` and `ScalarLeaf` get no alias there, so they stay reachable only
+/// through `alt::contract::ledger`.
 pub type CodeRef = alt::contract::ledger::CodeRef;
+pub type Payload = alt::contract::ledger::Payload;
+pub type Leaf = alt::contract::ledger::Leaf;
 
 pub trait Guest {
-    fn exercise_choice(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String>;
-    fn signatories(code: CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String>;
-    fn observers(code: CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String>;
-    fn controllers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String>;
-    fn choice_observers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String>;
+    fn exercise_choice(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<Leaf>, String>;
+    fn signatories(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
+    fn observers(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
+    fn controllers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
+    fn choice_observers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
     fn consuming(code: CodeRef, c: String) -> Result<bool, String>;
-    fn precond(code: CodeRef, ca: Vec<u8>) -> Result<(), String>;
+    fn precond(code: CodeRef, ca: Payload) -> Result<(), String>;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {
@@ -21,9 +25,18 @@ pub mod alt { pub mod contract { pub mod ledger {
     // can, and only `just build-contracts` would notice.
     #[derive(Clone, Debug)]
     pub struct CodeRef { pub module: String, pub name: String }
-    pub fn create(_code: &CodeRef, _args: &[u8]) -> String { "cid:0".to_string() }
-    pub fn fetch(_cid: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
-    pub fn exercise(_cid: &str, _c: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
+    #[derive(Clone, Debug)]
+    pub enum ScalarLeaf { Boolean(bool), Num(i64), Text(String), Timestamp(i64) }
+    #[derive(Clone, Debug)]
+    pub enum Scalar { Boolean(bool), Num(i64), Text(String), Items(Vec<ScalarLeaf>), Timestamp(i64) }
+    #[derive(Clone, Debug)]
+    pub struct Leaf { pub path: String, pub val: Scalar }
+    #[derive(Clone, Debug)]
+    pub struct Payload { pub code: CodeRef, pub choice: Option<String>, pub leaves: Vec<Leaf> }
+
+    pub fn create(_args: &Payload) -> String { "cid:0".to_string() }
+    pub fn fetch(_cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
+    pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Vec<Leaf>, String> { Err("no exercise".into()) }
     pub fn log(_msg: &str) {}
 }}}
 

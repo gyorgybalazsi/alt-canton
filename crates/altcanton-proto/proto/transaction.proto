@@ -19,7 +19,7 @@ message Create {
   CodeRef code_ref = 2;
   repeated string signatories = 3;
   repeated string observers = 4;
-  repeated FieldEntry arguments = 5;   // lowered field-map (dotted keys)
+  repeated FieldEntry arguments = 5;   // the payload's flat field map
 }
 message Exercise {
   string target = 1;
@@ -34,13 +34,14 @@ message Fetch {
   string target = 1;
   repeated string actors = 2;
 }
-message FieldEntry { string key = 1; Value value = 2; }   // key = dotted path
+message FieldEntry { string key = 1; Value value = 2; }   // key = one field name
 message Value {
   oneof v {
     int64 int = 1;
     bool bool = 2;
     string str = 3;
     ValueList list = 4;
+    int64 timestamp = 5;              // microseconds since the Unix epoch, UTC
   }
 }
 message ValueList { repeated Value items = 1; }

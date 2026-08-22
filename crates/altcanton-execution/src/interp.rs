@@ -1,8 +1,9 @@
 use crate::builder::PartialTx;
 use crate::host::{fresh_store, ComponentRegistry, Contract, Mode};
 use crate::reader::{ContractReader, ReadError};
-use crate::wire::{parse_ref, to_wit};
+use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
 use altcanton_model::transaction::Transaction;
+use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use anyhow::anyhow;
 use std::cell::{Cell, RefCell};
@@ -34,17 +35,35 @@ pub struct InterpCtx {
 #[derive(Clone, Copy, Debug)]
 pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 
+/// A host payload for an export call. Fallible only on a host bug: a nested list has
+/// no WIT shape, so `ExErr::Trap` is right and `Reject` would blame the author.
+fn out(code_ref: &CodeRef, choice: Option<&str>, fm: &FieldMap)
+    -> Result<crate::host::ledger::Payload, ExErr>
+{
+    payload_to_wit(code_ref, choice, fm).map_err(|e| ExErr::Trap(anyhow!(e)))
+}
+
 pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
-    contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<Vec<PartyId>, ExErr> {
+    contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<Vec<PartyId>, ExErr> {
     let comp = component(ctx, &code_ref.module)?;
     let code = to_wit(code_ref);
+    let ca = out(code_ref, None, contract_arg)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
+    // The choice payload is built only for the two exports that take one. `do_create`
+    // calls the other two with no choice at all, and building a payload claiming
+    // `choice: Some("")` for them would put a value on the wire that means nothing.
     let raw = match which {
-        PartyExport::Signatories => b.call_signatories(&mut store, &code, contract_arg),
-        PartyExport::Observers => b.call_observers(&mut store, &code, contract_arg),
-        PartyExport::Controllers => b.call_controllers(&mut store, &code, contract_arg, choice, choice_arg),
-        PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, &code, contract_arg, choice, choice_arg),
+        PartyExport::Signatories => b.call_signatories(&mut store, &code, &ca),
+        PartyExport::Observers => b.call_observers(&mut store, &code, &ca),
+        PartyExport::Controllers => {
+            let a = out(code_ref, Some(choice), choice_arg)?;
+            b.call_controllers(&mut store, &code, &ca, choice, &a)
+        }
+        PartyExport::ChoiceObservers => {
+            let a = out(code_ref, Some(choice), choice_arg)?;
+            b.call_choice_observers(&mut store, &code, &ca, choice, &a)
+        }
     }.map_err(trap)?;
     // A guest that cannot answer names its own fault. That is a deterministic
     // contract logic error, like a failed precondition, so it rejects rather
@@ -70,7 +89,7 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport
 /// the author's to fix. So it rejects, like a failed precondition, rather than
 /// trapping the guest.
 pub fn required_parties(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
-    contract_arg: &[u8], choice: &str, choice_arg: &[u8]) -> Result<NonEmpty<PartyId>, ExErr> {
+    contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<NonEmpty<PartyId>, ExErr> {
     let parties = party_list_export(ctx, code_ref, which, contract_arg, choice, choice_arg)?;
     NonEmpty::new(parties).map_err(|_| {
         ExErr::Reject(format!("{which:?} on {code_ref} returned no parties"))
@@ -86,17 +105,18 @@ pub fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result
         .map_err(|msg| ExErr::Reject(format!("Consuming on {code_ref} failed: {msg}")))
 }
 
-pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8]) -> Result<(), ExErr> {
+pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap) -> Result<(), ExErr> {
     let comp = component(ctx, &code_ref.module)?;
+    let ca = out(code_ref, None, contract_arg)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    match b.call_precond(&mut store, &to_wit(code_ref), contract_arg).map_err(trap)? {
+    match b.call_precond(&mut store, &to_wit(code_ref), &ca).map_err(trap)? {
         Ok(()) => Ok(()),
         Err(msg) => Err(ExErr::Reject(format!("Precondition on {code_ref} failed: {msg}"))),
     }
 }
 
-struct Resolved { target: ContractId, code_ref: CodeRef, arguments: serde_json::Value }
+struct Resolved { target: ContractId, code_ref: CodeRef, arguments: FieldMap }
 
 fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     let target = parse_ref(cid);
@@ -116,58 +136,70 @@ fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
 }
 
-pub fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: &[u8]) -> Result<ContractId, ExErr> {
-    let value: serde_json::Value = serde_json::from_slice(args)
-        .map_err(|e| ExErr::Trap(anyhow!("bad create args json: {e}")))?;
-    precond(ctx, code_ref, args)?;
-    let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, args, "", &[])?;
-    let obs = party_list_export(ctx, code_ref, PartyExport::Observers, args, "", &[])?;
-    ctx.builder.borrow_mut().record_create(code_ref.clone(), value, sigs, obs)
-        .map_err(|e| ExErr::Reject(format!("bad create args: {e:?}")))
+pub fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: FieldMap) -> Result<ContractId, ExErr> {
+    let empty = FieldMap::default();
+    precond(ctx, code_ref, &args)?;
+    let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, &args, "", &empty)?;
+    let obs = party_list_export(ctx, code_ref, PartyExport::Observers, &args, "", &empty)?;
+    Ok(ctx.builder.borrow_mut().record_create(code_ref.clone(), args, sigs, obs))
 }
 
-pub fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
+/// The fetched contract's own code ref travels with its arguments, because the guest
+/// now receives a payload that names the template it is decoding.
+pub fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<(CodeRef, FieldMap), ExErr> {
     let r = resolve(ctx, cid)?;
-    let bytes = serde_json::to_vec(&r.arguments).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
     let actors = NonEmpty::new(actors)
         .map_err(|_| ExErr::Reject(format!("Fetch on {cid} has no actors")))?;
     ctx.builder.borrow_mut().record_fetch(r.target, actors);
-    Ok(bytes)
+    Ok((r.code_ref, r.arguments))
 }
 
-pub fn run_exercise(ctx: &InterpCtx, cid: &str, choice: &str, arg: serde_json::Value) -> Result<Vec<u8>, ExErr> {
+/// `claim` is what the caller said the target is. A client command carries the
+/// choice's template, from `exercise_args`; a guest's nested exercise carries a
+/// payload naming both the template and the choice. The host resolves the target
+/// independently, so the comparison has two real sources. That is what closes #40.
+pub fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
+    -> Result<FieldMap, ExErr>
+{
     let d = ctx.depth.get();
     if d >= MAX_DEPTH { return Err(ExErr::Trap(anyhow!("max exercise depth {MAX_DEPTH} exceeded"))); }
     ctx.depth.set(d + 1);
     let out = (|| {
         let r = resolve(ctx, cid)?;
         let code_ref = r.code_ref.clone();
-        let arg_bytes = serde_json::to_vec(&arg).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
-        let contract_bytes = serde_json::to_vec(&r.arguments).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
+        // Before any wasm call, so a wrong-target command never reaches contract code.
+        check_agreement(&code_ref, claim.code_ref.as_ref(), choice, claim.choice.as_deref())
+            .map_err(ExErr::Reject)?;
+        let contract_args = r.arguments.clone();
         let consuming = consuming_of(ctx, &code_ref, choice)?;
-        let actors = required_parties(ctx, &code_ref, PartyExport::Controllers, &contract_bytes, choice, &arg_bytes)?;
-        let cobs = party_list_export(ctx, &code_ref, PartyExport::ChoiceObservers, &contract_bytes, choice, &arg_bytes)?;
+        let actors = required_parties(ctx, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg)?;
+        let cobs = party_list_export(ctx, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg)?;
         // Re-entrancy discipline: push a per-body frame, run the guest with NO builder borrow held
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder.borrow_mut().push_frame();
-        let body = run_choice_body(ctx, &code_ref, &contract_bytes, choice, &arg_bytes, actors.to_vec());
+        let body = run_choice_body(ctx, &code_ref, &contract_args, choice, &arg, actors.to_vec());
         let consequences = ctx.builder.borrow_mut().pop_frame();
-        let result_bytes = body?;
+        let result = body?;
         ctx.builder.borrow_mut().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences);
-        Ok(result_bytes)
+        Ok(result)
     })();
     ctx.depth.set(d);
     out
 }
 
-fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &[u8],
-    choice: &str, choice_arg: &[u8], actors: Vec<PartyId>) -> Result<Vec<u8>, ExErr> {
+fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap,
+    choice: &str, choice_arg: &FieldMap, actors: Vec<PartyId>) -> Result<FieldMap, ExErr> {
     let comp = component(ctx, &code_ref.module)?;
+    let ca = out(code_ref, None, contract_arg)?;
+    let a = out(code_ref, Some(choice), choice_arg)?;
     let mut store = fresh_store(ctx, Mode::Update, actors);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    match b.call_exercise_choice(&mut store, &to_wit(code_ref), contract_arg, choice, choice_arg).map_err(trap)? {
-        Ok(bytes) => Ok(bytes),
+    match b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).map_err(trap)? {
+        // A result comes from the same untrusted guest a payload does, so its leaf
+        // names get the same three checks.
+        Ok(leaves) => crate::wire::fieldmap_from_leaves(leaves)
+            .map_err(|e| ExErr::Reject(format!("Exercise on {code_ref} returned a bad result: {e}"))),
         Err(msg) => Err(ExErr::Reject(format!("Exercise on {code_ref} failed: {msg}"))),
     }
 }
@@ -178,8 +210,11 @@ impl ContractReader for EmptyReader {
 }
 
 pub enum Command {
-    Create { code_ref: CodeRef, args: serde_json::Value },
-    Exercise { target: String, choice: String, arg: serde_json::Value },
+    Create { code_ref: CodeRef, args: FieldMap },
+    /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It
+    /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
+    /// an `Exercise` action does not record one. `None` asserts nothing.
+    Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap },
     Fetch { target: String, actors: Vec<PartyId> },
 }
 
@@ -209,11 +244,11 @@ impl Interpreter {
         for cmd in commands {
             match cmd {
                 Command::Create { code_ref, args } => {
-                    let bytes = serde_json::to_vec(args).map_err(|e| ExErr::Trap(anyhow!("{e}")))?;
-                    do_create(&ctx, code_ref, &bytes)?;
+                    do_create(&ctx, code_ref, args.clone())?;
                 }
-                Command::Exercise { target, choice, arg } => {
-                    run_exercise(&ctx, target, choice, arg.clone())?;
+                Command::Exercise { target, code_ref, choice, arg } => {
+                    let claim = Claim { code_ref: code_ref.clone(), choice: None };
+                    run_exercise(&ctx, target, &claim, choice, arg.clone())?;
                 }
                 Command::Fetch { target, actors } => {
                     do_fetch(&ctx, target, actors.clone())?;
@@ -223,11 +258,13 @@ impl Interpreter {
         Self::finish(ctx, builder)
     }
 
-    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &CodeRef, args: serde_json::Value) -> Result<Transaction, ExErr> {
+    pub fn run_create_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, code_ref: &CodeRef, args: FieldMap) -> Result<Transaction, ExErr> {
         self.run_commands(submitters, seed, &[Command::Create { code_ref: code_ref.clone(), args }])
     }
-    pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: serde_json::Value) -> Result<Transaction, ExErr> {
-        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), choice: choice.to_string(), arg }])
+    /// Names no template, so the target's own code ref stands. A caller that knows
+    /// the choice's template builds a `Command::Exercise` and gets the check.
+    pub fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
+        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg }])
     }
 
     /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
@@ -244,7 +281,10 @@ impl Interpreter {
         use altcanton_model::transaction::Action;
         let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
             Action::Create(c) => Command::Create { code_ref: c.code_ref.clone(), args: c.arguments.clone() },
-            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), choice: ex.choice.clone(), arg: ex.argument.clone() },
+            // No code ref: an `Exercise` action does not record the target's template,
+            // so replay has no independent source to claim one from. The original
+            // command already passed that check when it ran.
+            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
             Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds)

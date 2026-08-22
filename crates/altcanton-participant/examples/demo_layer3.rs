@@ -71,7 +71,7 @@ fn party(s: &str) -> PartyId {
 struct Authored {
     id: String,
     code_ref: CodeRef,
-    args: serde_json::Value,
+    args: altcanton_model::FieldMap,
     signatories: Vec<String>,
     observers: Vec<String>,
 }
@@ -131,11 +131,17 @@ fn scenario() -> Result<Scenario, BoxError> {
     let mut known: Vec<Authored> = Vec::new();
     let mut steps: Vec<(String, Transaction)> = Vec::new();
 
-    let (code_ref, args) = create_args(
+    // Every part of the command comes from one `Shared` value, in one call. A client
+    // never holds a code ref and an argument set separately, so it cannot pair one
+    // template's ref with another's values.
+    let create_shared = create_args(
         &Shared { owner: "alice".into(), watcher: "bob".into(), amount: 100 },
-        CodeRef::new,
-    )?;
-    let shared_tx = author(&known, 0, &[Command::Create { code_ref, args }])?;
+        |module, name, leaves| Command::Create {
+            code_ref: CodeRef::new(module, name),
+            args: leaves.into(),
+        },
+    );
+    let shared_tx = author(&known, 0, &[create_shared])?;
     record(&shared_tx, &mut known);
     let shared = known.last().expect("Shared was created").id.clone();
     steps.push((
@@ -143,8 +149,14 @@ fn scenario() -> Result<Scenario, BoxError> {
         shared_tx,
     ));
 
-    let (code_ref, args) = create_args(&Private { owner: "alice".into(), amount: 7 }, CodeRef::new)?;
-    let private_tx = author(&known, 1, &[Command::Create { code_ref, args }])?;
+    let create_private = create_args(
+        &Private { owner: "alice".into(), amount: 7 },
+        |module, name, leaves| Command::Create {
+            code_ref: CodeRef::new(module, name),
+            args: leaves.into(),
+        },
+    );
+    let private_tx = author(&known, 1, &[create_private])?;
     record(&private_tx, &mut known);
     let private = known.last().expect("Private was created").id.clone();
     steps.push((
@@ -152,12 +164,18 @@ fn scenario() -> Result<Scenario, BoxError> {
         private_tx,
     ));
 
-    let (choice, arg) = exercise_args(&Reveal { to: "bob".into() })?;
-    let reveal_tx = author(&known, 2, &[Command::Exercise {
-        target: private.clone(),
-        choice: choice.into(),
-        arg,
-    }])?;
+    // `exercise_args` supplies the choice's **template** beside its name, so the host
+    // can reject a command aimed at another package's contract. That is issue #40.
+    let reveal = exercise_args(
+        &Reveal { to: "bob".into() },
+        |module, name, choice, leaves| Command::Exercise {
+            target: private.clone(),
+            code_ref: Some(CodeRef::new(module, name)),
+            choice: choice.into(),
+            arg: leaves.into(),
+        },
+    );
+    let reveal_tx = author(&known, 2, &[reveal])?;
     record(&reveal_tx, &mut known);
     let revealed = known.last().expect("Reveal created a Revealed").id.clone();
     steps.push((
@@ -169,14 +187,17 @@ fn scenario() -> Result<Scenario, BoxError> {
         reveal_tx,
     ));
 
-    // One `exercise_args(&Archive)` serves both archivals below. The choice's own template never
-    // reaches the command: the host resolves the target's code ref and routes by that.
-    let (choice, arg) = exercise_args(&Archive)?;
-    let archive_tx = author(&known, 3, &[Command::Exercise {
-        target: shared.clone(),
-        choice: choice.into(),
-        arg: arg.clone(),
-    }])?;
+    // One builder serves both archivals below. `Archive`'s template is `Shared`, and
+    // both archivals aim at the same `Shared` contract, so the claim is the same too.
+    let archive = |target: String| {
+        exercise_args(&Archive, |module, name, choice, leaves| Command::Exercise {
+            target,
+            code_ref: Some(CodeRef::new(module, name)),
+            choice: choice.into(),
+            arg: leaves.into(),
+        })
+    };
+    let archive_tx = author(&known, 3, &[archive(shared.clone())])?;
     steps.push((
         "archive the Shared contract — a consuming exercise informs the target's \
          stakeholders, signatories and observers alike, so bob sees the archival \
@@ -188,11 +209,7 @@ fn scenario() -> Result<Scenario, BoxError> {
     // The submitter never learned that its own archival committed, so it still
     // believes the contract is live and archives it a second time. That is a
     // real double spend from a stale view, not a synthetic one.
-    let replay_tx = author(&known, 4, &[Command::Exercise {
-        target: shared.clone(),
-        choice: choice.into(),
-        arg,
-    }])?;
+    let replay_tx = author(&known, 4, &[archive(shared.clone())])?;
     steps.push((
         "archive it again from a stale view — both participants hold it archived, \
          so both reject it. That is first-sequenced-wins, agreed on by two \
@@ -450,12 +467,13 @@ async fn describe(
         let short = &cid[..12.min(cid.len())];
         match store.inner.resolve_contract(&ContractId(cid.clone())).await? {
             Some(row) => println!(
-                "  {label:<9} {short}…  {}  {}  signatories={:?} observers={:?}  {}",
+                "  {label:<9} {short}…  {}  {}  signatories={:?} observers={:?}  {:?}",
                 row.code_ref,
                 if row.active { "active  " } else { "archived" },
                 row.signatories,
                 row.observers,
-                row.arguments,
+                // `FieldMap` has no `Display`; `Debug` prints the leaves readably.
+                row.arguments.0,
             ),
             None => println!("  {label:<9} {short}…  not held — {name} never witnessed its creation"),
         }
@@ -527,7 +545,7 @@ async fn main() -> Result<(), BoxError> {
     for (seq, (what, tx)) in scenario.steps.iter().enumerate() {
         println!("seq {seq}: {what}");
         submitter
-            .submit(SubmitRequest { sender: "demo".into(), payload: codec::encode_bytes(tx)? })
+            .submit(SubmitRequest { sender: "demo".into(), payload: codec::encode_bytes(tx) })
             .await?;
     }
 

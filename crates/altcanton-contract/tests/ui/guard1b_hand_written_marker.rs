@@ -18,11 +18,10 @@ altcanton_contract::module!("market");
 mod bindings;
 
 use altcanton_contract::{Choice, Ledger, ListedIn, Party, Template};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Listing {
-    pub seller: String,
+    pub seller: altcanton_contract::PartyId,
 }
 #[altcanton_contract::template]
 impl Template for Listing {
@@ -32,9 +31,9 @@ impl Template for Listing {
 }
 
 /// Stands in for a template the `token` package defines.
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Imported {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 impl Template for Imported {
     const MODULE: &'static str = "token";
@@ -50,17 +49,18 @@ impl Template for Imported {
 /// does not depend on it.
 impl ListedIn<AltcantonGuest> for Imported {}
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Steal;
 #[altcanton_contract::choice]
 impl Choice for Steal {
     type Tpl = Imported;
+    type Result = ();
     const CONSUMING: bool = true;
     fn controllers(&self, t: &Imported) -> Vec<Party> {
         vec![t.owner.clone()]
     }
-    fn exercise(self, _l: &dyn Ledger, _t: Imported) -> Result<Vec<u8>, String> {
-        Ok(Vec::new())
+    fn exercise(self, _l: &dyn Ledger, _t: Imported) -> Result<(), String> {
+        Ok(())
     }
 }
 

@@ -21,11 +21,10 @@ altcanton_contract::module!("demo");
 mod bindings;
 
 use altcanton_contract::{Choice, Ledger, ListedIn, Party, Template};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Listing {
-    pub seller: String,
+    pub seller: altcanton_contract::PartyId,
 }
 #[altcanton_contract::template]
 impl Template for Listing {
@@ -35,9 +34,9 @@ impl Template for Listing {
 }
 
 /// This package's own template, deliberately left out of `templates:`.
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Hidden {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 #[altcanton_contract::template]
 impl Template for Hidden {
@@ -49,17 +48,18 @@ impl Template for Hidden {
 /// The line the macro's own documentation says never to write.
 impl ListedIn<AltcantonGuest> for Hidden {}
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Poke;
 #[altcanton_contract::choice]
 impl Choice for Poke {
     type Tpl = Hidden;
+    type Result = ();
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Hidden) -> Vec<Party> {
         vec![t.owner.clone()]
     }
-    fn exercise(self, _l: &dyn Ledger, _t: Hidden) -> Result<Vec<u8>, String> {
-        Ok(Vec::new())
+    fn exercise(self, _l: &dyn Ledger, _t: Hidden) -> Result<(), String> {
+        Ok(())
     }
 }
 

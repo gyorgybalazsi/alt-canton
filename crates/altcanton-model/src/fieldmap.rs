@@ -1,139 +1,42 @@
-use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// One payload leaf's value.
+///
+/// `Timestamp` is a distinct case rather than an `Int`, because the store writes it as a
+/// Neo4j temporal value and `canonical_bytes` tags it separately. An `i64` of micros that
+/// merely *means* a time would hash like any other integer.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Scalar { Int(i64), Bool(bool), Str(String), List(Vec<Scalar>) }
+pub enum Scalar { Int(i64), Bool(bool), Str(String), List(Vec<Scalar>), Timestamp(i64) }
 
-#[derive(Clone, PartialEq, Debug)]
+/// A payload: flat field names to scalars. Names carry no dots, because payloads
+/// do not nest.
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct FieldMap(pub BTreeMap<String, Scalar>);
 
-#[derive(Clone, PartialEq, Debug)]
-pub enum LoweringError { Float(String), OversizedInt(String) }
-
-impl std::fmt::Display for LoweringError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LoweringError::Float(path) => {
-                write!(f, "payload field `{path}` is a float; payloads carry only integers")
-            }
-            LoweringError::OversizedInt(path) => {
-                write!(f, "payload field `{path}` does not fit in an i64")
-            }
-        }
-    }
+/// Builds a `FieldMap` literal: `fm!{"owner" => "alice", "count" => 4}`.
+#[macro_export]
+macro_rules! fm {
+    () => { $crate::fieldmap::FieldMap::default() };
+    ($($k:expr => $v:expr),+ $(,)?) => {{
+        let mut m = ::std::collections::BTreeMap::new();
+        $(m.insert($k.to_string(), $crate::fieldmap::Scalar::from($v));)+
+        $crate::fieldmap::FieldMap(m)
+    }};
 }
 
-impl std::error::Error for LoweringError {}
-
-/// Lower a payload JSON value to a sorted field map (§3.1). Records nest via
-/// dotted paths; scalar arrays are a single `List` leaf; arrays of non-scalars
-/// use indexed paths (`items.0.sku`). Floats and out-of-`i64`-range integers are
-/// rejected (the payload number rule).
-pub fn lower(v: &Value) -> Result<FieldMap, LoweringError> {
-    let mut out = BTreeMap::new();
-    flatten("", v, &mut out)?;
-    Ok(FieldMap(out))
+impl From<i64> for Scalar { fn from(v: i64) -> Self { Scalar::Int(v) } }
+impl From<bool> for Scalar { fn from(v: bool) -> Self { Scalar::Bool(v) } }
+impl From<&str> for Scalar { fn from(v: &str) -> Self { Scalar::Str(v.to_string()) } }
+impl From<String> for Scalar { fn from(v: String) -> Self { Scalar::Str(v) } }
+// A list literal, so `fm!{"tags" => vec!["a", "b"]}` works. The element bound is
+// `Into<Scalar>`, which is what makes a nested list expressible here even though a
+// payload cannot carry one — the payload traits are what forbid it, on the guest side.
+impl<T: Into<Scalar>> From<Vec<T>> for Scalar {
+    fn from(v: Vec<T>) -> Self { Scalar::List(v.into_iter().map(Into::into).collect()) }
 }
 
-fn join(prefix: &str, seg: &str) -> String {
-    if prefix.is_empty() { seg.to_string() } else { format!("{prefix}.{seg}") }
-}
-
-fn is_scalar(v: &Value) -> bool {
-    matches!(v, Value::Bool(_) | Value::Number(_) | Value::String(_))
-}
-
-fn scalar_of(path: &str, v: &Value) -> Result<Scalar, LoweringError> {
-    match v {
-        Value::Bool(b) => Ok(Scalar::Bool(*b)),
-        Value::String(s) => Ok(Scalar::Str(s.clone())),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() { Ok(Scalar::Int(i)) }
-            else if n.is_f64() { Err(LoweringError::Float(path.to_string())) }
-            else { Err(LoweringError::OversizedInt(path.to_string())) } // u64 > i64::MAX
-        }
-        _ => unreachable!("scalar_of called on non-scalar"),
-    }
-}
-
-fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Scalar>) -> Result<(), LoweringError> {
-    match v {
-        Value::Null => Ok(()), // Optional::None -> no leaf
-        Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            out.insert(prefix.to_string(), scalar_of(prefix, v)?);
-            Ok(())
-        }
-        Value::Array(items) => {
-            if items.iter().all(is_scalar) {
-                let mut list = Vec::with_capacity(items.len());
-                for (i, it) in items.iter().enumerate() {
-                    list.push(scalar_of(&format!("{prefix}.{i}"), it)?);
-                }
-                out.insert(prefix.to_string(), Scalar::List(list));
-            } else {
-                for (i, it) in items.iter().enumerate() {
-                    flatten(&join(prefix, &i.to_string()), it, out)?;
-                }
-            }
-            Ok(())
-        }
-        Value::Object(map) => {
-            for (k, val) in map {
-                flatten(&join(prefix, k), val, out)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Invert `lower` (§3.2). All-digit path segments denote array indices; every
-/// other segment a record field. Scalar `List` leaves become JSON arrays.
-pub fn to_json(fm: &FieldMap) -> Value {
-    let mut root = Value::Null;
-    for (path, scalar) in &fm.0 {
-        let segs: Vec<&str> = path.split('.').collect();
-        insert(&mut root, &segs, scalar_to_json(scalar));
-    }
-    if root.is_null() { Value::Object(serde_json::Map::new()) } else { root }
-}
-
-fn scalar_to_json(s: &Scalar) -> Value {
-    match s {
-        Scalar::Int(i) => Value::from(*i),
-        Scalar::Bool(b) => Value::from(*b),
-        Scalar::Str(s) => Value::from(s.clone()),
-        Scalar::List(items) => Value::Array(items.iter().map(scalar_to_json).collect()),
-    }
-}
-
-/// Largest array index `to_json` will rebuild. `lower` only ever emits indices
-/// below the array's real length, so any payload this code produced stays well
-/// under it. The bound matters for field maps that arrive from elsewhere: a
-/// dotted key is just a string, and rebuilding `{"9999999999": 1}` as an array
-/// would allocate ten billion nulls. Allocation failure aborts the process
-/// without unwinding, so no error path can catch it — the bound is the defence.
-const MAX_ARRAY_INDEX: usize = 65_535;
-
-fn as_index(seg: &str) -> Option<usize> {
-    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    seg.parse().ok().filter(|i| *i <= MAX_ARRAY_INDEX)
-}
-
-fn insert(node: &mut Value, segs: &[&str], leaf: Value) {
-    let seg = segs[0];
-    let last = segs.len() == 1;
-    if let Some(idx) = as_index(seg) {
-        if !node.is_array() { *node = Value::Array(Vec::new()); }
-        let arr = node.as_array_mut().unwrap();
-        while arr.len() <= idx { arr.push(Value::Null); }
-        if last { arr[idx] = leaf; } else { insert(&mut arr[idx], &segs[1..], leaf); }
-    } else {
-        if !node.is_object() { *node = Value::Object(serde_json::Map::new()); }
-        let obj = node.as_object_mut().unwrap();
-        if last { obj.insert(seg.to_string(), leaf); }
-        else { insert(obj.entry(seg.to_string()).or_insert(Value::Null), &segs[1..], leaf); }
-    }
-}
+// No `From<i64>` for Timestamp: i64 already means Int. A test that wants a
+// timestamp writes `Scalar::Timestamp(micros)` directly.
 
 /// Deterministic byte encoding of a field map. Leaves are already sorted by the
 /// `BTreeMap`. Every variable-length field is length-prefixed (u32 big-endian),
@@ -161,146 +64,164 @@ fn put_scalar(out: &mut Vec<u8>, s: &Scalar) {
             put_u32(out, items.len() as u32);
             for it in items { put_scalar(out, it); }
         }
+        Scalar::Timestamp(t) => { out.push(0x05); out.extend_from_slice(&t.to_be_bytes()); }
     }
 }
 
-#[cfg(test)]
-mod lower_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn s(k: &str) -> String { k.to_string() }
-
-    #[test]
-    fn flat_scalars() {
-        let fm = lower(&json!({"owner": "alice", "n": 3, "ok": true})).unwrap();
-        assert_eq!(fm.0.get("owner"), Some(&Scalar::Str(s("alice"))));
-        assert_eq!(fm.0.get("n"), Some(&Scalar::Int(3)));
-        assert_eq!(fm.0.get("ok"), Some(&Scalar::Bool(true)));
-    }
-
-    #[test]
-    fn nested_records_use_dotted_paths() {
-        let fm = lower(&json!({"meta": {"ref": "x"}})).unwrap();
-        assert_eq!(fm.0.get("meta.ref"), Some(&Scalar::Str(s("x"))));
-    }
-
-    #[test]
-    fn scalar_array_is_one_list_leaf() {
-        let fm = lower(&json!({"tags": ["a", "b"]})).unwrap();
-        assert_eq!(fm.0.get("tags"), Some(&Scalar::List(vec![Scalar::Str(s("a")), Scalar::Str(s("b"))])));
-    }
-
-    #[test]
-    fn record_array_uses_indexed_paths() {
-        let fm = lower(&json!({"items": [{"sku": "p"}, {"sku": "q"}]})).unwrap();
-        assert_eq!(fm.0.get("items.0.sku"), Some(&Scalar::Str(s("p"))));
-        assert_eq!(fm.0.get("items.1.sku"), Some(&Scalar::Str(s("q"))));
-    }
-
-    #[test]
-    fn null_is_omitted() {
-        let fm = lower(&json!({"a": 1, "b": null})).unwrap();
-        assert!(fm.0.contains_key("a"));
-        assert!(!fm.0.contains_key("b"));
-    }
-
-    #[test]
-    fn float_is_rejected_with_path() {
-        assert_eq!(lower(&json!({"amount": 1.5})), Err(LoweringError::Float("amount".into())));
-    }
-
-    #[test]
-    fn oversized_uint_is_rejected() {
-        let big = json!({"x": u64::MAX});
-        assert_eq!(lower(&big), Err(LoweringError::OversizedInt("x".into())));
-    }
-
-    // Callers propagate this with `?` into a boxed error, so it has to be a real
-    // error and its message has to name the offending field.
-    #[test]
-    fn lowering_error_reports_the_field_and_boxes_as_an_error() {
-        let err = lower(&json!({"price": 1.5})).unwrap_err();
-        assert!(err.to_string().contains("price"), "message was: {err}");
-        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(err);
-        assert!(boxed.to_string().contains("float"));
+/// The leaves a guest built, as the host's field map.
+///
+/// **This is a client-side conversion, not the trust boundary.** A client holds both crates
+/// and calls `altcanton_contract::create_args`, which hands it `Vec<Leaf>`; a `Command` wants
+/// a `FieldMap`. The guest-to-host boundary is `altcanton_execution::wire`, which validates
+/// the leaf names a component sends. This does not, because a client's leaves came from its
+/// own derive.
+///
+/// The edge runs this way round on purpose. `altcanton-contract` must never depend on
+/// `altcanton-model`, or every guest would compile `sha2` into wasm. Depending the other way
+/// costs the host a small crate and gives every client one conversion instead of a private
+/// copy each.
+impl From<Vec<altcanton_contract::Leaf>> for FieldMap {
+    fn from(leaves: Vec<altcanton_contract::Leaf>) -> Self {
+        FieldMap(leaves.into_iter().map(|l| (l.path, guest_scalar(l.val))).collect())
     }
 }
 
-#[cfg(test)]
-mod invert_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn roundtrip(v: serde_json::Value) {
-        let fm = lower(&v).unwrap();
-        assert_eq!(to_json(&fm), v, "round-trip mismatch");
+fn guest_scalar(s: altcanton_contract::Scalar) -> Scalar {
+    use altcanton_contract::Scalar as G;
+    match s {
+        G::Boolean(b) => Scalar::Bool(b),
+        G::Num(n) => Scalar::Int(n),
+        G::Text(t) => Scalar::Str(t),
+        G::Items(xs) => Scalar::List(xs.into_iter().map(guest_leaf_scalar).collect()),
+        G::Timestamp(t) => Scalar::Timestamp(t),
     }
+}
 
-    #[test] fn rt_flat() { roundtrip(json!({"owner": "alice", "n": 3, "ok": true})); }
-    #[test] fn rt_nested() { roundtrip(json!({"meta": {"ref": "x", "deep": {"y": 2}}})); }
-    #[test] fn rt_scalar_array() { roundtrip(json!({"tags": ["a", "b"]})); }
-    #[test] fn rt_record_array() { roundtrip(json!({"items": [{"sku": "p"}, {"sku": "q"}]})); }
-    #[test] fn rt_empty_scalar_array() { roundtrip(json!({"tags": []})); }
-    #[test] fn rt_mixed() { roundtrip(json!({"a": 1, "b": {"c": ["x", "y"]}, "d": [{"e": 2}]})); }
-
-    #[test]
-    fn to_json_falls_back_to_object_key_on_oversized_numeric_segment() {
-        let fm = FieldMap(BTreeMap::from([("99999999999999999999999999999999".to_string(), Scalar::Int(1))]));
-        assert_eq!(to_json(&fm), json!({"99999999999999999999999999999999": 1}));
-    }
-
-    // A field map can arrive from outside this process, where a dotted key is
-    // just a string. Rebuilding a huge numeric segment as an array would try to
-    // allocate that many nulls, and allocation failure aborts without unwinding,
-    // so nothing could catch it. Anything past the bound is an object key.
-    #[test]
-    fn to_json_does_not_build_a_huge_array_from_a_large_numeric_segment() {
-        let fm = FieldMap(BTreeMap::from([("9999999999".to_string(), Scalar::Int(1))]));
-        assert_eq!(to_json(&fm), json!({"9999999999": 1}));
-    }
-
-    #[test]
-    fn to_json_still_builds_arrays_at_ordinary_indices() {
-        let fm = FieldMap(BTreeMap::from([
-            ("items.0.sku".to_string(), Scalar::Str("a".into())),
-            ("items.1.sku".to_string(), Scalar::Str("b".into())),
-        ]));
-        assert_eq!(to_json(&fm), json!({"items": [{"sku": "a"}, {"sku": "b"}]}));
+fn guest_leaf_scalar(s: altcanton_contract::ScalarLeaf) -> Scalar {
+    use altcanton_contract::ScalarLeaf as G;
+    match s {
+        G::Boolean(b) => Scalar::Bool(b),
+        G::Num(n) => Scalar::Int(n),
+        G::Text(t) => Scalar::Str(t),
+        G::Timestamp(t) => Scalar::Timestamp(t),
     }
 }
 
 #[cfg(test)]
 mod canon_tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn key_order_is_irrelevant_to_bytes() {
-        let a = canonical_bytes(&lower(&json!({"x": 1, "y": 2})).unwrap());
-        let b = canonical_bytes(&lower(&json!({"y": 2, "x": 1})).unwrap());
+        let a = canonical_bytes(&fm!{"x" => 1i64, "y" => 2i64});
+        let b = canonical_bytes(&fm!{"y" => 2i64, "x" => 1i64});
         assert_eq!(a, b);
     }
 
     #[test]
     fn distinct_values_differ() {
-        let a = canonical_bytes(&lower(&json!({"x": 1})).unwrap());
-        let b = canonical_bytes(&lower(&json!({"x": 2})).unwrap());
-        assert_ne!(a, b);
+        assert_ne!(canonical_bytes(&fm!{"x" => 1i64}), canonical_bytes(&fm!{"x" => 2i64}));
     }
 
     #[test]
     fn int_and_string_do_not_alias() {
-        let a = canonical_bytes(&lower(&json!({"x": 1})).unwrap());
-        let b = canonical_bytes(&lower(&json!({"x": "1"})).unwrap());
-        assert_ne!(a, b);
+        assert_ne!(canonical_bytes(&fm!{"x" => 1i64}), canonical_bytes(&fm!{"x" => "1"}));
+    }
+
+    /// A timestamp carries the same `i64` an `Int` would, so only its own tag separates
+    /// the two. Without `0x05` a contract holding `Timestamp(1)` would hash exactly like
+    /// one holding `Int(1)`, and two different contracts would share an id.
+    #[test]
+    fn a_timestamp_and_an_int_of_the_same_value_do_not_alias() {
+        let ts = canonical_bytes(&fm!{"x" => Scalar::Timestamp(1)});
+        let int = canonical_bytes(&fm!{"x" => 1i64});
+        assert_ne!(ts, int);
+        assert_eq!(ts.len(), int.len(), "they differ by the tag byte, not by length");
+    }
+
+    /// Every kind gets its own tag. A pair sharing one would let two distinct payloads
+    /// mint the same contract id, and no other test compares the tags to each other.
+    #[test]
+    fn every_scalar_kind_has_its_own_tag() {
+        let kinds = [
+            Scalar::Int(0), Scalar::Bool(false), Scalar::Str(String::new()),
+            Scalar::List(Vec::new()), Scalar::Timestamp(0),
+        ];
+        let tags: Vec<u8> = kinds.iter().map(|s| {
+            let mut out = Vec::new();
+            put_scalar(&mut out, s);
+            out[0]
+        }).collect();
+        let mut sorted = tags.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), kinds.len(), "two kinds share a tag: {tags:?}");
     }
 
     #[test]
     fn framing_prevents_boundary_collision() {
-        // {"a":"b","c":"d"} must not equal {"ab":"","cd":""}-style reshuffles.
-        let a = canonical_bytes(&lower(&json!({"a": "bc"})).unwrap());
-        let b = canonical_bytes(&lower(&json!({"ab": "c"})).unwrap());
-        assert_ne!(a, b);
+        // {"a":"bc"} must not equal {"ab":"c"}: without length prefixes both would
+        // encode the same bytes in the same order.
+        assert_ne!(canonical_bytes(&fm!{"a" => "bc"}), canonical_bytes(&fm!{"ab" => "c"}));
+    }
+
+    #[test]
+    fn a_list_leaf_is_framed_by_its_length() {
+        let one = canonical_bytes(&fm!{"xs" => vec!["a", "b"]});
+        let two = canonical_bytes(&fm!{"xs" => vec!["ab"]});
+        assert_ne!(one, two);
+    }
+
+    #[test]
+    fn the_empty_map_encodes_its_own_length() {
+        assert_eq!(canonical_bytes(&fm!{}), vec![0, 0, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod guest_leaves_tests {
+    use super::*;
+    use altcanton_contract::{Leaf, Scalar as G, ScalarLeaf as GL};
+
+    /// Every guest kind maps to its host twin, in one direction, arm by arm. The two
+    /// enums name their integer case differently — `Num` there, `Int` here — so a
+    /// swapped arm is a real hazard rather than a theoretical one.
+    #[test]
+    fn every_guest_scalar_kind_becomes_its_host_twin() {
+        let leaves = vec![
+            Leaf { path: "b".into(), val: G::Boolean(true) },
+            Leaf { path: "n".into(), val: G::Num(-7) },
+            Leaf { path: "t".into(), val: G::Text("x".into()) },
+            Leaf { path: "ts".into(), val: G::Timestamp(99) },
+            Leaf { path: "xs".into(), val: G::Items(vec![
+                GL::Boolean(false), GL::Num(1), GL::Text("y".into()), GL::Timestamp(2),
+            ]) },
+        ];
+        let fm: FieldMap = leaves.into();
+        assert_eq!(fm, FieldMap(BTreeMap::from([
+            ("b".to_string(), Scalar::Bool(true)),
+            ("n".to_string(), Scalar::Int(-7)),
+            ("t".to_string(), Scalar::Str("x".into())),
+            ("ts".to_string(), Scalar::Timestamp(99)),
+            ("xs".to_string(), Scalar::List(vec![
+                Scalar::Bool(false), Scalar::Int(1), Scalar::Str("y".into()), Scalar::Timestamp(2),
+            ])),
+        ])));
+    }
+
+    /// Leaves arrive in the guest's declaration order and land sorted, because the
+    /// field map is a `BTreeMap`. That is what makes `canonical_bytes` order-free.
+    #[test]
+    fn leaf_order_does_not_reach_the_field_map() {
+        let a: FieldMap = vec![
+            Leaf { path: "z".into(), val: G::Num(1) },
+            Leaf { path: "a".into(), val: G::Num(2) },
+        ].into();
+        let b: FieldMap = vec![
+            Leaf { path: "a".into(), val: G::Num(2) },
+            Leaf { path: "z".into(), val: G::Num(1) },
+        ].into();
+        assert_eq!(a, b);
+        assert_eq!(canonical_bytes(&a), canonical_bytes(&b));
     }
 }

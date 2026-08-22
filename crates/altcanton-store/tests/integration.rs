@@ -54,8 +54,9 @@ async fn reads_active_and_archived_and_unknown() {
 }
 
 use altcanton_model::{CodeRef, NonEmpty, PartyId};
+use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
-use serde_json::json;
+
 
 #[tokio::test]
 async fn commit_create_then_read_active() {
@@ -63,7 +64,7 @@ async fn commit_create_then_read_active() {
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({"x":1}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{"x" => 1i64} })
     ] };
     let committed = store.commit(&tx).await.unwrap();
     assert_eq!(committed.contract_ids.len(), 1);
@@ -80,14 +81,14 @@ async fn resolve_contract_returns_code_ref_and_arguments() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("bob".into())],
-            arguments: json!({"x": 1}) })
+            arguments: fm!{"x" => 1i64} })
     ] };
     let committed = store.commit(&tx).await.unwrap();
     let cid = &committed.contract_ids[0];
 
     let row = store.resolve_contract(cid).await.unwrap().unwrap();
     assert_eq!(row.code_ref, CodeRef::new("m", "T"));
-    assert_eq!(row.arguments, json!({"x": 1}));
+    assert_eq!(row.arguments, fm!{"x" => 1i64});
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert_eq!(row.observers, vec!["bob".to_string()]);
     assert!(row.active);
@@ -103,7 +104,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // Create c, then commit two separate archiving transactions on it.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
     ] };
     let committed = store.commit(&create).await.unwrap();
     let cid = committed.contract_ids[0].clone();
@@ -114,7 +115,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
         roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
             target: cid,
             choice: "Archive".into(), actors: NonEmpty::one(PartyId("alice".into())),
-            choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })],
+            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })],
     };
     store.commit(&archive(cid.clone())).await.unwrap();
     // Second archive of the same contract must fail on the CONSUMES uniqueness constraint.
@@ -128,7 +129,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
     // branch in `Neo4jStore::commit()`, not by this assertion.
     let another = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
     ] };
     assert!(store.commit(&another).await.is_ok());
 }
@@ -148,12 +149,12 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     // Create c, then archive it via a consuming exercise.
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
     ] };
     let cid = store.commit(&create).await.unwrap().contract_ids[0].clone();
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
-            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
             consuming: true, consequences: vec![] })
     ] };
     store.commit(&archive).await.unwrap();
@@ -161,7 +162,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     // A non-consuming exercise on the now-archived contract must be rejected by commit().
     let nonconsuming = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Peek".into(),
-            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
             consuming: false, consequences: vec![] })
     ] };
     assert!(store.commit(&nonconsuming).await.is_err());
@@ -184,7 +185,7 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
     // Seed an active target c0 for the root exercise.
     let seed = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
     ] };
     let c0 = store.commit(&seed).await.unwrap().contract_ids[0].clone();
 
@@ -192,10 +193,10 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
     // Preorder indices: 0 = Exercise, 1 = create(1), 2 = create(2).
     let child = |local: u32| Action::Create(Create { contract_id: ContractId(format!("c{local}")),
         code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(PartyId("alice".into())),
-        observers: vec![], arguments: json!({}) });
+        observers: vec![], arguments: fm!{} });
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: c0, choice: "Do".into(),
-            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: json!({}),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
             consuming: false, consequences: vec![child(1), child(2)] })
     ] };
     let committed = store.commit(&tx).await.unwrap();
@@ -225,10 +226,16 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
 }
 
 #[tokio::test]
-async fn resolve_contract_reconstructs_original_json() {
+async fn resolve_contract_reconstructs_the_payload_including_a_timestamp() {
     let (_c, store) = start().await; // testcontainer helper at integration.rs:4
     store.bootstrap().await.unwrap();
-    let args = serde_json::json!({"amount": 100, "owner": "alice", "meta": {"ref": "r1"}, "tags": ["x","y"]});
+    // `at` is the reason this test names a timestamp. The write path stores it as a
+    // Neo4j temporal value, so a read path with no DateTime arm drops the leaf
+    // entirely and the round trip loses a field without erroring.
+    let args = fm!{
+        "amount" => 100i64, "owner" => "alice", "tags" => vec!["x", "y"],
+        "at" => altcanton_model::Scalar::Timestamp(1_700_000_000_000_000),
+    };
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-rt".into()), code_ref: CodeRef::new("m", "Iou"),
@@ -241,6 +248,46 @@ async fn resolve_contract_reconstructs_original_json() {
     assert!(row.active);
 }
 
+/// chrono represents about plus or minus 262,000 years; an i64 of micros spans about
+/// 292,000. `i64::MAX` therefore has no datetime. Substituting one would store the Unix
+/// epoch for a value the contract id was hashed from, so the store's copy would disagree
+/// with its own content-addressed id, in silence. It reports instead.
+#[tokio::test]
+async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-farfuture".into()), code_ref: CodeRef::new("m", "Iou"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"at" => altcanton_model::Scalar::Timestamp(i64::MAX)},
+        })] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("outside the range"), "{err:?}");
+
+    // And nothing was stored under a substituted value.
+    assert!(store.resolve_contract(&ContractId("cid-farfuture".into())).await.unwrap().is_none());
+}
+
+/// Neo4j refuses a collection inside a collection. A peer can build one, because the
+/// codec recurses into `ValueList` and nothing flattens it now that `lower` is gone from
+/// this path. The store names the fault itself rather than passing Neo4j something it will
+/// refuse with `Neo.ClientError.Statement.TypeError`.
+#[tokio::test]
+async fn a_nested_list_is_reported_rather_than_handed_to_neo4j() {
+    use altcanton_model::Scalar;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-nested".into()), code_ref: CodeRef::new("m", "Iou"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"xs" => Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])])},
+        })] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("nested list"), "{err:?}");
+}
+
 #[tokio::test]
 async fn created_node_has_native_typed_properties() {
     let (_c, store) = start().await; // `start()` is the existing testcontainer helper at integration.rs:4
@@ -249,14 +296,14 @@ async fn created_node_has_native_typed_properties() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-native".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: serde_json::json!({"amount": 100, "owner": "alice", "meta": {"ref": "r1"}}),
+            arguments: fm!{"amount" => 100i64, "owner" => "alice", "meta_ref" => "r1"},
         })] };
     store.commit(&tx).await.unwrap();
 
     // amount comes back as a native integer; meta.ref as a native string; no blob.
     let mut rows = store.graph.execute(neo4rs::query(
         "MATCH (c:Created {contract_id:'cid-native'}) \
-         RETURN c.amount AS amount, c.`meta.ref` AS meta_ref, c.create_arguments AS blob, \
+         RETURN c.amount AS amount, c.meta_ref AS meta_ref, c.create_arguments AS blob, \
                 c.template_module AS module, c.template_name AS name"
     )).await.unwrap();
     let row = rows.next().await.unwrap().unwrap();
@@ -279,7 +326,7 @@ async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reserved".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: serde_json::json!({"offset": 7}), // collides with the structural `offset`
+            arguments: fm!{"offset" => 7i64}, // collides with the structural `offset`
         })] };
     assert!(store.commit(&tx).await.is_err());
 
@@ -289,7 +336,7 @@ async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reserved-module".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: serde_json::json!({"template_module": 7}),
+            arguments: fm!{"template_module" => 7i64},
         })] };
     assert!(store.commit(&tx2).await.is_err());
 }
@@ -302,7 +349,7 @@ async fn create_payload_field_colliding_with_transient_name_is_rejected() {
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-reserved-tmp".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: serde_json::json!({"tmp_offset": 7}), // collides with the transient `tmp_offset`
+            arguments: fm!{"tmp_offset" => 7i64}, // collides with the transient `tmp_offset`
         })] };
     assert!(store.commit(&tx).await.is_err());
 }
@@ -314,14 +361,14 @@ async fn exercised_node_has_native_arg_properties() {
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
             contract_id: ContractId("cid-exercise-arg".into()), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: json!({}) })] };
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })] };
     let committed = store.commit(&create).await.unwrap();
     let cid = committed.contract_ids[0].clone();
 
     let exercise = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(Exercise { target: cid, choice: "Transfer".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
-            argument: json!({"to": "bob", "qty": 3}), consuming: false, consequences: vec![] })] };
+            argument: fm!{"to" => "bob", "qty" => 3i64}, consuming: false, consequences: vec![] })] };
     store.commit(&exercise).await.unwrap();
 
     // arg.to/arg.qty come back as native typed properties; no choice_argument blob.

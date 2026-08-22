@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# BoltDateTime's fields are pub(crate) and its only public constructor is
+# From<DateTime<FixedOffset>>, so a Timestamp leaf cannot be written without chrono.
+chrono = { workspace = true }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-validation = { path = "../altcanton-validation" }
 neo4rs = { workspace = true }

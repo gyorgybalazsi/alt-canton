@@ -1,6 +1,7 @@
 //! The subscribe loop's failure behaviour, against a real sequencer and a real
 //! Neo4j store. Needs Docker, so run with `-- --test-threads=1`.
 
+use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_participant::client;
@@ -46,7 +47,7 @@ fn a_create() -> Transaction {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: serde_json::json!({"amount": 1}),
+            arguments: fm!{"amount" => 1i64},
         })],
     }
 }
@@ -81,7 +82,7 @@ async fn a_store_failure_stops_the_loop() {
     let mut submitter = client::connect(addr).await.unwrap();
     submitter.submit(SubmitRequest {
         sender: "s".into(),
-        payload: codec::encode_bytes(&a_create()).unwrap(),
+        payload: codec::encode_bytes(&a_create()),
     }).await.unwrap();
 
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), loop_handle)

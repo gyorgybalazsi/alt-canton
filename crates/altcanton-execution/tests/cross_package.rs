@@ -11,12 +11,12 @@
 //! `Mint` creates a `Token`; `Resell` exercises `Transfer` on one.
 
 use altcanton_contract::{create_args, exercise_args};
-use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use altcanton_validation::validate;
-use serde_json::json;
+use altcanton_model::fm;
 use std::rc::Rc;
 use token_lib::{Token, Transfer};
 
@@ -40,11 +40,11 @@ fn alice() -> Vec<PartyId> {
 /// authorized nothing at that point in the tree. See the note on `Token` in `token-lib`.
 fn facts() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
+    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
     r.insert(
         "2#0",
         CodeRef::new("token", "Token"),
-        json!({"issuer":"acme","owner":"alice","amount":7}),
+        fm!{"issuer" => "acme", "owner" => "alice", "amount" => 7i64},
         &["acme"],
         &["alice"],
     );
@@ -56,7 +56,7 @@ fn a_package_creates_another_packages_template() {
     let tx = Interpreter::new(both_components())
         .unwrap()
         .with_reader(Rc::new(facts()))
-        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", json!({"amount": 7}))
+        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", fm!{"amount" => 7i64})
         .unwrap();
 
     let Action::Exercise(mint) = &tx.roots[0] else { panic!("expected an exercise root") };
@@ -69,7 +69,7 @@ fn a_package_creates_another_packages_template() {
     // The load-bearing assertion. `market` ran the choice body, and the created contract belongs to
     // `token`, because `ac::create` passed `Token::MODULE` from the library crate.
     assert_eq!(token.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(token.arguments["amount"], 7);
+    assert_eq!(token.arguments.0["amount"], altcanton_model::Scalar::Int(7));
     // The signatories are the ones the `token` component computed, not the ones `market` would.
     assert_eq!(token.signatories.to_vec(), vec![PartyId("alice".into())]);
 
@@ -121,12 +121,12 @@ fn registering_one_module_twice_fails_at_startup() {
 #[test]
 fn a_call_into_an_unregistered_package_aborts_and_names_it() {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
+    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
 
     let err = Interpreter::new(vec![("market".into(), "tests/fixtures/market.wasm".into())])
         .unwrap()
         .with_reader(Rc::new(r))
-        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", json!({"amount": 5}))
+        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", fm!{"amount" => 5i64})
         .unwrap_err();
 
     let msg = format!("{err:?}");
@@ -146,12 +146,12 @@ fn a_call_into_an_unregistered_package_aborts_and_names_it() {
 #[test]
 fn the_defining_package_runs_the_precondition() {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
+    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
 
     let err = Interpreter::new(both_components())
         .unwrap()
         .with_reader(Rc::new(r))
-        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", json!({"amount": 0}))
+        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", fm!{"amount" => 0i64})
         .unwrap_err();
 
     let msg = format!("{err:?}");
@@ -172,7 +172,7 @@ fn a_package_exercises_another_packages_choice() {
             Seed::ZERO,
             "1#0",
             "Resell",
-            json!({"token": "2#0", "to": "bob"}),
+            fm!{"token" => "2#0", "to" => "bob"},
         )
         .unwrap();
 
@@ -194,8 +194,8 @@ fn a_package_exercises_another_packages_choice() {
         panic!("expected Transfer to create, got {:?}", transfer.consequences[0])
     };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments["owner"], "bob");
-    assert_eq!(moved.arguments["amount"], 7);
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Scalar::Str("bob".into()));
+    assert_eq!(moved.arguments.0["amount"], altcanton_model::Scalar::Int(7));
 
     // The issuer carries over and still signs; only the holder changed, and a holder is an observer.
     // That is what makes the transfer authorizable at all.
@@ -225,10 +225,13 @@ fn a_package_exercises_another_packages_choice() {
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {
-    let (code_ref, args) =
-        create_args(&Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 }, CodeRef::new)
-            .unwrap();
-    let cmd = Command::Create { code_ref, args };
+    let cmd = create_args(
+        &Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 },
+        |module, name, leaves| Command::Create {
+            code_ref: CodeRef::new(module, name),
+            args: leaves.into(),
+        },
+    );
 
     // Nothing in the two statements above names the package or the template, and neither orders the
     // module against the name — `create_args` hands both to `CodeRef::new`. The assertion below
@@ -244,18 +247,26 @@ fn a_client_builds_a_create_command_from_the_template_type() {
 
     let Action::Create(created) = &tx.roots[0] else { panic!("expected a create root") };
     assert_eq!(created.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(created.arguments["amount"], 3);
+    assert_eq!(created.arguments.0["amount"], altcanton_model::Scalar::Int(3));
     assert_eq!(created.signatories.to_vec(), vec![PartyId("alice".into())]);
 }
 
 #[test]
 fn a_client_builds_an_exercise_command_from_the_choice_type() {
-    // The choice name came from the type, and the choice's template never appears: the host
-    // resolves the target's own code ref and routes by that.
-    let (choice_name, arg) = exercise_args(&Transfer { to: "bob".into() }).unwrap();
-    let cmd = Command::Exercise { target: "2#0".into(), choice: choice_name.into(), arg };
-    let Command::Exercise { choice, .. } = &cmd else { panic!("expected an exercise command") };
+    // The choice name and its template both come from the type. The template is what the
+    // host compares against the target's own code ref, which is what closes #40.
+    let cmd = exercise_args(
+        &Transfer { to: "bob".into() },
+        |module, name, choice, leaves| Command::Exercise {
+            target: "2#0".into(),
+            code_ref: Some(CodeRef::new(module, name)),
+            choice: choice.into(),
+            arg: leaves.into(),
+        },
+    );
+    let Command::Exercise { choice, code_ref, .. } = &cmd else { panic!("expected an exercise command") };
     assert_eq!(choice, "Transfer");
+    assert_eq!(code_ref.as_ref(), Some(&CodeRef::new("token", "Token")));
 
     let tx = Interpreter::new(both_components())
         .unwrap()
@@ -268,5 +279,30 @@ fn a_client_builds_an_exercise_command_from_the_choice_type() {
     assert!(ex.consuming);
     let Action::Create(moved) = &ex.consequences[0] else { panic!("expected Transfer to create") };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments["owner"], "bob");
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Scalar::Str("bob".into()));
+}
+
+/// The claim `exercise_args` supplies is not decoration. A target of the wrong template
+/// is rejected before any contract code runs, which is what issue #40 asked for.
+///
+/// `facts()` holds `2#0` as a `token#Token`. Aiming the same choice at `1#0`, a
+/// `market#Listing`, used to run `Listing`'s package instead of failing.
+#[test]
+fn a_choice_aimed_at_another_packages_contract_is_rejected() {
+    let cmd = exercise_args(
+        &Transfer { to: "bob".into() },
+        |module, name, choice, leaves| Command::Exercise {
+            target: "1#0".into(),
+            code_ref: Some(CodeRef::new(module, name)),
+            choice: choice.into(),
+            arg: leaves.into(),
+        },
+    );
+    let err = Interpreter::new(both_components())
+        .unwrap()
+        .with_reader(Rc::new(facts()))
+        .run_commands(alice(), Seed::ZERO, &[cmd])
+        .unwrap_err();
+    let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
+    assert!(msg.contains("token#Token") && msg.contains("market#Listing"), "{msg}");
 }

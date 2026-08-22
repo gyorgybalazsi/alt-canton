@@ -10,28 +10,39 @@
 //!
 //! One file feeds every case through `#[path]`, so each case crate still compiles its own module.
 //! trybuild's idiom is a self-contained case file, and this deviates from it on purpose: these
-//! twenty-five lines mirror `crates/altcanton-execution/wit/contract.wit`, and four copies would
-//! drift. A missing `Guest` method makes every case fail with `E0407` instead of its guard.
+//! lines mirror `crates/altcanton-execution/wit/contract.wit`, and four copies would drift. A
+//! missing `Guest` method makes every case fail with `E0407` instead of its guard.
 #![allow(dead_code)]
 
 pub type CodeRef = alt::contract::ledger::CodeRef;
+pub type Payload = alt::contract::ledger::Payload;
+pub type Leaf = alt::contract::ledger::Leaf;
 
 pub trait Guest {
-    fn exercise_choice(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String>;
-    fn signatories(code: CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String>;
-    fn observers(code: CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String>;
-    fn controllers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String>;
-    fn choice_observers(code: CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String>;
+    fn exercise_choice(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<Leaf>, String>;
+    fn signatories(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
+    fn observers(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
+    fn controllers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
+    fn choice_observers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
     fn consuming(code: CodeRef, c: String) -> Result<bool, String>;
-    fn precond(code: CodeRef, ca: Vec<u8>) -> Result<(), String>;
+    fn precond(code: CodeRef, ca: Payload) -> Result<(), String>;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {
     #[derive(Clone, Debug)]
     pub struct CodeRef { pub module: String, pub name: String }
-    pub fn create(_code: &CodeRef, _args: &[u8]) -> String { String::new() }
-    pub fn fetch(_cid: &str) -> Result<Vec<u8>, String> { Err(String::new()) }
-    pub fn exercise(_cid: &str, _c: &str, _a: &[u8]) -> Result<Vec<u8>, String> { Err(String::new()) }
+    #[derive(Clone, Debug)]
+    pub enum ScalarLeaf { Boolean(bool), Num(i64), Text(String), Timestamp(i64) }
+    #[derive(Clone, Debug)]
+    pub enum Scalar { Boolean(bool), Num(i64), Text(String), Items(Vec<ScalarLeaf>), Timestamp(i64) }
+    #[derive(Clone, Debug)]
+    pub struct Leaf { pub path: String, pub val: Scalar }
+    #[derive(Clone, Debug)]
+    pub struct Payload { pub code: CodeRef, pub choice: Option<String>, pub leaves: Vec<Leaf> }
+
+    pub fn create(_args: &Payload) -> String { String::new() }
+    pub fn fetch(_cid: &str) -> Result<Payload, String> { Err(String::new()) }
+    pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Vec<Leaf>, String> { Err(String::new()) }
     pub fn log(_msg: &str) {}
 }}}
 

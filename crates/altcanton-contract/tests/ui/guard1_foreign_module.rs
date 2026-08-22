@@ -10,11 +10,10 @@ altcanton_contract::module!("demo");
 mod bindings;
 
 use altcanton_contract::{Party, Template};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Counter {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 #[altcanton_contract::template]
 impl Template for Counter {
@@ -25,9 +24,9 @@ impl Template for Counter {
 
 /// Hand-written on purpose. A hand-written impl stays legal, and it is the only way to declare a
 /// `MODULE` the crate root does not.
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Imported {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 impl Template for Imported {
     const MODULE: &'static str = "elsewhere";

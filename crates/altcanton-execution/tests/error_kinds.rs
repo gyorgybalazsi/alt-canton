@@ -1,7 +1,7 @@
 use altcanton_execution::interp::{Command, Interpreter, ExErr};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{CodeRef, PartyId, Seed};
-use serde_json::json;
+use altcanton_model::fm;
 use std::rc::Rc;
 
 #[test]
@@ -9,7 +9,7 @@ fn unknown_module_is_missing_module() {
     // registry has no "counter" component registered
     let interp = Interpreter::new(vec![]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0})).unwrap_err();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).unwrap_err();
     assert!(matches!(&err, ExErr::MissingModule(m) if m == "counter"), "got {err:?}");
 }
 
@@ -23,7 +23,7 @@ fn a_template_computing_no_signatory_is_rejected() {
             vec![PartyId("alice".into())],
             altcanton_model::Seed::ZERO,
             &CodeRef::new("probes", "Silent"),
-            json!({"owner": "alice"}),
+            fm!{"owner" => "alice"},
         )
         .unwrap_err();
     match err {
@@ -47,7 +47,7 @@ fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // fault now, so this asserts the host still rejects a guest that declines
     // to, and answers an empty party set instead.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .with_reader(Rc::new(r))
@@ -56,7 +56,7 @@ fn a_guest_omitting_its_controllers_arm_is_rejected() {
             altcanton_model::Seed::ZERO,
             "t0",
             "Mute",
-            json!(null),
+            fm!{},
         )
         .unwrap_err();
     match err {
@@ -74,7 +74,7 @@ fn a_fetch_command_with_no_actor_is_rejected() {
     // target the reader can resolve — the rejection under test is the actor
     // check, not an unresolvable target.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("probes", "Ticker"), json!({"owner":"alice","seq":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![])
         .unwrap()
         .with_reader(Rc::new(r))
@@ -102,7 +102,7 @@ fn a_fetch_command_with_no_actor_is_rejected() {
 fn an_unknown_template_names_the_export_and_the_code_ref() {
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-        &CodeRef::new("counter", "Nope"), json!({"owner": "alice"})).unwrap_err();
+        &CodeRef::new("counter", "Nope"), fm!{"owner" => "alice"}).unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Nope failed: unknown template"),
         other => panic!("expected Reject, got {other:?}"),
@@ -115,7 +115,7 @@ fn an_unknown_template_names_the_export_and_the_code_ref() {
 fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), json!({"owner": "alice", "count": -1})).unwrap_err();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => -1i64}).unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Counter failed: count must be >= 0"),
         other => panic!("expected Reject, got {other:?}"),
@@ -130,12 +130,12 @@ fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
 #[test]
 fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "Ghost", json!(null))
+            "t0", "Ghost", fm!{})
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Consuming on counter#Counter failed: no choice Ghost"),
@@ -150,12 +150,12 @@ fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
 #[test]
 fn an_undecodable_choice_argument_names_the_decode_fault() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", json!({"wrong_field": 5}))
+            "t0", "IncrementOther", fm!{"wrong_field" => 5i64})
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => {
@@ -175,15 +175,21 @@ fn an_undecodable_choice_argument_names_the_decode_fault() {
 /// `run_choice_body` wraps it again. So the composed message is the call chain,
 /// innermost cause last, and its depth is bounded by `MAX_DEPTH`.
 ///
-/// `IncrementOther` exercises `Increment` on the contract id it carries. Point
-/// it at a `disclosure` contract, which has no such choice, and the inner call
-/// rejects through a different package's component.
+/// `IncrementOther` exercises `Increment` on the contract id it carries. Point it at a
+/// `disclosure` contract and the inner call rejects.
+///
+/// **The inner cause changed with the typed payload, and it is now the earlier one.**
+/// A guest's nested exercise sends a payload naming the choice's own template, so the
+/// host compares `counter#Counter` against the `disclosure#Shared` it resolved for
+/// `t1` and rejects before instantiating any component. It used to route into the
+/// wrong package first and fail there, on `Consuming`. Same prefix depth, earlier
+/// cause — this is issue #40's check on the nested path.
 #[test]
 fn a_nested_exercise_composes_one_prefix_per_level() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     r.insert("t1", CodeRef::new("disclosure", "Shared"),
-        json!({"amount":100,"owner":"alice","watcher":"bob"}), &["alice"], &["bob"]);
+        fm!{"amount" => 100i64, "owner" => "alice", "watcher" => "bob"}, &["alice"], &["bob"]);
     let err = Interpreter::new(vec![
             ("counter".into(), "tests/fixtures/counter.wasm".into()),
             ("disclosure".into(), "tests/fixtures/disclosure.wasm".into()),
@@ -191,12 +197,12 @@ fn a_nested_exercise_composes_one_prefix_per_level() {
         .unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", json!({"other": "t1"}))
+            "t0", "IncrementOther", fm!{"other" => "t1"})
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,
             "Exercise on counter#Counter failed: \
-             Consuming on disclosure#Shared failed: no choice Increment"),
+             choice Increment belongs to counter#Counter, but the target is a disclosure#Shared"),
         other => panic!("expected Reject, got {other:?}"),
     }
 }
@@ -207,12 +213,12 @@ fn a_nested_exercise_composes_one_prefix_per_level() {
 #[test]
 fn an_unresolvable_nested_target_reads_as_a_sentence() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), json!({"owner":"alice","count":0}), &["alice"], &[]);
+    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Rc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", json!({"other": "ghost"}))
+            "t0", "IncrementOther", fm!{"other" => "ghost"})
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,
@@ -231,7 +237,7 @@ fn a_guest_refusing_to_compute_signatories_names_the_export() {
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            &CodeRef::new("probes", "Refuses"), json!({"owner": "alice"}))
+            &CodeRef::new("probes", "Refuses"), fm!{"owner" => "alice"})
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,

@@ -56,12 +56,16 @@ fn host_trap(e: anyhow::Error) -> wasmtime::Error { wasmtime::Error::msg(format!
 // channel, so a rejected create aborts the tx); `Reject` on fetch/exercise surfaces as the guest's
 // `Result::Err`; `Trap` always traps.
 impl ledger::Host for HostState {
-    fn create(&mut self, code_ref: ledger::CodeRef, args: Vec<u8>) -> wasmtime::Result<String> {
-        let code_ref = crate::wire::from_wit(code_ref);
+    // No separate code ref: `create` is an import, so the payload is the only thing
+    // naming the template. A second parameter would invent a disagreement rather than
+    // detect one.
+    fn create(&mut self, args: ledger::Payload) -> wasmtime::Result<String> {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("create() forbidden in pure/metadata context"));
         }
-        match interp::do_create(&self.ctx, &code_ref, &args) {
+        let (code_ref, _choice, args) = crate::wire::payload_from_wit(args)
+            .map_err(wasmtime::Error::msg)?;
+        match interp::do_create(&self.ctx, &code_ref, args) {
             Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
@@ -69,29 +73,36 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
-    fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<Vec<u8>, String>> {
+    fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<ledger::Payload, String>> {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
         }
         let actors = self.current_actors.clone();
         match interp::do_fetch(&self.ctx, &cid, actors) {
-            Ok(b) => Ok(Ok(b)),
+            // The payload names the contract's own template, so the guest decodes a
+            // value that says what it is.
+            Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
+                .map_err(wasmtime::Error::msg)?)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
-    fn exercise(&mut self, cid: String, choice: String, arg: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, String>> {
+    fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
+        -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>>
+    {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("exercise() forbidden in pure/metadata context"));
         }
-        let value: serde_json::Value = match serde_json::from_slice(&arg) {
-            Ok(v) => v,
-            Err(e) => return Err(wasmtime::Error::msg(format!("bad choice arg json: {e}"))),
-        };
-        match interp::run_exercise(&self.ctx, &cid, &choice, value) {
-            Ok(b) => Ok(Ok(b)),
+        // The payload names its template and its choice. The host resolves `cid`
+        // independently, so this pair has two real sources and is worth checking.
+        // `guest!`'s `choice_payload` is what fills both in.
+        let (code_ref, payload_choice, arg) = crate::wire::payload_from_wit(arg)
+            .map_err(wasmtime::Error::msg)?;
+        let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
+        match interp::run_exercise(&self.ctx, &cid, &claim, &choice, arg) {
+            Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),

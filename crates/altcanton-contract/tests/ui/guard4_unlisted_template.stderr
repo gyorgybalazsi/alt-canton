@@ -8,9 +8,9 @@ error[E0277]: the trait bound `Ping: ListedIn<AltcantonGuest>` is not satisfied
    | |_^ unsatisfied trait bound
    |
 help: the trait `ListedIn<AltcantonGuest>` is not implemented for `Ping`
-  --> tests/ui/guard4_unlisted_template.rs:28:1
+  --> tests/ui/guard4_unlisted_template.rs:27:1
    |
-28 | pub struct Ping {
+27 | pub struct Ping {
    | ^^^^^^^^^^^^^^^
 help: the trait `ListedIn<AltcantonGuest>` is implemented for `Counter`
   --> tests/ui/guard4_unlisted_template.rs:52:1

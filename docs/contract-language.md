@@ -5,7 +5,7 @@
 > enforced by `altcanton-model` (`crates/altcanton-model/src/fieldmap.rs`, `src/ids.rs`) and
 > `altcanton-store` (`crates/altcanton-store/src/commit.rs`). Whenever the `Template`, `Choice`, or
 > `Ledger` traits, the typed helpers (`create`/`fetch`/`exercise`), the guest plumbing pattern, the
-> payload lowering/shape rules, or contract-id derivation change, update this doc to match. It is the
+> payload shape rules, or contract-id derivation change, update this doc to match. It is the
 > reference contract authors read.
 
 ## What "the language" is
@@ -15,8 +15,9 @@ small trait vocabulary from the `altcanton-contract` crate. There is no bespoke 
 syntax — the traits *are* the language, deliberately shaped like **Daml's model layer**: you write
 templates and choices, and never touch the WASM/WIT plumbing underneath.
 
-A contract author's code depends only on `altcanton-contract` (pure `serde`, no WASM). It is therefore
-**unit-testable natively** against a mock ledger — no Wasmtime, no Neo4j (see [Testing](#testing)).
+A contract author's code depends only on `altcanton-contract` (no serde, no JSON, no WASM). It is
+therefore **unit-testable natively** against a mock ledger — no Wasmtime, no Neo4j (see
+[Testing](#testing)).
 
 ## The three concepts
 
@@ -25,7 +26,7 @@ Everything is expressed with three traits.
 ### `Template` — a contract's data + its party rules
 
 ```rust
-pub trait Template: Serialize + DeserializeOwned {
+pub trait Template: ToPayload {
     const MODULE: &'static str;                // derived by #[template] from module!, e.g. "iou"
     const NAME: &'static str;                  // derived by #[template] from the type, e.g. "Iou"
     fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
@@ -34,46 +35,69 @@ pub trait Template: Serialize + DeserializeOwned {
 }
 ```
 
-A template is a serializable struct (the contract's fields) plus **pure functions** over those fields.
-`signatories`/`observers`/`precond` receive no `Ledger` — they cannot cause effects, so "who is a
-signatory" is a deterministic function of the data. This is the authorization metadata Layer 1 trusts.
-`Party` is a type alias for `String`.
+A template is a `#[derive(Payload)]` struct (the contract's fields) plus **pure functions** over those
+fields. `signatories`/`observers`/`precond` receive no `Ledger` — they cannot cause effects, so "who is
+a signatory" is a deterministic function of the data. This is the authorization metadata Layer 1 trusts.
+`Party` is an alias for `PartyId`, a newtype over `String`, so a party field and a contract-id field are
+different types.
+
+**A field's type is checked at compile time.** A payload field is `bool`, `i64`, `String`, `PartyId`,
+`ContractId`, `Timestamp`, a `Vec` of those, or an `Option` of those. Anything else — a float, a
+`u64`, a map, a nested record, a `Vec<Vec<T>>` — is a compile error, with a message naming the rule.
+Payloads are flat: a field name is one identifier and carries no dot.
 
 ### `Choice` — an action on a contract
 
 ```rust
-pub trait Choice: Serialize + DeserializeOwned {
+pub trait Choice: ToPayload {
     type Tpl: Template;                        // the template this choice lives on
+    type Result: ChoiceResult;                 // what the body returns, e.g. () or ContractId
     const NAME: &'static str;                  // derived by #[choice] from the type, e.g. "Increment"
     const CONSUMING: bool;                      // does exercising it archive the contract?
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;       // who may exercise it
     fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { vec![] }
-    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Vec<u8>, String>;  // the body
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Self::Result, String>;  // the body
 }
 ```
 
 The choice's *arguments are its fields* (the `Choice` struct is the argument). `controllers` is a pure
-function. `exercise` is the body — it composes ledger effects and returns the (serialized) choice result.
+function. `exercise` is the body — it composes ledger effects and returns a typed result.
+
+**`type Result` is the author's declaration of what the choice answers.** `()` emits no leaf, a single
+payload value emits one leaf named `result`, and a `#[derive(Payload)]` struct emits its own fields.
+Nothing crosses as bytes, so a caller that reads the wrong type gets a compile error rather than a
+decode failure at run time.
 
 ### `Ledger` — the capability a body uses to act
 
 ```rust
 pub trait Ledger {
-    fn create(&self, module: &str, name: &str, args: &[u8]) -> String;    // -> new contract id
-    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String>;                // read a contract
-    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String>;
+    fn create(&self, args: &Payload) -> String;                           // -> new contract id
+    fn fetch(&self, cid: &str) -> Result<Payload, String>;                // read a contract
+    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
 }
 ```
 
 A choice body only gets a `&dyn Ledger`. That is the **sole** way it can affect the world — it cannot
-write to a database directly. Use the typed wrappers rather than raw bytes:
+write to a database directly. Use the typed wrappers rather than building payloads by hand:
 
 ```rust
 pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String;            // by value
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String>;
-pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String>;
+pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String>;
 ```
+
+**`fetch` checks that the contract is the template you asked for**, and fails with both names
+when it is not. That matters more than it sounds: `Iou { owner, amount }` decodes cleanly
+from a `Token { issuer, owner, amount }`, because every field it needs is present and the
+extra one is ignored. Fetching across templates used to succeed in silence.
+
+**`create` takes no code ref.** It is a WIT import, and the payload names its own template, so a
+second parameter there could only invent a disagreement rather than detect one. Every payload a
+guest builds carries the code ref of the type it came from; a *choice* payload carries its
+**template's** code ref beside its own choice name, which is what lets the host reject a command
+aimed at another package's contract.
 
 ## A complete contract
 
@@ -82,27 +106,28 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 ```rust
 altcanton_contract::module!("counter");           // once, at the crate root
 
-#[derive(Serialize, Deserialize)]
-pub struct Counter { pub owner: String, pub count: i64 }
+#[derive(Payload)]
+pub struct Counter { pub owner: Party, pub count: i64 }
 
 #[altcanton_contract::template]
 impl Template for Counter {
-    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> {
         if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Increment;                            // no arguments
+#[derive(Payload)]
+pub struct Increment;                            // no arguments, and no dummy field
 #[altcanton_contract::choice]
 impl Choice for Increment {
     type Tpl = Counter;
+    type Result = ContractId;                    // the successor's id
     const CONSUMING: bool = true;                // archive the old Counter…
-    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+    fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<ContractId, String> {
         let next = Counter { owner: t.owner, count: t.count + 1 };
-        Ok(ac::create(l, &next).into_bytes())    // …and create the successor
+        Ok(ContractId(ac::create(l, &next)))     // …and create the successor
     }
 }
 ```
@@ -113,17 +138,18 @@ The reason to run contract code (vs. accept a pre-built transaction) is that a b
 state and branch on it**. `Iou::FetchAndFlag` (`example-contracts/iou/src/lib.rs`):
 
 ```rust
-#[derive(Serialize, Deserialize)]
-pub struct FetchAndFlag { pub other: String }    // another Iou's contract id
+#[derive(Payload)]
+pub struct FetchAndFlag { pub other: ContractId }  // another Iou's contract id, and the type says so
 #[altcanton_contract::choice]
 impl Choice for FetchAndFlag {
     type Tpl = Iou;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Iou) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<Vec<u8>, String> {
-        let other: Iou = ac::fetch(l, &self.other)?;             // read another contract
+    fn controllers(&self, t: &Iou) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<ContractId, String> {
+        let other: Iou = ac::fetch(l, &self.other.0)?;           // read another contract
         let amount = if other.amount > me.amount { 999 } else { 0 };   // branch on what we read
-        Ok(ac::create(l, &Iou { owner: me.owner, amount }).into_bytes())
+        Ok(ContractId(ac::create(l, &Iou { owner: me.owner, amount })))
     }
 }
 ```
@@ -283,7 +309,7 @@ runs them, because the guests sit outside the workspace and `cargo test --worksp
 them.
 
 `Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
-`altcanton-contract` path dependency, `wit-bindgen-rt`, `serde`/`serde_json`, and a
+`altcanton-contract` path dependency, `wit-bindgen-rt`, and a
 `[package.metadata.component]` block pointing at the shared WIT.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
@@ -303,8 +329,8 @@ component crate lists them and defines nothing.
 // example-contracts/token-lib/src/lib.rs — the library crate
 altcanton_contract::module!("token");
 
-#[derive(Serialize, Deserialize)]
-pub struct Token { pub issuer: String, pub owner: String, pub amount: i64 }
+#[derive(Payload)]
+pub struct Token { pub issuer: Party, pub owner: Party, pub amount: i64 }
 #[altcanton_contract::template]
 impl Template for Token { /* … */ }
 ```
@@ -342,14 +368,18 @@ package's `export!` symbols, and the second package exports the same WIT names.
 
 **Two components can carry divergent copies of the library.** Each compiles its own, so a package
 whose components are built at different times can have `market.wasm` serializing a `Token` its own
-copy defines while `token.wasm` decodes it with an older one. Adding a field and rebuilding only the
-importer is silent: serde ignores unknown fields, and the `token` component then computes signatories
-from a stale shape. `just build-contracts` rebuilds everything in one pass, so the in-repo workflow is
-safe; a real deployment shipping independently released packages is not. Issue #41 carries it.
+copy defines while `token.wasm` reads it through an older one. `just build-contracts` rebuilds
+everything in one pass, so the in-repo workflow is safe; a real deployment shipping independently
+released packages is not. Issue #41 carries it.
+
+**The typed payload narrows this without closing it.** Add a field and rebuild only the importer,
+and the older component now sees a *missing* leaf, which `from_leaves` reports by name. Remove a
+field and the older component still finds every leaf it expects, so it computes signatories from a
+stale shape exactly as before.
 
 **Nothing checks that the component lists every template the library defines.** Add a `Bond` to
 `token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
-`just lint` both stay green. The first command built from `create_args(&Bond { .. }, CodeRef::new)`
+`just lint` both stay green. The first command built from `create_args(&Bond { .. }, ..)`
 then fails at runtime with `Precondition on token#Bond failed: unknown template`, which blames the
 template rather than the missing list entry. The split is what makes it forgettable — when the templates and the
 `guest!` invocation shared a file, the omission was visible in one diff. Issue #39 carries it.
@@ -363,11 +393,11 @@ It depends on the library crate and uses the types directly:
 use token_lib::{Token, Transfer};
 
 // the create direction
-Ok(ac::create(l, &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
-    .into_bytes())
+Ok(ContractId(ac::create(l,
+    &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })))
 
 // the exercise direction
-ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
+ac::exercise::<Transfer>(l, &self.token.0, &Transfer { to: self.to })
 ```
 
 `ac::create` passes `Token::MODULE`, so the host routes the precondition and signatory calls to the
@@ -441,7 +471,7 @@ template, as in Daml, is a convention here rather than something the compiler en
 ### A client builds commands from the same types
 
 The library crate is also what a **submitter** imports. `altcanton-contract` gives a client two
-helpers, so it never writes a code ref beside an untyped `serde_json::Value`.
+helpers, so it never writes a code ref, a choice name, or an untyped payload by hand.
 
 **A client crate depends on three of this workspace's crates to build a typed command**, plus the
 package's library crate: `altcanton-contract` for the helpers, `altcanton-model` for `CodeRef`, and
@@ -465,71 +495,59 @@ use altcanton_execution::interp::Command;
 use altcanton_model::CodeRef;
 use token_lib::{Token, Transfer};
 
-let (code_ref, args) =
-    create_args(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 }, CodeRef::new)?;
-let create = Command::Create { code_ref, args };
+let create = create_args(
+    &Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 },
+    |module, name, leaves| Command::Create {
+        code_ref: CodeRef::new(module, name),
+        args: leaves.into(),
+    },
+);
 
-let (choice, arg) = exercise_args(&Transfer { to: "bob".into() })?;
-let exercise = Command::Exercise { target: "2#0".into(), choice: choice.into(), arg };
+let exercise = exercise_args(
+    &Transfer { to: "bob".into() },
+    |module, name, choice, leaves| Command::Exercise {
+        target: "2#0".into(),
+        code_ref: Some(CodeRef::new(module, name)),   // the choice's TEMPLATE
+        choice: choice.into(),
+        arg: leaves.into(),
+    },
+);
 ```
 
-**`create_args` takes the constructor, and the client passes `CodeRef::new`.** It cannot build a
-`CodeRef` itself. A `CodeRef` lives in `altcanton-model`, and `altcanton-contract` does not depend
-on that crate; taking the dependency would make every guest compile the model crate, `sha2`
-included, into wasm. So the helper stays in the authoring crate and the host needs no change, which
-is the shape the dispatch-codegen spec's §14 item 5 asked for.
+**Each helper takes the constructor and calls it.** `altcanton-contract` cannot build a `CodeRef`
+or a `Command`: both live in other crates, and this crate must not depend on `altcanton-model`, or
+every guest would compile that crate, `sha2` included, into wasm. So the helper stays in the
+authoring crate and the host needs no change, which is the shape the dispatch-codegen spec's §14
+item 5 asked for.
 
-**Taking the constructor is also what puts the module and the name in the right order.** The
-obvious alternative hands the client two `&'static str` to order itself, and
-`CodeRef::new(name, module)` compiles. The command then fails as `ExErr::MissingModule`, which
-reports a submitter's typo as a missing package.
+**Every part arrives in one call, derived from one type.** A client never holds a code ref and an
+argument set separately, so it cannot pair one template's ref with another's values. That is what
+closes issue #44. The earlier shape returned a pair the client assembled itself, and two
+structurally compatible payloads made a crossed pair silent.
 
-**The pair moves to the parameter position rather than disappearing.** A client passing
-`|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still reaches
-that failure. What is gone is the transposition: `create_args(&token, CodeRef::new)` gives the
-client no two same-typed values to put in the wrong order. Write the call that way.
+**`exercise_args` passes the choice's template beside the choice's own name**, and that is what
+closes issue #40. The host resolves the target's own code ref and compares the two:
 
-**Returning a pair costs one hazard, and it applies to both helpers.** An atomic constructor that
-returned the whole `Command` could not be mis-assembled. A client with two templates in scope can
-pair one template's code ref with the other's arguments, and a client with two choices in scope can
-pair one
-choice's name with the other's argument. Measured, both blame the defining package for the
-submitter's mistake: `Precondition on token#Token failed: missing field 'issuer'` and
-`Controllers on token#Token failed: missing field 'to'`.
+```
+choice Transfer belongs to token#Token, but the target is a market#Listing
+```
 
-**Two structurally compatible payloads make it silent.** The command then creates a contract with
-another template's values, or runs a choice against another choice's argument, and nothing errors.
-That is the tail issue #40 describes, reached by a different route.
+The check runs before any component is instantiated, so a wrong-target command never reaches
+contract code. A guest's nested `exercise` gets the same check for free, because its payload names
+its template too.
 
-**Destructure and use field-init shorthand**, as the sample above does, and crossing a pair takes a
-deliberate rename rather than a transposition. Issue #44 carries both halves, and says why widening
-the constructor to close the create half would re-open issue #42's.
+**Neither helper returns a `Result`.** `leaves()` is total: the payload traits reject at compile
+time what serialization used to reject at run time, and a type that cannot be a payload field is
+not a payload field. There is no serialization step left to fail.
 
-§14 names only `create_args`. `exercise_args` is its counterpart, because a choice name written as a
-string carries the hazard a code ref written as a string did.
+**A transposed constructor still fails, and that is issue #42's shape, unchanged.** A client
+passing `|m, n, l| CodeRef::new(n, m)` — arguments in the wrong order — reaches
+`ExErr::MissingModule`. What the helpers remove is the *transposition*: on the ordinary call the
+client has no two same-typed values to put in the wrong order.
 
-Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
-Rust value. They return the error rather than panicking, because a client writing the untyped pair
-calls `serde_json::to_value` itself and handles that `Result`. A helper that panicked would leave
-the client no recourse.
-
-**Serialization fails less often than you would expect, and that is the sharp edge.** Measured
-against `serde_json` 1: an out-of-range `i128` errors, but a non-finite `f64` becomes `null` and an
-integer map key becomes a string, both silently. So `create_args` returns `Ok` for a template
-holding `f64::NAN`, and the null reaches the *defining* package's `precond`, which fails to decode it
-and reports as though the contract author were at fault. That coercion predates the helpers and
-applies equally to the untyped form. Issue #36 carries it.
-
-`create_args` reads `T::MODULE` and `T::NAME` from the template type and hands them to the
-constructor in that order. `exercise_args` reads the choice's `NAME` from the choice type, and never
-names its template: the host resolves the target's own code ref and routes by that.
-
-**That removes the code-ref typo hazard, not the wrong-target one.** `exercise_args` drops `C::Tpl`,
-so nothing checks that `target` holds a contract the choice belongs to. Today a mismatch fails
-loudly — `no choice Transfer` — because no other package declares that name. Once two packages each
-declare a choice with the same `NAME` and structurally compatible arguments, the same call would run
-the *other* package's choice with the argument decoded as its type. Name a choice for what it does
-to its own template, and the collision stays unlikely. Issue #40 carries it.
+`altcanton-model` owns the one conversion a client needs, `Vec<Leaf>` into `FieldMap`, which is
+what `leaves.into()` above calls. The edge runs that way round because the reverse is the banned
+one.
 
 Writing both halves by hand is the hazard the guests carried before `guest!` derived their dispatch.
 A typo in either half compiles.
@@ -572,10 +590,10 @@ from the guest, and dispatches on a function-name convention. DA does that becau
 runtime, offers no Component Model. Their whitepaper lists a WIT-like ABI description as future work.
 alt-canton runs Wasmtime, which does support the Component Model, so we start where DA wants to end up.
 
-**The payload is opaque.** A template's fields and a choice's arguments cross the boundary as JSON bytes
-inside `list<u8>`. The WIT declares that a payload is a byte list. It does not declare the payload's
-schema. So `list<u8>` is not the boundary being untyped. It is one declared WIT type, and it carries a
-payload whose schema alt-canton has not declared yet.
+**The payload is typed.** A template's fields and a choice's arguments cross the boundary as a WIT
+`payload`: a code ref, an optional choice name, and a flat list of named scalar leaves. The WIT
+declares the shape, and the three sealed payload traits declare what a leaf may hold. The boundary
+was untyped when this paragraph first described it as `list<u8>`; it is not any more.
 
 **The canonical-encoding half of that divergence has since closed.**
 `docs/superpowers/specs/2026-07-12-altcanton-layer2-payload-identity-conformance-design.md` chose the
@@ -584,43 +602,35 @@ payload whose schema alt-canton has not declared yet.
 (`crates/altcanton-proto/proto/transaction.proto`). Read divergence 3 in the older design doc as history,
 not as current status.
 
-**JSON lives in the shared domain type, not only in Layer 2.** `altcanton-model::transaction` declares
-`Create.arguments` and `Exercise.argument` as `serde_json::Value`. `Transaction` crosses every layer, so ten
-of the eleven workspace crates declare a `serde_json` dependency. The guest serializes with `serde_json`, and
-`altcanton-execution` carries `serde_json::Value` through its builder, interpreter, and reader. The host
-lowers that JSON to a field map with `altcanton-model::fieldmap::lower` when it records a create.
+**JSON has left the payload path.** `altcanton-model::transaction` declares `Create.arguments` and
+`Exercise.argument` as `FieldMap`, the same sorted field map that `canonical_bytes` hashes. The guest
+builds leaves through `#[derive(Payload)]`, the host validates them at `crates/altcanton-execution/src/wire.rs`,
+protobuf carries them entry by entry, and the store writes them as native Neo4j properties. No
+conversion to or from JSON happens anywhere on that path.
 
-**Few places read inside a payload, though.** Layer 1 reads none of them. Every `serde_json` reference in
-`altcanton-validation` sits behind `#[cfg(test)]`, so consistency, authorization, and projection carry
-payloads without inspecting them. Interpretation lives in five named functions plus one read path:
+**What that removed.** `fieldmap::lower` and `fieldmap::to_json` are gone, with 126 of `fieldmap.rs`'s
+166 production lines. Encoding became infallible in the codec and the builder, because lowering JSON
+was the only thing that could reject. The exact-JSON round-trip obligation is gone with them: a guest
+reads a contract back as a payload, not as JSON, so nothing has to reconstruct byte-identical JSON.
+Every `.wasm` fixture shrank by about 38 percent, because `serde_json` left the guests.
 
-- `fieldmap::lower` and `fieldmap::to_json` (`crates/altcanton-model/src/fieldmap.rs`);
-- `args_to_proto` and `proto_to_args` (`crates/altcanton-proto/src/codec.rs:71,78`);
-- `write_props` (`crates/altcanton-view/src/pipeline.rs:328`);
-- the read reconstruction behind `crates/altcanton-store/src/reads.rs:120`.
+**What that decided.** The 2026-07-12 design's Open Point #4 — an absent leaf being ambiguous between
+`Optional::None` and an empty collection — is settled: `None` writes **no leaf**, and an empty `Vec`
+writes a **present** leaf holding an empty list. `crates/altcanton-contract/src/payload.rs` pins both
+with tests.
 
-Everywhere else a payload rides opaquely. Replacing JSON is therefore a wide but shallow change. You
-substitute the type in two struct fields, then fix those conversion points. The change does not disturb
-validation, authorization, projection, or the transaction tree.
+**Where interpretation still lives.** Four places convert between representations, and none of them
+involves JSON:
 
-**Two costs accrue while the decision waits.** First, the exact-JSON round-trip stays load-bearing. The
-guest reads a contract's arguments back as JSON, so every read path must reconstruct byte-identical JSON.
-The 2026-07-12 design names that requirement load-bearing. It is also why an absent leaf stays ambiguous
-between `Optional::None` and an empty collection, which that design carries as Open Point #4. Second,
-the conversion chain lengthens. Layer 3 already runs JSON → field map → protobuf → field map → JSON.
-Each further layer that carries payloads adds another inversion to keep correct.
+- `payload_from_wit` and `payload_to_wit` (`crates/altcanton-execution/src/wire.rs`) — the trust boundary;
+- `args_to_proto` and `proto_to_args` (`crates/altcanton-proto/src/codec.rs`);
+- `scalar_to_bolt`, duplicated in `crates/altcanton-store/src/commit.rs` and `crates/altcanton-view/src/pipeline.rs`;
+- `bolt_to_scalar` (`crates/altcanton-store/src/reads.rs`), the read reconstruction.
 
-**A new payload read path is the trigger to act, not accumulated coupling.** The coupling stays shallow on
-its own, so deferring the encoding decision stays cheap. A new read path is different: it inherits the
-round-trip obligation and Open Point #4. So if a later sub-project adds one, settle the encoding before that
-sub-project rather than after it.
-
-**What this means for an author.** `encode` and `decode` in `crates/altcanton-contract/src/lib.rs` are the
-only two author-facing functions that know the JSON convention. Everything above them is typed Rust.
-`Choice::Tpl` binds a choice to its template at compile time, and `run_choice::<C>` uses that binding to
-decode both payloads into the right types. If the boundary encoding changes, `encode` and `decode` change,
-and the `Template`, `Choice`, and `Ledger` traits stay as they are. The change would also reach
-`altcanton-execution`, which is not author-facing.
+**What this means for an author.** `encode` and `decode` are gone. A payload field's type is checked
+at compile time, so a value that cannot cross the boundary is a compile error rather than a run-time
+surprise. `Choice::Tpl` still binds a choice to its template, `Choice::Result` now binds it to what
+it answers, and `run_choice::<C>` uses both.
 
 ## Build & run
 
@@ -638,26 +648,31 @@ resulting graph.
 Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
 
 ```rust
-#[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, String, Vec<u8>)>> }
+#[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>> }
 impl Ledger for MockLedger {
-    fn create(&self, module: &str, name: &str, args: &[u8]) -> String {
+    fn create(&self, args: &Payload) -> String {
         let mut c = self.created.borrow_mut();
-        c.push((module.into(), name.into(), args.to_vec()));
+        c.push(args.clone());                    // the payload names its own template
         format!("local:{}", c.len() - 1)
     }
-    fn fetch(&self, _: &str) -> Result<Vec<u8>, String> { Err("no fetch".into()) }
-    fn exercise(&self, _: &str, _: &str, _: &[u8]) -> Result<Vec<u8>, String> { Err("no exercise".into()) }
+    fn fetch(&self, _: &str) -> Result<Payload, String> { Err("no fetch".into()) }
+    fn exercise(&self, _: &str, _: &str, _: &Payload) -> Result<Vec<Leaf>, String> {
+        Err("no exercise".into())
+    }
     fn log(&self, _: &str) {}
 }
 
 #[test]
 fn bump_increments() {
     let l = MockLedger::default();
-    let ca = ac::encode(&Counter { owner: "alice".into(), count: 4 });
-    let out = ac::run_choice::<Increment>(&l, &ca, &ac::encode(&Increment)).unwrap();
-    assert_eq!(out, b"local:0");
-    let made: Counter = serde_json::from_slice(&l.created.borrow()[0].1).unwrap();
-    assert_eq!(made.count, 5);
+    let ca = ac::payload_of(&Counter { owner: "alice".into(), count: 4 });
+    let out = ac::run_choice::<Increment>(&l, &ca, &ac::choice_payload(&Increment)).unwrap();
+    assert_eq!(out, vec![ac::Leaf {
+        path: ac::RESULT_LEAF.into(), val: ac::Scalar::Text("local:0".into()),
+    }]);
+    let made = &l.created.borrow()[0];
+    assert_eq!((&made.module[..], &made.name[..]), ("counter", "Counter"));
+    assert_eq!(made.get("count"), Some(&ac::Scalar::Num(5)));
 }
 ```
 
@@ -666,38 +681,51 @@ logic that runs in the sandbox. Run with `cargo test -p altcanton-contract` (or 
 
 ## Payload rules
 
-A template's fields (and a choice's arguments) are subject to rules from two different sources: some are
-enforced by the host at commit, others are conventions the author must follow by hand because nothing
-currently checks them.
+A payload field's type is the rule. What used to be an author convention nothing checked is now
+either a compile error or a host rejection.
 
-**Enforced — violating these makes the commit fail:**
+**Rejected at compile time, by the three sealed payload traits and `#[derive(Payload)]`:**
 
-- **No floats.** A JSON float, or an integer outside the `i64` range (e.g. a `u64` above `i64::MAX`), is
-  rejected by `altcanton-model::fieldmap::lower` (`LoweringError::Float` / `LoweringError::OversizedInt`).
-  Amounts must be an `i64` (scaled integer, e.g. cents) or a decimal-**string** (`"12.50"`) — the counter
-  (`n: i64`) and IOU (`amount: i64`) examples already follow this.
+- **A field must be one of** `bool`, `i64`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
+  of those, or an `Option` of those. Everything else names the rule it broke.
+- **No floats and no `u64`.** `f64` is not a `PayloadField`, and neither is `u64`: the wire carries
+  `s64`. Amounts must be an `i64` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
+- **No nested records.** No struct implements the leaf trait, so a field whose type is another
+  payload struct does not compile. Payloads are flat.
+- **No maps.** `HashMap<String, _>` is not a payload type, so the "field names are statically known
+  from the type" assumption now holds by construction rather than by convention.
+- **No `Vec<Vec<T>>` and no `Vec<Option<T>>`.** A list element must be a scalar: a Neo4j list cannot
+  hold null, and WIT forbids a recursive variant.
+- **No `Option<Option<T>>`.** `Some(None)` and `None` would be indistinguishable on the wire.
+- **No tuple structs and no generic structs.** A leaf needs a name, and a wire identity cannot be
+  parameterised.
+- **A field name must be ASCII.** rustc only warns about a non-ASCII identifier, so `аmount`
+  (Cyrillic а) and `amount` would render identically and pass every host-side check.
+
+`crates/altcanton-contract/tests/ui/payload_*.rs` holds one `trybuild` case per ban, so each one is
+pinned by the exact message an author sees.
+
+**Rejected by the host — violating these makes the commit fail:**
+
+- **A leaf name must be non-empty, dot-free, and unique within a payload.** The guest builds its own
+  leaves now, so the well-formedness the old JSON lowering guaranteed is a check at the boundary
+  (`crates/altcanton-execution/src/wire.rs`). A choice *result* gets the same three checks: it comes
+  from the same untrusted guest.
 - **Reserved top-level names.** A top-level *create* field must not be named `contract_id`,
-  `template_module`, `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the `Created` node's
-  structural properties and the commit rejects it (`crates/altcanton-store/src/commit.rs`). Choice
-  arguments don't need this guard: they're stored under an `arg.` prefix, which can't collide with an
-  `Exercised` node's structural properties.
-- **A template's `signatories` and a choice's `controllers` must return at least one party.** An empty
-  result rejects the transaction, naming the export and the code ref. A contract nobody witnesses
-  would vanish from every participant's projection. It therefore cannot be created. `observers` and
-  `choice_observers` may return nothing.
+  `template_module`, `template_name`, `offset`, `tmp_offset`, or `tmp_idx` — these collide with the
+  `Created` node's structural properties and the commit rejects it
+  (`crates/altcanton-store/src/commit.rs`). Choice arguments do not need this guard: they are stored
+  under an `arg.` prefix, which cannot collide with an `Exercised` node's structural properties.
+- **A payload must name the template the host resolved.** A command or a nested exercise naming
+  another package's template is rejected before any component runs.
+- **A template's `signatories` and a choice's `controllers` must return at least one party.** An
+  empty result rejects the transaction, naming the export and the code ref. A contract nobody
+  witnesses would vanish from every participant's projection, so it cannot be created. `observers`
+  and `choice_observers` may return nothing.
 
-**Author conventions — not currently validated by the host.** Violating these doesn't raise an error; it
-silently produces ambiguous or incorrect storage (e.g. a broken round-trip), so treat them as required:
-
-- **Shape is records, lists, scalars, and optionals only.** Nested structs become dotted paths
-  (`meta.ref`); a list of scalars becomes one array-valued property; a list of records becomes indexed
-  paths (`items.0.sku`); `None`/`null` is simply omitted. Dynamic-key maps (`HashMap<String, _>`) are not
-  rejected — `lower` cannot distinguish a map from a struct once both are serialized to JSON — but using
-  one defeats the "field names are statically known from the type" assumption the rest of this scheme
-  relies on, so don't.
-- **No dots in field names.** A field literally named `foo.bar` is *not* rejected — it lowers silently to
-  a leaf keyed `"foo.bar"`, which aliases with the dotted-path encoding of a nested record `{"foo":
-  {"bar": ...}}` and breaks round-trip reconstruction (`fieldmap::to_json`). Avoid dots in field names.
+**Absence is how an optional field says `None`.** A `None` writes **no leaf**; an empty `Vec` writes
+a **present** leaf holding an empty list. The two are distinguishable, which the JSON encoding could
+not manage — the 2026-07-12 design carried it as Open Point #4.
 
 Payloads are stored as **native Neo4j properties** (not a JSON blob) — see `docs/demo-cypher.md` for the
 graph schema and query examples.
@@ -741,9 +769,11 @@ Update this document when any of these change:
 - in `crates/altcanton-contract/src/lib.rs`: the `Template` / `Choice` / `Ledger` trait method sets or
   signatures; the typed helpers (`create` / `fetch` / `exercise`), the client helpers (`create_args`,
   `exercise_args`) or the dispatch helpers (`run_choice`, `tpl_signatories`, `choice_controllers`,
-  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `encode`/`decode`); the
+  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `party_strings`); the
   `guest!` macro's invocation form, its reserved item names, and its guards (`str_eq`, `count_pair`,
-  `count_triple`, `ListedIn`); the `module!` macro;
+  `count_triple`, `ListedIn`); the `module!` macro; the `payload_bridge!` macro a hand-written guest
+  expands; and in `crates/altcanton-contract/src/payload.rs` the value types, the three sealed
+  payload traits, and what `ChoiceResult` is implemented for;
 - in `crates/altcanton-contract/tests/ui/`: which rejection each case covers, or the stand-in
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
 - in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
@@ -761,13 +791,17 @@ Update this document when any of these change:
 - in `crates/altcanton-execution/src/interp.rs`: how the host words a guest rejection, in
   `party_list_export`, `consuming_of`, `precond` or `run_choice_body`. The message convention is
   split between the host and the guest, so a change to either half belongs here;
-- in `crates/altcanton-model/src/fieldmap.rs`: the payload number/shape rules (`lower`) or the native
-  storage encoding (`canonical_bytes`, `to_json`);
+- in `crates/altcanton-model/src/fieldmap.rs`: the `Scalar` kinds, the `fm!` builder, the canonical
+  encoding (`canonical_bytes` and its per-kind tags), or the `Vec<Leaf>` to `FieldMap` conversion a
+  client uses;
+- in `crates/altcanton-execution/src/wire.rs`: the three leaf-name rules, `check_agreement`, or which
+  call sites apply them;
 - in `crates/altcanton-model/src/ids.rs`: the `derive_contract_id` inputs/algorithm;
 - in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names or the `arg.`
   choice-argument prefix;
-- either boundary decision in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`: the typed ABI,
-  or the deferred payload encoding;
+- either boundary decision in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`: the typed
+  ABI, or the payload encoding, which
+  `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` now settles;
 - any of the "Current limitations" being lifted (e.g. codegen, keys).
 
 Authoritative sources: the spec

@@ -17,11 +17,10 @@
 mod bindings;
 
 use altcanton_contract::{Party, Template};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(altcanton_contract::Payload)]
 pub struct Counter {
-    pub owner: String,
+    pub owner: altcanton_contract::PartyId,
 }
 impl Template for Counter {
     const MODULE: &'static str = "demo";

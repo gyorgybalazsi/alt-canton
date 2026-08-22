@@ -8,9 +8,9 @@ error[E0277]: the trait bound `Imported: ListedIn<AltcantonGuest>` is not satisf
    | |_^ unsatisfied trait bound
    |
 help: the trait `ListedIn<AltcantonGuest>` is not implemented for `Imported`
-  --> tests/ui/guard4_choice_on_a_foreign_template.rs:37:1
+  --> tests/ui/guard4_choice_on_a_foreign_template.rs:36:1
    |
-37 | pub struct Imported {
+36 | pub struct Imported {
    | ^^^^^^^^^^^^^^^^^^^
 help: the trait `ListedIn<AltcantonGuest>` is implemented for `Listing`
   --> tests/ui/guard4_choice_on_a_foreign_template.rs:62:1

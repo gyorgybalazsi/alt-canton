@@ -2,11 +2,12 @@ use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction}
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::{decode_bytes, encode_bytes, CodecError};
 use altcanton_proto::transaction as pb;
+use altcanton_model::fm;
+use altcanton_model::fieldmap::Scalar;
 use prost::Message;
-use serde_json::json;
 
 #[test]
-fn round_trip_nested_args_and_consequences() {
+fn round_trip_every_scalar_kind_and_consequences() {
     let t = Transaction {
         seed: Seed([7u8; 32]),
         submitters: vec![PartyId("alice".into())],
@@ -16,14 +17,14 @@ fn round_trip_nested_args_and_consequences() {
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
                 observers: vec![PartyId("bob".into())],
-                arguments: json!({"amount": 10, "nested": {"flag": true, "tags": ["a","b"]}}),
+                arguments: fm!{"amount" => 10i64, "flag" => true, "tags" => vec!["a", "b"]},
             }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()),
                 choice: "Transfer".into(),
                 actors: NonEmpty::one(PartyId("alice".into())),
                 choice_observers: vec![],
-                argument: json!({"to": "bob"}),
+                argument: fm!{"to" => "bob"},
                 consuming: true,
                 consequences: vec![Action::Fetch(Fetch {
                     target: ContractId("c1".into()),
@@ -32,7 +33,7 @@ fn round_trip_nested_args_and_consequences() {
             }),
         ],
     };
-    let bytes = encode_bytes(&t).unwrap();
+    let bytes = encode_bytes(&t);
     assert_eq!(t, decode_bytes(&bytes).unwrap());
 }
 
@@ -46,10 +47,10 @@ fn empty_args_round_trip() {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({}),
+            arguments: fm!{},
         })],
     };
-    assert_eq!(t, decode_bytes(&encode_bytes(&t).unwrap()).unwrap());
+    assert_eq!(t, decode_bytes(&encode_bytes(&t)).unwrap());
 }
 
 // Everything below decodes bytes a peer could put on the wire. The sequencer
@@ -123,11 +124,11 @@ fn truncated_bytes_are_a_decode_error() {
     assert!(matches!(decode_bytes(&[0xff, 0xff, 0xff]), Err(CodecError::Decode(_))));
 }
 
-// A null payload field does not survive the trip. `fieldmap::lower` treats null
-// as an absent optional and drops the leaf, so the codec cannot restore it. The
-// arguments round-trip, the nulls do not.
+// `Timestamp` is the one scalar kind the wire gained with the typed payload, and it
+// carries the same i64 an `Int` does. Only the oneof tag separates them, so a round
+// trip that came back as `Int` would look identical in every other assertion.
 #[test]
-fn null_payload_fields_are_dropped_not_preserved() {
+fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
@@ -136,12 +137,97 @@ fn null_payload_fields_are_dropped_not_preserved() {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({"kept": 1, "dropped": null}),
+            arguments: fm!{"at" => Scalar::Timestamp(1_700_000_000_000_000), "n" => 1i64},
         })],
     };
-    let back = decode_bytes(&encode_bytes(&t).unwrap()).unwrap();
+    let back = decode_bytes(&encode_bytes(&t)).unwrap();
     let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
-    assert_eq!(c.arguments, json!({"kept": 1}));
+    assert_eq!(c.arguments.0.get("at"), Some(&Scalar::Timestamp(1_700_000_000_000_000)));
+    assert_eq!(c.arguments.0.get("n"), Some(&Scalar::Int(1)));
+    assert_eq!(back, t);
+}
+
+// A guest's leaves are checked in `altcanton_execution::wire`. A peer's arrive through the
+// codec, and were checked nowhere until these two.
+
+/// An empty field name reaches Neo4j as a property name, and it answers
+/// `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
+/// the node — so one peer could halt every participant with one nameless field.
+#[test]
+fn an_empty_payload_field_name_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![pb::FieldEntry {
+                    key: String::new(),
+                    value: Some(pb::Value { v: Some(pb::value::V::Int(1)) }),
+                }],
+            })),
+        }],
+    };
+    assert_eq!(
+        decode_bytes(&p.encode_to_vec()),
+        Err(CodecError::BadFieldName(String::new())),
+    );
+}
+
+/// A repeated name silently overwrote, because the field map is a `BTreeMap`. The decoded
+/// payload then held fewer fields than the message listed, and nothing said so.
+#[test]
+fn a_repeated_payload_field_name_is_rejected_rather_than_overwriting() {
+    let entry = |k: &str, n: i64| pb::FieldEntry {
+        key: k.into(),
+        value: Some(pb::Value { v: Some(pb::value::V::Int(n)) }),
+    };
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![entry("a", 1), entry("a", 2)],
+            })),
+        }],
+    };
+    assert_eq!(
+        decode_bytes(&p.encode_to_vec()),
+        Err(CodecError::BadFieldName("a".into())),
+    );
+}
+
+/// The control for both: two distinct, non-empty names decode. Without it a check that
+/// rejected every payload would read the same.
+#[test]
+fn two_distinct_field_names_still_decode() {
+    let entry = |k: &str, n: i64| pb::FieldEntry {
+        key: k.into(),
+        value: Some(pb::Value { v: Some(pb::value::V::Int(n)) }),
+    };
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![entry("a", 1), entry("b", 2)],
+            })),
+        }],
+    };
+    let back = decode_bytes(&p.encode_to_vec()).unwrap();
+    let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.arguments, fm!{"a" => 1i64, "b" => 2i64});
 }
 
 #[test]
@@ -252,10 +338,10 @@ fn encode_writes_the_module_to_the_module_field() {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({}),
+            arguments: fm!{},
         })],
     };
-    let out = altcanton_proto::codec::encode(&t).unwrap();
+    let out = altcanton_proto::codec::encode(&t);
     let Some(pb::action::Kind::Create(c)) = &out.roots[0].kind else { panic!("expected a create") };
     assert_eq!(c.code_ref.as_ref().unwrap().module, "m");
     assert_eq!(c.code_ref.as_ref().unwrap().name, "T");

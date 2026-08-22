@@ -1,8 +1,9 @@
-//! Model <-> proto conversion for the wire `Transaction`. Contract arguments are
-//! carried as the lowered field-map (dotted keys), which round-trips through
-//! `altcanton_model::fieldmap::{lower, to_json}`. One exception: `lower` reads a
-//! JSON null as an absent optional and drops the leaf, so a null payload field
-//! does not come back.
+//! Model <-> proto conversion for the wire `Transaction`. A contract argument is
+//! already a flat field map, so it maps straight across, entry by entry.
+//!
+//! Encoding is infallible. It returned a `Result` only because lowering JSON could
+//! reject a float or an oversized integer, and the payload traits now reject both at
+//! compile time. Decoding stays fallible: it takes bytes off the sequencer stream.
 //!
 //! Decoding takes bytes straight off the sequencer stream, so every message here
 //! is untrusted. proto3 makes each `oneof` and each message field optional on the
@@ -10,7 +11,7 @@
 //! reports a `CodecError` instead of trusting the sender.
 
 use crate::transaction as tx;
-use altcanton_model::fieldmap::{self, FieldMap, LoweringError, Scalar};
+use altcanton_model::fieldmap::{FieldMap, Scalar};
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 
@@ -27,6 +28,9 @@ pub enum CodecError {
     /// A required-authorizer set arrived empty. Carries the field's path, for
     /// example `Create.signatories`.
     EmptyPartySet(&'static str),
+    /// A payload field name the store cannot hold, or two entries sharing one name.
+    /// Carries the offending name.
+    BadFieldName(String),
 }
 
 impl std::fmt::Display for CodecError {
@@ -36,6 +40,7 @@ impl std::fmt::Display for CodecError {
             CodecError::BadSeedLength(n) => write!(f, "seed is {n} bytes, expected 32"),
             CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
             CodecError::EmptyPartySet(path) => write!(f, "party set {path} must not be empty"),
+            CodecError::BadFieldName(k) => write!(f, "payload field name `{k}` is empty or repeated"),
         }
     }
 }
@@ -60,6 +65,7 @@ fn scalar_to_proto(s: &Scalar) -> tx::Value {
         Scalar::List(items) => {
             tx::value::V::List(tx::ValueList { items: items.iter().map(scalar_to_proto).collect() })
         }
+        Scalar::Timestamp(t) => tx::value::V::Timestamp(*t),
     };
     tx::Value { v: Some(v) }
 }
@@ -72,26 +78,48 @@ fn proto_to_scalar(v: &tx::Value) -> Result<Scalar, CodecError> {
         tx::value::V::List(l) => {
             Scalar::List(l.items.iter().map(proto_to_scalar).collect::<Result<_, _>>()?)
         }
+        tx::value::V::Timestamp(t) => Scalar::Timestamp(*t),
     })
 }
 
-fn args_to_proto(v: &serde_json::Value) -> Result<Vec<tx::FieldEntry>, LoweringError> {
-    let fm = fieldmap::lower(v)?;
-    Ok(fm.0.iter()
+fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
+    fm.0.iter()
         .map(|(k, s)| tx::FieldEntry { key: k.clone(), value: Some(scalar_to_proto(s)) })
-        .collect())
+        .collect()
 }
 
-fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<serde_json::Value, CodecError> {
+// Still fallible: `FieldEntry.value` and `Value.v` are both optional on the wire, and
+// proto3 cannot make either required.
+//
+// **Two of the guest boundary's three leaf-name rules are enforced here too.** A guest's
+// leaves are checked in `altcanton_execution::wire`; a peer's arrive through this function
+// and were checked nowhere. Both faults are real:
+//
+// - An **empty** name reaches Neo4j as a property name and it answers
+//   `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
+//   the node — so one peer could halt every participant with one nameless field. Measured.
+// - A **repeated** name silently overwrote, because the field map is a `BTreeMap`. The
+//   decoded payload then held fewer fields than the message listed, with no error.
+//
+// The third rule, no dot, is deliberately **not** enforced here. A dotted property name is
+// something Neo4j stores without complaint — measured — so a peer sending one is unusual
+// rather than harmful. Flatness is a rule about what a guest may *build*, and tightening the
+// wire beyond a measured harm is a protocol change, not a bug fix.
+fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError> {
     let mut m = std::collections::BTreeMap::new();
     for e in entries {
+        if e.key.is_empty() {
+            return Err(CodecError::BadFieldName(e.key.clone()));
+        }
         let v = e.value.as_ref().ok_or(CodecError::MissingField("FieldEntry.value"))?;
-        m.insert(e.key.clone(), proto_to_scalar(v)?);
+        if m.insert(e.key.clone(), proto_to_scalar(v)?).is_some() {
+            return Err(CodecError::BadFieldName(e.key.clone()));
+        }
     }
-    Ok(fieldmap::to_json(&FieldMap(m)))
+    Ok(FieldMap(m))
 }
 
-fn action_to_proto(a: &Action) -> Result<tx::Action, LoweringError> {
+fn action_to_proto(a: &Action) -> tx::Action {
     let kind = match a {
         Action::Create(c) => tx::action::Kind::Create(tx::Create {
             contract_id: c.contract_id.0.clone(),
@@ -101,23 +129,23 @@ fn action_to_proto(a: &Action) -> Result<tx::Action, LoweringError> {
             }),
             signatories: ps(&c.signatories),
             observers: ps(&c.observers),
-            arguments: args_to_proto(&c.arguments)?,
+            arguments: args_to_proto(&c.arguments),
         }),
         Action::Exercise(e) => tx::action::Kind::Exercise(tx::Exercise {
             target: e.target.0.clone(),
             choice: e.choice.clone(),
             actors: ps(&e.actors),
             choice_observers: ps(&e.choice_observers),
-            argument: args_to_proto(&e.argument)?,
+            argument: args_to_proto(&e.argument),
             consuming: e.consuming,
-            consequences: e.consequences.iter().map(action_to_proto).collect::<Result<_, _>>()?,
+            consequences: e.consequences.iter().map(action_to_proto).collect(),
         }),
         Action::Fetch(f) => tx::action::Kind::Fetch(tx::Fetch {
             target: f.target.0.clone(),
             actors: ps(&f.actors),
         }),
     };
-    Ok(tx::Action { kind: Some(kind) })
+    tx::Action { kind: Some(kind) }
 }
 
 fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
@@ -148,12 +176,12 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
     })
 }
 
-pub fn encode(t: &Transaction) -> Result<tx::Transaction, LoweringError> {
-    Ok(tx::Transaction {
+pub fn encode(t: &Transaction) -> tx::Transaction {
+    tx::Transaction {
         seed: t.seed.0.to_vec(),
         submitters: ps(&t.submitters),
-        roots: t.roots.iter().map(action_to_proto).collect::<Result<_, _>>()?,
-    })
+        roots: t.roots.iter().map(action_to_proto).collect(),
+    }
 }
 
 pub fn decode(p: &tx::Transaction) -> Result<Transaction, CodecError> {
@@ -166,9 +194,9 @@ pub fn decode(p: &tx::Transaction) -> Result<Transaction, CodecError> {
     })
 }
 
-pub fn encode_bytes(t: &Transaction) -> Result<Vec<u8>, LoweringError> {
+pub fn encode_bytes(t: &Transaction) -> Vec<u8> {
     use prost::Message;
-    Ok(encode(t)?.encode_to_vec())
+    encode(t).encode_to_vec()
 }
 pub fn decode_bytes(b: &[u8]) -> Result<Transaction, CodecError> {
     use prost::Message;

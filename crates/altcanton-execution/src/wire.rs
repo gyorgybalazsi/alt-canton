@@ -1,4 +1,13 @@
+//! The boundary between the host's types and the WIT records a component sees.
+//!
+//! **This is the trust boundary.** A guest builds its own leaves now, so the
+//! well-formedness `lower` used to guarantee becomes a check here: no empty name, no
+//! dot, no duplicate. Everything a component sends crosses through `payload_from_wit`
+//! or `fieldmap_from_leaves`, and both apply the same three rules.
+
+use altcanton_model::fieldmap::{FieldMap, Scalar};
 use altcanton_model::{CodeRef, ContractId};
+use std::collections::BTreeMap;
 
 pub fn parse_ref(s: &str) -> ContractId {
     ContractId(s.to_string())
@@ -16,9 +25,150 @@ pub fn from_wit(c: crate::host::ledger::CodeRef) -> CodeRef {
     CodeRef { module: c.module, name: c.name }
 }
 
+/// What a caller says the target of an exercise is.
+///
+/// A client command carries the choice's template, from `exercise_args`. A guest's
+/// nested exercise carries a whole payload, which names both the template and the
+/// choice. Both are claims about a contract the host resolves for itself, which is
+/// what makes them worth checking; see [`check_agreement`].
+#[derive(Clone, Debug, Default)]
+pub struct Claim {
+    pub code_ref: Option<CodeRef>,
+    pub choice: Option<String>,
+}
+
+
+/// The host resolved one code ref; the caller claimed another. They must match.
+///
+/// Kept pure so the rule has a unit test rather than only an end-to-end one. A
+/// claim of `None` asserts nothing, which is how a caller that never named a
+/// template passes through.
+///
+/// **Do not call this where the host built both sides.** An export receives a payload
+/// the host itself assembled from the code ref it is passing as `code`, so comparing
+/// the two there compares a value with itself and can never fire.
+pub fn check_agreement(
+    resolved: &CodeRef, claimed: Option<&CodeRef>,
+    called_choice: &str, claimed_choice: Option<&str>,
+) -> Result<(), String> {
+    if let Some(claimed) = claimed.filter(|c| *c != resolved) {
+        return Err(format!(
+            "choice {called_choice} belongs to {claimed}, but the target is a {resolved}"
+        ));
+    }
+    if let Some(claimed_choice) = claimed_choice.filter(|c| *c != called_choice) {
+        return Err(format!(
+            "payload names choice {claimed_choice}, but the exercise called {called_choice}"
+        ));
+    }
+    Ok(())
+}
+
+/// The leaves a component sent, as a field map.
+///
+/// The three rules are the whole check. A WIT `scalar` has no shape the host cannot
+/// hold, so only the *names* need checking.
+pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<FieldMap, String> {
+    let mut m = BTreeMap::new();
+    for leaf in leaves {
+        if leaf.path.is_empty() {
+            return Err("payload leaf has an empty name".into());
+        }
+        if leaf.path.contains('.') {
+            return Err(format!(
+                "payload leaf name `{}` contains a dot; payloads are flat", leaf.path
+            ));
+        }
+        if m.insert(leaf.path.clone(), scalar_from_wit(leaf.val)).is_some() {
+            return Err(format!("payload names `{}` twice", leaf.path));
+        }
+    }
+    Ok(FieldMap(m))
+}
+
+/// A guest-supplied payload crossing into the host, with the code ref and choice it
+/// names. The caller decides what to compare those against; see [`check_agreement`].
+pub fn payload_from_wit(
+    p: crate::host::ledger::Payload,
+) -> Result<(CodeRef, Option<String>, FieldMap), String> {
+    let fm = fieldmap_from_leaves(p.leaves)?;
+    Ok((from_wit(p.code), p.choice, fm))
+}
+
+/// A host payload crossing out to a guest.
+///
+/// Fallible, because a nested list has no representation on the wire and Neo4j cannot
+/// store one either. An infallible signature would force a silent substitution, which
+/// hides a host bug instead of reporting it.
+pub fn payload_to_wit(
+    code: &CodeRef, choice: Option<&str>, fm: &FieldMap,
+) -> Result<crate::host::ledger::Payload, String> {
+    Ok(crate::host::ledger::Payload {
+        code: to_wit(code),
+        choice: choice.map(|c| c.to_string()),
+        leaves: leaves_to_wit(fm)?,
+    })
+}
+
+/// A field map as a WIT leaf list, for a choice result crossing back to a guest.
+pub fn leaves_to_wit(fm: &FieldMap) -> Result<Vec<crate::host::ledger::Leaf>, String> {
+    fm.0.iter()
+        .map(|(k, v)| Ok(crate::host::ledger::Leaf { path: k.clone(), val: scalar_to_wit(v)? }))
+        .collect()
+}
+
+fn scalar_from_wit(s: crate::host::ledger::Scalar) -> Scalar {
+    use crate::host::ledger::Scalar as W;
+    match s {
+        W::Boolean(b) => Scalar::Bool(b),
+        W::Num(n) => Scalar::Int(n),
+        W::Text(t) => Scalar::Str(t),
+        W::Items(xs) => Scalar::List(xs.into_iter().map(leaf_from_wit).collect()),
+        W::Timestamp(t) => Scalar::Timestamp(t),
+    }
+}
+
+fn leaf_from_wit(s: crate::host::ledger::ScalarLeaf) -> Scalar {
+    use crate::host::ledger::ScalarLeaf as W;
+    match s {
+        W::Boolean(b) => Scalar::Bool(b),
+        W::Num(n) => Scalar::Int(n),
+        W::Text(t) => Scalar::Str(t),
+        W::Timestamp(t) => Scalar::Timestamp(t),
+    }
+}
+
+fn scalar_to_wit(s: &Scalar) -> Result<crate::host::ledger::Scalar, String> {
+    use crate::host::ledger::Scalar as W;
+    Ok(match s {
+        Scalar::Bool(b) => W::Boolean(*b),
+        Scalar::Int(i) => W::Num(*i),
+        Scalar::Str(t) => W::Text(t.clone()),
+        Scalar::Timestamp(t) => W::Timestamp(*t),
+        Scalar::List(items) => {
+            W::Items(items.iter().map(leaf_to_wit).collect::<Result<Vec<_>, String>>()?)
+        }
+    })
+}
+
+/// A list element. `Scalar::List` has no arm: WIT forbids a recursive variant, so a
+/// list cannot hold a list. Reporting that beats substituting something for it.
+fn leaf_to_wit(s: &Scalar) -> Result<crate::host::ledger::ScalarLeaf, String> {
+    use crate::host::ledger::ScalarLeaf as W;
+    Ok(match s {
+        Scalar::Bool(b) => W::Boolean(*b),
+        Scalar::Int(i) => W::Num(*i),
+        Scalar::Str(t) => W::Text(t.clone()),
+        Scalar::Timestamp(t) => W::Timestamp(*t),
+        Scalar::List(_) => return Err("a nested list is not representable in a payload".into()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use altcanton_model::fm;
+
     #[test]
     fn parse_ref_is_a_contract_id() {
         assert_eq!(parse_ref("3#0"), ContractId("3#0".into()));
@@ -35,5 +185,31 @@ mod tests {
             name: "Iou".into(),
         });
         assert_eq!(back, CodeRef::new("iou", "Iou"));
+    }
+
+    /// Every kind, host to guest and back. The two enums name their integer case
+    /// differently — `Int` here, `Num` there — so a swapped arm is a real hazard.
+    #[test]
+    fn every_scalar_kind_crosses_out_and_back_unchanged() {
+        let fm = fm!{
+            "b" => true, "n" => -7i64, "t" => "x",
+            "ts" => Scalar::Timestamp(1_700_000_000_000_000),
+            "xs" => vec![Scalar::Bool(false), Scalar::Int(1), Scalar::Str("y".into()),
+                         Scalar::Timestamp(2)],
+        };
+        let out = payload_to_wit(&CodeRef::new("m", "T"), Some("Go"), &fm).unwrap();
+        let (code, choice, back) = payload_from_wit(out).unwrap();
+        assert_eq!(code, CodeRef::new("m", "T"));
+        assert_eq!(choice.as_deref(), Some("Go"));
+        assert_eq!(back, fm);
+    }
+
+    /// A nested list reaching here is a host bug, and reporting it beats
+    /// substituting something the guest would then read as real data.
+    #[test]
+    fn a_nested_list_is_reported_rather_than_substituted() {
+        let fm = fm!{"xs" => vec![Scalar::List(vec![Scalar::Int(1)])]};
+        let err = payload_to_wit(&CodeRef::new("m", "T"), None, &fm).unwrap_err();
+        assert!(err.contains("nested list"), "{err}");
     }
 }

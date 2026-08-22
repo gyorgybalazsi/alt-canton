@@ -85,10 +85,10 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fieldmap::{canonical_bytes, lower};
-    use serde_json::json;
+    use crate::fieldmap::{canonical_bytes, FieldMap};
+    use crate::fm;
 
-    fn canon(v: serde_json::Value) -> Vec<u8> { canonical_bytes(&lower(&v).unwrap()) }
+    fn canon(fm: FieldMap) -> Vec<u8> { canonical_bytes(&fm) }
 
     #[test]
     fn ids_roundtrip_through_json() {
@@ -109,7 +109,7 @@ mod tests {
     fn derive_is_deterministic() {
         let seed = Seed([7u8; 32]);
         let cr = CodeRef::new("m", "Iou");
-        let a = canon(json!({"amount": 5}));
+        let a = canon(fm!{"amount" => 5i64});
         let id1 = derive_contract_id(&seed, 0, &cr, &a, &[PartyId("alice".into())], &[]);
         let id2 = derive_contract_id(&seed, 0, &cr, &a, &[PartyId("alice".into())], &[]);
         assert_eq!(id1, id2);
@@ -119,7 +119,7 @@ mod tests {
     fn identical_creates_differ_by_index() {
         let seed = Seed([7u8; 32]);
         let cr = CodeRef::new("m", "Iou");
-        let a = canon(json!({"amount": 5}));
+        let a = canon(fm!{"amount" => 5i64});
         let id0 = derive_contract_id(&seed, 0, &cr, &a, &[PartyId("alice".into())], &[]);
         let id1 = derive_contract_id(&seed, 1, &cr, &a, &[PartyId("alice".into())], &[]);
         assert_ne!(id0, id1);
@@ -128,17 +128,17 @@ mod tests {
     #[test]
     fn differ_by_seed_and_by_contents_and_by_parties() {
         let cr = CodeRef::new("m", "Iou");
-        let a = canon(json!({"amount": 5}));
+        let a = canon(fm!{"amount" => 5i64});
         let base = derive_contract_id(&Seed([1u8;32]), 0, &cr, &a, &[PartyId("alice".into())], &[]);
         assert_ne!(base, derive_contract_id(&Seed([2u8;32]), 0, &cr, &a, &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), 0, &cr, &canon(json!({"amount": 6})), &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), 0, &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
         assert_ne!(base, derive_contract_id(&Seed([1u8;32]), 0, &cr, &a, &[PartyId("bob".into())], &[]));
     }
 
     #[test]
     fn party_set_order_does_not_matter() {
         let cr = CodeRef::new("m", "Iou");
-        let a = canon(json!({"amount": 5}));
+        let a = canon(fm!{"amount" => 5i64});
         let s1 = vec![PartyId("alice".into()), PartyId("bob".into())];
         let s2 = vec![PartyId("bob".into()), PartyId("alice".into())];
         assert_eq!(
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn split_position_changes_the_id() {
         let seed = Seed([7u8; 32]);
-        let a = canon(json!({"amount": 5}));
+        let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         assert_ne!(
             derive_contract_id(&seed, 0, &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn module_alone_and_name_alone_each_change_the_id() {
         let seed = Seed([7u8; 32]);
-        let a = canon(json!({"amount": 5}));
+        let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         let base = derive_contract_id(&seed, 0, &CodeRef::new("m", "T"), &a, &sigs, &[]);
         assert_ne!(base, derive_contract_id(&seed, 0, &CodeRef::new("n", "T"), &a, &sigs, &[]));
@@ -193,7 +193,7 @@ mod tests {
     fn derive_contract_id_byte_format_is_pinned() {
         let id = derive_contract_id(
             &Seed([7u8; 32]), 0, &CodeRef::new("m", "Iou"),
-            &canon(json!({"amount": 5})), &[PartyId("alice".into())], &[],
+            &canon(fm!{"amount" => 5i64}), &[PartyId("alice".into())], &[],
         );
         assert_eq!(id.0, "70189aa00648902c5e71382d6a9c21abab7babbcf01d0e5c711b392eea870bfd");
     }

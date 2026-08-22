@@ -40,7 +40,7 @@ pub mod generators {
     use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
     use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
     use proptest::prelude::*;
-    use serde_json::json;
+    use altcanton_model::fm;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     // Synthetic contract ids must be unique across *every* generated transaction, not
@@ -83,7 +83,7 @@ pub mod generators {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(party.clone()),
             observers: vec![],
-            arguments: json!({}),
+            arguments: fm!{},
         })
     }
 
@@ -106,7 +106,7 @@ pub mod generators {
                         choice: "Archive".into(),
                         actors: NonEmpty::one(party.clone()),
                         choice_observers: vec![],
-                        argument: json!({}),
+                        argument: fm!{},
                         consuming: true,
                         consequences: vec![],
                     }));
@@ -121,7 +121,7 @@ pub mod generators {
                         choice: "Do".into(),
                         actors: NonEmpty::one(party.clone()),
                         choice_observers: vec![],
-                        argument: json!({}),
+                        argument: fm!{},
                         consuming: false,
                         consequences: vec![create(serial, child, &party)],
                     }));
@@ -149,7 +149,7 @@ mod props {
     use altcanton_model::transaction::{Action, Create, Transaction};
     use altcanton_model::{CodeRef, ContractId};
     use proptest::prelude::*;
-    use serde_json::json;
+    use altcanton_model::fm;
 
     proptest! {
         #[test]
@@ -163,7 +163,7 @@ mod props {
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(PartyId(party)),
                     observers: vec![],
-                    arguments: json!({}),
+                    arguments: fm!{},
                 })],
             };
             prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
@@ -209,7 +209,7 @@ pub mod fixtures {
     use super::*;
     use altcanton_model::CodeRef;
     use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
-    use serde_json::json;
+    use altcanton_model::fm;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum RejectionKind { Inconsistent, Unauthorized }
@@ -217,11 +217,11 @@ pub mod fixtures {
     fn p(s: &str) -> PartyId { PartyId(s.into()) }
     fn create(local: u32, sigs: &[&str]) -> Action {
         Action::Create(Create { contract_id: ContractId(format!("c{local}")), code_ref: CodeRef::new("m", "T"),
-            signatories: NonEmpty::new(sigs.iter().map(|s| p(s)).collect()).unwrap(), observers: vec![], arguments: json!({}) })
+            signatories: NonEmpty::new(sigs.iter().map(|s| p(s)).collect()).unwrap(), observers: vec![], arguments: fm!{} })
     }
     fn consume(target: ContractId, actor: &str) -> Action {
         Action::Exercise(Exercise { target, choice: "Archive".into(), actors: NonEmpty::one(p(actor)),
-            choice_observers: vec![], argument: json!({}), consuming: true, consequences: vec![] })
+            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })
     }
 
     /// (name, transaction, store) — each must be accepted by validate().

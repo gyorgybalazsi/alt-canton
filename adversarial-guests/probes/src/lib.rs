@@ -2,37 +2,42 @@
 mod bindings;
 use bindings::Guest;
 use bindings::alt::contract::ledger as imports;
-use altcanton_contract::{self as ac, Choice, Ledger, Template};
-use serde::{Deserialize, Serialize};
+use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("probes");
 
-#[derive(Serialize, Deserialize)]
-pub struct Ticker { pub owner: String, pub seq: i64 }
+// This guest hand-writes its dispatch table, so it never calls `guest!` and cannot
+// reach the payload conversion that macro generates. `payload_bridge!` is the same
+// conversion, exported for exactly this case.
+altcanton_contract::payload_bridge!();
+
+#[derive(Payload)]
+pub struct Ticker { pub owner: Party, pub seq: i64 }
 #[altcanton_contract::template]
 impl Template for Ticker {
-    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
 }
 /// A template whose signatories export computes nothing. The host MUST reject
 /// a create of it: an unwitnessed contract would vanish from every projection.
-#[derive(Serialize, Deserialize)]
-pub struct Silent { pub owner: String }
+#[derive(Payload)]
+pub struct Silent { pub owner: Party }
 #[altcanton_contract::template]
 impl Template for Silent {
-    fn signatories(&self) -> Vec<String> { Vec::new() }
+    fn signatories(&self) -> Vec<Party> { Vec::new() }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Tick;
 static mut SEQ: i64 = 0;
 #[altcanton_contract::choice]
 impl Choice for Tick {
     type Tpl = Ticker;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Ticker) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<Vec<u8>, String> {
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
         let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
-        Ok(ac::create(l, &Ticker { owner: t.owner, seq: n }).into_bytes())
+        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: n })))
     }
 }
 
@@ -43,46 +48,66 @@ impl Choice for Tick {
 /// `Ok`, not `Err`, matters. Every export carries an error channel now, so a
 /// guest can name a key it does not know. This one answers an empty party set
 /// instead, which is the fault the host must still defend against.
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Mute;
 #[altcanton_contract::choice]
 impl Choice for Mute {
     type Tpl = Ticker;
+    type Result = ();
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Ticker) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<(), String> { Ok(()) }
 }
 
 struct HostLedger;
 impl Ledger for HostLedger {
-    // No macro generates this one, so it builds the WIT record by hand.
-    fn create(&self, module: &str, name: &str, args: &[u8]) -> String {
-        imports::create(&bindings::CodeRef { module: module.to_string(), name: name.to_string() }, args)
+    // No macro generates this one, so it converts by hand, through the bridge.
+    // `create` takes no code ref now: the payload names its own template.
+    fn create(&self, args: &Payload) -> String {
+        imports::create(&__altcanton_bridge::payload_out(args))
     }
-    fn fetch(&self, cid: &str) -> Result<Vec<u8>, String> { imports::fetch(cid) }
-    fn exercise(&self, cid: &str, choice: &str, arg: &[u8]) -> Result<Vec<u8>, String> { imports::exercise(cid, choice, arg) }
+    fn fetch(&self, cid: &str) -> Result<Payload, String> {
+        imports::fetch(cid).map(__altcanton_bridge::payload_in)
+    }
+    fn exercise(&self, cid: &str, choice: &str, arg: &Payload)
+        -> Result<Vec<altcanton_contract::Leaf>, String>
+    {
+        imports::exercise(cid, choice, &__altcanton_bridge::payload_out(arg))
+            .map(__altcanton_bridge::leaves_in)
+    }
     fn log(&self, msg: &str) { imports::log(msg) }
 }
 
 struct Component;
 impl Guest for Component {
-    fn exercise_choice(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn exercise_choice(code: bindings::CodeRef, ca: bindings::Payload, c: String, a: bindings::Payload)
+        -> Result<Vec<bindings::Leaf>, String>
+    {
+        let (ca, a) = (__altcanton_bridge::payload_in(ca), __altcanton_bridge::payload_in(a));
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
-            ("probes", "Ticker", "Tick") => ac::run_choice::<Tick>(&HostLedger, &ca, &a),
-            ("probes", "Ticker", "Mute") => ac::run_choice::<Mute>(&HostLedger, &ca, &a),
+            ("probes", "Ticker", "Tick") =>
+                ac::run_choice::<Tick>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Mute") =>
+                ac::run_choice::<Mute>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             _ => Err(format!("no choice {c}")),
         }
     }
-    fn signatories(code: bindings::CodeRef, ca: Vec<u8>) -> Result<Vec<String>, String> {
+    fn signatories(code: bindings::CodeRef, ca: bindings::Payload) -> Result<Vec<String>, String> {
+        let ca = __altcanton_bridge::payload_in(ca);
         match (code.module.as_str(), code.name.as_str()) {
-            ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca),
-            ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca),
+            ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca).map(ac::party_strings),
+            ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca).map(ac::party_strings),
             // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
             // The module stays `probes`, because purity.rs reaches this arm as
             // `probes#Naughty` and the trap must fire before any registry lookup.
             ("probes", "Naughty") => {
-                let _ = imports::create(
-                    &bindings::CodeRef { module: "probes".into(), name: "Naughty".into() }, &ca);
+                // The payload is the only thing naming the template now, so the
+                // effect is aimed by rewriting `ca`'s own code ref rather than by a
+                // second parameter. The host must trap before any registry lookup.
+                let mut naughty = ca.clone();
+                naughty.module = "probes".into();
+                naughty.name = "Naughty".into();
+                let _ = imports::create(&__altcanton_bridge::payload_out(&naughty));
                 Ok(vec!["alice".into()])
             }
             // Accepts in `precond` and refuses here. A derived table cannot do
@@ -101,19 +126,23 @@ impl Guest for Component {
     // ignores its template argument entirely. It is currently harmless only because `Ticker`
     // and `Silent` declare no observer. Adding an observer to either without wiring this
     // export would hide it from every projection.
-    fn observers(_code: bindings::CodeRef, _ca: Vec<u8>) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn observers(_code: bindings::CodeRef, _ca: bindings::Payload) -> Result<Vec<String>, String> { Ok(vec![]) }
     // `Mute` deliberately has no arm here, even though exercise_choice and
     // consuming both know it. See `Mute` for why the fall-through answers `Ok`.
-    fn controllers(code: bindings::CodeRef, ca: Vec<u8>, c: String, a: Vec<u8>) -> Result<Vec<String>, String> {
+    fn controllers(code: bindings::CodeRef, ca: bindings::Payload, c: String, a: bindings::Payload)
+        -> Result<Vec<String>, String>
+    {
+        let (ca, a) = (__altcanton_bridge::payload_in(ca), __altcanton_bridge::payload_in(a));
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
-            ("probes", "Ticker", "Tick") => ac::choice_controllers::<Tick>(&ca, &a),
+            ("probes", "Ticker", "Tick") =>
+                ac::choice_controllers::<Tick>(&ca, &a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
             _ => Ok(vec![]),
         }
     }
-    fn choice_observers(_code: bindings::CodeRef, _ca: Vec<u8>, _c: String, _a: Vec<u8>) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn choice_observers(_code: bindings::CodeRef, _ca: bindings::Payload, _c: String, _a: bindings::Payload) -> Result<Vec<String>, String> { Ok(vec![]) }
     fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
@@ -121,7 +150,8 @@ impl Guest for Component {
             _ => Ok(false),
         }
     }
-    fn precond(code: bindings::CodeRef, ca: Vec<u8>) -> Result<(), String> {
+    fn precond(code: bindings::CodeRef, ca: bindings::Payload) -> Result<(), String> {
+        let ca = __altcanton_bridge::payload_in(ca);
         match (code.module.as_str(), code.name.as_str()) {
             ("probes", "Ticker") => ac::tpl_precond::<Ticker>(&ca),
             ("probes", "Silent") => ac::tpl_precond::<Silent>(&ca),

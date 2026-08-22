@@ -31,8 +31,6 @@ name = "altcanton-contract"
 version = "0.0.0"
 dependencies = [
  "altcanton-contract-macros",
- "serde",
- "serde_json",
  "trybuild",
 ]
 
@@ -85,6 +83,7 @@ dependencies = [
 name = "altcanton-model"
 version = "0.1.0"
 dependencies = [
+ "altcanton-contract",
  "serde",
  "serde_json",
  "sha2",
@@ -129,6 +128,7 @@ version = "0.1.0"
 dependencies = [
  "altcanton-model",
  "altcanton-validation",
+ "chrono",
  "neo4rs",
  "serde_json",
  "testcontainers",
@@ -177,6 +177,7 @@ dependencies = [
  "altcanton-store",
  "altcanton-sync",
  "altcanton-validation",
+ "chrono",
  "neo4rs",
  "serde_json",
  "testcontainers",
@@ -507,8 +508,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
  "serde",
+ "wasm-bindgen",
  "windows-link",
 ]
 

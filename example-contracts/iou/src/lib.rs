@@ -1,27 +1,27 @@
 #[allow(warnings)]
 mod bindings;
-use altcanton_contract::{self as ac, Choice, Ledger, Template};
-use serde::{Deserialize, Serialize};
+use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("iou");
 
-#[derive(Serialize, Deserialize)]
-pub struct Iou { pub owner: String, pub amount: i64 }
+#[derive(Payload)]
+pub struct Iou { pub owner: Party, pub amount: i64 }
 #[altcanton_contract::template]
 impl Template for Iou {
-    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
 }
-#[derive(Serialize, Deserialize)]
-pub struct FetchAndFlag { pub other: String }
+#[derive(Payload)]
+pub struct FetchAndFlag { pub other: ContractId }
 #[altcanton_contract::choice]
 impl Choice for FetchAndFlag {
     type Tpl = Iou;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Iou) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<Vec<u8>, String> {
-        let other: Iou = ac::fetch(l, &self.other)?;              // fetch import + decode; ? propagates a Reject
+    fn controllers(&self, t: &Iou) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<ContractId, String> {
+        let other: Iou = ac::fetch(l, &self.other.0)?;            // fetch import + decode; ? propagates a Reject
         let amount = if other.amount > me.amount { 999 } else { 0 };
-        Ok(ac::create(l, &Iou { owner: me.owner, amount }).into_bytes())
+        Ok(ContractId(ac::create(l, &Iou { owner: me.owner, amount })))
     }
 }
 

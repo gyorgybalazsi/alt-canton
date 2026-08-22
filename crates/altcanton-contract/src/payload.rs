@@ -39,6 +39,14 @@ pub struct ContractId(pub String);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timestamp(pub i64);
 
+// `"alice".into()` is how an author writes a party, and the newtype should not make
+// that harder than the `String` field it replaced. The conversion only wraps: it is
+// not a parse, and nothing about a party id is validated here.
+impl From<&str> for PartyId { fn from(s: &str) -> Self { PartyId(s.to_string()) } }
+impl From<String> for PartyId { fn from(s: String) -> Self { PartyId(s) } }
+impl From<&str> for ContractId { fn from(s: &str) -> Self { ContractId(s.to_string()) } }
+impl From<String> for ContractId { fn from(s: String) -> Self { ContractId(s) } }
+
 mod sealed {
     pub trait Scalar {}
     pub trait Inner {}

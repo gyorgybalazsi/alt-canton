@@ -22,9 +22,9 @@ impl WasiView for S {
     }
 }
 impl ledger::Host for S {
-    fn create(&mut self, _c: ledger::CodeRef, _a: Vec<u8>) -> wasmtime::Result<String> { Err(wasmtime::Error::msg("no")) }
-    fn fetch(&mut self, _c: String) -> wasmtime::Result<Result<Vec<u8>, String>> { Err(wasmtime::Error::msg("no")) }
-    fn exercise(&mut self, _c: String, _ch: String, _a: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, String>> { Err(wasmtime::Error::msg("no")) }
+    fn create(&mut self, _a: ledger::Payload) -> wasmtime::Result<String> { Err(wasmtime::Error::msg("no")) }
+    fn fetch(&mut self, _c: String) -> wasmtime::Result<Result<ledger::Payload, String>> { Err(wasmtime::Error::msg("no")) }
+    fn exercise(&mut self, _c: String, _ch: String, _a: ledger::Payload) -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>> { Err(wasmtime::Error::msg("no")) }
     fn log(&mut self, _m: String) -> wasmtime::Result<()> { Ok(()) }
 }
 
@@ -48,6 +48,15 @@ fn loads_component_and_calls_consuming() {
     // compiled component, rather than on the in-crate macro tests.
     let err = bindings.call_consuming(&mut store, &counter, "Nope").unwrap().unwrap_err();
     assert!(err.contains("Nope"), "message should name the choice, got: {err}");
-    let ca = serde_json::to_vec(&serde_json::json!({"owner":"alice","count":0})).unwrap();
+    // This file carries its own `bindgen!`, so its WIT types are distinct from the
+    // host crate's and the payload is built by hand.
+    let ca = ledger::Payload {
+        code: counter.clone(),
+        choice: None,
+        leaves: vec![
+            ledger::Leaf { path: "owner".into(), val: ledger::Scalar::Text("alice".into()) },
+            ledger::Leaf { path: "count".into(), val: ledger::Scalar::Num(0) },
+        ],
+    };
     assert_eq!(bindings.call_signatories(&mut store, &counter, &ca).unwrap(), Ok(vec!["alice".to_string()]));
 }
