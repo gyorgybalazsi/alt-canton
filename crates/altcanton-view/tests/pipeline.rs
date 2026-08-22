@@ -310,6 +310,35 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     }
 }
 
+/// A choice argument is stored under an `arg.` prefix, so `arg.offset` cannot collide
+/// with anything. The check still tests the **raw** name, because
+/// `altcanton-execution` does. Testing the prefixed key here would leave the two
+/// paths disagreeing about the same action: rejected when a guest builds it, accepted
+/// when a peer sends it.
+#[tokio::test]
+async fn an_exercise_argument_named_after_a_structural_property_is_rejected() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()),
+            choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: fm!{"offset" => 1i64},
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    let outcome = apply_sequenced(&store, 1, &tx, &alice).await;
+    assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
+            "a reserved choice-argument name should reject, not error: {outcome:?}");
+}
+
 /// `choice_name` was on this module's reserved list and is not on the shared one.
 /// It belongs to an `Exercised` node, and no writer sets or removes it on a
 /// `Created` node, so a payload may use the name. This is the widening the

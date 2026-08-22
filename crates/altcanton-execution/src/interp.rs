@@ -243,6 +243,16 @@ impl Interpreter {
     pub fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
         let (ctx, builder) = self.start(submitters, seed);
         for cmd in commands {
+            // A command's arguments never become leaves, so they miss the leaf path's
+            // rules entirely. Without this a client submitting a field named `offset`
+            // or `_lock` builds a transaction that only fails at commit, which is the
+            // store error those rules exist to prevent.
+            match cmd {
+                Command::Create { args, .. } | Command::Exercise { arg: args, .. } => {
+                    crate::wire::check_field_map(args).map_err(ExErr::Reject)?;
+                }
+                Command::Fetch { .. } => {}
+            }
             match cmd {
                 Command::Create { code_ref, args } => {
                     do_create(&ctx, code_ref, args.clone())?;

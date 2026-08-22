@@ -724,6 +724,14 @@ pinned by the exact message an author sees.
   `_lock` is the one to remember. It is not a property any query returns, and before it joined the
   list a contract created with a `_lock` field lost that field to the first exercise or fetch that
   touched it. The stored payload then disagreed with the contract id it was hashed from.
+- **A `Timestamp` must be one the store can represent.** chrono spans about plus or minus 262,000
+  years, and an i64 of microseconds spans about 292,000, so the extremes have no datetime. The
+  boundary rejects one of those beside the four name rules, for the same reason: left to the write
+  path it is a store error, and a store error stops the node. Substituting a value instead would
+  leave the stored payload disagreeing with the contract id it was hashed from.
+- **A client's command gets the same rules.** Command arguments arrive as a field map rather than as
+  leaves, so they miss the leaf path entirely. `Interpreter::run_commands` applies the rules before
+  any component runs, which is where a wrong-template command is already rejected.
 - **A payload must name the template the host resolved.** A command or a nested exercise naming
   another package's template is rejected before any component runs.
 - **A template's `signatories` and a choice's `controllers` must return at least one party.** An

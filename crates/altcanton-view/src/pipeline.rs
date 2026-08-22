@@ -87,14 +87,18 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             if k.is_empty() {
                 return Err("a payload field has an empty name".to_string());
             }
-            let key = format!("{prefix}{k}");
-            if RESERVED_CREATED.contains(&key.as_str()) {
-                return Err(format!("payload field `{key}` collides with a structural property"));
+            // The **raw** name, not the prefixed key. `altcanton-execution` checks the
+            // raw leaf name, so testing `arg.offset` here would leave the two paths
+            // disagreeing about the same action: rejected when a guest builds it,
+            // accepted when a peer sends it.
+            if RESERVED_CREATED.contains(&k.as_str()) {
+                return Err(format!("payload field `{k}` collides with a structural property"));
             }
+            let key = format!("{prefix}{k}");
             // Same reason as the reserved names: left to the write path an unrepresentable
             // timestamp is a store error, and a store error stops the node.
             if let altcanton_model::fieldmap::Scalar::Timestamp(t) = v
-                && chrono::DateTime::from_timestamp_micros(*t).is_none()
+                && !altcanton_store::commit::timestamp_is_storable(*t)
             {
                 return Err(format!(
                     "payload field `{key}` holds timestamp {t}, which is outside the \
@@ -353,10 +357,10 @@ async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, fm
     if fm.0.is_empty() { return Ok(()); }
     let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
     for (k, scalar) in fm.0.iter() {
-        let key = format!("{prefix}{k}");
-        if RESERVED_CREATED.contains(&key.as_str()) {
-            return Err(StoreError::Backend(format!("payload key `{key}` collides with a structural property")));
+        if RESERVED_CREATED.contains(&k.as_str()) {
+            return Err(StoreError::Backend(format!("payload key `{k}` collides with a structural property")));
         }
+        let key = format!("{prefix}{k}");
         props.insert(key, scalar_to_bolt(scalar)?);
     }
     txn.run(query("MATCH (n {tmp_offset:$s, tmp_idx:$i}) SET n += $props")

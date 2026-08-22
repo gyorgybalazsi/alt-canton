@@ -87,6 +87,58 @@ fn a_well_formed_payload_is_accepted_and_keeps_its_code_ref() {
     assert_eq!(args, fm!{"a" => 1i64, "b" => 1i64});
 }
 
+/// A timestamp the store cannot represent is a value fault, not a name fault. Left to
+/// the write path it is a store error, and a store error stops the node, so the
+/// boundary rejects it beside the four name rules.
+#[test]
+fn an_unrepresentable_timestamp_leaf_is_rejected() {
+    for t in [i64::MAX, i64::MIN] {
+        let bad = ledger::Leaf { path: "at".into(), val: ledger::Scalar::Timestamp(t) };
+        let err = payload_from_wit(payload(vec![bad])).unwrap_err();
+        assert!(err.contains("at") && err.contains("outside the range"), "{err}");
+    }
+}
+
+/// The control: a timestamp the store *can* represent passes. Without it a check that
+/// rejected every timestamp would read the same.
+#[test]
+fn a_representable_timestamp_leaf_is_accepted() {
+    let ok = ledger::Leaf { path: "at".into(), val: ledger::Scalar::Timestamp(1_700_000_000_000_000) };
+    let (_, _, args) = payload_from_wit(payload(vec![ok])).unwrap();
+    assert_eq!(args, fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
+}
+
+/// A client's command carries a field map, not leaves, so it misses the leaf path
+/// entirely. Before this check it built a transaction that only failed at commit.
+#[test]
+fn a_client_command_naming_a_reserved_field_is_rejected() {
+    let interp = Interpreter::new(vec![]).unwrap();
+    let err = interp.run_commands(
+        vec![PartyId("alice".into())],
+        Seed::ZERO,
+        &[Command::Create { code_ref: CodeRef::new("m", "T"), args: fm!{"_lock" => 1i64} }],
+    ).unwrap_err();
+    let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
+    assert!(msg.contains("_lock") && msg.contains("reserved"), "{msg}");
+}
+
+/// The same for a choice argument, which lands on a different node but reaches the
+/// store through the same commit.
+#[test]
+fn a_client_exercise_argument_naming_a_reserved_field_is_rejected() {
+    let interp = Interpreter::new(vec![]).unwrap();
+    let err = interp.run_commands(
+        vec![PartyId("alice".into())],
+        Seed::ZERO,
+        &[Command::Exercise {
+            target: "c0".into(), code_ref: None,
+            choice: "Transfer".into(), arg: fm!{"offset" => 1i64},
+        }],
+    ).unwrap_err();
+    let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
+    assert!(msg.contains("offset") && msg.contains("reserved"), "{msg}");
+}
+
 #[test]
 fn a_claim_naming_another_template_is_rejected() {
     // The host resolved `m#T`; the caller claimed `m#Other`.

@@ -25,16 +25,25 @@ There is now one list, in `altcanton-store`, holding eight names. It drops `choi
 no writer touches on a `Created` node. `altcanton-execution`'s `fieldmap_from_leaves` reads it
 too, so the boundary has a fourth rule beside no-empty-name, no-dot and no-duplicate.
 
-Measured at `bb5cf57` plus the clippy fix, and green in all five groups:
+**A review pass after the code found six more defects**, and all six are fixed. Two mattered.
+A client's command carries a field map rather than leaves, so it missed the boundary's rules
+entirely. And a `timestamp` leaf's extremes have no Neo4j representation, which is the same
+store-error-stops-the-node hazard the name rules close, so the boundary rejects one of those too.
+
+Measured after those fixes, and green in all five groups:
 
 | Group | Now | Before, `21723a2` |
 |---|---|---|
-| non-Docker workspace | 244 passed, 0 failed, 0 ignored | 235, 0, 0 |
+| non-Docker workspace | 248 passed, 0 failed, 0 ignored | 235, 0, 0 |
 | `altcanton-store` | 17 passed | 15 |
-| `altcanton-view` | 20 passed | 19 |
+| `altcanton-view` | 21 passed | 19 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
+
+**The Layer 3 demo runs unchanged.** `Shared` is still
+`4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`, alice witnesses 4 of 5
+transactions and bob 3 of 5.
 
 **Only `probes.wasm` moved.** A forced rebuild printed six `Creating component` lines and the
 other five fixtures came out byte-identical, so the unchanged hashes mean something.

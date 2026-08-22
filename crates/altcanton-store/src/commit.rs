@@ -296,6 +296,16 @@ async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str,
     Ok(())
 }
 
+/// Whether a timestamp has a Neo4j temporal representation.
+///
+/// chrono spans about plus or minus 262,000 years, and an i64 of microseconds spans
+/// about 292,000, so the extremes have no datetime. [`scalar_to_bolt`] fails on one of
+/// them, and a store error stops the node. Every writer upstream rejects first, and
+/// each calls this so the three cannot disagree about the range.
+pub fn timestamp_is_storable(micros: i64) -> bool {
+    chrono::DateTime::from_timestamp_micros(micros).is_some()
+}
+
 /// Convert one payload scalar to the Bolt value Neo4j stores. `altcanton-view`
 /// writes the same node shapes, so it calls this rather than keeping a copy.
 pub fn scalar_to_bolt(s: &altcanton_model::Scalar) -> Result<neo4rs::BoltType, StoreError> {

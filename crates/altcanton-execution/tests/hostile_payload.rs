@@ -59,11 +59,12 @@ fn a_guest_that_sends_a_reserved_leaf_name_is_rejected() {
     assert!(err.contains("_lock") && err.contains("reserved"), "{err}");
 }
 
-/// The control. The same choice on a well-formed payload must reach the host and
-/// succeed, or every test above would pass against a host that rejected
-/// everything a guest sent.
+/// The control, and it must use the **same** hand-built path. An earlier version
+/// exercised `Tick`, which builds its payload through `#[derive(Payload)]`, so it
+/// shared no line with the four tests above and proved nothing about them. `which = 4`
+/// sends a well-formed payload through `Malformed` itself.
 #[test]
-fn the_same_guest_sending_a_well_formed_payload_succeeds() {
+fn the_same_hand_built_path_succeeds_on_a_well_formed_payload() {
     let mut reader = InMemoryContracts::new();
     reader.insert("c0", CodeRef::new("probes", "Ticker"),
                   fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
@@ -76,9 +77,9 @@ fn the_same_guest_sending_a_well_formed_payload_succeeds() {
         &[Command::Exercise {
             target: "c0".into(),
             code_ref: Some(CodeRef::new("probes", "Ticker")),
-            choice: "Tick".into(),
-            arg: fm!{},
+            choice: "Malformed".into(),
+            arg: fm!{"which" => 4i64},
         }],
     );
-    assert!(tx.is_ok(), "well-formed exercise must commit: {tx:?}");
+    assert!(tx.is_ok(), "a well-formed hand-built payload must commit: {tx:?}");
 }

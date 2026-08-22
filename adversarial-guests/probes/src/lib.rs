@@ -86,7 +86,11 @@ impl Choice for Malformed {
             0 => vec![owner.clone(), owner, seq],
             1 => vec![owner, seq, num("")],             // no name at all
             2 => vec![owner, seq, num("owner.inner")],  // a dot, so not flat
-            _ => vec![owner, seq, num("_lock")],        // a structural store property
+            3 => vec![owner, seq, num("_lock")],        // a structural store property
+            // Well-formed, and the control for the four above. It shares every line of
+            // this hand-built path, so it is what says the host rejects one leaf name
+            // rather than rejecting whatever this guest sends.
+            _ => vec![owner, seq],
         };
         l.create(&Payload {
             module: "probes".into(), name: "Ticker".into(), choice: None, leaves,

@@ -17,7 +17,9 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
   A code ref is two properties: `template_module` holds the package (`"counter"`, `"iou"`) and
   `template_name` holds the template (`"Counter"`, `"Iou"`). The create payload is stored as
   **native Neo4j properties**, one per leaf (e.g. `amount: 100`, `tags: ["x","y"]`) — there is no
-  `create_arguments` JSON blob anymore. Payloads are flat, so a property name never carries a dot.
+  `create_arguments` JSON blob anymore. Payloads are flat, so a *leaf* name never carries a dot.
+  A property name still can, because the `Exercised` node below prefixes each one with `arg.`.
+  Query such a name with backticks: `` WHERE x.`arg.to` = "bob" ``.
 - `(:Exercised {choice_name, consuming, offset, ...arg-payload})` — a choice exercise. The choice argument
   is stored the same way as a Created payload, but every property is prefixed `arg.` (e.g. `` arg.to ``,
   `` arg.qty `` — illustrative names for the `arg.`-prefix scheme; the demo's actual choices use fields
@@ -56,9 +58,12 @@ fault rather than a `None`, and `resolve_contract` reports it instead of returni
 
 **Reserved names.** Eight names never appear as payload properties, because a writer uses each one
 structurally: `contract_id`, `template_module`, `template_name`, `offset`, `tmp_offset`, `tmp_idx`,
-`tmp_tx`, and `_lock`. `crates/altcanton-store/src/commit.rs` holds the list. The last two are
-transient — you will not see them on a committed node, because the commit strips them — which is
-exactly why a payload field of either name would be destroyed.
+`tmp_tx`, and `_lock`. `crates/altcanton-store/src/commit.rs` holds the list.
+
+Four of the eight are transient, and you will not see them on a committed node: `tmp_offset`,
+`tmp_idx`, `tmp_tx` and `_lock`. A writer sets each one while the commit runs and removes it
+before the commit ends. That is exactly why a payload field of one of those names would be
+destroyed rather than merely overwritten.
 
 **Relationships**
 - `(:Party)-[:REQUESTED]->(:Transaction)` — submitters.
