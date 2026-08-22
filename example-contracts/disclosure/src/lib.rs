@@ -24,7 +24,15 @@ altcanton_contract::guest! {
 mod tests {
     use super::*;
     use crate::bindings::Guest as _;
-    use altcanton_contract::encode;
+    use altcanton_contract::{choice_payload, payload_of, PartyId};
+
+    fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
+
+    /// Through the same bridge a real call uses, so the test exercises the conversion
+    /// rather than bypassing it.
+    fn wit(p: &altcanton_contract::Payload) -> crate::bindings::Payload {
+        __altcanton_bridge::payload_out(p)
+    }
 
     fn code(name: &str) -> crate::bindings::CodeRef {
         crate::bindings::CodeRef { module: "disclosure".into(), name: name.into() }
@@ -35,24 +43,27 @@ mod tests {
     /// the whole Layer 3 demo rests on.
     #[test]
     fn the_guest_answers_for_templates_another_crate_defines() {
-        let shared = encode(&Shared { owner: "alice".into(), watcher: "bob".into(), amount: 100 });
-        assert_eq!(Component::signatories(code("Shared"), shared.clone()), Ok(vec!["alice".to_string()]));
-        assert_eq!(Component::observers(code("Shared"), shared.clone()), Ok(vec!["bob".to_string()]));
+        let shared = || wit(&payload_of(
+            &Shared { owner: party("alice"), watcher: party("bob"), amount: 100 }));
+        assert_eq!(Component::signatories(code("Shared"), shared()), Ok(vec!["alice".to_string()]));
+        assert_eq!(Component::observers(code("Shared"), shared()), Ok(vec!["bob".to_string()]));
         assert_eq!(Component::consuming(code("Shared"), "Archive".into()), Ok(true));
         assert_eq!(
-            Component::controllers(code("Shared"), shared, "Archive".into(), encode(&Archive)),
+            Component::controllers(code("Shared"), shared(), "Archive".into(),
+                                   wit(&choice_payload(&Archive))),
             Ok(vec!["alice".to_string()])
         );
 
-        let private = encode(&Private { owner: "alice".into(), amount: 7 });
-        assert_eq!(Component::signatories(code("Private"), private.clone()), Ok(vec!["alice".to_string()]));
-        assert_eq!(Component::observers(code("Private"), private.clone()), Ok(vec![]));
+        let private = || wit(&payload_of(&Private { owner: party("alice"), amount: 7 }));
+        assert_eq!(Component::signatories(code("Private"), private()), Ok(vec!["alice".to_string()]));
+        assert_eq!(Component::observers(code("Private"), private()), Ok(vec![]));
         assert_eq!(
-            Component::choice_observers(code("Private"), private, "Reveal".into(), encode(&Reveal { to: "bob".into() })),
+            Component::choice_observers(code("Private"), private(), "Reveal".into(),
+                                        wit(&choice_payload(&Reveal { to: party("bob") }))),
             Ok(vec!["bob".to_string()])
         );
 
-        let revealed = encode(&Revealed { owner: "alice".into(), amount: 7 });
+        let revealed = wit(&payload_of(&Revealed { owner: party("alice"), amount: 7 }));
         assert_eq!(Component::signatories(code("Revealed"), revealed), Ok(vec!["alice".to_string()]));
     }
 }

@@ -16,19 +16,18 @@
 #[allow(warnings)]
 mod bindings;
 
-use altcanton_contract::{self as ac, Choice, Ledger, Template};
-use serde::{Deserialize, Serialize};
+use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 use token_lib::{Token, Transfer};
 
 altcanton_contract::module!("market");
 
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Listing {
-    pub seller: String,
+    pub seller: Party,
 }
 #[altcanton_contract::template]
 impl Template for Listing {
-    fn signatories(&self) -> Vec<String> {
+    fn signatories(&self) -> Vec<Party> {
         vec![self.seller.clone()]
     }
 }
@@ -36,40 +35,42 @@ impl Template for Listing {
 /// The create direction. `ac::create` passes `Token::MODULE`, which is `"token"` because
 /// `token-lib` declared it, so the host routes the precondition and signatory calls to the `token`
 /// component rather than to this one.
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Mint {
     pub amount: i64,
 }
 #[altcanton_contract::choice]
 impl Choice for Mint {
     type Tpl = Listing;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Listing) -> Vec<String> {
+    fn controllers(&self, t: &Listing) -> Vec<Party> {
         vec![t.seller.clone()]
     }
-    fn exercise(self, l: &dyn Ledger, t: Listing) -> Result<Vec<u8>, String> {
+    fn exercise(self, l: &dyn Ledger, t: Listing) -> Result<ContractId, String> {
         // The seller issues to itself, so the create needs only the seller's authority.
-        Ok(ac::create(l, &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
-            .into_bytes())
+        Ok(ContractId(ac::create(l,
+            &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })))
     }
 }
 
 /// The exercise direction. `ac::exercise` passes `Transfer::NAME`, and the host routes by the
 /// target contract's own code ref, so `Transfer`'s body runs inside the `token` component.
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Resell {
-    pub token: String,
-    pub to: String,
+    pub token: ContractId,
+    pub to: Party,
 }
 #[altcanton_contract::choice]
 impl Choice for Resell {
     type Tpl = Listing;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Listing) -> Vec<String> {
+    fn controllers(&self, t: &Listing) -> Vec<Party> {
         vec![t.seller.clone()]
     }
-    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Result<Vec<u8>, String> {
-        ac::exercise::<Transfer>(l, &self.token, &Transfer { to: self.to })
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Result<ContractId, String> {
+        ac::exercise::<Transfer>(l, &self.token.0, &Transfer { to: self.to })
     }
 }
 

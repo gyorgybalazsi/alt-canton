@@ -12,8 +12,7 @@
 //! `module!` places the constant at *this* crate's root, and `#[template]` reads it here. So
 //! `Token::MODULE` is `"token"` whichever crate imports the type, which is exactly what an import
 //! needs.
-use altcanton_contract::{self as ac, Choice, Ledger, Template};
-use serde::{Deserialize, Serialize};
+use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("token");
 
@@ -28,18 +27,18 @@ altcanton_contract::module!("token");
 /// issuer is in scope because it signs the token being consumed. Daml reaches the same place through
 /// propose-and-accept when the holder must sign; this is the simpler half of that story, and it is
 /// the one a cross-package example needs.
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Token {
-    pub issuer: String,
-    pub owner: String,
+    pub issuer: Party,
+    pub owner: Party,
     pub amount: i64,
 }
 #[altcanton_contract::template]
 impl Template for Token {
-    fn signatories(&self) -> Vec<String> {
+    fn signatories(&self) -> Vec<Party> {
         vec![self.issuer.clone()]
     }
-    fn observers(&self) -> Vec<String> {
+    fn observers(&self) -> Vec<Party> {
         vec![self.owner.clone()]
     }
     /// Only this package defines this rule. A test in `altcanton-execution` mints a zero amount from
@@ -52,20 +51,21 @@ impl Template for Token {
 
 /// Consuming, so exercising it archives the token and creates its successor. `market`'s `Resell`
 /// reaches this choice across the package boundary.
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Transfer {
-    pub to: String,
+    pub to: Party,
 }
 #[altcanton_contract::choice]
 impl Choice for Transfer {
     type Tpl = Token;
+    type Result = ContractId;
     const CONSUMING: bool = true;
-    fn controllers(&self, t: &Token) -> Vec<String> {
+    fn controllers(&self, t: &Token) -> Vec<Party> {
         vec![t.owner.clone()]
     }
-    fn exercise(self, l: &dyn Ledger, t: Token) -> Result<Vec<u8>, String> {
+    fn exercise(self, l: &dyn Ledger, t: Token) -> Result<ContractId, String> {
         // The issuer carries over. Only the holder changes, and the holder is an observer.
-        Ok(ac::create(l, &Token { issuer: t.issuer, owner: self.to, amount: t.amount }).into_bytes())
+        Ok(ContractId(ac::create(l, &Token { issuer: t.issuer, owner: self.to, amount: t.amount })))
     }
 }
 

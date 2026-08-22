@@ -27,7 +27,15 @@ altcanton_contract::guest! {
 mod tests {
     use super::*;
     use crate::bindings::Guest as _;
-    use altcanton_contract::encode;
+    use altcanton_contract::{choice_payload, payload_of, party_strings, PartyId};
+
+    fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
+
+    /// Through the same bridge a real call uses, so the test exercises the conversion
+    /// rather than bypassing it.
+    fn wit(p: &altcanton_contract::Payload) -> crate::bindings::Payload {
+        __altcanton_bridge::payload_out(p)
+    }
 
     fn code(name: &str) -> crate::bindings::CodeRef {
         crate::bindings::CodeRef { module: "token".into(), name: name.into() }
@@ -37,13 +45,17 @@ mod tests {
     /// covers that: the other four define every template they list.
     #[test]
     fn the_guest_answers_for_a_template_another_crate_defines() {
-        let args = encode(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 5 });
-        assert_eq!(Component::signatories(code("Token"), args.clone()), Ok(vec!["acme".to_string()]));
-        assert_eq!(Component::observers(code("Token"), args.clone()), Ok(vec!["alice".to_string()]));
+        let token = || wit(&payload_of(
+            &Token { issuer: party("acme"), owner: party("alice"), amount: 5 }));
+        assert_eq!(Component::signatories(code("Token"), token()), Ok(vec!["acme".to_string()]));
+        assert_eq!(Component::observers(code("Token"), token()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::consuming(code("Token"), "Transfer".into()), Ok(true));
+        let transfer = wit(&choice_payload(&Transfer { to: party("bob") }));
         assert_eq!(
-            Component::controllers(code("Token"), args, "Transfer".into(), encode(&Transfer { to: "bob".into() })),
+            Component::controllers(code("Token"), token(), "Transfer".into(), transfer),
             Ok(vec!["alice".to_string()])
         );
+        // The one conversion the exports all share, pinned once.
+        assert_eq!(party_strings(vec![party("acme")]), vec!["acme".to_string()]);
     }
 }

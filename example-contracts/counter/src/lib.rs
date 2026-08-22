@@ -1,52 +1,56 @@
 #[allow(warnings)]
 mod bindings;
 
-use altcanton_contract::{self as ac, Choice, Ledger, Template};
-use serde::{Deserialize, Serialize};
+use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("counter");
 
 // ---- the author's contract ----
-#[derive(Serialize, Deserialize)]
-pub struct Counter { pub owner: String, pub count: i64 }
+#[derive(Payload)]
+pub struct Counter { pub owner: Party, pub count: i64 }
 #[altcanton_contract::template]
 impl Template for Counter {
-    fn signatories(&self) -> Vec<String> { vec![self.owner.clone()] }
+    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> { if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) } }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Increment;
 #[altcanton_contract::choice]
 impl Choice for Increment {
     type Tpl = Counter;
+    type Result = ContractId;
     const CONSUMING: bool = true;
-    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+    fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<ContractId, String> {
         let next = Counter { owner: t.owner, count: t.count + 1 };
-        Ok(ac::create(l, &next).into_bytes())
+        Ok(ContractId(ac::create(l, &next)))
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct IncrementOther { pub other: String }
+/// `other` is a contract id, and the type now says so. A `Party` here would compile
+/// before this change.
+#[derive(Payload)]
+pub struct IncrementOther { pub other: ContractId }
 #[altcanton_contract::choice]
 impl Choice for IncrementOther {
     type Tpl = Counter;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, _t: Counter) -> Result<Vec<u8>, String> {
-        ac::exercise(l, &self.other, &Increment)      // nested exercise; result threaded back
+    fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Counter) -> Result<ContractId, String> {
+        ac::exercise(l, &self.other.0, &Increment)    // nested exercise; result threaded back
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Payload)]
 pub struct Recur;
 #[altcanton_contract::choice]
 impl Choice for Recur {
     type Tpl = Counter;
+    type Result = ContractId;
     const CONSUMING: bool = false;
-    fn controllers(&self, t: &Counter) -> Vec<String> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<Vec<u8>, String> {
+    fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<ContractId, String> {
         let child = ac::create(l, &Counter { owner: t.owner, count: t.count });
         ac::exercise(l, &child, &Recur)               // unbounded recursion
     }

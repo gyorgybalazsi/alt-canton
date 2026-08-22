@@ -7,8 +7,6 @@ name = "altcanton-contract"
 version = "0.0.0"
 dependencies = [
  "altcanton-contract-macros",
- "serde",
- "serde_json",
 ]
 
 [[package]]
