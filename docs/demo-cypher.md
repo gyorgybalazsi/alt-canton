@@ -173,7 +173,7 @@ witness. The demo's transactions come from real contracts: `example-contracts/di
 private contract and creates a `Revealed` one, and `example-contracts/disclosure` is the component
 that serves them. The submitter runs them in WASM through the Layer 2 interpreter, so the party sets
 and the content-addressed ids are the contracts' own work — and it builds its commands from those
-same Rust types, so nothing in the demo names the package or a choice as a string.
+same Rust types, so no package, template or choice name is written by hand anywhere in the demo.
 
 Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
 <http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to

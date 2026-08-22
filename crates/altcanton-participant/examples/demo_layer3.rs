@@ -34,8 +34,9 @@
 //! `just demo-layer3-up`, which does it for you.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
-//! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes
-//! `"disclosure"` or a choice name as a string, which is what those helpers are for.
+//! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
+//! package name or a choice name as a string — including the interpreter registration, which reads
+//! `Shared::MODULE`. That is what those helpers are for.
 
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::{Command, Interpreter};
@@ -47,7 +48,8 @@ use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
-use disclosure_lib::{Archive, Private, Reveal, Shared};
+use altcanton_contract::Template as _;
+use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -98,7 +100,10 @@ fn author(known: &[Authored], seed: u8, commands: &[Command]) -> Result<Transact
         let obs: Vec<&str> = c.observers.iter().map(|s| s.as_str()).collect();
         reader.insert(&c.id, c.code_ref.clone(), c.args.clone(), &sigs, &obs);
     }
-    let interp = Interpreter::new(vec![("disclosure".into(), wasm_path().into())])?
+    // `Shared::MODULE`, not `"disclosure"`. Guard 1 makes the component's `module!` match the
+    // library's, so this is the last place a package name could have been written by hand — and a
+    // wrong one here fails at runtime with `MissingModule`, which no test covers.
+    let interp = Interpreter::new(vec![(Shared::MODULE.into(), wasm_path().into())])?
         .with_reader(Rc::new(reader));
     interp
         .run_commands(vec![party("alice")], Seed([seed; 32]), commands)
@@ -198,7 +203,12 @@ fn scenario() -> Result<Scenario, BoxError> {
 
     Ok(Scenario {
         steps,
-        contracts: vec![("Shared", shared), ("Private", private), ("Revealed", revealed)],
+        // The captions come from the types too, so a rename cannot leave the printout lying.
+        contracts: vec![
+            (Shared::NAME, shared),
+            (Private::NAME, private),
+            (Revealed::NAME, revealed),
+        ],
     })
 }
 

@@ -450,9 +450,14 @@ cost of the helpers living in the authoring crate rather than beside `Command`.
 
 **The Layer 3 demo does exactly this, and it is the first thing most readers run.**
 `crates/altcanton-participant/examples/demo_layer3.rs` builds all five of its commands from
-`disclosure-lib`'s types. Nothing in it writes `"disclosure"` or a choice name as a string. That is
-why the `disclosure` package is split into a library crate and a component: a submitter can only
-name a type that lives in a plain library crate.
+`disclosure-lib`'s types, and registers the component under `Shared::MODULE` rather than a literal.
+No package, template or choice name is written by hand anywhere in it. That is why the `disclosure`
+package is split into a library crate and a component: a submitter can only name a type that lives
+in a plain library crate.
+
+**The types are checked; the compiled component is not.** The demo runs against a committed
+`.wasm`, and nothing verifies that artifact was built from the `disclosure-lib` in your tree. Issue
+#47 carries it. Run `just build-contracts` after editing a library crate.
 
 ```rust
 use altcanton_contract::{create_args, exercise_args};
@@ -743,6 +748,10 @@ Update this document when any of these change:
   `bindings` module the `guard*` cases share. A change to the WIT world changes that stand-in too;
 - in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
   document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
+- in `example-contracts/disclosure-lib` and `disclosure`, or in
+  `crates/altcanton-participant/examples/demo_layer3.rs`: this document asserts that the demo names
+  no package, template or choice as a string, and teaches the split rule from that package. Fold the
+  library crate back in, or put a literal back in the demo, and both claims here go stale;
 - in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, which a client assembles from
   what `create_args` and `exercise_args` return;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,

@@ -70,6 +70,10 @@ built in a worktree, so its bytes carry that path; issue #30 covers why that is 
   now appears in the table with `no test names a helper` in every row. The demo is verified by
   running it, not by a unit test. A test would need `scenario()` to move out of the example and into
   the crate, which is a bigger change than this one.
+- **Nothing checks that the demo's types agree with the committed `.wasm` it runs.** Issue #47,
+  filed by this branch's review. The hazard predates the split — a hand-written `json!` literal
+  drifted from the fixture the same way — but the split changes the *signal*: `cargo check` passing
+  now looks like evidence the payload matches the component, and it is not.
 - **Issue #39 is untouched.** Nothing checks that a component lists every template its library
   defines, and this split is exactly what makes that forgettable — `disclosure` now has the same
   shape `token` does. Add a template to `disclosure-lib`, forget it in `disclosure`'s `guest!`, and
@@ -116,10 +120,11 @@ The fixture A/B carries its own control, described above.
 - **The guest example crates pin their own `Cargo.lock`**, so `token-lib` resolves `serde_json`
   1.0.151 standalone while the workspace resolves 1.0.150 for the same crate as a dev-dependency.
   No behavioural difference for these types, but it is real skew across the boundary that
-  dev-dependency creates.
+  dev-dependency creates. **`disclosure-lib` now has the same split, and it matters more**: the
+  crate on the far side of that skew feeds a runnable artifact, `demo_layer3`, not only a test.
 - **`cargo clippy --workspace` does not reach the example crates**, because they sit outside the
   workspace. Three unused imports shipped through that gap. `just lint` now runs clippy in each of the
-  seven example crates as well, and all seven are clean.
+  eight example crates as well, and all eight are clean.
 - **The toolchain is pinned** to `1.97.1` in `rust-toolchain.toml`, which also declares the
   `wasm32-wasip1` target. Bump it deliberately, in its own commit.
 - **Keep `rust-src` out of the components list.** It changes the emitted `.wasm` bytes, because rustc
