@@ -626,17 +626,34 @@ proves nothing.
 
 ## 19. Open points
 
-1. **The spike's findings may change §15's staging.** That is why it runs first.
-2. **`i32` and `u32` are proposed as conveniences**, since they always fit an `i64`.
-   Restricting to `i64` alone is defensible and smaller.
-3. **The derive's name, and where the two traits live.** `altcanton-contract` is the
-   natural home, because a guest must see them.
-4. **Two duplications, both touched by this work.** `scalar_to_bolt` exists in
+### 19.1 Decisions for the pilot
+
+Two, and only two.
+
+1. **Do the two duplications converge in this work, or not?** `scalar_to_bolt` exists in
    `altcanton-store/src/commit.rs` and `altcanton-view/src/pipeline.rs`, and the reserved-key
-   lists exist as `RESERVED_CREATED` and `RESERVED` in the same two files. Each pair either
-   converges or gets a recorded reason.
-5. **One bad field produces three diagnostics** — from the assertion, the write path and
-   the read path. The spike measured it. Worth suppressing so an author sees one error per
-   mistake.
-6. **Structural transaction equality** is July's Open Point #6, and conformance comparison
-   over typed leaves may settle it as a side effect. It is not scoped here.
+   lists exist as `RESERVED_CREATED` and `RESERVED` in the same two files. This work touches
+   all four. Converging them is a refactor beyond the change itself, so it is a scope call.
+   `altcanton-view` already depends on `altcanton-store`, so converging is cheap.
+2. **Does the parent decision get its own GitHub issue?** The deferred payload encoding
+   lives in two design documents and has no issue. Issue #36 is one symptom of it. An issue
+   would make the closure visible; the merged spec may be enough on its own.
+
+### 19.2 Decided here, and cheap to reverse
+
+Recorded so nobody re-opens them by accident, and so the pilot can veto any of them.
+
+- **`num` accepts `i64` only**, not `i32` or `u32`. Daml has one integer type, and one
+  numeric type in payloads is clearer for an author than three. One trait impl either way.
+- **The derive is `#[derive(Payload)]`**, and both sealed traits live in
+  `altcanton-contract`. That crate is the only possible home, because a guest must see them.
+- **A single bad field currently produces three diagnostics** — from the field assertion,
+  the write path and the read path. The spike measured it. The derive suppresses the
+  redundant two so an author sees one error per mistake.
+
+### 19.3 Named, not scoped
+
+- **Structural transaction equality** is July's Open Point #6. Conformance comparison over
+  typed leaves may settle it as a side effect. This spec does not scope it.
+- **Whether a test round-trips a transaction** is unverified, so the removal of the tree's
+  serde derives (§1.1) is proven for libraries only.
