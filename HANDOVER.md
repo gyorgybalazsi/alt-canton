@@ -120,6 +120,35 @@ made without them.
    extra public type buys almost nothing and the tuple stays.
 4. **The Layer 3 demo was run.** It touches nothing this branch changes, and it is the repo's
    convention before a merge.
+5. **Two unit tests were added, against this branch's own first claim.** The branch shipped as "no
+   test is added", justified by the behaviour being unchanged. Review round 9 overruled that: the
+   *functions* are new in `altcanton-contract`, and their only coverage sat behind a dev-dependency
+   this same document tells you not to drop.
+6. **Issue #40 was retitled.** Its title named `Command::exercise`, which this branch deletes. The
+   hazard is unchanged, so the issue stays open under the current symbol's name.
+
+## Review rounds
+
+Copilot review is not enabled on this repo and the repo has no CI, so every round below is a
+self-read. **Nine ran and seven found something.** Rounds 3, 4 and 6 each found a defect an earlier
+round's own fix had introduced, which is the same pattern PR #35 hit four times.
+
+| Round | What it found | Commit |
+|---|---|---|
+| 1 | Four wording defects, including a summary line contradicting its own next sentence | `0bb0b10` |
+| 2 | Two claims about runtime behaviour nobody had run | `f695763` |
+| 3 | A rustdoc paragraph narrating a past pull request | `62ddd8c` |
+| 4 | "choice" used in its everyday sense in a document where it is a domain term | `62ddd8c` |
+| 5 | Nothing. Sentence length checked against the house rule and left alone | — |
+| 6 | A wrong reason given for why the `guest!` doc sample is ignored | `9b06d0b` |
+| 7 | `exercise_args` documented no failure case while `create_args` did | `4c28f8d` |
+| 8 | Issue #40's title named a symbol this branch deletes | issue edit |
+| 9 | Two new public functions with no test in their own crate | `5149a19` |
+
+**Round 2 is the one worth carrying.** Issue #42 was filed stating an error message derived by
+reasoning, and the reasoning was wrong. The interpreter resolves the module before any guest runs,
+so a swapped code ref never reaches a precondition. A throwaway test that panics with the real error
+took two minutes and corrected four documents at once.
 
 ## Repo facts worth knowing before you touch anything
 
