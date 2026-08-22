@@ -219,12 +219,14 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Five guards reject a table that cannot dispatch. Listing a template from another package is a compile
-error: guard 1 compares every listed template's `MODULE` against this crate's `module!` declaration,
-so the rule holds wherever the offending entry sits in the list, and guard 1b asks whether every listed choice's
-template has a row in `templates:`. So is a second template with the
-same `MODULE` and `NAME` as one already listed, and so is a second choice with the same template and
-`NAME`. Four of those are `const`-evaluated assertions, and
+Five guards reject a table that cannot dispatch.
+
+- **Listing a template from another package** is a compile error. Guard 1 compares every listed
+  template's `MODULE` against this crate's `module!` declaration, so the rule holds wherever the
+  offending entry sits in the list.
+- **A choice whose template has no row in `templates:`** is one too, by guard 1b.
+- **A second template with the same `MODULE` and `NAME`** as one already listed, by guard 2, and **a
+  second choice with the same template and `NAME`**, by guard 3. Four of those are `const`-evaluated assertions, and
 the fifth is the `ListedIn` trait bound described above. Each message names the offending type. A
 dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
 purpose.
@@ -234,10 +236,10 @@ because a package with no template exports nothing a host can reach. A missing `
 too: write `choices: []` to say this package declares none, so a forgotten list cannot pass as a
 deliberate one.
 
-**Every one of those seven rejections is a test** — five guards and the two `compile_error!` arms.
-`crates/altcanton-contract/tests/ui/` holds eleven programs, because three of the guards need more
-than one case to pin, beside the exact error each must produce. `tests/compile_fail.rs` runs them
-through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
+**Every rejection `guest!` makes is a test** — the five guards, the two `compile_error!` arms, and
+the missing `module!` declaration. `crates/altcanton-contract/tests/ui/` holds one program per case,
+beside the exact error it must produce, and several rejections need more than one case to pin.
+`tests/compile_fail.rs` runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
 Every case was confirmed to fail that way, one rejection at a time, and each removal turns exactly its
 own case red.
 
