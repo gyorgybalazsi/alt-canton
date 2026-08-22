@@ -170,20 +170,36 @@ sabotage:
     fi
     reds() {
       local args=(-q -p "$1" --no-fail-fast)
-      [ -n "${2:-}" ] && args+=(--test "$2")
+      shift
+      local t; for t in "$@"; do args+=(--test "$t"); done
       if ! cargo test "${args[@]}" --no-run >/dev/null 2>&1; then
         echo "did not compile"
         return
       fi
-      local red
-      red=$(cargo test "${args[@]}" 2>&1 | grep 'FAILED$' \
+      local out status red
+      out=$(cargo test "${args[@]}" 2>&1) && status=0 || status=$?
+      red=$(printf '%s\n' "$out" | grep 'FAILED$' \
         | sed -e 's/^test //' -e 's/^tests:://' -e 's/ *-* *FAILED$//' | paste -sd, -)
+      if [ -z "$red" ] && [ "$status" -ne 0 ]; then
+        # The run failed and named no test: an abort, a process::exit, a harness error. Reporting 0
+        # here would say "measured, nothing caught it" about a run that measured nothing.
+        echo "failed without naming a test (exit $status)"
+        return
+      fi
       echo "${red:-0}"
     }
+    # Measure every altcanton-execution test target that names a helper, not a hardcoded one: a
+    # helper assertion added to another target would otherwise never reach a cell.
+    exec_targets=$(grep -rl 'create_args\|exercise_args' crates/altcanton-execution/tests/ \
+      | xargs -n1 basename | sed 's/\.rs$//' | sort)
+    if [ -z "$exec_targets" ]; then
+      echo "no altcanton-execution test target names a helper; the table's second column is empty" >&2
+      exit 1
+    fi
     report() {
       echo "  $1"
       echo "    altcanton-contract:  $(reds altcanton-contract)"
-      echo "    altcanton-execution: $(reds altcanton-execution cross_package)"
+      echo "    altcanton-execution: $(reds altcanton-execution $exec_targets)"
     }
     # `sed -i` differs between BSD and GNU, and getting it wrong leaves a stray `lib.rs-e` behind.
     # `sed` exits 0 when its pattern matches nothing, so check the file actually changed: a drifted
@@ -192,6 +208,12 @@ sabotage:
       sed -e "$1" "$lib" > "$lib.tmp" && mv "$lib.tmp" "$lib"
       if git diff --quiet -- "$lib"; then
         echo "sabotage matched nothing, so nothing was measured: $1" >&2
+        exit 1
+      fi
+      # The rustdoc quotes both helpers' shapes, so a drifted pattern can match a doc line and
+      # change the file without sabotaging anything. Require at least one changed line to be code.
+      if ! git diff -U0 -- "$lib" | grep '^+' | grep -v '^+++' | grep -qvE '^\+[[:space:]]*(///|//)'; then
+        echo "sabotage only changed comment lines, so nothing was measured: $1" >&2
         exit 1
       fi
     }
