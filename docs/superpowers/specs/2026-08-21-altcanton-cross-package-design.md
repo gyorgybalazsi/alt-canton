@@ -298,10 +298,11 @@ pattern itself:
 - `altcanton-execution` dev-depends on `example-contracts/token-lib`, so a test
   can build a command from the very type the `token` component compiles.
 
-**A client crate outside this workspace takes a normal edge to
-`altcanton-contract`**, and to `altcanton-model` for `CodeRef::new`. The two
-dev-only edges above are a fact about this workspace, not about what a submitter
-needs.
+**A client crate outside this workspace takes three normal edges**, not two:
+`altcanton-contract` for the helpers, `altcanton-model` for `CodeRef::new`, and
+`altcanton-execution` for `Command`. The two dev-only edges above are a fact
+about this workspace, not about what a submitter needs.
+`docs/contract-language.md` says the same in its client section.
 
 **The second edge has a consequence worth knowing.** `token-lib` sits under
 `example-contracts/`, which the root manifest excludes, and it pins its own

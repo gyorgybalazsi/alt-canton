@@ -349,9 +349,9 @@ safe; a real deployment shipping independently released packages is not. Issue #
 
 **Nothing checks that the component lists every template the library defines.** Add a `Bond` to
 `token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
-`just lint` both stay green. The first command built from `create_args(&Bond { .. })` then fails at
-runtime with `Precondition on token#Bond failed: unknown template`, which blames the template rather
-than the missing list entry. The split is what makes it forgettable — when the templates and the
+`just lint` both stay green. The first command built from `create_args(&Bond { .. }, CodeRef::new)`
+then fails at runtime with `Precondition on token#Bond failed: unknown template`, which blames the
+template rather than the missing list entry. The split is what makes it forgettable — when the templates and the
 `guest!` invocation shared a file, the omission was visible in one diff. Issue #39 carries it.
 **Edit the two crates together.**
 
@@ -477,6 +477,15 @@ reports a submitter's typo as a missing package.
 `|m, n| CodeRef::new(n, m)`, or a local helper whose parameters run the other way, still reaches
 that failure. What is gone is the transposition: `create_args(&token, CodeRef::new)` gives the
 client no two same-typed values to put in the wrong order. Write the call that way.
+
+**Returning a pair costs one hazard the old constructor did not have.** A `Command::create(&tpl)`
+that returned the whole variant could not be mis-assembled. With two templates in scope, a client
+can pair one template's code ref with the other's arguments, because `serde_json::Value` is the same
+type for every template. Measured: that gives
+`Precondition on token#Token failed: missing field 'issuer'`, which blames the defining package for
+the submitter's mistake. **Destructure and use field-init shorthand**, as the sample above does, and
+crossing the pair takes a deliberate rename rather than a transposition. Issue #44 carries it, and
+says why widening the constructor to close it would re-open issue #42's.
 
 §14 names only `create_args`. `exercise_args` is its counterpart, because a choice name written as a
 string carries the hazard a code ref written as a string did.

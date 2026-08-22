@@ -49,8 +49,16 @@ carried that. **The second half was false**, and an independent review found the
 take the constructor as an argument. Issue #42 is closed and the documents are corrected. **Do not
 restore the three-value tuple.**
 
-**What survives is not the same defect.** The same-typed pair moved from the return position to the
-parameter position rather than disappearing. A caller passing `|m, n| CodeRef::new(n, m)`, or a
+**Returning a pair costs a hazard the constructors did not have, and issue #44 carries it.** With
+two templates in scope a client can pair one template's code ref with the other's arguments;
+`serde_json::Value` is the same type for every template. Measured:
+`Precondition on token#Token failed: missing field 'issuer'`, which blames the defining package for
+the submitter's mistake. **Do not close it by widening the constructor to take the arguments too** —
+that hands `CodeRef::new(m, n)` back to the client and re-opens issue #42's transposition. #44 says
+so.
+
+**What survives of #42 is not the same defect.** The same-typed pair moved from the return position
+to the parameter position rather than disappearing. A caller passing `|m, n| CodeRef::new(n, m)`, or a
 local helper whose parameters run the other way, still gets `ExErr::MissingModule`. That is a
 deliberate act, not a transposition, and it is true of any API taking a callback. The ordinary call
 is `create_args(&tpl, CodeRef::new)`, and it has nothing to transpose. **Write it that way**, and do
@@ -166,9 +174,9 @@ made without them.
 ## Review rounds
 
 Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
-self-reads; **rounds 10, 12 and 13 are the three a different reviewer ran, and each of the three
-found something the self-reads had not.** Thirteen ran and twelve found something. Rounds 3, 4, 6,
-11, 12 and 13 each found a defect an earlier round's own fix had introduced, which is the same
+self-reads; **rounds 10, 12, 13 and 14 are the four a different reviewer ran, and each of the four
+found something the self-reads had not.** Fourteen ran and thirteen found something. Rounds 3, 4, 6,
+11, 12, 13 and 14 each found a defect an earlier round's own fix had introduced, which is the same
 pattern PR #35 hit four times.
 
 | Round | What it found | Commit |
@@ -185,7 +193,8 @@ pattern PR #35 hit four times.
 | 10 | **The swap hazard was closable all along.** Nine rounds said it was not | `063b2eb` |
 | 11 | Three claims round 10's own fix left stale, including a comment on the wrong return shape | `7e44c95` |
 | 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | `89e9fe3` |
-| 13 | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | below |
+| 13 | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | `eba253c` |
+| 14 | **A mis-pairing hazard the deleted constructors did not have, named by no document.** Plus a client-edge count contradicting itself across two files | below |
 
 **Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
 self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
@@ -209,6 +218,16 @@ the reading had been taken with `cargo test -p altcanton-contract` alone. It als
 11's sweep of the documents missed the cross-package spec, which still described the three-value
 tuple round 10 had replaced — so a reader trusting §9 would write code that does not compile.
 **Three independent rounds, three findings the twelve self-reads had not.**
+
+**Round 14, the fourth independent one, found a hazard rather than a description of one.** Every
+document enumerated the residual hazards and all of them missed that returning a pair lets a client
+cross it. Issue #44 now carries it. The same round found round 13's *own* fix contradicting itself:
+the spec said a client takes two crate edges and the authoring guide said three, in one pull
+request.
+
+**Every independent round has found something the self-reads did not, four for four.** That ratio is
+the finding. Twelve self-reads found wording; four outside rounds found a closable design gap, an
+overclaim, a wrong measurement and an unnamed hazard.
 
 **Round 2 is the other one worth carrying.** Issue #42 was filed stating an error message derived by
 reasoning, and the reasoning was wrong. The interpreter resolves the module before any guest runs,
@@ -332,6 +351,10 @@ took two minutes and corrected four documents at once.
 - **#41** — two components can carry divergent copies of one library crate. Rebuilding only the
   importer is **silent**: serde ignores unknown fields, so the defining component computes party sets
   from a stale payload shape and nothing errors. The split is what creates two copies.
+- **#44** — a client can pair one template's code ref with another's arguments, because
+  `create_args` returns them separately and `serde_json::Value` is one type for every template.
+  Filed by this branch, and it is what returning a pair costs. It fails hard and names the missing
+  field, but the message blames the defining package's precondition.
 - **#40** — `exercise_args` drops `C::Tpl`, so nothing ties the target contract to the choice.
   It fails loudly today and stops doing so once two packages declare a choice with one name and
   compatible arguments. The hazard moved from `Command::exercise` with the helper.
