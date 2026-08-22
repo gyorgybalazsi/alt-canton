@@ -10,7 +10,8 @@
 #[allow(warnings)]
 mod bindings;
 
-use altcanton_contract::{Choice, Ledger, Template};
+// No `altcanton_contract` imports: `guest!` resolves every trait it needs through `$crate`, and
+// this crate defines nothing of its own.
 use token_lib::{Token, Transfer};
 
 altcanton_contract::guest! {

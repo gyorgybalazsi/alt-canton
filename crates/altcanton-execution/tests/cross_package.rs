@@ -10,12 +10,13 @@
 //! `market` defines `Listing` and imports the `token` package's Rust types from `token-lib`.
 //! `Mint` creates a `Token`; `Resell` exercises `Transfer` on one.
 
-use altcanton_execution::interp::Interpreter;
+use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use serde_json::json;
 use std::rc::Rc;
+use token_lib::{Token, Transfer};
 
 /// Both components, registered under the module each one serves.
 fn both_components() -> Vec<(String, std::path::PathBuf)> {
@@ -104,9 +105,6 @@ fn a_package_exercises_another_packages_choice() {
 // These two build the command from the Rust type instead, and from the *same* type the `token`
 // component compiles, because `token-lib` is a plain library crate both can depend on. That
 // sharing is what the library crate bought beyond the cross-package path itself.
-
-use altcanton_execution::interp::Command;
-use token_lib::{Token, Transfer};
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {

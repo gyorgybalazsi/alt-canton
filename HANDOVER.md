@@ -1,6 +1,6 @@
 # Handover — alt-canton, 2026-08-21 (§14 items 4 and 5 done)
 
-This branch is `feature/cross-package-authoring`, six commits from `5f5fb77`. It implements §14
+This branch is `feature/cross-package-authoring`, branched from `5f5fb77`. It implements §14
 items 4 and 5 of the dispatch-codegen spec. The two prerequisites the pilot ordered before it landed
 first, as PRs #31 and #32.
 
@@ -202,7 +202,7 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 
 ## Housekeeping
 
-- This work is on `feature/cross-package-authoring`, six commits from `5f5fb77`. Delete the branch
+- This work is on `feature/cross-package-authoring`, branched from `5f5fb77`. Delete the branch
   after merging, as every merged branch tonight was.
 - `.claude/worktrees/spike+cross-package` still exists. Its plan and spec now live in the tree.
 
