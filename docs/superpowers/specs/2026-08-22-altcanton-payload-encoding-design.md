@@ -164,13 +164,14 @@ canonical blob beside the properties.
 | Kind | WIT scalar variant | Neo4j property | Rust types |
 |---|---|---|---|
 | `boolean` | case over `bool` | Boolean | `bool` |
-| `num` | case over `s64` | Integer | `i64`, `i32`, `u32` |
+| `num` | case over `s64` | Integer | `i64` |
 | `text` | case over `string` | String | `String`, `PartyId`, `ContractId` |
 | `items` | case over `list<scalar>` | homogeneous list | `Vec<T>`, `T` a scalar kind |
 | `timestamp` | case over `s64` | temporal | `Timestamp` |
 
-**Records are not a kind.** They flatten to dotted paths, as today. **`Option` is not a
-kind.** `None` is absence, which the pilot chose knowingly (§5.4).
+**Records are not a kind, and a payload field cannot be one.** Nothing nests (§5.2 below).
+**`Option` is not a kind either.** `None` is absence, which the pilot chose knowingly
+(§5.4).
 
 **Payloads are flat, and this is the decision that simplifies everything else.** A field
 name is one identifier. It carries no dot, because nothing nests. A `Vec` of scalars is one
@@ -212,6 +213,10 @@ interpret the absence. `docs/demo-cypher.md` gains the rule, so a reader queryin
 **Two shapes are therefore banned.** `Option<Option<T>>`, because `Some(None)` and `None`
 are the same absence. `Vec<Option<T>>`, for the same reason and independently because a
 Neo4j list's inner type cannot be nullable.
+
+**`Option<Vec<T>>` is allowed**, and measured: `None` writes no property, `Some(vec![])`
+writes an empty list property. The two stay distinguishable. §6.1's three tiers exist to
+permit this while still banning `Vec<Vec<T>>`.
 
 ### 5.5 A payload carries its own identity
 
@@ -274,11 +279,22 @@ checked rather than trusted.
 
 ### 6.1 Two sealed traits
 
-- **`PayloadInner`** — may sit inside `Option` or `Vec`, and is never itself optional.
-  Implemented for `bool`, `i64`, `i32`, `u32`, `String`, `PartyId`, `ContractId`,
-  `Timestamp`, `Vec<T: PayloadInner>`, and every struct carrying the derive.
-- **`PayloadField`** — may be a payload field. Implemented for every `PayloadInner`, and
-  for `Option<T: PayloadInner>`.
+Three tiers, not two. Flat-only needs `Option<Vec<i64>>` to work while `Vec<Vec<i64>>`
+does not. Two tiers cannot separate those, because whatever may sit inside an `Option` may
+also sit inside a `Vec`.
+
+- **`PayloadScalar`** — one leaf value. Implemented for `bool`, `i64`, `String`, `PartyId`,
+  `ContractId` and `Timestamp`. **No struct implements it**, which is what makes a nested
+  record a compile error.
+- **`PayloadInner`** — may sit inside an `Option`. Every `PayloadScalar`, plus
+  `Vec<T: PayloadScalar>`.
+- **`PayloadField`** — may be a payload field. Every `PayloadInner`, plus
+  `Option<T: PayloadInner>`.
+
+The bans fall out of the tiers rather than from special cases. `Vec<Vec<i64>>` fails
+because a `Vec` element must be a `PayloadScalar`. `Option<Option<T>>` and `Vec<Option<T>>`
+fail because `Option` is a field only. A nested record fails because no struct is a
+`PayloadScalar`.
 
 **Each inner type carries both impls, emitted by a macro.** A blanket
 `impl<T: PayloadInner> PayloadField for T` overlaps the `Option<T>` impl. Coherence does not
@@ -358,8 +374,10 @@ pub trait Choice: ToPayload {
 ```
 
 `ChoiceResult` is implemented for `()`, which emits an empty leaf list, and for any
-`PayloadField`, which emits one leaf under a conventional name. So `type Result = ()` and
-`type Result = ContractId` both work with no wrapper struct, which covers all nine cases.
+`PayloadField`, which emits **one leaf named `result`**. Naming it here matters: two
+implementations that picked different names would not interoperate. So `type Result = ()`
+and `type Result = ContractId` both work with no wrapper struct, which covers all nine
+cases.
 
 **A leaf list rather than `option<scalar>`**, because it reuses the payload vocabulary and
 leaves room for a result with more than one value. That costs nothing today and avoids a
@@ -404,17 +422,17 @@ prediction, and the spike checks it.
 
 | Crate or directory | Change |
 |---|---|
-| `altcanton-execution/wit` | 12 of 14 `list<u8>` positions become the typed payload (§7) |
-| `altcanton-contract` | the derive replaces `encode`/`decode`; the two sealed traits; the `Ledger` trait; `guest!`'s seven dispatch functions; both stand-in `bindings` modules; `serde_json` drops |
+| `altcanton-execution/wit` | all 14 `list<u8>` positions become typed: 12 payloads, and 2 result returns as leaf lists (§7) |
+| `altcanton-contract` | the derive replaces `encode`/`decode`; the three sealed traits and `ChoiceResult`; `Choice` gains `type Result`; the `Ledger` trait; `guest!`'s seven dispatch functions; both stand-in `bindings` modules; `serde_json` drops |
 | `altcanton-contract-macros` | the field-aware derive and its two syntactic bans |
-| `altcanton-model` | `lower` and `to_json` deleted; `Scalar` gains `Timestamp`; `canonical_bytes` gains a tag; `ids.rs` tests rewritten |
+| `altcanton-model` | `lower` and `to_json` deleted; `Scalar` gains `Timestamp`; `canonical_bytes` gains a tag; the transaction tree loses its serde derives; `ids.rs` tests rewritten |
 | `altcanton-proto` | the codec's argument conversion becomes structural; `Value` gains a timestamp variant |
 | `altcanton-store` | `scalar_to_bolt` gains temporal via chrono; `reads.rs` stops rebuilding JSON; `RESERVED_CREATED` becomes load-bearing |
 | `altcanton-view` | `write_props` stops lowering; `RESERVED` becomes load-bearing |
 | `altcanton-execution` | `ResolvedContract.arguments` becomes the leaf list; `Command`'s agreement assertion |
 | `altcanton-participant` | `demo_layer3.rs` builds payloads through the helpers; `tests/apply_loop.rs`. The six guide `.cypher` files read no payload property, so they do not change |
 | `altcanton-testkit` | builds payloads for the suites |
-| `example-contracts`, `adversarial-guests` | five unit structs become braced; new hostile-guest probes |
+| `example-contracts`, `adversarial-guests` | five unit structs become braced; every choice declares `type Result`; new hostile-guest probes |
 | `docs` | `contract-language.md` and `demo-cypher.md` (§13) |
 
 ## 9. Flattening moves into the guest, so the host must validate
@@ -465,8 +483,8 @@ and `codec::action_to_proto` lose their `Result`, and so does `builder::record_c
 **Three deletions matter more than their line count.**
 
 **The all-digit-segment convention.** `as_index` decides that `items.0` is an array index
-because the segment is all digits. A typed derive knows `items` is a `Vec` from its
-declared type. The convention exists only because inversion is type-blind.
+because the segment is all digits. Flat-only removes the question entirely: a field name is
+one identifier, so the host parses nothing.
 
 **`MAX_ARRAY_INDEX`.** It stops a dotted key like `{"9999999999": 1}` from allocating ten
 billion nulls. When the type drives inversion, no supplied string decides an allocation.
@@ -529,9 +547,10 @@ Across templates, the code ref differs.
 Both of this repo's documentation triggers fire, so both documents change.
 
 - **`docs/contract-language.md`** — the `altcanton-contract` trait surface changes. It covers
-  the derive, the two sealed traits, and every banned field type with its reason. It also
-  covers the removal of the `Serialize + DeserializeOwned` supertraits, the single-payload
-  return from `create_args` and `exercise_args`, and the scaled-integer rule for money.
+  the derive, the three sealed traits, and every banned field type with its reason. It also covers `Choice`'s new `type Result` and `ChoiceResult`, and the `Ledger`
+  trait's new signatures. It covers the removal of the `Serialize + DeserializeOwned`
+  supertraits, the single-payload return from `create_args` and `exercise_args`, and the
+  scaled-integer rule for money.
 - **`docs/demo-cypher.md`** — the store schema changes. It covers the temporal property,
   and the rule that a missing property means `None` or a fault (§5.4).
 
@@ -585,6 +604,9 @@ and the fixtures rebuilt. So "it holds together" is proven and "it works" is not
 5. The six fixtures rebuild, and the `serde_json` shrink is measured and recorded.
 6. `just demo-layer3-up` runs and passes, with `exercise_args(&Archive)` working.
 7. #36, #40 and #44 close, and July's Open Points #4 and #5 close.
+10. A choice result crosses the boundary as a typed leaf list, and `type Result = ()` and
+    `type Result = ContractId` both compile.
+11. The transaction tree carries no serde derive, and the suite still passes.
 8. The host rejects every §9 malformation from a hostile guest, each with its own test.
 9. `docs/contract-language.md` and `docs/demo-cypher.md` both match the tree (§13).
 
@@ -657,3 +679,6 @@ Recorded so nobody re-opens them by accident, and so the pilot can veto any of t
   typed leaves may settle it as a side effect. This spec does not scope it.
 - **Whether a test round-trips a transaction** is unverified, so the removal of the tree's
   serde derives (§1.1) is proven for libraries only.
+- **Whether `FieldMap` still needs serde derives.** The spike added them only because the
+  transaction tree derived them. With the tree's derives gone, `altcanton-model` may need no
+  serde beyond `PartyId`, `CodeRef`, `Seed` and `NonEmpty`. Check it while implementing.
