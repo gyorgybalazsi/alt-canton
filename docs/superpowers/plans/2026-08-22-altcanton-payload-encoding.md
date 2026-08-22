@@ -955,7 +955,8 @@ git commit -m "feat(contract): type the author surface end to end
 Ledger, Template and Choice carry payloads. Choice gains an associated
 Result, so no byte channel is left. create_args and exercise_args return
 one payload instead of a crossable pair, which closes #44, and a choice
-payload names its template, which closes #40."
+Command::Exercise carries the choice's template, and the
+interpreter rejects one whose resolved target disagrees, which closes #40."
 ```
 
 ### Task 7: The model
@@ -1097,9 +1098,14 @@ could reject a float or an oversized int."
 Create `crates/altcanton-execution/tests/payload_validation.rs`:
 
 ```rust
-use altcanton_execution::wire::{check_agreement, payload_from_wit};
 use altcanton_execution::host::ledger;
-use altcanton_model::CodeRef;
+use altcanton_execution::interp::{Command, ExErr, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_execution::wire::{check_agreement, payload_from_wit};
+use altcanton_model::{CodeRef, PartyId, Seed};
+use std::rc::Rc;
+
+// `ExErr` derives Debug and `Seed::ZERO` exists, both checked against the tree.
 
 fn leaf(path: &str) -> ledger::Leaf {
     ledger::Leaf { path: path.into(), val: ledger::Scalar::Num(1) }
@@ -1138,6 +1144,29 @@ fn a_payload_naming_another_template_is_rejected() {
         &CodeRef::new("m", "T"), &CodeRef::new("m", "Other"), None, None,
     ).unwrap_err();
     assert!(err.contains("m#T") && err.contains("m#Other"), "{err}");
+}
+
+#[test]
+fn a_command_naming_the_wrong_template_is_rejected() {
+    // The check fires straight after `resolve` and before any wasm call, so this
+    // needs a reader and no component. That ordering is the point: a wrong-target
+    // command never reaches contract code.
+    let mut reader = InMemoryContracts::new();
+    reader.insert("c0", CodeRef::new("token", "Token"),
+                  altcanton_model::fm!{"owner" => "alice"}, &["alice"], &[]);
+    let interp = Interpreter::new(vec![]).unwrap().with_reader(Rc::new(reader));
+    let err = interp.run_commands(
+        vec![PartyId("alice".into())],
+        Seed::ZERO,
+        &[Command::Exercise {
+            target: "c0".into(),
+            code_ref: CodeRef::new("market", "Listing"),   // wrong template
+            choice: "Transfer".into(),
+            arg: altcanton_model::fm!{},
+        }],
+    ).unwrap_err();
+    let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
+    assert!(msg.contains("market#Listing") && msg.contains("token#Token"), "{msg}");
 }
 
 #[test]

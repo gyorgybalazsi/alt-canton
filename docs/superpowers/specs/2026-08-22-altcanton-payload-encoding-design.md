@@ -272,8 +272,9 @@ level deep. A `Vec` of records or of `Vec`s uses indexed paths instead (§5.2), 
 deeper needs a list of lists.
 
 A **template** payload carries that template's code ref. A **choice** payload carries its
-**template's** code ref and the choice name. That is exactly what issue #40 says is
-missing, and it closes #44's crossing hazard at the same point.
+**template's** code ref and the choice name. That identity is what the boundary checks
+against, and what `Command::Exercise` carries so the interpreter can check a client's
+command too (below).
 
 `serde_json::Value` is the same type for every template, which is why a client can pair one
 template's code ref with another's arguments and compile. A payload that says what it is
@@ -660,7 +661,8 @@ proves nothing.
   It fails today for every unit-struct choice, so it is also the regression test for the bug
   that prompted this work.
 - **Identity agreement**: the boundary rejects a payload whose code ref disagrees with the
-  export's `code` parameter. The interpreter rejects a `Command::Create` whose two halves
+  export's `code` parameter. A command naming the wrong template is rejected before any wasm
+  call, which is the #40 case. The interpreter rejects a `Command::Create` whose two halves
   disagree. Both assertions are new, in §5.5 and §7.
 - **Contract id vectors**: `crates/altcanton-model/src/ids.rs:198` pins a literal hash that
   a new type tag changes. Its test helper at line 91 calls `lower`, which this work
