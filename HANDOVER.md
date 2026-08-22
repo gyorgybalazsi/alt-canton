@@ -12,8 +12,9 @@ shipped version was a host change. The pilot read the argument and asked for the
 
 ## What this branch does
 
-1. **`altcanton_contract::create_args` returns `(T::MODULE, T::NAME, serde_json::to_value(tpl)?)`.**
-   A client assembles the `Command::Create` from those three parts.
+1. **`altcanton_contract::create_args` takes the template and a code-ref constructor**, and returns
+   `(code_ref(T::MODULE, T::NAME), serde_json::to_value(tpl)?)`. A client calls it as
+   `create_args(&token, CodeRef::new)` and assembles the `Command::Create` from the two.
 2. **`altcanton_contract::exercise_args` returns `(C::NAME, serde_json::to_value(arg)?)`.** §14 names
    only `create_args`. This is its counterpart, because a choice name written as a string carries the
    hazard a code ref written as a string did.
@@ -21,11 +22,16 @@ shipped version was a host change. The pilot read the argument and asked for the
    `altcanton-contract` moves from that crate's `[dependencies]` to its `[dev-dependencies]`.
 4. Four documents now describe the shipped shape.
 
-**The helpers return the parts and cannot return a `Command`.** A `Command` carries an
-`altcanton_model::CodeRef`, and `altcanton-contract` does not depend on `altcanton-model`. Adding
-that edge would make every guest compile the model crate, `sha2` included, into wasm. So option A
-from PR #35's own table is what §14 asked for, and PR #35 rejected it for the wrong reason: it said A
-leaves the command "not really typed", when what §14 bought was a name nobody types twice.
+**The helpers cannot return a `Command`.** A `Command` carries an `altcanton_model::CodeRef`, and
+`altcanton-contract` does not depend on `altcanton-model`. Adding that edge would make every guest
+compile the model crate, `sha2` included, into wasm. So option A from PR #35's own table is what §14
+asked for, and PR #35 rejected it for the wrong reason: it said A leaves the command "not really
+typed", when what §14 bought is a name nobody types twice.
+
+**`create_args` takes the constructor rather than returning a pair of strings, and that is the
+whole safety argument.** The crate cannot build a `CodeRef`, but it can call one. So the module and
+the name reach `CodeRef::new` in the order `create_args` chose, and a client never writes that
+order.
 
 **The dev-dependencies are the point, not an oversight.** No host source names `Template` or
 `Choice`, and no consumer of `altcanton-execution` sees either crate, so a dev-dependency is not a
@@ -35,12 +41,13 @@ type the `token` component compiles. Drop them and that end-to-end proof has to 
 
 ## What this branch costs
 
-**One hazard survives that the constructors did not have.** `create_args` returns the module and the
-name as two `&'static str`, so a client writing `CodeRef::new(name, module)` compiles. Only the
-client can build the `CodeRef`, so the helper cannot close it. It fails before any guest runs, with
-`ExErr::MissingModule("Token")` — measured, not reasoned about, because the interpreter resolves the
-module against its registry first. **Issue #42 carries it, and it is what §14's placement costs.**
-Do not try to close it with a check inside `altcanton-contract`; that crate cannot see a `CodeRef`.
+**Nothing this branch could not close.** It shipped for nine review rounds returning
+`(&'static str, &'static str, Value)`, with four documents saying a caller could swap the two
+strings and that no helper could stop it. Issue #42 carried that. **The claim was false**, and an
+independent review found the counter-example: take the constructor as an argument. Issue #42 is
+closed and the four documents are corrected. **Do not restore the three-value tuple** — the whole
+reason `create_args` earns its place over writing the pair by hand is that the caller never orders
+the pair.
 
 **The two doc samples are `ignore`d.** They name `altcanton_execution::interp::Command` and
 `altcanton_model::CodeRef`, and `altcanton-contract` depends on neither, so neither sample can
@@ -78,13 +85,14 @@ count. The two extra ignored tests are the two new `ignore`d doc samples.
 **The two unit tests exist because the only coverage was in another crate.** `cross_package.rs`
 proves the helpers end to end, and it reaches them through a dev-dependency this branch's own
 handover tells you not to drop. The pilot's rule is a unit test per new function, and these are two
-new public functions. `create_args_reads_all_three_parts_from_the_template_type` pins the order of
-the module and the name, which is the order issue #42 is about.
+new public functions. `create_args_hands_the_module_and_the_name_to_the_constructor_in_order` pins
+the order the constructor receives, which is the order that used to be the caller's to get wrong.
 
 **The six `.wasm` fixtures are untouched, and that was measured rather than assumed.** Both functions
 are generic and no guest calls either, so nothing is monomorphized into a guest. A same-path A/B
 build of all six components — once with the two functions, once with `altcanton-contract/src/lib.rs`
-restored from `69d132c` — is byte-identical on every fixture. **The comparison was then shown able to
+restored from `69d132c` — is byte-identical on every fixture. It was re-run after round 10 changed
+`create_args`' signature, and the six hashes match the same control. **The comparison was then shown able to
 detect something:** changing `encode`'s `expect` string by one character in the same file moves
 `counter.wasm`. Without that control the A/B proves nothing, because a build that never re-ran also
 reports "identical". Both builds recompiled `altcanton-contract` and every guest; the logs say so.
@@ -97,9 +105,9 @@ that is not a code change.
 
 Each sabotage was run, one at a time, with the file restored from `HEAD` afterwards and checked.
 
-- **Swap `T::MODULE` and `T::NAME` inside `create_args`.** Both create tests turn red and both name
-  the halves: `left: CodeRef { module: "Token", name: "token" }` in `altcanton-execution`, and
-  `left: "Sample" / right: "sample"` in `altcanton-contract`.
+- **Hand `T::NAME` and `T::MODULE` to the constructor in that order inside `create_args`.** The
+  unit test turns red with `left: ("Sample", "sample")`. A client can no longer make this mistake;
+  only an edit to `create_args` itself can, which is what the test guards.
 - **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Exactly its own unit test turns red,
   with `left: "Sample" / right: "Bump"`. The create test stays green.
 
@@ -116,13 +124,14 @@ made without them.
    when" checklist, which pointed at `interp.rs` for a helper that no longer lives there. **This is
    the fourth plan in a row whose document references were stale.** Grep for every renamed symbol
    before trusting a plan's list.
-2. **Issue #42 was filed rather than the hazard accepted.** The pilot's rule is to close a conceded
-   gap, not accept it. This one cannot be closed inside `altcanton-contract`, so an issue is the
-   disposition, and the issue says what closing it would cost.
-3. **`exercise_args` keeps a plain tuple, and `create_args` keeps one too.** A named struct would
-   make the create call site read `c.module`, `c.name`, which is marginally harder to swap. It does
-   not close issue #42, because a caller who destructures gets the same two bindings back. So the
-   extra public type buys almost nothing and the tuple stays.
+2. **Issue #42 was filed, then closed by fixing it.** The pilot's rule is to close a conceded gap,
+   not accept it. Nine self-read rounds concluded it could not be closed and filed the issue
+   instead. Round 10, an independent review, showed it could. The fix is in the branch and the
+   issue is closed.
+3. **`exercise_args` keeps a plain tuple and `create_args` does not.** The asymmetry is deliberate.
+   A swap hazard needs two adjacent values of the same type, and `exercise_args` returns a
+   `&'static str` beside a `serde_json::Value`. There is nothing to reorder, so it takes no
+   constructor.
 4. **The Layer 3 demo was run.** It touches nothing this branch changes, and it is the repo's
    convention before a merge.
 5. **Two unit tests were added, against this branch's own first claim.** The branch shipped as "no
@@ -149,8 +158,18 @@ round's own fix had introduced, which is the same pattern PR #35 hit four times.
 | 7 | `exercise_args` documented no failure case while `create_args` did | `4c28f8d` |
 | 8 | Issue #40's title named a symbol this branch deletes | issue edit |
 | 9 | Two new public functions with no test in their own crate | `5149a19` |
+| 10 | **The swap hazard was closable all along.** Nine rounds said it was not | see below |
 
-**Round 2 is the one worth carrying.** Issue #42 was filed stating an error message derived by
+**Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
+self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
+swap hazard because it cannot build a `CodeRef`. The premise is true and the conclusion does not
+follow. The crate cannot build a `CodeRef`, but it can *call* one, so `create_args` takes the
+constructor as an argument. Each round instead polished the prose describing the gap, until four
+documents and an issue all asserted an impossibility, and one of them told the next reader not to
+try. **A self-read round inherits its own earlier round's premises.** That is what an outside
+reviewer is for, and it is why nine rounds of the same reader were worth less than one of another.
+
+**Round 2 is the other one worth carrying.** Issue #42 was filed stating an error message derived by
 reasoning, and the reasoning was wrong. The interpreter resolves the module before any guest runs,
 so a swapped code ref never reaches a precondition. A throwaway test that panics with the real error
 took two minutes and corrected four documents at once.
@@ -200,6 +219,10 @@ took two minutes and corrected four documents at once.
   Guard removal turns exactly its own ui case red. Sabotaging `Mint` to create a `Listing` fails the
   create-direction test **on the code ref while the call still succeeds**, which is why the assertion
   had to be the routing one.
+- **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
+  polished the description of a gap that a tenth round, run by someone else, closed in one edit.
+  Each round checked what the last round changed and never re-asked whether the premise underneath
+  was true. Get one round from a reader who did not write the code.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
   `ExErr::MissingModule("Token")`: the interpreter resolves the module before any guest runs, so no
@@ -268,9 +291,6 @@ took two minutes and corrected four documents at once.
 - **#41** — two components can carry divergent copies of one library crate. Rebuilding only the
   importer is **silent**: serde ignores unknown fields, so the defining component computes party sets
   from a stale payload shape and nothing errors. The split is what creates two copies.
-- **#42** — `create_args` returns the module and the name as two `&'static str`, so a client can
-  swap them at `CodeRef::new`. Filed by this branch. Only the client can build the `CodeRef`, so the
-  helper cannot close it, and it is what §14's placement costs.
 - **#40** — `exercise_args` drops `C::Tpl`, so nothing ties the target contract to the choice.
   It fails loudly today and stops doing so once two packages declare a choice with one name and
   compatible arguments. The hazard moved from `Command::exercise` with the helper.

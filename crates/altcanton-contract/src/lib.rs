@@ -65,34 +65,35 @@ pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::MODU
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
 
-/// The parts a `Command::Create` is built from, taken from the template type itself.
+/// The code ref and the arguments a `Command::Create` is built from, taken from the template type.
 ///
 /// A submitter used to write a code ref beside an untyped `serde_json::Value`, which is the same
 /// pair the guests wrote before `guest!` derived their dispatch. A typo in either half compiled.
-/// This returns the module, the name and the arguments, so all three come from `T`:
+/// Both halves now come from `T`:
 ///
 /// ```ignore
-/// let (module, name, args) = altcanton_contract::create_args(&Token { .. })?;
-/// Command::Create { code_ref: CodeRef::new(module, name), args }
+/// let (code_ref, args) = altcanton_contract::create_args(&Token { .. }, CodeRef::new)?;
+/// Command::Create { code_ref, args }
 /// ```
 ///
-/// **It returns the parts rather than a `Command`**, because a `Command` carries an
-/// `altcanton_model::CodeRef` and this crate does not depend on `altcanton-model`. Taking that
-/// dependency would make **every guest** compile the model crate, `sha2` included, into wasm. So the
-/// caller assembles the variant, and no host source has to name `Template`.
+/// **The caller passes the constructor, and this calls it.** A `CodeRef` lives in
+/// `altcanton-model`, and this crate must not depend on that crate: the edge would make **every
+/// guest** compile the model crate, `sha2` included, into wasm. Taking the constructor as an
+/// argument keeps the edge out and still puts the module and the name in the right order, because
+/// the caller never writes that order.
 ///
-/// **The module and the name are both `&'static str`, so a caller can swap them.** Writing
-/// `CodeRef::new(name, module)` compiles. Nothing here can close that, because only the caller
-/// builds the `CodeRef`. The host rejects the swapped pair before any guest runs, with
-/// `ExErr::MissingModule`. Issue #42 carries it.
+/// **That ordering is the point.** Returning the two as a bare `(&'static str, &'static str)` pair
+/// would let a caller write `CodeRef::new(name, module)`, which compiles and then fails as
+/// `ExErr::MissingModule` — a submitter's typo reported as a missing package. `R` is whatever the
+/// constructor returns, so nothing here has to name it.
 ///
 /// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
 /// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an
 /// integer map key silently becomes a string. Issue #36 carries that.
-pub fn create_args<T: Template>(
-    tpl: &T,
-) -> Result<(&'static str, &'static str, serde_json::Value), serde_json::Error> {
-    Ok((T::MODULE, T::NAME, serde_json::to_value(tpl)?))
+pub fn create_args<T: Template, R>(
+    tpl: &T, code_ref: impl FnOnce(&'static str, &'static str) -> R,
+) -> Result<(R, serde_json::Value), serde_json::Error> {
+    Ok((code_ref(T::MODULE, T::NAME), serde_json::to_value(tpl)?))
 }
 
 /// The choice name and the argument a `Command::Exercise` carries, taken from the choice type.
@@ -195,13 +196,13 @@ mod tests {
         assert_eq!(made.count, 5);
     }
 
-    // The order of the first two is load-bearing, because a caller passes them to
-    // `CodeRef::new(module, name)` and both are `&'static str`. Issue #42.
+    // The caller passes the constructor and never orders the pair itself. That is what closes the
+    // swap hazard: this crate cannot build a `CodeRef`, but it can call one.
     #[test]
-    fn create_args_reads_all_three_parts_from_the_template_type() {
-        let (module, name, args) = create_args(&Sample { owner: "alice".into(), count: 4 }).unwrap();
-        assert_eq!(module, "sample");
-        assert_eq!(name, "Sample");
+    fn create_args_hands_the_module_and_the_name_to_the_constructor_in_order() {
+        let (pair, args) =
+            create_args(&Sample { owner: "alice".into(), count: 4 }, |m, n| (m, n)).unwrap();
+        assert_eq!(pair, ("sample", "Sample"));
         assert_eq!(args, serde_json::json!({ "owner": "alice", "count": 4 }));
     }
 

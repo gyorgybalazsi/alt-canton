@@ -222,9 +222,10 @@ fn a_package_exercises_another_packages_choice() {
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {
-    let (module, name, args) =
-        create_args(&Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 }).unwrap();
-    let cmd = Command::Create { code_ref: CodeRef::new(module, name), args };
+    let (code_ref, args) =
+        create_args(&Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 }, CodeRef::new)
+            .unwrap();
+    let cmd = Command::Create { code_ref, args };
 
     // Nothing in the two statements above names the package or the template — both halves came from
     // type. The assertion below does name them, which is the point: it checks what the type

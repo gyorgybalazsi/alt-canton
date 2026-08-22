@@ -449,19 +449,24 @@ use altcanton_execution::interp::Command;
 use altcanton_model::CodeRef;
 use token_lib::{Token, Transfer};
 
-let (module, name, args) =
-    create_args(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 })?;
-let create = Command::Create { code_ref: CodeRef::new(module, name), args };
+let (code_ref, args) =
+    create_args(&Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 }, CodeRef::new)?;
+let create = Command::Create { code_ref, args };
 
 let (choice, arg) = exercise_args(&Transfer { to: "bob".into() })?;
 let exercise = Command::Exercise { target: "2#0".into(), choice: choice.into(), arg };
 ```
 
-**The helpers return the parts, and the client assembles the variant.** They cannot return a
-`Command`. A `Command` carries an `altcanton_model::CodeRef`, and `altcanton-contract` does not
-depend on `altcanton-model`. Taking that dependency would make every guest compile the model crate,
-`sha2` included, into wasm. So the helper stays in the authoring crate and the host needs no change,
-which is the shape the dispatch-codegen spec's §14 item 5 asked for.
+**`create_args` takes the constructor, and the client passes `CodeRef::new`.** It cannot build a
+`CodeRef` itself. A `CodeRef` lives in `altcanton-model`, and `altcanton-contract` does not depend
+on that crate; taking the dependency would make every guest compile the model crate, `sha2`
+included, into wasm. So the helper stays in the authoring crate and the host needs no change, which
+is the shape the dispatch-codegen spec's §14 item 5 asked for.
+
+**Taking the constructor is what puts the module and the name in the right order.** An earlier shape
+returned the pair as two `&'static str` for the client to order. A client writing
+`CodeRef::new(name, module)` compiled, and the command then failed as `ExErr::MissingModule` —
+a submitter's typo reported as a missing package. Now the client never writes that order.
 
 §14 names only `create_args`. `exercise_args` is its counterpart, because a choice name written as a
 string carries the hazard a code ref written as a string did.
@@ -478,9 +483,9 @@ holding `f64::NAN`, and the null reaches the *defining* package's `precond`, whi
 and reports as though the contract author were at fault. That coercion predates the helpers and
 applies equally to the untyped form. Issue #36 carries it.
 
-`create_args` reads `T::MODULE` and `T::NAME` from the template type. `exercise_args` reads the
-choice's `NAME` from the choice type, and never names its template: the host resolves the target's
-own code ref and routes by that.
+`create_args` reads `T::MODULE` and `T::NAME` from the template type and hands them to the
+constructor in that order. `exercise_args` reads the choice's `NAME` from the choice type, and never
+names its template: the host resolves the target's own code ref and routes by that.
 
 **That removes the code-ref typo hazard, not the wrong-target one.** `exercise_args` drops `C::Tpl`,
 so nothing checks that `target` holds a contract the choice belongs to. Today a mismatch fails
@@ -488,13 +493,6 @@ loudly — `no choice Transfer` — because no other package declares that name.
 declare a choice with the same `NAME` and structurally compatible arguments, the same call would run
 the *other* package's choice with the argument decoded as its type. Name a choice for what it does
 to its own template, and the collision stays unlikely. Issue #40 carries it.
-
-**One hazard survives at the call site: the module and the name are both `&'static str`.** A client
-that writes `CodeRef::new(name, module)` compiles. The helper cannot close it, because only the
-client can build the `CodeRef`. It fails early rather than subtly: measured, a swapped pair gives
-`ExErr::MissingModule("Token")`, because the interpreter resolves the module against its registry
-before any guest runs. Issue #42 carries it, and it is what §14's placement costs: constructors on
-`Command` had no such pair to swap.
 
 Writing both halves by hand is the hazard the guests carried before `guest!` derived their dispatch.
 A typo in either half compiles.
