@@ -82,7 +82,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `69d132c` |
 |---|---|---|
-| non-Docker workspace | **211 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
+| non-Docker workspace | **212 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -110,7 +110,7 @@ there and one in `altcanton_contract_macros`.
 `WaitContainer(StartupTimeout)`, which is the container flake the quirks section records, not an
 assertion failure.
 
-**The group gains exactly six, and all six are unit tests in `altcanton-contract`.** The two
+**The group gains exactly seven, and all seven are unit tests in `altcanton-contract`.** The two
 item-5 tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move
 no count. The two extra ignored tests are the two new `ignore`d doc samples.
 
@@ -132,7 +132,7 @@ either `?` with `.unwrap()` left the whole workspace green. `Vast { big: i128 }`
 It implements `Template` and `Choice` both, which the `Template` rustdoc says is legal, so one type
 serves both helpers and the dual impl gets an example at the same time.
 
-**Four of the six came from a reviewer other than the author**, and each closed a documented
+**Five of the seven came from a reviewer other than the author**, and each closed a documented
 behaviour no test could falsify. Grep the rustdoc for what it promises and ask which test would go
 red if the promise broke.
 
@@ -154,19 +154,21 @@ that is not a code change.
 Each sabotage was run one at a time, against **both** crates by name, with the file restored from
 `HEAD` afterwards and checked byte-identical. **Every cell below was re-read at this commit by one
 recipe**, `just sabotage`, because a reading taken by hand goes stale the moment a test is added.
-The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` and two in
-`altcanton-execution`.
+The suite holds seven `create_args`/`exercise_args` tests in `altcanton-contract` and two in
+`altcanton-execution`. **The crates are discovered too, not just the targets** — a helper test in a
+new crate would otherwise sit outside a table that still read as complete, which is the shape issue
+#45 will create the moment `disclosure` is split.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` |
 |---|---|---|
 | Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_the_module_and_the_name_to_the_constructor_in_order`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both` | 1 red: `a_client_builds_a_create_command_from_the_template_type` |
 | Discard `arg` in `exercise_args`, answer `Value::Null` | 2 red: `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type`, `exercise_args_returns_the_serialization_error_rather_than_panicking` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` |
 | Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 3 red: `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_answers_null_for_a_fieldless_choice`, `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` |
-| Replace `create_args`' `?` with `.unwrap()` | 1 red: `create_args_returns_the_serialization_error_rather_than_panicking` | 0 |
+| Replace `create_args`' `?` with `.unwrap()` | 2 red: `create_args_does_not_call_the_constructor_when_serialization_fails`, `create_args_returns_the_serialization_error_rather_than_panicking` | 0 |
 | Replace `exercise_args`' `?` with `.unwrap()` | 1 red: `exercise_args_returns_the_serialization_error_rather_than_panicking` | 0 |
 
-**Each of the eight helper tests is reddened by at least one sabotage, and no sabotage reddens all
-eight.** That is what naming the tests buys: a count alone shows neither. The rows above are the
+**Each of the nine helper tests is reddened by at least one sabotage, and no sabotage reddens all
+nine.** That is what naming the tests buys: a count alone shows neither. The rows above are the
 recipe's own output, pasted whole. It prints markdown for that reason: an earlier form printed a
 different shape from the table, so a reader had to hand-transcribe, which is the staleness the
 recipe exists to prevent.
@@ -206,8 +208,10 @@ was trusted:
 - `cargo test` stops at the first failing target, so a failure in `tests/compile_fail.rs` never
   reached a cell. Every run passes `--no-fail-fast`. Measured: with both targets failing, the plain
   form reports two and `--no-fail-fast` reports three.
-- The `altcanton-execution` column was pinned to one test target, so a helper assertion added to
-  another would never reach a cell. The targets are discovered by grepping that crate's tests for
+- **The recipe exits non-zero when any cell is not a count**, so a scripted freshness check can
+  tell an unmeasured row from a measured one without parsing the table.
+- The crates and the test targets were both pinned, so a helper assertion added elsewhere would
+  never reach a cell. The targets are discovered by grepping that crate's tests for
   the helper names, and the recipe fails if none names one. It looks only at `*.rs` at depth 1: a
   recursive grep would turn `tests/common/mod.rs` into `--test mod`, which is not a target, and the
   whole column would read `did not build`.
@@ -249,14 +253,14 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Twenty-four rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and fourteen were run by a different reviewer: 10, and 12 to
-24.** Twenty-three of the twenty-four found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Twenty-five rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and fifteen were run by a different reviewer: 10, and 12 to
+25.** Twenty-four of the twenty-five found something; round 5 found nothing.
 
-**Every one of the fourteen outside rounds found something no self-read had.** That is the number worth
+**Every one of the fifteen outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
-measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
-adds came from an outside round, not from the author.**
+measurements, the unnamed hazard, every untestable promise, and the one library defect. **Five of the seven tests
+this branch adds came from an outside round, not from the author.**
 
 | Round | Reader | What it found | Commit |
 |---|---|---|---|
@@ -283,7 +287,8 @@ adds came from an outside round, not from the author.**
 | 21 | **other** | **Three more of them**, plus a stale commit pointer under the verified-state table | `4d7958d` |
 | 22 | **other** | **Six more**, including a recipe whose output no reader could paste into the table it fed | `73a2040` |
 | 23 | **other** | **The recipe's output was nondeterministic**, so every re-run diffed against the table for no reason | `7032e82` |
-| 24 | **other** | **Round 23's own fix used GNU-only `sed` and corrupted every name in the committed table** | below |
+| 24 | **other** | **Round 23's own fix used GNU-only `sed` and corrupted every name in the committed table** | `f254293` |
+| 25 | **other** | **`create_args` ran the caller's constructor when serialization failed** | below |
 
 **Rounds 13 and 16 and 18 to 21 are one chain, and it is the most instructive thing here.** Round 13
 found a reading taken in one crate. Round 16 built a table so readings would stop going stale. Round
@@ -305,6 +310,14 @@ more review rounds than the change it measures. **Every name in the table is now
 needs the same scrutiny as the thing it measures, and it does not get that for free by being an
 apparatus. **Six guards now stand between a `0` and a reader**, and each was made to fire before it
 was trusted.
+
+**Round 25 found a defect in the library, after nine rounds of finding them only in the apparatus.**
+`create_args` built its tuple as `(code_ref(…), to_value(tpl)?)`, and a tuple evaluates left to
+right, so a caller's constructor ran before the `?` could return. A constructor with a side effect —
+interning the code ref, bumping a metric — fired for a command the caller never received. The fix is
+free: serialize first. **Nine rounds spent on the measuring apparatus did not stop the next round
+finding something in the thing measured.** Do not read a long apparatus chain as evidence the code
+is settled.
 
 **Round 19 found the deliverable's real gap, and it took nineteen rounds to surface.** The helpers
 exist so a submitter never writes a code ref or a choice name as a string, and **the repo's only
@@ -402,7 +415,7 @@ is that script now. Re-run it when you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Fourteen outside rounds ran here and all fourteen found something ten self-reads had not**,
+  was true. **Fifteen outside rounds ran here and all fifteen found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives

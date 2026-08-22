@@ -228,23 +228,39 @@ sabotage:
     }
     # Measure every altcanton-execution test target that names a helper, not a hardcoded one: a
     # helper assertion added to another target would otherwise never reach a cell.
-    # `-maxdepth 1` and `-name '*.rs'`: `tests/common/mod.rs` would yield `--test mod`, which is not
-    # a target, and `tests/fixtures/*.wasm` are scanned by a recursive grep for no reason.
-    # `|| true`: with no match `grep -l` exits 1, and under `set -euo pipefail` that kills the recipe
-    # at this assignment — before the check below could say why. The guard has to be reachable.
-    exec_targets=$(find crates/altcanton-execution/tests -maxdepth 1 -name '*.rs' \
-      -exec grep -l 'create_args\|exercise_args' {} + 2>/dev/null \
-      | xargs -n1 basename | sed 's/\.rs$//' | LC_ALL=C sort || true)
-    if [ -z "$exec_targets" ]; then
-      echo "no altcanton-execution test target names a helper; the table's second column is empty" >&2
+    # Discover which crates test the helpers, not just which targets. Pinning the crate list would
+    # leave a helper test in a new crate outside the table while the table still read as complete —
+    # once issue #45 splits `disclosure`, altcanton-participant is the obvious next one.
+    # `|| true`: with no match `grep -l` exits 1, and under `set -euo pipefail` that would kill the
+    # recipe at the assignment, before the guard below could say why.
+    helper_crates=$(grep -rl --include='*.rs' 'create_args\|exercise_args' crates/*/src crates/*/tests \
+      2>/dev/null | cut -d/ -f2 | LC_ALL=C sort -u || true)
+    if [ -z "$helper_crates" ]; then
+      echo "no crate names a helper; there is nothing to measure" >&2
       exit 1
     fi
-    # One markdown row, ready to paste over the matching row in HANDOVER.md.
-    report() {
-      echo "| $1 | $(reds altcanton-contract) | $(reds altcanton-execution $exec_targets) |"
+    # `-maxdepth 1` and `-name '*.rs'`: `tests/common/mod.rs` would yield `--test mod`, which is not
+    # a target, and `tests/fixtures/*.wasm` are scanned by a recursive grep for no reason.
+    targets_of() {
+      find "crates/$1/tests" -maxdepth 1 -name '*.rs' \
+        -exec grep -l 'create_args\|exercise_args' {} + 2>/dev/null \
+        | xargs -n1 basename | sed 's/\.rs$//' | LC_ALL=C sort || true
     }
-    echo "| Sabotage | \`altcanton-contract\` | \`altcanton-execution\` |"
-    echo "|---|---|---|"
+    # One markdown row, ready to paste over the matching row in HANDOVER.md. A cell that is not a
+    # count sets `unmeasured`, so the recipe exits non-zero and a scripted check can tell.
+    unmeasured=0
+    report() {
+      local row="| $1" c cell
+      for c in $helper_crates; do
+        cell=$(reds "$c" $(targets_of "$c"))
+        case "$cell" in 0|*red:*) ;; *) unmeasured=1 ;; esac
+        row="$row | $cell"
+      done
+      echo "$row |"
+    }
+    header="| Sabotage"; sep="|---"
+    for c in $helper_crates; do header="$header | \`$c\`"; sep="$sep|---"; done
+    echo "$header |"; echo "$sep|"
     # `sed -i` differs between BSD and GNU, and getting it wrong leaves a stray `lib.rs-e` behind.
     # `sed` exits 0 when its pattern matches nothing, so check the file actually changed: a drifted
     # pattern would otherwise measure an unsabotaged tree and report a green suite as lost coverage.
@@ -271,8 +287,12 @@ sabotage:
     subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/Ok((<C as Choice>::Tpl::NAME, serde_json::to_value(arg)?))/'
     report "Read \`<C as Choice>::Tpl::NAME\` in \`exercise_args\`"
     git checkout -- "$lib"
-    subst 's/serde_json::to_value(tpl)?))/serde_json::to_value(tpl).unwrap()))/'
+    subst 's/serde_json::to_value(tpl)?;/serde_json::to_value(tpl).unwrap();/'
     report "Replace \`create_args\`' \`?\` with \`.unwrap()\`"
     git checkout -- "$lib"
     subst 's/serde_json::to_value(arg)?))/serde_json::to_value(arg).unwrap()))/'
     report "Replace \`exercise_args\`' \`?\` with \`.unwrap()\`"
+    if [ "$unmeasured" -ne 0 ]; then
+      echo "at least one cell is not a count, so the table is not a complete reading" >&2
+      exit 1
+    fi
