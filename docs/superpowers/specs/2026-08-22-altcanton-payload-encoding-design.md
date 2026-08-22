@@ -134,12 +134,19 @@ canonical blob beside the properties.
 **Records are not a kind.** They flatten to dotted paths, as today. **`Option` is not a
 kind.** `None` is absence, which the pilot chose knowingly (§5.4).
 
-**A `Vec` takes one of two forms, and the element type decides which.** A `Vec` of scalars
-becomes a single `items` leaf, which Neo4j stores as one list property. A `Vec` of records
-or of `Vec`s becomes **indexed paths** instead: `xs.0.sku`, `xs.1.sku`. So `Vec<Vec<i64>>`
-and `Vec<Inner>` are both legal, and neither is an `items` leaf. §6.1's
-`Vec<T: PayloadInner>` bound is the authority on what may nest; this table names only the
-scalar case.
+**Payloads are flat, and this is the decision that simplifies everything else.** A field
+name is one identifier. It carries no dot, because nothing nests. A `Vec` of scalars is one
+`items` leaf, which Neo4j stores as one list property. A nested record and a `Vec` of
+records are **compile errors**, and so is `Vec<Vec<i64>>` — which Neo4j could not store as
+a property anyway.
+
+Flat-only deletes the dotted-path convention, the all-digit array-index rule,
+`MAX_ARRAY_INDEX`, and the requirement that a field name contain no dot. It also shrinks
+the host's validation (§9) to three checks. The pilot took it on 2026-08-22, and the host spike
+confirmed the saving. `FieldMap` is already `BTreeMap<String, Scalar>`, so the store passes
+a payload straight through with no conversion at all.
+
+**Nesting is refused, not deferred.** A contract that needs it splits into two templates.
 
 ### 5.3 What is excluded, and why
 
@@ -151,6 +158,7 @@ scalar case.
   This decides the July design's Open Point #5.
 - **Maps** — not a property type, and dynamic keys break the dotted-path convention.
 - **Bytes** — Neo4j has ByteArray, and no contract wants it.
+- **Nested records, and `Vec` of records or of `Vec`s** — payloads are flat (§5.2).
 
 ### 5.4 `Option` stays, encoded by absence
 
@@ -300,7 +308,13 @@ never sees. If a later sub-project needs a typed result, it is additive.
 
 **Every export keeps its explicit `code: code-ref` parameter**, and the host asserts that
 it agrees with the payload's own. A choice payload is checked twice: its `code` against the
-export's `code`, and its `choice` against the export's `choice` parameter. The redundancy is deliberate. A host wiring bug then
+export's `code`, and its `choice` against the export's `choice` parameter.
+
+**The rule is exports only.** The host spike found that `create` is an **import**, and it
+drops its code-ref parameter. On an export the host resolved a code ref independently, so
+the two can disagree and the check catches it. On the `create` import the payload is the
+only thing naming the template, so a second parameter would invent a disagreement rather
+than detect one. The redundancy is deliberate. A host wiring bug then
 surfaces at the boundary rather than inside contract code. `consuming` takes no payload, so
 it needs the parameter regardless, and keeping it everywhere leaves one uniform world.
 
@@ -348,11 +362,12 @@ supplied, so every field map is well-formed by construction. `flatten` builds ev
 a `BTreeMap` makes duplicates impossible, and no path is empty.
 
 Under this design the **guest** emits leaves, and a guest is untrusted wasm. The host
-therefore validates what arrives, and the guarantees that used to come free become checks:
+therefore validates what arrives. Flat-only keeps that list short — the spike implemented
+it in about 20 lines:
 
-- **No duplicate path.** A guest can emit one path twice; `lower` could not.
-- **Well-formed paths.** No empty path, no empty segment, no leading or trailing dot.
-- **No dot inside a field name**, which the payload shape constraint already requires.
+- **No empty name.**
+- **No dot in a name.** Payloads are flat, so a dotted name is a malformed one.
+- **No duplicate name.** A guest can emit one name twice; `lower` could not.
 - **No reserved key.** `RESERVED` in `altcanton-view/src/pipeline.rs` and
   `RESERVED_CREATED` in `altcanton-store/src/commit.rs` already reject a payload key that
   collides with a structural property. Those checks stop being belt-and-braces and become
@@ -378,6 +393,12 @@ diverge silently, which is issue #41's shape.
 
 Eight production call sites go with them: `builder.rs`, `codec.rs` twice, `pipeline.rs`
 twice, `commit.rs` twice, and `reads.rs`.
+
+**Three things become infallible, which the spike found rather than this spec.** Encoding
+was fallible only because lowering could reject a float or an oversized integer, and the
+payload traits now reject both at compile time. So `codec::encode`, `codec::encode_bytes`
+and `codec::action_to_proto` lose their `Result`, and so does `builder::record_create`.
+**Minting a contract id can no longer fail.**
 
 **Three deletions matter more than their line count.**
 
@@ -466,23 +487,33 @@ Both of this repo's documentation triggers fire, so both documents change.
 
 ## 15. Staging
 
-**The spike has run**, on branch `spike/payload-encoding`, against `counter`. It answered
-all three questions, and `SPIKE-FINDINGS.md` on that branch carries the detail.
+**Both spikes have run**, on branch `spike/payload-encoding`. `SPIKE-FINDINGS.md` covers
+the guest half and `SPIKE-HOST-FINDINGS.md` the host half.
 
 1. The derive survives a real guest, and all three bans fire there with their wording.
 2. The fixture falls 46.8%, from 196,168 bytes to 104,356.
 3. The guest half is about 390 hand-written lines across 7 files, plus one regenerated
-   `bindings.rs` per guest. **The host half is unmeasured**, and stage 3 below is where
-   `lower` and `to_json` actually die, so it deserves its own spike before planning.
+   `bindings.rs` per guest.
+4. **Every library in the workspace compiles with `lower` and `to_json` deleted.** The host
+   half is 258 insertions against 267 deletions across 25 files, a net deletion.
+
+**Stage 2 is the expensive one, not stage 3.** That inverts what this spec assumed. The
+hand-written stand-in `bindings.rs` and `altcanton-contract`'s whole test module ride with
+the WIT change, at about 108 error sites. The host half is smaller and deletes more.
+
+**Neither spike ran a test.** The suite cannot run until the example guests are converted
+and the fixtures rebuilt. So "it holds together" is proven and "it works" is not.
 
 **Then ordered pull requests**, each deleting the JSON path it replaces:
 
-1. The sealed traits and the derive, with `trybuild` cases for every rejection.
-2. The WIT world and the guest side, with the example contracts migrated.
-3. The host, store and view.
-4. The Layer 3 wire, and the deletions that remain.
-
-The spike's diff measurement may change this split, and that is the point of running it.
+1. **Traits and derive** — about 180 lines, plus a `trybuild` case per rejection.
+2. **WIT, `guest!`, the stand-in bindings and the examples** — about 210 hand-written
+   lines. It also regenerates six bindings files, rebuilds six fixtures, and rewrites
+   `altcanton-contract`'s test module. **The largest stage.**
+3. **Host, store and view** — about 260 lines across six crates, net negative. This is
+   where `lower` and `to_json` die.
+4. **Test and example conversion** — 17 value-carrying payload sites plus the demo. A
+   further 43 empty ones convert mechanically.
 
 ## 16. Success criteria
 
