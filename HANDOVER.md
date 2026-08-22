@@ -1,155 +1,108 @@
-# Handover — alt-canton, 2026-08-21 (§14 items 4 and 5 done)
+# Handover — alt-canton, 2026-08-22 (§14 item 5's helper moved to `altcanton-contract`)
 
-This branch is `feature/cross-package-authoring`, branched from `5f5fb77`. It implements §14
-items 4 and 5 of the dispatch-codegen spec. The two prerequisites the pilot ordered before it landed
-first, as PRs #31 and #32.
+This branch is `refactor/create-args-in-contract`, branched from `69d132c`, the merge of PR #35. It
+moves one helper between two crates and changes nothing a ledger does. Read it as a layering
+correction, not as a sub-project.
 
-**Read the "Decisions taken while the pilot slept" section.** This sub-project ran autonomously after
-the plan was verified, and every judgment call is listed there for you to overrule.
+**PR #35 shipped §14 item 5 in the wrong crate, and this puts it back.** That PR added
+`Command::create` and `Command::exercise` to `altcanton-execution`, and made the host depend on
+`altcanton-contract` to do it. The dispatch-codegen spec's §14 item 5 names `create_args`, places it
+in `altcanton-contract`, and says of items 4 and 5 together: **"Neither needs a host change."** The
+shipped version was a host change. The pilot read the argument and asked for the follow-up.
 
-**It was then reviewed four times, and every round found something.** Round 1 found that the marker
-change had silently broken guard 1. Round 2 found two defects that round 1's own fixes introduced —
-a doc quoting a message the fix had replaced, and a doc naming three failure modes of which two were
-not failures. Round 3 found no correctness bugs. Round 4 found that a claim repeated in four places
-was false: the guards stop a crate declaring a *different* package, and nothing stops one declaring
-the *same* package. Round 6 found no correctness bug, only seven documents contradicting each other or the tree. Round 7
-found the sibling of round 1's and round 4's holes: `ListedIn` is writable by hand, so guard 4 could be
-satisfied without listing anything, and **guard 1b** now asks whether every listed choice's
-template has a row in `templates:`. Round 8 tightened it from a module comparison; round 9 showed the
-remaining hole needs a hand-written marker and cannot be closed by any guard (issue #38). **Round 5 found the one that mattered most**: the flagship example built a
-transaction Layer 1 rejects. `Transfer` created a token signed by its recipient, who authorizes
-nothing at that point in the tree, so `validate` returned
-`Unauthorized("create signatories: PartyId(\"bob\") not authorized")`. Four rounds had passed over it,
-because every cross-package test asserted the shape of the tree and none ran `validate`.
+## What this branch does
 
-**That is the lesson worth carrying.** A test that checks what the interpreter produced does not check
-that the ledger would accept it. `crates/altcanton-execution/tests/validation.rs` had the pattern all
-along and the new suite did not use it. Both directions now call `validate`.
+1. **`altcanton_contract::create_args` returns `(T::MODULE, T::NAME, serde_json::to_value(tpl)?)`.**
+   A client assembles the `Command::Create` from those three parts.
+2. **`altcanton_contract::exercise_args` returns `(C::NAME, serde_json::to_value(arg)?)`.** §14 names
+   only `create_args`. This is its counterpart, because a choice name written as a string carries the
+   hazard a code ref written as a string did.
+3. **`impl Command { … }` is deleted from `crates/altcanton-execution/src/interp.rs`**, and
+   `altcanton-contract` moves from that crate's `[dependencies]` to its `[dev-dependencies]`.
+4. Four documents now describe the shipped shape.
 
-**Re-reviewing after fixing is what caught rounds 2, 4 and 5**, and rounds 1 and 4 are the same shape
-— the marker change removed an accidental protection, and the first fix closed only half of it.
+**The helpers return the parts and cannot return a `Command`.** A `Command` carries an
+`altcanton_model::CodeRef`, and `altcanton-contract` does not depend on `altcanton-model`. Adding
+that edge would make every guest compile the model crate, `sha2` included, into wasm. So option A
+from PR #35's own table is what §14 asked for, and PR #35 rejected it for the wrong reason: it said A
+leaves the command "not really typed", when what §14 bought was a name nobody types twice.
 
-## Where the project is
+**The dev-dependencies are the point, not an oversight.** No host source names `Template` or
+`Choice`, and no consumer of `altcanton-execution` sees either crate, so a dev-dependency is not a
+host change. The two dev edges exist so `tests/cross_package.rs` can build a command from the very
+type the `token` component compiles. Drop them and that end-to-end proof has to move into
+`token-lib`'s own tests, where it can no longer reach a `Command`.
 
-Layers 1 and 2 merged. Layer 3 sub-projects 3a (PR #13) and 3b (PR #17) merged. The guest-dispatch
-work is now five sub-projects deep: codegen (PR #20), typed `CodeRef` (PR #22), the derived-name
-surface (PR #26), the error channel (PR #29), and this one.
+## What this branch costs
 
-Three small pull requests landed tonight before it, in this order:
+**One hazard survives that the constructors did not have.** `create_args` returns the module and the
+name as two `&'static str`, so a client writing `CodeRef::new(name, module)` compiles. Only the
+client can build the `CodeRef`, so the helper cannot close it. It fails loudly on the first run —
+`unknown template`, naming the swapped pair. **Issue #42 carries it, and it is what §14's placement
+costs.** Do not try to close it with a check inside `altcanton-contract`; that crate cannot see a
+`CodeRef`.
 
-| PR | Merge | What |
-|---|---|---|
-| #31 | `07ae308` | Pin the toolchain to `1.97.1` and declare the wasm target |
-| #32 | `06cbb80` | Make every `guest!` rejection a test, via `trybuild` |
-| #33 | `5f5fb77` | Give the Layer 3 guide Cypher one source |
-
-Together they closed issue #23. `main` sits at `5f5fb77`.
-
-## What this sub-project built
-
-**A package can now name another package's Rust types**, so an author can create and exercise across
-a package boundary. §7.1 of the codegen spec claimed the host already routes per package, and nothing
-tested it.
-
-Four things changed.
-
-1. **The imported package splits into two crates.** `example-contracts/token-lib` is a plain library
-   holding the `token` package's `Token` and `Transfer`. `example-contracts/token` is the component
-   that serves them and defines nothing. The split is forced, not chosen: a guest declaring
-   `crate-type = ["cdylib", "rlib"]` does produce an rlib, and a second guest depending on it fails at
-   link with fourteen duplicate WIT export symbols.
-2. **`guest!`'s marker gained a type parameter.** `impl Listed for Token` in a crate that merely
-   imports `Token` names a foreign trait and a foreign type, which the orphan rule rejects with
-   `E0117`. The expansion now declares a local `AltcantonGuest` and writes
-   `impl ListedIn<AltcantonGuest> for Token`. Guard 4 keeps checking type identity and starts working
-   across crates. `Listed` is deleted.
-   **Guard 1 had to be rewritten with it.** It compared each listed template against the *first*
-   listed one, so the first was never checked — and the orphan rule had been covering that gap by
-   accident. Removing the accident opened a hole: a crate could list only a foreign template and
-   compile clean. Guard 1 now compares every listed template against `crate::__ALTCANTON_MODULE`,
-   which states the rule instead of inheriting it. **Every crate invoking `guest!` therefore declares
-   `module!`, including one whose templates all come from a library crate.** Review of PR #35 found
-   this; `tests/ui/guard1_foreign_module_listed_first.rs` pins it.
-3. **`example-contracts/market` crosses in both directions.** `Mint` creates a `Token`, and `Resell`
-   exercises `Transfer` on one. `crates/altcanton-execution/tests/cross_package.rs` asserts the shape
-   of both trees.
-4. **A client builds commands from the same types** (§14 item 5). `Command::create` and
-   `Command::exercise` derive the code ref and the choice name from the Rust type, so a submitter
-   never writes them beside an untyped `serde_json::Value`.
+**The two doc samples are `ignore`d.** They name `altcanton_execution::interp::Command` and
+`altcanton_model::CodeRef`, and `altcanton-contract` depends on neither, so neither sample can
+compile where it lives. That is why the ignored doc-test count rises by two. The `guest!` sample
+above them is `ignore`d for the same reason.
 
 ## Verified state of this branch
 
 Measure the suite in five groups, never one command.
 
-| Group | This branch | `main` at `5f5fb77` |
+| Group | This branch | `main` at `69d132c` |
 |---|---|---|
-| non-Docker workspace | **205 passed, 0 failed, 2 ignored** | 198, 0, 2 |
+| non-Docker workspace | 205 passed, 0 failed, **4 ignored** | 205, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
-| `just test-contracts` | **7 passed** | 4 |
-| `cargo clippy --workspace --all-targets` | 0 errors, 7 warnings | the same 7 |
+| `just test-contracts` | 7 passed | 7 |
+| `just lint` | exit 0, 7 warnings | the same 7 |
 
-`just demo-layer3-up` ran and passed, against two fresh databases. Alice witnessed 4 of 5
-transactions and bob 3 of 5, bob holds no `Private`, and both rejected `seq=4` naming the same
-archived contract. `git status` was empty afterwards.
+**No count moves and no test is added.** The two item-5 tests are the same two, rewritten to call the
+helpers. The two extra ignored tests are the two new `ignore`d doc samples. A branch that adds no
+test is the right shape here: the behaviour under test is unchanged, and only the crate it lives in
+moved.
 
-**The workspace group gains exactly seven**, all from `cross_package.rs`: two for item 4, two for
-item 5, and three the two review rounds added — the defining package running the precondition, a call
-into an unregistered package, and one module registered twice. The three new example crates sit outside the workspace, and every `trybuild`
-case shares one `#[test]`, so neither moves a count.
+**The six `.wasm` fixtures are untouched, and that was measured rather than assumed.** Both functions
+are generic and no guest calls either, so nothing is monomorphized into a guest. A same-path A/B
+build of all six components — once with the two functions, once with `altcanton-contract/src/lib.rs`
+restored from `69d132c` — is byte-identical on every fixture. **The comparison was then shown able to
+detect something:** changing `encode`'s `expect` string by one character in the same file moves
+`counter.wasm`. Without that control the A/B proves nothing, because a build that never re-ran also
+reports "identical". Both builds recompiled `altcanton-contract` and every guest; the logs say so.
+
+**Do not rebuild the fixtures in a worktree and commit the result.** Issue #30: a fixture's bytes
+carry the absolute build path, so every rebuild here differs from the committed bytes for a reason
+that is not a code change.
+
+## Evidence the tests can fail
+
+**Swapping `T::MODULE` and `T::NAME` inside `create_args` turns the create test red**, and the
+failure names both halves: `left: CodeRef { module: "Token", name: "token" }`. That was run, not
+reasoned about. The file was restored from `HEAD` afterwards and checked.
 
 ## Decisions taken while the pilot slept
 
-The pilot authorised autonomous execution and asked for §14 items 4 and 5. Everything below is a call
-made without them, and every one is cheap to reverse.
+The pilot asked for the follow-up to be verified and built autonomously. Everything below is a call
+made without them.
 
-1. **The plan was verified against the code first, and four defects were found and fixed rather than
-   followed.** Its line references to `docs/contract-language.md` had shifted by PRs #32 and #33; a
-   fourth line naming `Listed` had appeared that the plan and spec both said was three; the expected
-   test-count arithmetic assumed each `trybuild` case is its own `#[test]` when all share one; and the
-   baseline table was two merges stale.
-2. **The new ui cases use the shared `#[path]` stand-in**, not the inline copy the plan's text asks
-   for. That follows the pilot's own choice in PR #32 and keeps one mirror of `wit/contract.wit`.
-3. **The foreign-`Tpl` gap was closed with a test, not the plan's fallback.** The plan expected a
-   two-crate `trybuild` fixture to be needed and pre-authorised recording the error and filing an
-   issue instead. Neither was needed: a hand-written `impl Template` declares `MODULE` directly, so a
-   single-file case expresses it. See `guard4_choice_on_a_foreign_template.rs`.
-4. **`market`'s test asserts one thing the plan did not ask for**: that `Token::MODULE` reads `token`
-   from inside `market`. That is the fact the whole pattern rests on.
-5. **The spike worktree was not deleted**, though Task 5 says to. It is irreversible and buys nothing
-   tonight. `.claude/worktrees/spike+cross-package` is still there; delete it when you are satisfied
-   the plan and spec travelled intact.
-6. **§14 item 5 put its helper in `altcanton-execution`, not in `altcanton-contract` where the spec
-   says.** The spec's placement is impossible without making every guest compile `altcanton-model`
-   into wasm. See the next section for the three options and why this one was taken.
-
-## §14 item 5, and the decision taken for it
-
-Item 5 asked for typed client commands. `Command::create` and `Command::exercise` now derive the code
-ref and the choice name from the Rust type, so a submitter never writes them beside an untyped
-`serde_json::Value`.
-
-Its premise was half stale. §14 says `Command::Create` carries a `String`; sub-project 2 had already
-made it a typed `CodeRef`. What remained was the constructor.
-
-**The helper does not go where §14 put it, and that was a judgment call.** §14 says
-`altcanton-contract`. That crate does not depend on `altcanton-model`, so it cannot return a
-`CodeRef`, and the three ways out are not equal:
-
-| Option | Cost |
-|---|---|
-| A. Helper returning `(&'static str, &'static str, Value)` | No new edge, but the client still assembles the `CodeRef`, so the command is not really typed |
-| B. Add `altcanton-model` to `altcanton-contract` | **Every guest compiles `altcanton-model` into wasm**, `sha2` included. Bigger fixtures, slower builds |
-| C. Constructors on `Command` in `altcanton-execution`, which takes `altcanton-contract` | One new edge, host to authoring crate. No wasm cost, because the host is never compiled to wasm |
-
-**C was taken.** B is the one with a real, recurring cost, and A does not deliver what item 5 asks
-for. C is additive: `Command`'s variants stay public, so the untyped form still works and reverting
-means deleting two functions and one dependency line.
-
-Two tests build commands from `token-lib`'s types, which are the very types the `token` component
-compiles. That sharing is what the library crate bought beyond the cross-package path itself.
-Swapping `MODULE` and `NAME` inside the constructor fails the create test, naming both.
+1. **The WIP plan's document list was two entries short, and both were found by grep rather than by
+   reading it.** It named one subsection of `docs/contract-language.md`. Two more places named the
+   constructors: the paragraph about a component forgetting a template, and the "update this document
+   when" checklist, which pointed at `interp.rs` for a helper that no longer lives there. **This is
+   the fourth plan in a row whose document references were stale.** Grep for every renamed symbol
+   before trusting a plan's list.
+2. **Issue #42 was filed rather than the hazard accepted.** The pilot's rule is to close a conceded
+   gap, not accept it. This one cannot be closed inside `altcanton-contract`, so an issue is the
+   disposition, and the issue says what closing it would cost.
+3. **`exercise_args` keeps a plain tuple, and `create_args` keeps one too.** A named struct would
+   make the create call site read `c.module`, `c.name`, which is marginally harder to swap. It does
+   not close issue #42, because a caller who destructures gets the same two bindings back. So the
+   extra public type buys almost nothing and the tuple stays.
+4. **The Layer 3 demo was run.** It touches nothing this branch changes, and it is the repo's
+   convention before a merge.
 
 ## Repo facts worth knowing before you touch anything
 
@@ -171,8 +124,10 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 - **Keep `rust-src` out of the components list.** It changes the emitted `.wasm` bytes, because rustc
   then embeds a local sysroot path instead of the remapped `/rustc/<hash>/` form. Issue #30 carries
   the measurement. A developer who adds it locally silently changes the fixtures they build.
-- **`altcanton-contract` is a path dependency of every guest crate.** Editing it changes all six
-  `.wasm` fixtures, even for a guest whose own source never changed.
+- **`altcanton-contract` is a path dependency of every guest crate**, so editing it *can* change all
+  six `.wasm` fixtures, even for a guest whose own source never changed. It does not always. Adding a
+  generic function no guest calls emits nothing into any guest, measured on this branch. Run a
+  same-path A/B rather than assuming either way.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.** The
@@ -189,11 +144,15 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 
 ## The measurement discipline that keeps paying
 
-- **A test that cannot fail proves nothing, so prove it fails.** Every assertion this branch added was
+- **A test that cannot fail proves nothing, so prove it fails.** Every assertion PR #35 added was
   proved able to fail, one at a time, with the source restored and checked byte-identical afterwards.
   Guard removal turns exactly its own ui case red. Sabotaging `Mint` to create a `Listing` fails the
   create-direction test **on the code ref while the call still succeeds**, which is why the assertion
   had to be the routing one.
+- **A comparison needs a control that says it can detect anything.** This branch's fixture A/B
+  reported "identical", which is also what a build that never re-ran reports. A one-character change
+  to `encode` in the same file moves `counter.wasm`, and that is the reading that makes the A/B mean
+  something.
 - **Never append a command after the one being measured.** `just build-contracts > log 2>&1; echo
   "EXIT=$?"` reports success whatever the recipe does.
 - **An unchanged hash has two causes.** The build produced the same bytes, or the build never ran.
@@ -201,8 +160,10 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 - **Conformance cannot detect a changed guest.** It re-runs the same fixture and compares the result
   against itself, so both sides change together.
 - **State a measured number with the commit it was measured at.**
-- **Verify a plan against the code before executing it.** This one was converged and carefully
-  written, and it still carried four defects, all introduced by merges that landed after it.
+- **Verify a plan against the code before executing it.** PR #35's plan was converged and carefully
+  written, and it still carried four defects, all introduced by merges that landed after it. This
+  branch's own handover note was two documents short. **Grep for every renamed symbol** rather than
+  trusting a plan's list of documents.
 
 ## Environment quirks on this machine
 
@@ -238,42 +199,47 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
 
 - **#30** — `.wasm` fixtures depend on the absolute build path *and* on the installed rustup component
   set. Six fixtures now, so slightly worse. Not a blocker.
-- **#34** — cross-package contract id derivation was never examined. Filed by this sub-project, and
-  linked from the spec's §12.
+- **#34** — cross-package contract id derivation was never examined. Filed by PR #35, and linked
+  from the spec's §12.
 - **#38** — `module!` is self-declared, so a crate writing `module!("token")` is part of package
-  `token` to the compiler and may define choices on its templates. Until this work the orphan rule
+  `token` to the compiler and may define choices on its templates. Until PR #35 the orphan rule
   made that impossible; the marker change removes the restriction on purpose, because it is what lets
   a component serve a library crate's templates. The guards enforce consistency within a declaration,
   not authority over a package name. Same root cause as #37.
 - **#41** — two components can carry divergent copies of one library crate. Rebuilding only the
   importer is **silent**: serde ignores unknown fields, so the defining component computes party sets
   from a stale payload shape and nothing errors. The split is what creates two copies.
-- **#40** — `Command::exercise` drops `C::Tpl`, so nothing ties the target contract to the choice.
+- **#42** — `create_args` returns the module and the name as two `&'static str`, so a client can
+  swap them at `CodeRef::new`. Filed by this branch. Only the client can build the `CodeRef`, so the
+  helper cannot close it, and it is what §14's placement costs.
+- **#40** — `exercise_args` drops `C::Tpl`, so nothing ties the target contract to the choice.
   It fails loudly today and stops doing so once two packages declare a choice with one name and
-  compatible arguments.
+  compatible arguments. The hazard moved from `Command::exercise` with the helper.
 - **#39** — nothing checks that a component lists every template its library crate defines. Add one to
   `token-lib` and forget it in `token`, and everything compiles and stays green.
 - **#37** — nothing ties a registered module id to the package its component serves. A swapped path
   or a copy-pasted `module!` starts cleanly and turns a deployment fault into a contract-logic
-  rejection. This work closed the two neighbouring cases — a module registered twice, and one not
+  rejection. PR #35 closed the two neighbouring cases — a module registered twice, and one not
   registered at all — and this is the third. Closing it needs a WIT export naming a component's
   package, so it is not a small change.
 - **#36** — a non-finite `f64` becomes `null` on the way to the ledger, and the failure is reported as
-  a precondition fault, blaming the contract author. Found while reviewing this sub-project's typed
-  command constructors: two of the three failure modes their documentation named turned out not to
-  be failures at all. The coercion predates this work and applies equally to the untyped path.
+  a precondition fault, blaming the contract author. Found while reviewing PR #35's typed command
+  constructors: two of the three failure modes their documentation named turned out not to be
+  failures at all. The coercion predates that work and applies equally to the untyped path.
 
 ## Housekeeping
 
-- This work is on `feature/cross-package-authoring`, branched from `5f5fb77`. Delete the branch
-  after merging, as every merged branch tonight was.
-- `.claude/worktrees/spike+cross-package` still exists. Its plan and spec now live in the tree.
+- This work is on `refactor/create-args-in-contract`, branched from `69d132c`, in the worktree
+  `.claude/worktrees/item5-helper`. Delete both after merging.
+- `.claude/worktrees/spike+cross-package` is gone. PR #35's handover asked for that.
 
 ## Artifacts
 
-- **This sub-project:** `docs/superpowers/specs/2026-08-21-altcanton-cross-package-design.md` and
-  `docs/superpowers/plans/2026-08-21-altcanton-cross-package.md`. Read the plan with the four
-  verification defects above in mind.
+- **This branch has no spec and no plan of its own.** It is a follow-up to PR #35, and the argument
+  for it is one sentence of the codegen spec's §14 item 5.
+- PR #35: `docs/superpowers/specs/2026-08-21-altcanton-cross-package-design.md` and
+  `docs/superpowers/plans/2026-08-21-altcanton-cross-package.md`. §9 of the spec now says both
+  internal edges are dev-only.
 - Sub-project 4: `docs/superpowers/specs/2026-08-21-altcanton-error-channel-design.md` and its plan
 - Sub-project 3: `docs/superpowers/specs/2026-08-21-altcanton-template-identity-design.md` and its plan
 - Sub-project 2: `docs/superpowers/specs/2026-08-20-altcanton-typed-code-ref-design.md` and its plan

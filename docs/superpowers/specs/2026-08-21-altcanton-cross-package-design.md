@@ -282,15 +282,17 @@ itself, so it proves the transaction replays, not that the routing is right.
 
 ## 9. Dependencies
 
-No third-party dependency is added. **Two internal edges are**, and both arrived
-with §14 item 5 rather than with the cross-package pattern itself:
+No third-party dependency is added. **Two internal edges are, and both are
+dev-only.** Both arrived with §14 item 5 rather than with the cross-package
+pattern itself:
 
-- `altcanton-execution` depends on `altcanton-contract`, so `Command::create` and
-  `Command::exercise` can read `Template`/`Choice`. §14 put that helper in
-  `altcanton-contract`, which cannot return a `CodeRef` without depending on
-  `altcanton-model` — and that would make **every guest** compile
-  `altcanton-model` into wasm. The host is never compiled to wasm, so this edge
-  costs no guest anything.
+- `altcanton-execution` dev-depends on `altcanton-contract`, so a test can read
+  `Template`/`Choice`. The helper itself is `create_args` in
+  `altcanton-contract`, where §14 put it, so no host source names either trait.
+  The helper returns the module, the name and the arguments rather than a
+  `Command`, because a `CodeRef` lives in `altcanton-model` and
+  `altcanton-contract` must not depend on that crate — the dependency would make
+  **every guest** compile `altcanton-model` into wasm.
 - `altcanton-execution` dev-depends on `example-contracts/token-lib`, so a test
   can build a command from the very type the `token` component compiles.
 
