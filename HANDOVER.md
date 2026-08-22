@@ -39,13 +39,14 @@ type the `token` component compiles. Drop them and that end-to-end proof has to 
 name as two `&'static str`, so a client writing `CodeRef::new(name, module)` compiles. Only the
 client can build the `CodeRef`, so the helper cannot close it. It fails before any guest runs, with
 `ExErr::MissingModule("Token")` — measured, not reasoned about, because the interpreter resolves the
-module against its registry first. **Issue #42 carries it, and it is what §14's placement costs.** Do not try to close it with a check inside `altcanton-contract`; that crate cannot see a
-`CodeRef`.
+module against its registry first. **Issue #42 carries it, and it is what §14's placement costs.**
+Do not try to close it with a check inside `altcanton-contract`; that crate cannot see a `CodeRef`.
 
 **The two doc samples are `ignore`d.** They name `altcanton_execution::interp::Command` and
 `altcanton_model::CodeRef`, and `altcanton-contract` depends on neither, so neither sample can
-compile where it lives. That is why the ignored doc-test count rises by two. The `guest!` sample
-above them is `ignore`d for the same reason.
+compile where it lives. That is why the ignored doc-test count rises by two. The `guest!` sample in
+`guest.rs` is `ignore`d too, for its own reason: it names templates that crate does not define, and
+its expansion resolves `crate::bindings`.
 
 ## Verified state of this branch
 
