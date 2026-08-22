@@ -448,6 +448,13 @@ package's library crate: `altcanton-contract` for the helpers, `altcanton-model`
 `altcanton-execution` for `Command`. That is one more than the untyped form needs, and it is the
 cost of the helpers living in the authoring crate rather than beside `Command`.
 
+**The Layer 3 demo does not do this yet, and it is the first thing most readers run.**
+`crates/altcanton-participant/examples/demo_layer3.rs` still writes
+`CodeRef::new("disclosure", "Shared")` and `choice: "Reveal".into()` by hand. It cannot use the
+helpers, because they need the template and choice *types* and the `disclosure` package is a single
+guest crate rather than a library crate plus a component. Issue #45 carries the split that would fix
+it. **Copy this section, not the demo.**
+
 ```rust
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::Command;
@@ -478,10 +485,10 @@ reports a submitter's typo as a missing package.
 that failure. What is gone is the transposition: `create_args(&token, CodeRef::new)` gives the
 client no two same-typed values to put in the wrong order. Write the call that way.
 
-**Returning a pair costs one hazard the old constructors did not have, and it applies to both
-helpers.** `Command::create(&tpl)` and `Command::exercise(target, &arg)` each returned the whole
-variant and could not be mis-assembled. Now a client with two templates in scope can pair one
-template's code ref with the other's arguments, and a client with two choices in scope can pair one
+**Returning a pair costs one hazard, and it applies to both helpers.** An atomic constructor that
+returned the whole `Command` could not be mis-assembled. A client with two templates in scope can
+pair one template's code ref with the other's arguments, and a client with two choices in scope can
+pair one
 choice's name with the other's argument. Measured, both blame the defining package for the
 submitter's mistake: `Precondition on token#Token failed: missing field 'issuer'` and
 `Controllers on token#Token failed: missing field 'to'`.

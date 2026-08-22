@@ -143,3 +143,51 @@ build-contracts:
     cp example-contracts/token/target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
     cd example-contracts/market && cargo component build --release
     cp example-contracts/market/target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
+
+# Re-read the sabotage table in HANDOVER.md, "Evidence the tests can fail".
+#
+# Each sabotage breaks one promise `create_args` or `exercise_args` makes, then reports which tests
+# go red in each crate. A cell that reads 0 where the table says otherwise means a test stopped
+# guarding what it was written to guard.
+#
+# Run it whenever you add a test to either crate, and paste the output into the table. Three
+# hand-taken readings in that section went stale as tests arrived, which is why this exists.
+#
+# It edits `crates/altcanton-contract/src/lib.rs` in place and restores it with `git checkout`, so
+# it refuses to start when that file has uncommitted changes.
+sabotage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lib=crates/altcanton-contract/src/lib.rs
+    if ! git diff --quiet -- "$lib" || ! git diff --cached --quiet -- "$lib"; then
+      echo "refusing to run: $lib has uncommitted changes, and this recipe restores it with git checkout" >&2
+      exit 1
+    fi
+    reds() {
+      local red
+      red=$(cargo test -q -p "$1" ${2:+--test "$2"} 2>&1 | grep 'FAILED$' \
+        | sed -e 's/^test //' -e 's/^tests:://' -e 's/ *-* *FAILED$//' | paste -sd, -)
+      echo "${red:-0}"
+    }
+    report() {
+      echo "  $1"
+      echo "    altcanton-contract:  $(reds altcanton-contract)"
+      echo "    altcanton-execution: $(reds altcanton-execution cross_package)"
+    }
+    # `sed -i` differs between BSD and GNU, and getting it wrong leaves a stray `lib.rs-e` behind.
+    subst() { sed -e "$1" "$lib" > "$lib.tmp" && mv "$lib.tmp" "$lib"; }
+    trap 'git checkout -- "$lib"; rm -f "$lib.tmp"' EXIT
+    subst 's/Ok((code_ref(T::MODULE, T::NAME)/Ok((code_ref(T::NAME, T::MODULE)/'
+    report "S1 hand T::NAME, T::MODULE to the constructor in create_args"
+    git checkout -- "$lib"
+    subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/let _ = arg; Ok((<C as Choice>::NAME, serde_json::Value::Null))/'
+    report "S2 discard arg in exercise_args, answer Value::Null"
+    git checkout -- "$lib"
+    subst 's/Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))/Ok((<C as Choice>::Tpl::NAME, serde_json::to_value(arg)?))/'
+    report "S3 read <C as Choice>::Tpl::NAME in exercise_args"
+    git checkout -- "$lib"
+    subst 's/serde_json::to_value(tpl)?))/serde_json::to_value(tpl).unwrap()))/'
+    report "S4 replace create_args' ? with .unwrap()"
+    git checkout -- "$lib"
+    subst 's/serde_json::to_value(arg)?))/serde_json::to_value(arg).unwrap()))/'
+    report "S5 replace exercise_args' ? with .unwrap()"

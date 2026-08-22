@@ -94,7 +94,9 @@ Every row was re-measured at `8e165cf`, and the workspace row again after round 
 became `10ee097`. Alice witnessed 4 of 5 transactions and bob 3 of 5, bob holds no `Private`, and
 both rejected `seq=4` naming the same archived contract. It was not re-run after round 10, and it
 does not need to be: nothing under `altcanton-participant` or `altcanton-ledger` calls either
-helper, which is grep-checked.
+helper, which is grep-checked. **That is also a gap, and issue #45 carries it** — `demo_layer3.rs`
+is the repo's only in-repo submitter and it still writes a code ref and a choice name by hand,
+because the `disclosure` package is one guest crate rather than a library crate plus a component.
 
 **The store suite needed `-- --test-threads=3`.** At default parallelism it failed 12 of 13 with
 `WaitContainer(StartupTimeout)`, which is the container flake the quirks section already records,
@@ -148,8 +150,7 @@ that is not a code change.
 
 Each sabotage was run one at a time, against **both** crates by name, with the file restored from
 `HEAD` afterwards and checked byte-identical. **Every cell below was re-read at this commit by one
-script**, `each sabotage x each crate`, because a reading taken by hand goes stale the moment a test
-is added. The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` and two in
+recipe**, `just sabotage`, because a reading taken by hand goes stale the moment a test is added. The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` and two in
 `altcanton-execution`.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` |
@@ -163,11 +164,14 @@ is added. The suite holds six `create_args`/`exercise_args` tests in `altcanton-
 **Each of the eight helper tests is reddened by at least one sabotage, and no sabotage reddens all
 eight.** That is what naming the tests buys: a count alone shows neither.
 
-**Read this table from a script, never by hand, and re-run it whenever a test is added.** Three
-readings in this section were wrong before it existed. Two were taken with
+**`just sabotage` produces this table. Re-run it whenever you add a test; do not edit a cell.** The
+recipe applies each sabotage, prints the failing test names per crate, and restores the file. It
+refuses to start when `lib.rs` has uncommitted changes, because it restores with `git checkout`.
+
+Three readings in this section were wrong before the recipe existed. Two were taken with
 `cargo test -p altcanton-contract` alone — **a workspace run does not save you, because it stops at
-the first failing target**. The third was correct when taken and stale two commits later, which is
-why the counts now come from one run rather than five sessions of memory.
+the first failing target**. The third was correct when taken and stale two commits later, in the
+table built to stop exactly that. A table typed by hand is prose in a grid.
 
 The fixture A/B carries its own control, described above.
 
@@ -201,11 +205,11 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Eighteen rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and eight were run by a different reviewer: 10, and 12 to 18.**
-Seventeen of the eighteen found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Nineteen rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and nine were run by a different reviewer: 10, and 12 to 19.**
+Eighteen of the nineteen found something; round 5 found nothing.
 
-**Every one of the eight outside rounds found something no self-read had.** That is the number worth
+**Every one of the nine outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
 measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
 adds came from an outside round, not from the author.**
@@ -229,7 +233,15 @@ adds came from an outside round, not from the author.**
 | 15 | **other** | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | `1ba7eca` |
 | 16 | **other** | **Both helpers' `Err` branch had no test**, and round 15's own fix left three sabotage readings stale | `ea87f24` |
 | 17 | **other** | Four counts in this section contradicting each other, and a rustdoc naming a deleted symbol | `295955d` |
-| 18 | **other** | **A sabotage row stale two commits after it was written**, and a dual impl claiming coverage no test gave | below |
+| 18 | **other** | **A sabotage row stale two commits after it was written**, and a dual impl claiming coverage no test gave | `efbc629` |
+| 19 | **other** | **The table said to run a script the repo did not contain.** Plus: the helpers have no non-test caller | below |
+
+**Round 19 found the deliverable's real gap, and it took nineteen rounds to surface.** The helpers
+exist so a submitter never writes a code ref or a choice name as a string, and **the repo's only
+in-repo submitter still writes both by hand**. `demo_layer3.rs` cannot use them: they need the
+template and choice types, and `disclosure` is one guest crate rather than a library crate plus a
+component. Issue #45 carries the split. Everything before round 19 reviewed the change against
+itself; this round asked what the change was *for* and checked whether anything used it.
 
 **Round 18 is the sharpest small one.** Round 16 built the sabotage table precisely because prose
 readings kept going stale, and round 18 found one of its rows stale two commits later — the row's
@@ -268,9 +280,9 @@ return rather than panic; replacing either `?` with `.unwrap()` left the whole w
 in one crate of two. Round 16 found three readings stale after round 15 added a test — one of them
 wrong in exactly the way round 13 had called out, four lines below this document's own warning
 against it. **Round 18 then found a row of the table built to stop that, stale two commits after it
-was written**, because the table's cells were still typed by hand. Every cell now comes from one
-script that runs each sabotage against each crate and prints the failing test names. Re-run it when
-you add a test; do not edit a cell.
+was written**, because the table's cells were still typed by hand. **Round 19 found the fix for
+that unreproducible**: the document said to run a script the repo did not contain. `just sabotage`
+is that script now. Re-run it when you add a test; do not edit a cell.
 
 ## Repo facts worth knowing before you touch anything
 
@@ -320,7 +332,7 @@ you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Eight outside rounds ran here and all eight found something ten self-reads had not**,
+  was true. **Nine outside rounds ran here and all nine found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
@@ -394,6 +406,11 @@ you add a test; do not edit a cell.
   another's arguments, or one choice's name with another's argument. Filed by this branch, and it is
   what returning a pair costs. It fails hard and names the missing field, but the message blames the
   defining package. Two structurally compatible payloads make it silent.
+- **#45** — the helpers have no non-test caller. `demo_layer3.rs` still hand-writes
+  `CodeRef::new("disclosure", "Shared")` and `choice: "Reveal".into()`, which is the hazard §14 item
+  5 exists to remove. It cannot use them until `disclosure` is split into a library crate and a
+  component, the way `token` was. Filed by this branch. **A reader who copies the demo copies the
+  hazard**, so `docs/contract-language.md` now says to copy its own section instead.
 - **#40** — `exercise_args` drops `C::Tpl`, so nothing ties the target contract to the choice.
   It fails loudly today and stops doing so once two packages declare a choice with one name and
   compatible arguments. The hazard moved from `Command::exercise` with the helper.
