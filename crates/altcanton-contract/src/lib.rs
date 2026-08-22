@@ -92,6 +92,10 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 /// same-typed values to put in the wrong order. `R` is whatever the constructor returns, so nothing
 /// here has to name it.
 ///
+/// **The constructor does not run when serialization fails.** `create_args` serializes first, so a
+/// caller passing a constructor with a side effect — interning the code ref, bumping a metric —
+/// does not see that effect for a command it never gets.
+///
 /// **Nothing types the returned arguments against the returned code ref.** With two templates in
 /// scope a client can assemble one template's code ref beside the other's arguments, because
 /// `serde_json::Value` is one type for every template. Issue #44 carries it. Destructure and use
@@ -103,7 +107,10 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 pub fn create_args<T: Template, R>(
     tpl: &T, code_ref: impl FnOnce(&'static str, &'static str) -> R,
 ) -> Result<(R, serde_json::Value), serde_json::Error> {
-    Ok((code_ref(T::MODULE, T::NAME), serde_json::to_value(tpl)?))
+    // Serialize first. A tuple evaluates left to right, so calling the constructor before this can
+    // fail would run a caller's side effect for a command that is never built.
+    let args = serde_json::to_value(tpl)?;
+    Ok((code_ref(T::MODULE, T::NAME), args))
 }
 
 /// The choice name and the argument a `Command::Exercise` carries, taken from the choice type.
@@ -267,6 +274,20 @@ mod tests {
         assert_eq!(pair, ("sample", "Vast"));
         let (choice, _) = exercise_args(&Vast { big: 1 }).unwrap();
         assert_eq!(choice, "VastChoice");
+    }
+
+    // The constructor is a caller's code and may have a side effect, so it must not run for a
+    // command the caller never receives. A tuple evaluates left to right, which is what would run
+    // it before the `?`.
+    #[test]
+    fn create_args_does_not_call_the_constructor_when_serialization_fails() {
+        let called = std::cell::Cell::new(false);
+        let out = create_args(&Vast { big: i128::MAX }, |m, n| {
+            called.set(true);
+            (m, n)
+        });
+        assert!(out.is_err());
+        assert!(!called.get(), "the constructor ran for a command that was never built");
     }
 
     // Both helpers promise to return the error rather than panic. Replacing either `?` with
