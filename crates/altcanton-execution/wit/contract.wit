@@ -7,21 +7,57 @@ interface ledger {
     name: string,
   }
 
-  create: func(code: code-ref, args: list<u8>) -> string;
-  fetch: func(cid: string) -> result<list<u8>, string>;
-  exercise: func(cid: string, choice: string, arg: list<u8>) -> result<list<u8>, string>;
+  /// A scalar that may sit inside a list. WIT forbids recursive types, so a list
+  /// element cannot be a `scalar`; this variant holds the non-list cases.
+  variant scalar-leaf {
+    boolean(bool),
+    num(s64),
+    text(string),
+    timestamp(s64),
+  }
+
+  /// A payload leaf's value.
+  variant scalar {
+    boolean(bool),
+    num(s64),
+    text(string),
+    items(list<scalar-leaf>),
+    timestamp(s64),
+  }
+
+  /// One leaf of a flat payload. `path` is a single field name and carries no dot.
+  record leaf {
+    path: string,
+    val: scalar,
+  }
+
+  /// A payload, naming the type it was built from. A choice payload carries its
+  /// template's code ref and sets `choice`.
+  record payload {
+    code: code-ref,
+    choice: option<string>,
+    leaves: list<leaf>,
+  }
+
+  // `create` takes no separate code ref: it is an import, so the payload is the only
+  // thing naming the template, and a second parameter would invent a disagreement
+  // rather than detect one. The exports keep theirs, because the host resolves a code
+  // ref independently of the payload and the two can genuinely disagree.
+  create: func(args: payload) -> string;
+  fetch: func(cid: string) -> result<payload, string>;
+  exercise: func(cid: string, choice: string, arg: payload) -> result<list<leaf>, string>;
   log: func(msg: string);
 }
 
 world contract {
   // `use` brings in the type; `import` is still what gives a guest the functions.
-  use ledger.{code-ref};
+  use ledger.{code-ref, payload, leaf};
   import ledger;
-  export exercise-choice: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<u8>, string>;
-  export signatories: func(code: code-ref, contract-arg: list<u8>) -> result<list<string>, string>;
-  export observers: func(code: code-ref, contract-arg: list<u8>) -> result<list<string>, string>;
-  export controllers: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<string>, string>;
-  export choice-observers: func(code: code-ref, contract-arg: list<u8>, choice: string, choice-arg: list<u8>) -> result<list<string>, string>;
+  export exercise-choice: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<leaf>, string>;
+  export signatories: func(code: code-ref, contract-arg: payload) -> result<list<string>, string>;
+  export observers: func(code: code-ref, contract-arg: payload) -> result<list<string>, string>;
+  export controllers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
+  export choice-observers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
   export consuming: func(code: code-ref, choice: string) -> result<bool, string>;
-  export precond: func(code: code-ref, contract-arg: list<u8>) -> result<_, string>;
+  export precond: func(code: code-ref, contract-arg: payload) -> result<_, string>;
 }
