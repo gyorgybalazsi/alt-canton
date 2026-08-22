@@ -1,0 +1,69 @@
+error[E0277]: `Inner` cannot appear in a contract payload
+  --> tests/ui/payload_nested_record.rs:18:29
+   |
+18 | pub struct Bad { pub inner: Inner }
+   |                             ^^^^^ not a payload type
+   |
+help: the trait `PayloadField` is not implemented for `Inner`
+  --> tests/ui/payload_nested_record.rs:15:1
+   |
+15 | pub struct Inner { pub a: i64 }
+   | ^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+note: required by a bound in `_::{closure#0}::assert_field`
+  --> tests/ui/payload_nested_record.rs:17:10
+   |
+17 | #[derive(DerivePayload)]
+   |          ^^^^^^^^^^^^^ required by this bound in `assert_field`
+   = note: this error originates in the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Inner` cannot appear in a contract payload
+  --> tests/ui/payload_nested_record.rs:17:10
+   |
+17 | #[derive(DerivePayload)]
+   |          ^^^^^^^^^^^^^ not a payload type
+   |
+help: the trait `PayloadField` is not implemented for `Inner`
+  --> tests/ui/payload_nested_record.rs:15:1
+   |
+15 | pub struct Inner { pub a: i64 }
+   | ^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: this error originates in the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Inner` cannot appear in a contract payload
+  --> tests/ui/payload_nested_record.rs:18:29
+   |
+18 | pub struct Bad { pub inner: Inner }
+   |                             ^^^^^ not a payload type
+   |
+help: the trait `PayloadField` is not implemented for `Inner`
+  --> tests/ui/payload_nested_record.rs:15:1
+   |
+15 | pub struct Inner { pub a: i64 }
+   | ^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64

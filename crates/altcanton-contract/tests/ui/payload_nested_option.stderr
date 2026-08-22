@@ -1,0 +1,73 @@
+error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payload
+  --> tests/ui/payload_nested_option.rs:12:25
+   |
+12 | pub struct Bad { pub x: Option<Option<String>> }
+   |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
+   |
+   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = help: the following other types implement trait `PayloadInner`:
+             ContractId
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: required for `Option<Option<String>>` to implement `PayloadField`
+note: required by a bound in `assert_field`
+  --> tests/ui/payload_nested_option.rs:11:10
+   |
+11 | #[derive(DerivePayload)]
+   |          ^^^^^^^^^^^^^ required by this bound in `assert_field`
+   = note: this error originates in the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payload
+  --> tests/ui/payload_nested_option.rs:11:10
+   |
+11 | #[derive(DerivePayload)]
+   |          ^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
+   |
+   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = help: the following other types implement trait `PayloadInner`:
+             ContractId
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: required for `Option<Option<String>>` to implement `payload::sealed::Field`
+note: required by a bound in `to_leaf`
+  --> src/payload.rs
+   |
+   | pub trait PayloadField: sealed::Field + Sized {
+   |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::to_leaf`
+   |     /// `None` writes no leaf. Absence is how an optional field says `None`.
+   |     fn to_leaf(&self) -> Option<Scalar>;
+   |        ------- required by a bound in this associated function
+   = note: this error originates in the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payload
+  --> tests/ui/payload_nested_option.rs:12:25
+   |
+12 | pub struct Bad { pub x: Option<Option<String>> }
+   |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
+   |
+   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = help: the following other types implement trait `PayloadInner`:
+             ContractId
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: required for `Option<Option<String>>` to implement `payload::sealed::Field`
+note: required by a bound in `from_leaf`
+  --> src/payload.rs
+   |
+   | pub trait PayloadField: sealed::Field + Sized {
+   |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::from_leaf`
+...
+   |     fn from_leaf(s: Option<&Scalar>) -> Result<Self, String>;
+   |        --------- required by a bound in this associated function

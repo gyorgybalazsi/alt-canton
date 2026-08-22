@@ -1,0 +1,73 @@
+error[E0277]: `Vec<i64>` cannot appear in a contract payload
+  --> tests/ui/payload_vec_of_vec.rs:10:25
+   |
+10 | pub struct Bad { pub x: Vec<Vec<i64>> }
+   |                         ^^^^^^^^^^^^^ not a payload type
+   |
+   = help: the trait `PayloadScalar` is not implemented for `Vec<i64>`
+   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = help: the following other types implement trait `PayloadScalar`:
+             ContractId
+             PartyId
+             String
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: required for `Vec<Vec<i64>>` to implement `PayloadField`
+note: required by a bound in `assert_field`
+  --> tests/ui/payload_vec_of_vec.rs:9:10
+   |
+ 9 | #[derive(DerivePayload)]
+   |          ^^^^^^^^^^^^^ required by this bound in `assert_field`
+   = note: this error originates in the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<i64>` cannot appear in a contract payload
+ --> tests/ui/payload_vec_of_vec.rs:9:10
+  |
+9 | #[derive(DerivePayload)]
+  |          ^^^^^^^^^^^^^ not a payload type
+  |
+  = help: the trait `PayloadScalar` is not implemented for `Vec<i64>`
+  = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+  = help: the following other types implement trait `PayloadScalar`:
+            ContractId
+            PartyId
+            String
+            altcanton_contract::Timestamp
+            bool
+            i64
+  = note: required for `Vec<Vec<i64>>` to implement `payload::sealed::Field`
+note: required by a bound in `to_leaf`
+ --> src/payload.rs
+  |
+  | pub trait PayloadField: sealed::Field + Sized {
+  |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::to_leaf`
+  |     /// `None` writes no leaf. Absence is how an optional field says `None`.
+  |     fn to_leaf(&self) -> Option<Scalar>;
+  |        ------- required by a bound in this associated function
+  = note: this error originates in the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<i64>` cannot appear in a contract payload
+  --> tests/ui/payload_vec_of_vec.rs:10:25
+   |
+10 | pub struct Bad { pub x: Vec<Vec<i64>> }
+   |                         ^^^^^^^^^^^^^ not a payload type
+   |
+   = help: the trait `PayloadScalar` is not implemented for `Vec<i64>`
+   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = help: the following other types implement trait `PayloadScalar`:
+             ContractId
+             PartyId
+             String
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: required for `Vec<Vec<i64>>` to implement `payload::sealed::Field`
+note: required by a bound in `from_leaf`
+  --> src/payload.rs
+   |
+   | pub trait PayloadField: sealed::Field + Sized {
+   |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::from_leaf`
+...
+   |     fn from_leaf(s: Option<&Scalar>) -> Result<Self, String>;
+   |        --------- required by a bound in this associated function

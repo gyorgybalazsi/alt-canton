@@ -5,7 +5,7 @@
 //! dropped their union with `Choice::Tpl` **because** that guard replaced it, so deleting it
 //! re-opens the hole the union used to cover. See issue #23.
 //!
-//! Two families of case. **Deliberately no count here**: a number in prose went stale four times
+//! Three families of case. **Deliberately no count here**: a number in prose went stale four times
 //! during this file's own review, once per case added. `ls tests/ui/*.rs` is the count.
 //!
 //! `guard*` covers the five dispatch-table guards. Four are `const`-evaluated assertions; the fifth
@@ -21,6 +21,15 @@
 //!
 //! `form*` covers the two `compile_error!` arms that reject a malformed invocation, and the missing
 //! `module!` declaration that guard 1 made a requirement of invoking `guest!` at all.
+//!
+//! `payload*` covers the bans `#[derive(DerivePayload)]` and the three sealed payload traits
+//! enforce: an unnamed (tuple-struct) field, a scalar the boundary has no representation for
+//! (`f64`, `u64`), a type alias hiding one of those — proving the bound resolves the alias rather
+//! than reading the name written in the struct — a dynamic-key map, the nesting shapes
+//! `PayloadInner`/`PayloadScalar` are missing on purpose (`Option<Option<_>>`, `Vec<Option<_>>`,
+//! `Vec<Vec<_>>`), a derived struct nested as another payload's field, and a downstream crate
+//! hand-implementing `PayloadField` for a type the derive never touched. The last proves the
+//! traits are sealed against an outside `impl`, not merely undocumented.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:
