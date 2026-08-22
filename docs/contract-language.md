@@ -335,6 +335,14 @@ routes correctly but could never commit fails the suite.
 depending on that rlib then fails at link with fourteen duplicate symbols. The rlib carries the first
 package's `export!` symbols, and the second package exports the same WIT names.
 
+**Nothing checks that the component lists every template the library defines.** Add a `Bond` to
+`token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
+`just lint` both stay green. The first `Command::create(&Bond { .. })` then fails at runtime with
+`Precondition on token#Bond failed: unknown template`, which blames the template rather than the
+missing list entry. The split is what makes it forgettable — when the templates and the `guest!`
+invocation shared a file, the omission was visible in one diff. Issue #39 carries it. **Edit the two
+crates together.**
+
 ### The importing package
 
 It depends on the library crate and uses the types directly:

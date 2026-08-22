@@ -175,7 +175,7 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   `bindings` module it expands against is a hand-written stand-in. Only `just build-contracts` catches
   drift from wit-bindgen's real output.
 - **There are now six committed fixtures**, not four. `token.wasm` and `market.wasm` joined them.
-- **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds eight cases, and
+- **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds nine cases, and
   all of them share one `#[test]`, so adding a case moves no count. Regenerate expected output with
   `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, and **read the diff**.
 - **The Layer 3 guide's Cypher has one source**, `crates/altcanton-participant/examples/guide/*.cypher`.

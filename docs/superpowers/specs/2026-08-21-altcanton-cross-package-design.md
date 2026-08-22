@@ -241,9 +241,10 @@ they cover both directions.
   produces a `Create` whose code ref names `token`.
 - One asserts the exercise direction produces a nested `Exercise` on the `token`
   package, whose own consequence creates a `Token`.
-- **Three** `trybuild` cases cover guard 4 (this said two before the work ran): a choice whose template is unlisted, and a
-  twin type sharing a listed template's `MODULE` and `NAME`. The second is the
-  case a key comparison accepts, so it is the one that justifies the design.
+- **Three** `trybuild` cases cover guard 4 (this said two before the work ran): a choice whose
+  template is unlisted, a twin type sharing a listed template's `MODULE` and `NAME`, and a choice on
+  a template another package declares. The twin is the case a key comparison accepts, so it is the
+  one that justifies the design.
 
 `trybuild` arrives in a prerequisite pull request that covers all four guards and
 closes issue #23. The pilot reopened that decision on 2026-08-21, after the
@@ -255,10 +256,30 @@ itself, so it proves the transaction replays, not that the routing is right.
 
 ## 9. Dependencies
 
-None are added, which is an observation rather than a requirement. This project
-allows a dependency that earns its place, and asks only that the pull request
-say why. The three new example crates sit outside the workspace, like every
-guest, and no version moves.
+No third-party dependency is added. **Two internal edges are**, and both arrived
+with §14 item 5 rather than with the cross-package pattern itself:
+
+- `altcanton-execution` depends on `altcanton-contract`, so `Command::create` and
+  `Command::exercise` can read `Template`/`Choice`. §14 put that helper in
+  `altcanton-contract`, which cannot return a `CodeRef` without depending on
+  `altcanton-model` — and that would make **every guest** compile
+  `altcanton-model` into wasm. The host is never compiled to wasm, so this edge
+  costs no guest anything.
+- `altcanton-execution` dev-depends on `example-contracts/token-lib`, so a test
+  can build a command from the very type the `token` component compiles.
+
+**The second edge has a consequence worth knowing.** `token-lib` sits under
+`example-contracts/`, which the root manifest excludes, and it pins its own
+`Cargo.lock`. Dev-dependencies are still resolved, so moving or renaming that
+crate breaks `cargo metadata` for the whole workspace, not just one test target.
+And the host-side `Token` resolves against the root lock while the fixture's
+`Token` resolved against the guest's own — `serde_json` 1.0.151 there against
+1.0.150 here today. No behavioural difference for these types, and nothing
+signals when it widens.
+
+This project allows a dependency that earns its place, and asks only that the
+pull request say why. The three new example crates sit outside the workspace,
+like every guest, and no third-party version moves.
 
 ## 10. Docs
 
@@ -288,9 +309,20 @@ Measured in `.claude/worktrees/spike+cross-package`, from `16a5174`.
 
 ## 12. Non-goals and what stays untested
 
-- No change to the `Template`, `Choice` or `Ledger` traits.
-- No change to the WIT world, the host, the model, the store or the wire format.
-- No change to `guest!`'s invocation form, and no change to guards 1, 2 or 3.
+> **Three of these did not survive implementation.** They are kept as written, with the corrections
+> beneath, because a non-goals list that is quietly edited stops being evidence of what was intended.
+
+- No change to the `Template`, `Choice` or `Ledger` traits. **Still true.**
+- No change to the WIT world, the host, the model, the store or the wire format. **The host
+  changed.** `ComponentRegistry::new` now rejects a module id registered twice, where it used to
+  overwrite silently. Every caller of `Interpreter::new` can see that, so scope re-testing to include
+  the host.
+- No change to `guest!`'s invocation form, and no change to guards 1, 2 or 3. **The invocation form is
+  unchanged; guard 1 is not.** §4.3 rewrites it, because the marker change removed the orphan rule
+  that had been covering a gap in it. A crate could otherwise list only a foreign template and export
+  another package's whole dispatch table. Guards 2 and 3 are untouched.
+- **A new requirement arrived with guard 1**: every crate invoking `guest!` declares `module!`, even
+  one whose templates all come from a library crate.
 - **Contract id derivation across packages is not examined.** The spike read the
   transactions for structure, not for ids. Nothing suggests a problem, because
   `derive_contract_id` already hashes the code ref's two fields. **Issue #34
