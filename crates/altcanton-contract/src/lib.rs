@@ -4,6 +4,12 @@ mod guest;
 pub use guest::{count_pair, count_triple, str_eq, ListedIn};
 pub use altcanton_contract_macros::{choice, template};
 
+pub mod payload;
+pub use payload::{
+    ChoiceResult, ContractId, Leaf, PartyId, Payload, PayloadField, PayloadInner,
+    PayloadScalar, Scalar, ScalarLeaf, Timestamp, ToPayload, RESULT_LEAF,
+};
+
 /// Declares this package's module name, once per crate.
 ///
 /// Invoke it at the **crate root**. `#[template]` derives `Template::MODULE` from
