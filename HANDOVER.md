@@ -41,6 +41,13 @@ Measured after those fixes, and green in all five groups:
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
 
+**Four routes carry a payload to the store, and all four are covered.** A guest's leaves meet
+`payload_from_wit`; a client's command meets `check_field_map` in `run_commands`; a peer's
+transaction meets `check_payloads` in `apply_sequenced`. The fourth, a hand-built `Transaction`
+through `validate_and_commit`, relies on the store's own guard and reports a store error rather
+than a rejection. That is accepted, not overlooked: `validate_and_commit` is Layer 1's direct API
+and its only callers are that layer's demo and tests.
+
 **The Layer 3 demo runs unchanged.** `Shared` is still
 `4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`, alice witnesses 4 of 5
 transactions and bob 3 of 5.
