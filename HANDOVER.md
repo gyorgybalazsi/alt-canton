@@ -1,16 +1,19 @@
-# Handover — alt-canton, 2026-08-22 (PR 2 of the payload encoding, the boundary)
+# Handover — alt-canton, 2026-08-22 (the payload boundary, merged)
 
-This branch is `feature/payload-boundary`, branched from `7311a81`, the merge of PR #48. It is
-PR 2 of three for the typed payload encoding, and it is the first time any test runs against
-that design end to end.
+**PR #49 is merged.** `main` is at `21723a2`, and its tree is exactly the one the five suites
+below were run against. The branch `feature/payload-boundary` is deleted. This file describes
+the work that landed, so read it as the state of `main` rather than as a branch in flight.
 
-PR 1 added the vocabulary and nothing consumed it. This branch makes the whole boundary typed:
+It was PR 2 of three for the typed payload encoding, and the first time any test ran against
+that design end to end. PR 1 merged as #48.
+
+PR 1 added the vocabulary and nothing consumed it. PR 2 makes the whole boundary typed:
 the WIT world, `guest!`, the host, the model, the protobuf codec, the store, the view, every
 contract, and every payload site in the suite. It is atomic on purpose — the host's `bindgen!`
 and every guest read the same `wit/` directory, so one edit to `wit/contract.wit` breaks both
 sides in one commit.
 
-## What this branch does
+## What landed
 
 1. **The WIT world carries typed payloads.** All 14 `list<u8>` positions become typed: 12
    payloads and 2 leaf-list returns. `create` drops its code-ref parameter, because it is an
@@ -52,11 +55,11 @@ The guest library lock files lose `serde` and `serde_json` outright.
 | `probes.wasm` | 190761 | 116324 |
 | `token.wasm` | 194692 | 123163 |
 
-## Verified state of this branch
+## Verified state
 
-Measure the suite in five groups, never one command. Every row measured at the branch head.
+Measure the suite in five groups, never one command. Every row measured at `main`, `21723a2`.
 
-| Group | This branch | `main` at `7311a81` |
+| Group | Now | `main` before the merge, `7311a81` |
 |---|---|---|
 | non-Docker workspace | **235 passed**, 0 failed, 0 ignored | 212, 0, 4 |
 | `altcanton-store` | **15 passed** | 13 |
@@ -96,7 +99,7 @@ Two defects would have shipped silently:
 The rest were wrong counts: eleven choices not nine, eight lint crates not seven, about 185
 `json!` sites not 60, five tests not three.
 
-## Review found five more defects, and four were this branch's own
+## Review found five more defects, and four came from this work
 
 The plan verification ran before the code. A review pass ran after it, and the split matters:
 verification reads a document, review executes the thing.
@@ -110,7 +113,7 @@ verification reads a document, review executes the thing.
   `Collections containing collections can not be stored in properties`, that is a
   `StoreError`, and a store error stops the node.
 - **A peer's empty field name stopped the node**, with
-  `Neo.ClientError.Schema.TokenNameError`. This one predates the branch.
+  `Neo.ClientError.Schema.TokenNameError`. This one predates the work.
 - **A peer's repeated field name silently overwrote**, because the field map is a `BTreeMap`.
 - **`ac::fetch::<T>` decoded another template's contract without noticing.** `Iou` decodes
   cleanly from a `Token`, because `Token` has every field `Iou` needs and the extra one is
@@ -167,7 +170,7 @@ used to carry.
 `create_args`. Its `0` is honest — measured, nothing red — but it is a doc mention rather than a
 helper call, and the recipe's grep cannot tell the two apart.
 
-## What this branch does not do
+## What this work does not do
 
 - **`docs/contract-language.md`'s code samples and its four wrong sections are fixed**, so a
   reader who follows it writes code that compiles. The deeper prose PR 3, Task 14 owns is
@@ -185,7 +188,7 @@ helper call, and the recipe's grep cannot tell the two apart.
   is accepted, because Neo4j stores a dotted property name without complaint — measured. That
   is a deliberate line: flatness is a rule about what a *guest* may build, and tightening the
   wire past a measured harm is a protocol change rather than a bug fix.
-- **Issue #36 is closed by this branch.** A non-finite float can no longer reach a payload:
+- **Issue #36 is closed.** A non-finite float can no longer reach a payload:
   `f64` is not a `PayloadField`, neither `Scalar` enum has a float variant, and
   `tests/ui/payload_float.rs`, `payload_float_alias.rs` and `payload_map.rs` pin all three of
   its measured coercions as compile errors. Money is a scaled integer or a decimal string,
@@ -194,7 +197,13 @@ helper call, and the recipe's grep cannot tell the two apart.
 ## What is left in the encoding project
 
 - **PR 3** — hostile-guest probes, documentation, and the optional dedup of `scalar_to_bolt`
-  and the reserved-key lists (spec §19.1 decision 1, still the pilot's).
+  and the reserved-key lists (spec §19.1 decision 1, still the pilot's). Both copies of
+  `scalar_to_bolt` now carry a `Timestamp` arm and a nested-list rejection, so a dedup has two
+  more reasons and one more risk: they must not drift apart before it happens.
+- **Issue #50, filed while PR #49 was in review**: `leaf` and `path` name a tree the payload no
+  longer has, and the host says *field* where the guest says *leaf*. **It is sequenced behind
+  issue #30 on purpose.** A WIT rename rebuilds six committed `.wasm` fixtures, and a fixture
+  diff means nothing while the build embeds an absolute path. Do not start the rename first.
 - Then **3c** (`feature/layer3-3c-submission-service`, spec written, marked blocked), then **3d**.
 
 ## Repo facts worth knowing before you touch anything
@@ -214,7 +223,7 @@ helper call, and the recipe's grep cannot tell the two apart.
   Only `just build-contracts` catches drift from wit-bindgen's real output.
 - **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds one case per
   rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
-  altcanton-contract --test compile_fail`, and **read the diff**. On this branch every change was
+  altcanton-contract --test compile_fail`, and **read the diff**. In PR #49 every change was
   a line-number shift: no message changed and no case gained a second error, which is what says
   each case still isolates its own guard.
 - **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
@@ -233,7 +242,7 @@ helper call, and the recipe's grep cannot tell the two apart.
   and the three that changed the design were the pilot's call, not mine.
 - **A test that cannot fail proves nothing, so prove it fails.** The timestamp read arm is the
   case worth remembering: with it disabled the leaf vanishes and *nothing errors*.
-- **An unchanged hash has two causes**, and this branch hit the second one. Read the build log
+- **An unchanged hash has two causes**, and PR #49 hit the second one. Read the build log
   before reading the hash.
 - **A comparison needs a control.** The forced-rebuild A/B counted `Creating component` lines
   precisely so "identical" could mean something.
