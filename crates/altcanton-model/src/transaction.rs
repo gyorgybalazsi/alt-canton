@@ -1,40 +1,40 @@
+use crate::fieldmap::FieldMap;
 use crate::{CodeRef, ContractId, NonEmpty, PartyId};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Create {
     pub contract_id: ContractId,
     pub code_ref: CodeRef,
     pub signatories: NonEmpty<PartyId>,
     pub observers: Vec<PartyId>,
-    pub arguments: serde_json::Value,
+    pub arguments: FieldMap,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Exercise {
     pub target: ContractId,
     pub choice: String,
     pub actors: NonEmpty<PartyId>,
     pub choice_observers: Vec<PartyId>,
-    pub argument: serde_json::Value,
+    pub argument: FieldMap,
     pub consuming: bool,
     pub consequences: Vec<Action>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fetch {
     pub target: ContractId,
     pub actors: NonEmpty<PartyId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Create(Create),
     Exercise(Exercise),
     Fetch(Fetch),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Transaction {
     pub seed: crate::Seed,
     pub submitters: Vec<PartyId>,
@@ -100,7 +100,7 @@ fn visit<'a>(
 mod tests {
     use super::*;
     use crate::{CodeRef, ContractId, PartyId};
-    use serde_json::json;
+    use crate::fm;
 
     fn create(local: u32) -> Action {
         Action::Create(Create {
@@ -108,7 +108,7 @@ mod tests {
             code_ref: CodeRef::new("mod", "Iou"),
             signatories: crate::NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({"amount": 1}),
+            arguments: fm!{"amount" => 1i64},
         })
     }
 
@@ -124,7 +124,7 @@ mod tests {
                     choice: "Do".into(),
                     actors: crate::NonEmpty::one(PartyId("alice".into())),
                     choice_observers: vec![],
-                    argument: json!({}),
+                    argument: fm!{},
                     consuming: false,
                     consequences: vec![create(1), create(2)],
                 }),
@@ -147,7 +147,7 @@ mod tests {
                     choice: "Do".into(),
                     actors: crate::NonEmpty::one(PartyId("alice".into())),
                     choice_observers: vec![],
-                    argument: json!({}),
+                    argument: fm!{},
                     consuming: false,
                     consequences: vec![create(1), create(2)],
                 }),
