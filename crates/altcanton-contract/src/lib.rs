@@ -65,6 +65,51 @@ pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::MODU
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
 
+/// The two halves a `Command::Create` needs, taken from the template type itself.
+///
+/// A submitter used to write a code ref beside an untyped `serde_json::Value`, which is the same
+/// pair the guests wrote before `guest!` derived their dispatch. A typo in either half compiled.
+/// This returns the module, the name and the arguments, so all three come from `T`:
+///
+/// ```ignore
+/// let (module, name, args) = altcanton_contract::create_args(&Token { .. })?;
+/// Command::Create { code_ref: CodeRef::new(module, name), args }
+/// ```
+///
+/// **It returns the parts rather than a `Command`**, because a `Command` carries an
+/// `altcanton_model::CodeRef` and this crate does not depend on `altcanton-model`. Taking that
+/// dependency would make **every guest** compile the model crate, `sha2` included, into wasm. The
+/// codegen spec's §14 item 5 specified this shape and said the change needs no host change; an
+/// earlier attempt put constructors on `Command` instead, and this restores what was specified.
+///
+/// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
+/// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an
+/// integer map key silently becomes a string. Issue #36 carries that.
+pub fn create_args<T: Template>(
+    tpl: &T,
+) -> Result<(&'static str, &'static str, serde_json::Value), serde_json::Error> {
+    Ok((T::MODULE, T::NAME, serde_json::to_value(tpl)?))
+}
+
+/// The two halves a `Command::Exercise` needs, taken from the choice type itself.
+///
+/// ```ignore
+/// let (choice, arg) = altcanton_contract::exercise_args(&Transfer { .. })?;
+/// Command::Exercise { target: cid.into(), choice: choice.into(), arg }
+/// ```
+///
+/// The choice's template never appears, because the host resolves the target's own code ref and
+/// routes by that. **So this removes the typo hazard, not the wrong-target one**: nothing here ties
+/// `target` to a contract the choice belongs to. Issue #40 carries that.
+///
+/// `§14` names only `create_args`. This is its counterpart, because a choice name written as a
+/// string carries the same hazard a code ref written as a string did.
+pub fn exercise_args<C: Choice>(
+    arg: &C,
+) -> Result<(&'static str, serde_json::Value), serde_json::Error> {
+    Ok((<C as Choice>::NAME, serde_json::to_value(arg)?))
+}
+
 // These four propagate a decode failure rather than answering emptily. An
 // undecodable argument used to reach the host as an empty party set, which the
 // host reported as an author who computed no parties.
