@@ -1,7 +1,7 @@
 //! The trust boundary a typed payload creates.
 //!
 //! A guest builds its own leaves now, so the well-formedness `lower` used to guarantee
-//! becomes a check in `wire.rs`. These pin the three name rules and the agreement rule,
+//! becomes a check in `wire.rs`. These pin the four name rules and the agreement rule,
 //! at the level each one actually decides something.
 
 use altcanton_execution::host::ledger;
@@ -76,7 +76,7 @@ fn a_leaf_named_choice_name_is_accepted() {
     assert_eq!(args, fm!{"choice_name" => 1i64});
 }
 
-/// A well-formed payload passes, which is what says the three rules reject something
+/// A well-formed payload passes, which is what says the four rules reject something
 /// specific rather than everything.
 #[test]
 fn a_well_formed_payload_is_accepted_and_keeps_its_code_ref() {

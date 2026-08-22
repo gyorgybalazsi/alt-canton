@@ -42,8 +42,10 @@ A leaf becomes one property, and its type maps straight onto a Neo4j type.
 
 `Timestamp` is the one that surprises a reader. It is stored as a Neo4j temporal value, so a query
 compares it with `datetime(...)` rather than with a number, and the browser renders it as a date.
-The host rejects a timestamp outside the range a temporal value can hold rather than substituting
+The store rejects a timestamp outside the range a temporal value can hold rather than substituting
 one, because a substituted value would disagree with the contract id the payload was hashed from.
+`altcanton-view` rejects the whole transaction earlier, for the same reason: left to the write path
+it is a store error, and a store error stops the node.
 
 **A missing property means one of two things.** Either the field was `Option::None`, which writes no
 leaf at all, or the node predates the property. An empty `Vec` is *not* absence: it writes a present
