@@ -159,17 +159,22 @@ The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` 
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` |
 |---|---|---|
-| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_the_module_and_the_name_to_the_constructor_in_order`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both` | 1 red: `a_client_builds_a_create_command_from_the_template_type` |
-| Discard `arg` in `exercise_args`, answer `Value::Null` | 2 red: `exercise_args_returns_the_serialization_error_rather_than_panicking`, `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` |
-| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 3 red: `exercise_args_answers_null_for_a_fieldless_choice`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` |
-| Replace `create_args`' `?` with `.unwrap()` | 1 red: `create_args_returns_the_serialization_error_rather_than_panicking` | 0 |
-| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: `exercise_args_returns_the_serialization_error_rather_than_panicking` | 0 |
+| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_the_module_and_the_name_to_the_constructor_in_order ---`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both ---` | 1 red: `a_client_builds_a_create_command_from_the_template_type ---` |
+| Discard `arg` in `exercise_args`, answer `Value::Null` | 2 red: `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type ---`, `exercise_args_returns_the_serialization_error_rather_than_panicking ---` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type ---` |
+| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 3 red: `each_helper_reads_its_own_traits_name_on_a_type_implementing_both ---`, `exercise_args_answers_null_for_a_fieldless_choice ---`, `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type ---` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type ---` |
+| Replace `create_args`' `?` with `.unwrap()` | 1 red: `create_args_returns_the_serialization_error_rather_than_panicking ---` | 0 |
+| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: `exercise_args_returns_the_serialization_error_rather_than_panicking ---` | 0 |
 
 **Each of the eight helper tests is reddened by at least one sabotage, and no sabotage reddens all
 eight.** That is what naming the tests buys: a count alone shows neither. The rows above are the
 recipe's own output, pasted whole. It prints markdown for that reason: an earlier form printed a
 different shape from the table, so a reader had to hand-transcribe, which is the staleness the
 recipe exists to prevent.
+
+**The output is deterministic, and that took a fix.** libtest reports failures in completion order,
+which varies run to run under parallelism, so the names came out in a different order each time and
+every re-run diffed against the committed table for no reason. The recipe sorts them. Measured: five
+runs of one row gave **four distinct outputs** unsorted and one sorted.
 
 **`just sabotage` produces this table. Re-run it whenever you add a test; do not edit a cell.** The
 recipe applies each sabotage, prints the failing test names per crate, and restores the file. It
@@ -237,11 +242,11 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Twenty-two rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and twelve were run by a different reviewer: 10, and 12 to 22.**
-Twenty-one of the twenty-two found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Twenty-three rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and thirteen were run by a different reviewer: 10, and 12 to
+23.** Twenty-two of the twenty-three found something; round 5 found nothing.
 
-**Every one of the twelve outside rounds found something no self-read had.** That is the number worth
+**Every one of the thirteen outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
 measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
 adds came from an outside round, not from the author.**
@@ -269,7 +274,8 @@ adds came from an outside round, not from the author.**
 | 19 | **other** | **The table said to run a script the repo did not contain.** Plus: the helpers have no non-test caller | `d7a4ad7` |
 | 20 | **other** | **Three ways the new recipe could report `0` for a measurement that never happened** | `25a5097` |
 | 21 | **other** | **Three more of them**, plus a stale commit pointer under the verified-state table | `4d7958d` |
-| 22 | **other** | **Six more**, including a recipe whose output no reader could paste into the table it fed | below |
+| 22 | **other** | **Six more**, including a recipe whose output no reader could paste into the table it fed | `73a2040` |
+| 23 | **other** | **The recipe's output was nondeterministic**, so every re-run diffed against the table for no reason | below |
 
 **Rounds 13 and 16 and 18 to 21 are one chain, and it is the most instructive thing here.** Round 13
 found a reading taken in one crate. Round 16 built a table so readings would stop going stale. Round
@@ -279,8 +285,11 @@ been measured. Round 21 found three more, and a stale commit pointer under the o
 Round 22 found the recipe's header still claiming three guards where six stood, a target
 discovery that would break on a `tests/common/mod.rs`, and — the one that matters —
 **a recipe whose output no reader could paste into the table it fed**, because it printed a
-different shape. It prints markdown now, and the table above is its output pasted whole.
-**Seven fixes, each correct, each moving the same defect one level down.** A measurement apparatus
+different shape. It prints markdown now, and the table above is its output pasted whole. Round 23
+then found that markdown **nondeterministic**: libtest reports failures in completion order, so
+every re-run diffed against the committed table for no reason.
+**Eight fixes, each correct, each moving the same defect one level down.** The apparatus took as
+many rounds as the change it measures. A measurement apparatus
 needs the same scrutiny as the thing it measures, and it does not get that for free by being an
 apparatus. **Six guards now stand between a `0` and a reader**, and each was made to fire before it
 was trusted.
@@ -381,7 +390,7 @@ is that script now. Re-run it when you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Twelve outside rounds ran here and all twelve found something ten self-reads had not**,
+  was true. **Thirteen outside rounds ran here and all thirteen found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
@@ -389,9 +398,12 @@ is that script now. Re-run it when you add a test; do not edit a cell.
   precondition executes. The reasoning was plausible and the message was wrong. A throwaway test
   that panics with the real error takes two minutes.
 - **A `0` from a measurement script must mean "measured, found nothing", never "did not measure".**
-  `just sabotage` could report `0` three ways without measuring: a pattern that matched nothing, a
-  sabotage that did not build, and `cargo test` stopping at the first failing target. All three
-  are closed and each guard was made to fire before it was trusted.
+  `just sabotage` could report `0` **six** ways without measuring anything. All six are closed, each
+  guard was made to fire before it was trusted, and the recipe's own header lists them.
+- **A measurement's output must be deterministic, or every re-run is a false signal.** The same
+  recipe printed failing test names in libtest's completion order, which varies under parallelism:
+  five runs of one row gave four distinct outputs. It sorts them now. A reader told to diff against
+  a committed table cannot use a reading that changes on its own.
 - **A comparison needs a control that says it can detect anything.** This branch's fixture A/B
   reported "identical", which is also what a build that never re-ran reports. A one-character change
   to `encode` in the same file moves `counter.wasm`, and that is the reading that makes the A/B mean

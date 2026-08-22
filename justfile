@@ -169,6 +169,10 @@ build-contracts:
 #   6. The `altcanton-execution` targets are discovered rather than hardcoded, so a helper assertion
 #      added to another target still reaches a cell.
 #
+# **The output is deterministic**, so a re-run that differs from the committed table means something
+# changed. libtest reports failures in completion order, which varies under parallelism, so the
+# names are sorted: unsorted, five runs of one row gave four distinct outputs.
+#
 # It edits `crates/altcanton-contract/src/lib.rs` in place and restores it with `git checkout`, so
 # it refuses to start when that file has uncommitted changes.
 sabotage:
@@ -195,8 +199,14 @@ sabotage:
       local out status red n failed_targets reported_targets
       out=$(cargo test "${args[@]}" 2>&1) && status=0 || status=$?
       n=$(printf '%s\n' "$out" | grep -c 'FAILED$' || true)
+      # libtest reports failures in completion order, which varies run to run under parallelism, so
+      # sort: an unsorted cell diffs against the committed table on every re-run, which is the false
+      # signal this recipe exists to prevent. The sed strips both formatters' separators — terse
+      # writes `name --- FAILED`, the default writes `test name ... FAILED` — so dropping the `-q`
+      # below while debugging does not corrupt the names.
       red=$(printf '%s\n' "$out" | grep 'FAILED$' \
-        | sed -e 's/^test //' -e 's/^tests:://' -e 's/ *-* *FAILED$//' | sed 's/^/`/;s/$/`/' | paste -sd, - | sed 's/,/, /g')
+        | sed -e 's/^test //' -e 's/^tests:://' -e 's/ \(---\|\.\.\.\) FAILED$//' -e 's/ FAILED$//' \
+        | sort | sed 's/^/`/;s/$/`/' | paste -sd, - | sed 's/,/, /g')
       # A target that aborts prints `error: test failed` with no `test result: FAILED` of its own.
       # Comparing the two counts catches a target that died without naming a test, including when a
       # different target did name one — where counting only the named failures reads as a full pass.
