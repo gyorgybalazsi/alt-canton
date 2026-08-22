@@ -14,8 +14,9 @@ not failures. Round 3 found no correctness bugs. Round 4 found that a claim repe
 was false: the guards stop a crate declaring a *different* package, and nothing stops one declaring
 the *same* package. Round 6 found no correctness bug, only seven documents contradicting each other or the tree. Round 7
 found the sibling of round 1's and round 4's holes: `ListedIn` is writable by hand, so guard 4 could be
-satisfied without listing anything, and **guard 1b** now applies guard 1's test to every listed
-choice's template. **Round 5 found the one that mattered most**: the flagship example built a
+satisfied without listing anything, and **guard 1b** now asks whether every listed choice's
+template has a row in `templates:`. Round 8 tightened it from a module comparison; round 9 showed the
+remaining hole needs a hand-written marker and cannot be closed by any guard (issue #38). **Round 5 found the one that mattered most**: the flagship example built a
 transaction Layer 1 rejects. `Transfer` created a token signed by its recipient, who authorizes
 nothing at that point in the tree, so `validate` returned
 `Unauthorized("create signatories: PartyId(\"bob\") not authorized")`. Four rounds had passed over it,

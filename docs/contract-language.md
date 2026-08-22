@@ -221,8 +221,8 @@ The depth is bounded by `MAX_DEPTH`.
 
 Five guards reject a table that cannot dispatch. Listing a template from another package is a compile
 error: guard 1 compares every listed template's `MODULE` against this crate's `module!` declaration,
-so the rule holds wherever the offending entry sits in the list, and guard 1b applies the same test to
-every listed choice's template. So is a second template with the
+so the rule holds wherever the offending entry sits in the list, and guard 1b asks whether every listed choice's
+template has a row in `templates:`. So is a second template with the
 same `MODULE` and `NAME` as one already listed, and so is a second choice with the same template and
 `NAME`. Four of those are `const`-evaluated assertions, and
 the fifth is the `ListedIn` trait bound described above. Each message names the offending type. A
@@ -386,7 +386,14 @@ Three guards close that, and a ui case pins each:
   choices and not for the template itself`.
 
 The third is there because `ListedIn` takes a type parameter, which is what makes the cross-package
-pattern legal and also makes the impl writable by hand. The bare `Listed` it replaced was not
+pattern legal and also makes the impl writable by hand.
+
+**Writing that impl by hand voids guard 4.** A twin type whose marker you hand-write satisfies the
+bound, and guard 1b passes because the twin's *key* is listed, so the component answers the
+per-template exports as one type and the per-choice exports as the other. No guard can close that:
+type identity needs a trait bound, and the trait must be implementable in your crate for the
+cross-package pattern to work at all. The guards catch mistakes; they cannot catch an author
+subverting their own dispatch table. Issue #38 carries it. The bare `Listed` it replaced was not
 writable — `impl Listed for Token` needed a local `Token`, and the orphan rule rejected the rest.
 Guard 1b reads `choices:` and asks whether each choice's template has a row in `templates:`, so it
 does not depend on the marker at all. **It catches the same-package case too**: hand-write the marker

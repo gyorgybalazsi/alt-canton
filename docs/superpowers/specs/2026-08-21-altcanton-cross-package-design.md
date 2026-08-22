@@ -130,7 +130,18 @@ Measured both ways. The key check accepts that program. `ListedIn` rejects it:
 error[E0277]: the trait bound `twin::Ping: ListedIn<AltcantonGuest>` is not satisfied
 ```
 
-So guard 4 keeps its mechanism and its strength, and only gains reach.
+So guard 4 keeps its mechanism and gains reach. **Its strength is now conditional**, and review
+round 9 measured the condition: a hand-written `impl ListedIn<AltcantonGuest> for twin::Counter {}`
+satisfies the bound, guard 1b passes because the twin's *key* is listed, and the program compiles.
+
+No guard closes that. Separating two types that share a key needs type identity, type identity needs a
+trait bound, and the trait must be implementable in the guest crate — which is exactly what lets a
+component list a library crate's templates. A trait a crate must be able to implement is one it can
+implement for anything, and any marker the macro generates is a type the author can name.
+
+So the guards catch mistakes. Writing the line the documentation forbids, in your own crate, is not a
+mistake — it is the same act as declaring `module!` for a package you do not own. Issue #38 carries
+both.
 
 ### 4.2 `Listed` goes
 
@@ -188,8 +199,8 @@ Guard 1b asks, for every listed **choice's** template, whether that template has
 weak**: it compared modules, so a hand-written marker for an *unlisted template of this crate's own
 package* still compiled, and the component then answered for that template's choices while having no
 row for the template. Membership subsumes the module comparison, because guard 1 already pins every
-listed template to this crate's `module!`. `tests/ui/guard1b_hand_written_marker.rs` pins it, and removing guard 1b turns only
-that case red. All six components still build, and no fixture moves, because the guard is
+listed template to this crate's `module!`. `guard1b_hand_written_marker.rs` and `guard1b_unlisted_own_template.rs` pin its two
+halves, and removing guard 1b turns exactly those two red. All six components still build, and no fixture moves, because the guard is
 `const`-evaluated.
 
 ## 5. A package lists what it defines
