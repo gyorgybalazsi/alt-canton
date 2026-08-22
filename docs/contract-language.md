@@ -220,8 +220,10 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 The depth is bounded by `MAX_DEPTH`.
 
 Four guards reject a table that cannot dispatch. Listing a template from another package is a compile
-error. So is a second template with the same `MODULE` and `NAME` as one already listed, and so is a
-second choice with the same template and `NAME`. Three of those are `const`-evaluated assertions, and
+error: guard 1 compares every listed template's `MODULE` against this crate's `module!` declaration,
+so the rule holds wherever the offending entry sits in the list. So is a second template with the
+same `MODULE` and `NAME` as one already listed, and so is a second choice with the same template and
+`NAME`. Three of those are `const`-evaluated assertions, and
 the fourth is the `ListedIn` trait bound described above. Each message names the offending type. A
 dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
 purpose.
@@ -244,6 +246,9 @@ A package declares its module name once, at its crate root:
 ```rust
 altcanton_contract::module!("counter");
 ```
+
+`guest!` reads that declaration too, for guard 1, so **every crate invoking `guest!` declares it** —
+including a component crate whose templates all come from a library crate.
 
 `#[altcanton_contract::template]` then derives `Template::MODULE` from that declaration, and
 `Template::NAME` from the type's own name. `#[altcanton_contract::choice]` derives `Choice::NAME` the
@@ -302,8 +307,15 @@ impl Template for Token { /* … */ }
 ```rust
 // example-contracts/token/src/lib.rs — the component crate
 use token_lib::{Token, Transfer};
+
+altcanton_contract::module!("token");   // guard 1 reads this; see below
 altcanton_contract::guest! { templates: [Token], choices: [Transfer] }
 ```
+
+**A component crate declares `module!` even when it defines no template.** Guard 1 compares every
+listed template's `MODULE` against that declaration, so a crate cannot serve a package it does not
+name. Without the declaration you get `cannot find value '__ALTCANTON_MODULE' in the crate root`,
+the same error a misplaced `module!` already gives.
 
 `module!` places the constant at the **library** crate's root, and `#[template]` reads it there. So
 `Token::MODULE` is `"token"` whichever crate imports the type, which is exactly what an import needs.
@@ -359,9 +371,13 @@ two typed constructors, so a client never writes a code ref beside an untyped `s
 ```rust
 use token_lib::{Token, Transfer};
 
-Command::create(&Token { owner: "alice".into(), amount: 3 })
-Command::exercise("2#0", &Transfer { to: "bob".into() })
+Command::create(&Token { owner: "alice".into(), amount: 3 })?
+Command::exercise("2#0", &Transfer { to: "bob".into() })?
 ```
+
+Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
+Rust value — a map with non-string keys, a non-finite float, an `i128`. The untyped form reports the
+same failure through `ExErr::Trap`, so the typed one returns it rather than aborting.
 
 `Command::create` reads `T::MODULE` and `T::NAME` from the template type. `Command::exercise` reads
 the choice's `NAME` from the choice type, and never names its template: the host resolves the
@@ -551,7 +567,9 @@ and the sorted signatory and observer sets — so two creates with identical dat
   [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
 - **One package per component** by convention: every template a guest lists declares the same `MODULE`,
   and the host registers one component under that module name. `guest!` rejects a listed template from
-  another module, so the convention is enforced inside an invocation.
+  another module, so the convention is enforced inside an invocation. The templates themselves may live
+  in another crate — see [importing another package](#importing-another-package) — but they still belong
+  to one package.
 - **A hand-written dispatch table is unguarded.** Inside a `guest!` invocation two templates can no
   longer share a `(MODULE, NAME)` key, and neither can two choices share a `(MODULE, NAME, choice)`
   key: `const` assertions reject both, naming the offending type. A choice's template must also be

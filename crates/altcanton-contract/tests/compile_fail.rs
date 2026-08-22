@@ -5,7 +5,7 @@
 //! dropped their union with `Choice::Tpl` **because** that guard replaced it, so deleting it
 //! re-opens the hole the union used to cover. See issue #23.
 //!
-//! Eight cases, in two families. `guard*` covers the four dispatch-table guards, three of which are
+//! Nine cases, in two families. `guard*` covers the four dispatch-table guards, three of which are
 //! `const`-evaluated assertions and one of which is the `ListedIn` trait bound. Guard 4 gets three
 //! cases: an unlisted template, a twin type carrying a listed template's `MODULE` and `NAME`, and a
 //! choice on another package's template. The twin is the program a key comparison would accept, so

@@ -656,6 +656,18 @@ The orphan rule adds a bonus. `impl Listed for X` compiles only when `X` is loca
 listing an imported template fails too. That message is about coherence rather than about packaging, so
 §7.3's module guard is still the one that says what the author did wrong.
 
+> **Superseded on 2026-08-22.** Sub-project 5 removed that bonus on purpose: the marker became
+> `ListedIn<AltcantonGuest>` so a component crate can list a template a library crate defines, which
+> is the whole cross-package pattern. See
+> `docs/superpowers/specs/2026-08-21-altcanton-cross-package-design.md` §4.
+>
+> **The bonus was load-bearing, and its removal opened a hole.** Guard 1 compared each listed
+> template against the *first* listed one, so the first was never checked, and the orphan rule had
+> been covering that by accident. A crate could then list only a foreign template and compile clean.
+> Guard 1 now compares every listed template against `crate::__ALTCANTON_MODULE`, which states the
+> rule instead of inheriting it. `tests/ui/guard1_foreign_module_listed_first.rs` pins the case that
+> used to slip through. Found by review of PR #35.
+
 ### 7.3 The module guard stays
 
 The `str_eq` assertion above is sub-project 1's module guard, with `str_eq` in place of `same_module`. It
@@ -977,7 +989,8 @@ repository; items 5 to 8 in standalone files under the session scratchpad.
    cross-crate. The positive cases compile: one template with a choice on it, `disclosure`'s three
    templates with two choices, and a listed template with no choices. A guest listing a template from
    another crate is rejected by the orphan rule, `error[E0117]`. A `TypeId`-based const comparison is
-   **not** available: `PartialEq` is not a const trait on this toolchain.
+   **not** available: `PartialEq` is not a const trait on this toolchain. (**The `E0117` half is
+   superseded**; see the note in §7.2.)
 9. **neo4rs 0.8 errors on a null column.** `Row::get` (`src/row.rs:163`) delegates to `BoltMap::get`
    (`src/types/map.rs:45`), which returns the value for a present key. `String`'s `deserialize_string`
    (`src/types/serde/typ.rs:425-479`) has no arm for `BoltType::Null` and falls through to `unexpected`

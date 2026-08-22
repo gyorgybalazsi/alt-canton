@@ -115,8 +115,6 @@ name = "token-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
- "serde",
- "serde_json",
  "token-lib",
  "wit-bindgen-rt",
 ]

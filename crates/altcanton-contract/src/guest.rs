@@ -74,9 +74,13 @@ pub trait ListedIn<G> {}
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
 /// The four per-choice exports iterate `choices`; the three per-template exports iterate
-/// `templates`. Four `const`-evaluated guards keep the two lists honest: every listed template
-/// belongs to one module, no two templates share a dispatch key, no two choices share one, and
-/// every listed choice's template is itself listed.
+/// `templates`. Four guards keep the two lists honest: every listed template belongs to the package
+/// this crate's `module!` declares, no two templates share a dispatch key, no two choices share one,
+/// and every listed choice's template is itself listed. The first three are `const`-evaluated
+/// assertions; the fourth is a trait bound.
+///
+/// **The calling crate must declare `module!`**, even when every template it lists is defined in
+/// another crate. Guard 1 reads that declaration.
 ///
 /// A duplicate `match` arm is *not* what catches a colliding key. rustc suppresses
 /// `unreachable_patterns` for code expanded from a macro defined in another crate, which every
@@ -128,14 +132,28 @@ macro_rules! guest {
                    <$ch as $crate::Choice>::NAME),)*
             ];
 
-            // 1. every listed template belongs to this package's module.
+            // 1. every listed template belongs to the package this crate declares.
+            //
+            //    Compared against `crate::__ALTCANTON_MODULE`, not against the first listed
+            //    template. Comparing against the first left the first itself unchecked, and while
+            //    the marker was the bare `Listed` the orphan rule covered that gap by accident:
+            //    `impl Listed for X` needed a local `X`, so a foreign template could not be listed
+            //    at all. `ListedIn<AltcantonGuest>` removes that accident on purpose, so the guard
+            //    has to state the rule itself. See the cross-package design spec §4.
+            //
+            //    This is why every crate invoking `guest!` declares `module!`, including one whose
+            //    templates all come from a library crate. A missing declaration reports
+            //    `cannot find value '__ALTCANTON_MODULE' in the crate root`, the same error
+            //    `#[template]` already gives.
+            assert!(
+                $crate::str_eq(<$first as $crate::Template>::MODULE, crate::__ALTCANTON_MODULE),
+                concat!("guest!: ", stringify!($first),
+                        " belongs to a different package than this crate's module!() declares")
+            );
             $(assert!(
-                $crate::str_eq(
-                    <$tpl as $crate::Template>::MODULE,
-                    <$first as $crate::Template>::MODULE,
-                ),
+                $crate::str_eq(<$tpl as $crate::Template>::MODULE, crate::__ALTCANTON_MODULE),
                 concat!("guest!: ", stringify!($tpl),
-                        " declares a different MODULE from the first listed template")
+                        " belongs to a different package than this crate's module!() declares")
             );)*
 
             // 2. no two listed templates share a dispatch key.

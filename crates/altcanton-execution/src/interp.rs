@@ -196,23 +196,31 @@ pub enum Command {
 /// dispatch-codegen spec.
 impl Command {
     /// A create command for `tpl`, whose code ref comes from the template type itself.
-    pub fn create<T: altcanton_contract::Template>(tpl: &T) -> Self {
-        Command::Create {
+    ///
+    /// Fails only when the author's type does not serialize to JSON — a map with non-string keys, a
+    /// non-finite float, an `i128`. `run_commands` already reports that as `ExErr::Trap` for the
+    /// untyped form, so this returns the error rather than aborting the process. A typed
+    /// constructor a submitter is told to prefer should not be less robust than the pair it
+    /// replaces.
+    pub fn create<T: altcanton_contract::Template>(tpl: &T) -> Result<Self, serde_json::Error> {
+        Ok(Command::Create {
             code_ref: CodeRef::new(T::MODULE, T::NAME),
-            args: serde_json::to_value(tpl).expect("a template serializes"),
-        }
+            args: serde_json::to_value(tpl)?,
+        })
     }
 
     /// An exercise command for `arg` on `target`, whose choice name comes from the choice type.
     ///
     /// The choice's template never appears. The host resolves the target's own code ref and routes
     /// by that, which is why a client can exercise a choice on a contract of any package.
-    pub fn exercise<C: altcanton_contract::Choice>(target: &str, arg: &C) -> Self {
-        Command::Exercise {
+    pub fn exercise<C: altcanton_contract::Choice>(
+        target: &str, arg: &C,
+    ) -> Result<Self, serde_json::Error> {
+        Ok(Command::Exercise {
             target: target.to_string(),
             choice: <C as altcanton_contract::Choice>::NAME.to_string(),
-            arg: serde_json::to_value(arg).expect("a choice argument serializes"),
-        }
+            arg: serde_json::to_value(arg)?,
+        })
     }
 }
 

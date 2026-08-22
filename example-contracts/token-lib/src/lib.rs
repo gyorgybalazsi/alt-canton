@@ -27,6 +27,12 @@ impl Template for Token {
     fn signatories(&self) -> Vec<String> {
         vec![self.owner.clone()]
     }
+    /// Only this package defines this rule. A test in `altcanton-execution` mints a zero amount from
+    /// `market` and expects this message back, which proves the host routed the precondition here
+    /// rather than to the package that ran the choice body.
+    fn precond(&self) -> Result<(), String> {
+        if self.amount <= 0 { Err("amount must be positive".into()) } else { Ok(()) }
+    }
 }
 
 /// Consuming, so exercising it archives the token and creates its successor. `market`'s `Resell`

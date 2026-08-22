@@ -56,6 +56,63 @@ fn a_package_creates_another_packages_template() {
     assert_eq!(token.signatories.to_vec(), vec![PartyId("alice".into())]);
 }
 
+/// A cross-package call into a package the host has not registered aborts the transaction, and the
+/// message names the module it could not find.
+///
+/// **It deliberately does not reach the guest as a catchable error**, unlike a rejected `fetch` or
+/// `exercise`. Letting a guest observe which components a host has registered would make the
+/// transaction it produces depend on that host's configuration. Two participants with different
+/// registries would then build different trees from one command, and conformance re-interpretation
+/// would disagree about which is right. A missing component is a deployment fault, not something a
+/// contract author can handle.
+///
+/// Before this sub-project a guest could only reach its own package, so this path was unreachable
+/// from guest code and nothing covered it. It is now the routine failure mode for a misconfigured
+/// host, which is why it gets a test.
+#[test]
+fn a_call_into_an_unregistered_package_aborts_and_names_it() {
+    let mut r = InMemoryContracts::new();
+    r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
+
+    let err = Interpreter::new(vec![("market".into(), "tests/fixtures/market.wasm".into())])
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", json!({"amount": 5}))
+        .unwrap_err();
+
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("token"),
+        "the failure should name the package it could not find, got: {msg}"
+    );
+}
+
+/// The create direction, on the failure path, which discriminates where the happy path cannot.
+///
+/// `Listing` and `Token` both name a single signatory, and in the test above both resolve to
+/// "alice", so that assertion alone would hold whichever component answered. This one cannot: the
+/// rule lives in `token-lib` and `market` has no row for `token#Token` at all. Getting this message
+/// back means the host asked the `token` component for the precondition of a contract the `market`
+/// component's choice body created.
+#[test]
+fn the_defining_package_runs_the_precondition() {
+    let mut r = InMemoryContracts::new();
+    r.insert("1#0", CodeRef::new("market", "Listing"), json!({"seller":"alice"}), &["alice"], &[]);
+
+    let err = Interpreter::new(both_components())
+        .unwrap()
+        .with_reader(Rc::new(r))
+        .run_exercise_command(alice(), Seed::ZERO, "1#0", "Mint", json!({"amount": 0}))
+        .unwrap_err();
+
+    let msg = format!("{err:?}");
+    assert!(msg.contains("token#Token"), "the message should name the defining package, got: {msg}");
+    assert!(
+        msg.contains("amount must be positive"),
+        "the message should carry the cause only token-lib defines, got: {msg}"
+    );
+}
+
 #[test]
 fn a_package_exercises_another_packages_choice() {
     let mut r = InMemoryContracts::new();
@@ -108,7 +165,7 @@ fn a_package_exercises_another_packages_choice() {
 
 #[test]
 fn a_client_builds_a_create_command_from_the_template_type() {
-    let cmd = Command::create(&Token { owner: "alice".into(), amount: 3 });
+    let cmd = Command::create(&Token { owner: "alice".into(), amount: 3 }).unwrap();
 
     // The code ref came from the type. No string in this test names the package or the template.
     let Command::Create { code_ref, .. } = &cmd else { panic!("expected a create command") };
@@ -132,7 +189,7 @@ fn a_client_builds_an_exercise_command_from_the_choice_type() {
 
     // The choice name came from the type, and the choice's template never appears: the host
     // resolves the target's own code ref and routes by that.
-    let cmd = Command::exercise("2#0", &Transfer { to: "bob".into() });
+    let cmd = Command::exercise("2#0", &Transfer { to: "bob".into() }).unwrap();
     let Command::Exercise { choice, .. } = &cmd else { panic!("expected an exercise command") };
     assert_eq!(choice, "Transfer");
 

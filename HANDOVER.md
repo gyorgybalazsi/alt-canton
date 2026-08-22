@@ -29,7 +29,7 @@ Together they closed issue #23. `main` sits at `5f5fb77`.
 a package boundary. §7.1 of the codegen spec claimed the host already routes per package, and nothing
 tested it.
 
-Three things changed.
+Four things changed.
 
 1. **The imported package splits into two crates.** `example-contracts/token-lib` is a plain library
    holding the `token` package's `Token` and `Transfer`. `example-contracts/token` is the component
@@ -41,6 +41,13 @@ Three things changed.
    `E0117`. The expansion now declares a local `AltcantonGuest` and writes
    `impl ListedIn<AltcantonGuest> for Token`. Guard 4 keeps checking type identity and starts working
    across crates. `Listed` is deleted.
+   **Guard 1 had to be rewritten with it.** It compared each listed template against the *first*
+   listed one, so the first was never checked — and the orphan rule had been covering that gap by
+   accident. Removing the accident opened a hole: a crate could list only a foreign template and
+   compile clean. Guard 1 now compares every listed template against `crate::__ALTCANTON_MODULE`,
+   which states the rule instead of inheriting it. **Every crate invoking `guest!` therefore declares
+   `module!`, including one whose templates all come from a library crate.** Review of PR #35 found
+   this; `tests/ui/guard1_foreign_module_listed_first.rs` pins it.
 3. **`example-contracts/market` crosses in both directions.** `Mint` creates a `Token`, and `Resell`
    exercises `Transfer` on one. `crates/altcanton-execution/tests/cross_package.rs` asserts the shape
    of both trees.
@@ -54,7 +61,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `5f5fb77` |
 |---|---|---|
-| non-Docker workspace | **202 passed, 0 failed, 2 ignored** | 198, 0, 2 |
+| non-Docker workspace | **204 passed, 0 failed, 2 ignored** | 198, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -65,9 +72,10 @@ Measure the suite in five groups, never one command.
 transactions and bob 3 of 5, bob holds no `Private`, and both rejected `seq=4` naming the same
 archived contract. `git status` was empty afterwards.
 
-**The workspace group gains exactly four**, all from `cross_package.rs`: two for item 4 and two for
-item 5. The three new example crates sit outside the workspace, and every `trybuild` case shares one
-`#[test]`, so neither moves a count.
+**The workspace group gains exactly six**, all from `cross_package.rs`: two for item 4, two for
+item 5, and two the PR review added — the defining package running the precondition, and a call into
+an unregistered package. The three new example crates sit outside the workspace, and every `trybuild`
+case shares one `#[test]`, so neither moves a count.
 
 ## Decisions taken while the pilot slept
 

@@ -10,9 +10,13 @@
 #[allow(warnings)]
 mod bindings;
 
-// No `altcanton_contract` imports: `guest!` resolves every trait it needs through `$crate`, and
-// this crate defines nothing of its own.
+// No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
+// and this crate defines nothing of its own.
 use token_lib::{Token, Transfer};
+
+// Guard 1 reads this. A component crate declares the package it serves even when every template it
+// lists is defined elsewhere, so the dispatch table cannot silently belong to another package.
+altcanton_contract::module!("token");
 
 altcanton_contract::guest! {
     templates: [Token],

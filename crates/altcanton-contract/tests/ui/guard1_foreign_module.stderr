@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: guest!: Imported declares a different MODULE from the first listed template
+error[E0080]: evaluation panicked: guest!: Imported belongs to a different package than this crate's module!() declares
   --> tests/ui/guard1_foreign_module.rs:40:1
    |
 40 | / altcanton_contract::guest! {
