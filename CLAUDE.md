@@ -10,33 +10,123 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — the codebase is split into focused crates (domain model, graph store, etc.) rather than a single crate. See Architecture Notes as the split solidifies.
+- **Multi-crate Cargo workspace** — twelve focused crates rather than one. See Architecture Notes for what each owns.
 - **`neo4rs` with a typed query layer** — Neo4j access goes through the `neo4rs` async driver, wrapped in a typed query layer so callers work with domain types rather than raw Cypher strings and untyped rows. Cypher is confined to that layer.
 
 ## Status
 
-**Greenfield — no code exists yet.** This CLAUDE.md is a starting point. As the project takes shape, update the sections below with real commands and architecture; do not leave stale placeholders.
+**Layers 1, 2 and 3 are built and merged.** Twelve crates, three layers, and a Layer 3 demo
+that runs two participant processes against a real gRPC synchronizer. The payload encoding
+went typed in PRs #48 and #49.
+
+`HANDOVER.md` at the repo root carries what the last session did, and the sabotage table
+that says which tests can fail. It is rewritten per piece of work, so read it for *current*
+state and read this file for what stays true.
 
 ## Commands
 
-_To be filled in once the Cargo workspace and Neo4j setup exist. Expected shape:_
+Verified, not aspirational. `just --list` is the full set.
 
-- Build: `cargo build`
-- Test (all): `cargo test`
-- Test (single): `cargo test <test_name>` (add `-- --nocapture` to see stdout)
-- Lint: `cargo clippy --all-targets` and `cargo fmt`
-- Neo4j: likely run via `docker` / `docker compose` for local development
+- Build: `cargo build --workspace`
+- Lint: `just lint` — clippy over the workspace **and** each of the eight crates outside it.
+  `cargo clippy --workspace` does not reach the example contracts.
+- Guest fixtures: `just build-contracts` — builds the six WASM components and copies them
+  into `crates/altcanton-execution/tests/fixtures/`.
+- Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
+- Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
 
-When these are established, replace this section with the exact, verified commands.
+**Run the suite in five groups, never one command.** Three need Docker, and running two
+Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
+faults:
+
+```sh
+cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger
+cargo test -p altcanton-store -- --test-threads=3
+cargo test -p altcanton-view  -- --test-threads=3
+cargo test -p altcanton-ledger
+just test-contracts
+```
+
+**Sum the counts with a whole-line pattern.** `grep -oE '^test result: ok\. [0-9]+ passed'`.
+An `awk` field split undercounts, because a crate runs several targets, and a quietly low
+count looks exactly like tests that were lost.
+
+## Working in this repo
+
+- **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
+  on a local run whose output you paste.
+- **The build is reproducible at one path.** A forced rebuild of all six fixtures, with six
+  `Creating component` lines proving it ran, produced identical bytes. **An unchanged hash has
+  two causes** — a second `just build-contracts` with no source change printed *zero* of those
+  lines and the hashes matched, which measured nothing.
+- **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
+  guests whose own source never changed. Adding `From<&str> for PartyId` moved all six.
+- **Keep `rust-src` out of the components list.** Issue #30 carries the measurement.
+- **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
+  `crate::bindings` to `$crate::bindings`, which breaks every guest.
+- **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
+  Only `just build-contracts` catches drift from wit-bindgen's real output.
+- **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds one case per
+  rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
+  altcanton-contract --test compile_fail`, and **read the diff**. In PR #49 every change was
+  a line-number shift: no message changed and no case gained a second error, which is what says
+  each case still isolates its own guard.
+- **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
+  `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
+- **The two `scalar_to_bolt` copies are still duplicated**, and they differ in style. Both gained
+  a `Timestamp` arm. Spec §19.1 decision 1 covers the dedup.
+- **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
+  line in the style of the file it joins.
+
+## The measurement discipline that keeps paying
+
+- **Verify a plan against the code before executing it.** The payload-encoding plan had six
+  verification passes behind it and still carried eleven defects, three of them blockers that
+  would have stopped the build outright.
+- **A conceded gap needs a disposition** — a fix, a test proving it acceptable, or a named
+  accept. Each of those eleven got one, and the three that changed the design went to the pilot.
+- **Review after the code, as well as verifying the plan before it.** Verification reads a
+  document; review executes the thing. On PR #49 they found different classes, and review found
+  five defects the verification pass could not have.
+- **A test that cannot fail proves nothing, so prove it fails.** The timestamp read arm is the
+  case worth remembering: with it disabled the leaf vanishes and *nothing errors*.
+- **An unchanged hash has two causes**, and PR #49 hit the second one. Read the build log
+  before reading the hash.
+- **A comparison needs a control.** The forced-rebuild A/B counted `Creating component` lines
+  precisely so "identical" could mean something.
+- **Never append a command after the one being measured.**
+- **State a measured number with the commit it was measured at.**
+- **Stage new files by name.** `git status --short | grep -v '^??'` drops untracked files, so a
+  new test file goes missing while every edited file is staged. It happened on PR #49: a commit
+  described a test file it did not contain.
 
 ## Architecture Notes
 
-As the design solidifies, document here the "big picture" that spans multiple files — in particular:
+**Workspace layout.** Twelve crates, roughly by layer:
 
-- **Ledger model mapping**: how Canton concepts (contracts, parties, transactions, sub-transactions/exercise nodes, keys) map onto Neo4j nodes, relationships, and properties.
-- **Causality & authorization**: where the rules that determine valid transaction commit ordering and authorization live, and how they are enforced against the graph.
-- **Rust ↔ Neo4j boundary**: the crate(s) that own the graph connection, query construction (Cypher), and the domain types that wrap raw graph results.
-- **Workspace layout**: the responsibility of each crate once the workspace is split.
+| Crate | Owns |
+|---|---|
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation. No I/O. |
+| `altcanton-validation` | Layer 1: consistency, authorization, projection. Reads no payload. |
+| `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
+| `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
+| `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
+| `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
+| `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
+| `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. |
+| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. |
+| `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
+
+**The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of
+named scalar leaves. A guest builds its own leaves, so the host validates what arrives:
+`crates/altcanton-execution/src/wire.rs` rejects an empty leaf name, a dot, and a duplicate,
+and compares the code ref a caller claims against the one it resolved. Payloads do not nest.
+
+**Where identity is checked, and where it deliberately is not.** A payload names the type it
+came from. Compare that against an independently resolved name wherever both exist — a client
+command, a guest's nested exercise, and `fetch`. Two places correctly do not: `create` is an
+import, so the payload is the only source; and an export receives a payload the host built from
+the code ref it is passing, so comparing them compares a value with itself.
 
 **Storage topology (settled in Layer 3, 3b).** No single authoritative graph
 exists. Each participant process owns its own Neo4j database. It stores only the
