@@ -25,13 +25,15 @@
 //! `module!` declaration that guard 1 made a requirement of invoking `guest!` at all.
 //!
 //! `payload*` covers the bans `#[derive(Payload)]` and the three sealed payload traits
-//! enforce: an unnamed (tuple-struct) field, a scalar the boundary has no representation for
-//! (`f64`, `u64`), a type alias hiding one of those — proving the bound resolves the alias rather
-//! than reading the name written in the struct — a dynamic-key map, the nesting shapes
-//! `PayloadInner`/`PayloadScalar` are missing on purpose (`Option<Option<_>>`, `Vec<Option<_>>`,
-//! `Vec<Vec<_>>`), a derived struct nested as another payload's field, and a downstream crate
-//! hand-implementing `PayloadField` for a type the derive never touched. The last proves the
-//! traits are sealed against an outside `impl`, not merely undocumented.
+//! enforce: an unnamed (tuple-struct) field, a non-ASCII field identifier — which would
+//! otherwise render identically to a different one and go unnoticed — a scalar the boundary has
+//! no representation for (`f64`, `u64`), a type alias hiding one of those — proving the bound
+//! resolves the alias rather than reading the name written in the struct — a dynamic-key map,
+//! the nesting shapes `PayloadInner`/`PayloadScalar` are missing on purpose
+//! (`Option<Option<_>>`, `Vec<Option<_>>`, `Vec<Vec<_>>`), a derived struct nested as another
+//! payload's field, and a downstream crate hand-implementing `PayloadField` for a type the
+//! derive never touched. The last proves the traits are sealed against an outside `impl`, not
+//! merely undocumented.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:

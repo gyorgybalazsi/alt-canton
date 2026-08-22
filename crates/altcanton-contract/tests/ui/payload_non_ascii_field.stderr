@@ -1,0 +1,25 @@
+error: a payload field name must be ASCII: a non-ASCII identifier can render identically to a different one, and the wire has no way to tell them apart
+  --> tests/ui/payload_non_ascii_field.rs:16:9
+   |
+16 |     pub аmount: i64,
+   |         ^^^^^^
+
+warning: found both `amount` and `аmount` as identifiers, which look alike
+  --> tests/ui/payload_non_ascii_field.rs:16:9
+   |
+15 |     pub amount: i64,
+   |         ------ other identifier used here
+16 |     pub аmount: i64,
+   |         ^^^^^^ this identifier can be confused with `amount`
+   |
+   = note: `#[warn(confusable_idents)]` on by default
+
+warning: the usage of Script Group `Cyrillic` in this crate consists solely of mixed script confusables
+  --> tests/ui/payload_non_ascii_field.rs:16:9
+   |
+16 |     pub аmount: i64,
+   |         ^^^^^^
+   |
+   = note: the usage includes 'а' (U+0430)
+   = note: please recheck to make sure their usages are indeed what you want
+   = note: `#[warn(mixed_script_confusables)]` on by default

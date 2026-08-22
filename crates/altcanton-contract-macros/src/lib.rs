@@ -205,6 +205,19 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
         // with `unraw`, or a field named `r#type` leaves a leaf path of `r#type`
         // rather than `type`.
         let path = id.unraw().to_string();
+        // rustc allows a non-ASCII identifier and only warns about it, so `аmount`
+        // (Cyrillic а) and `amount` (Latin a) both compile as distinct fields and
+        // become two leaf paths that are byte-distinct but render identically. That
+        // passes every host-side check a leaf path gets: non-empty, no dot, no
+        // duplicate, not reserved. Reject it here, the same way a raw identifier's
+        // `r#` prefix is stripped rather than left for a host-side check to catch.
+        if !path.is_ascii() {
+            return Err(Error::new(
+                id.span(),
+                "a payload field name must be ASCII: a non-ASCII identifier can render \
+                 identically to a different one, and the wire has no way to tell them apart",
+            ));
+        }
         asserts.push(quote! {
             const _: fn() = || {
                 fn assert_field<T: ::altcanton_contract::PayloadField>() {}
