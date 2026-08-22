@@ -2,7 +2,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 mod guest;
 pub use guest::{count_pair, count_triple, str_eq, ListedIn};
-pub use altcanton_contract_macros::{choice, template, Payload as DerivePayload};
+pub use altcanton_contract_macros::{choice, template, Payload};
 
 pub mod payload;
 pub use payload::{

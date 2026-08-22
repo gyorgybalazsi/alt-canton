@@ -7,9 +7,9 @@
 //! `impl PayloadField for HashMap<_, _>` exists, so what used to be a convention an author could
 //! violate by accident is now a rejected type.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub m: std::collections::HashMap<String, i64> }
 
 fn main() {}

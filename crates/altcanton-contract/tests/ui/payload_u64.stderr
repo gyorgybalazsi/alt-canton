@@ -16,15 +16,15 @@ help: the trait `PayloadField` is implemented for `i64`
 note: required by a bound in `assert_field`
   --> tests/ui/payload_u64.rs:10:10
    |
-10 | #[derive(DerivePayload)]
-   |          ^^^^^^^^^^^^^ required by this bound in `assert_field`
-   = note: this error originates in the macro `scalar_kind` which comes from the expansion of the derive macro `DerivePayload` (in Nightly builds, run with -Z macro-backtrace for more info)
+10 | #[derive(Payload)]
+   |          ^^^^^^^ required by this bound in `assert_field`
+   = note: this error originates in the macro `scalar_kind` which comes from the expansion of the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `u64` cannot appear in a contract payload
   --> tests/ui/payload_u64.rs:10:10
    |
-10 | #[derive(DerivePayload)]
-   |          ^^^^^^^^^^^^^ not a payload type
+10 | #[derive(Payload)]
+   |          ^^^^^^^ not a payload type
    |
    = help: the trait `PayloadField` is not implemented for `u64`
 help: the trait `PayloadField` is implemented for `i64`
@@ -35,7 +35,7 @@ help: the trait `PayloadField` is implemented for `i64`
 ...
    | scalar_kind!(i64, Num, |v| Scalar::Num(*v), |v: &i64| *v);
    | --------------------------------------------------------- in this macro invocation
-   = note: this error originates in the derive macro `DerivePayload` which comes from the expansion of the macro `scalar_kind` (in Nightly builds, run with -Z macro-backtrace for more info)
+   = note: this error originates in the derive macro `Payload` which comes from the expansion of the macro `scalar_kind` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `u64` cannot appear in a contract payload
   --> tests/ui/payload_u64.rs:11:25

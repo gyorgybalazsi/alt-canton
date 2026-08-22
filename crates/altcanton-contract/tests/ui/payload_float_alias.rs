@@ -8,11 +8,11 @@
 //! the derive: a scan would see the identifier `Money` and either miss the ban or have to resolve
 //! aliases itself.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
 pub type Money = f64;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub rate: Money }
 
 fn main() {}

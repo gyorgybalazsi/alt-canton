@@ -4,9 +4,9 @@
 //! `PayloadInner` — never `PayloadScalar` — so it cannot be nested inside another `Vec`. A payload
 //! leaf is one flat `items` list; there is no second dimension for a nested list to lower into.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub x: Vec<Vec<i64>> }
 
 fn main() {}

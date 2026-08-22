@@ -5,7 +5,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, ImplItem, ItemImpl, Type, parse_quote, spanned::Spanned};
+use syn::{Error, ImplItem, ItemImpl, Type, ext::IdentExt, parse_quote, spanned::Spanned};
 
 /// Derives `Template::MODULE` from the crate's `module!` declaration, and `Template::NAME` from
 /// the type's own name.
@@ -171,6 +171,12 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     let syn::Data::Struct(data) = &input.data else {
         return Err(Error::new(input.ident.span(), "a payload must be a struct"));
     };
+    if !input.generics.params.is_empty() {
+        return Err(Error::new(
+            input.generics.params.span(),
+            "a payload struct may not be generic: its field names and types are a wire identity",
+        ));
+    }
     // The struct's own shape is checked here rather than by a trait bound. The
     // derive sees its own item, so no type alias can hide its shape.
     // A unit struct and a fieldless struct are both fine. They were banned in an
@@ -194,7 +200,11 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     for f in fields {
         let id = f.ident.as_ref().expect("named");
         let ty = &f.ty;
-        let path = id.to_string();
+        // A `syn::Ident` on a named field can never contain a dot, but it can be
+        // raw (`r#type`), and `Ident::to_string` keeps the `r#` prefix. Strip it
+        // with `unraw`, or a field named `r#type` leaves a leaf path of `r#type`
+        // rather than `type`.
+        let path = id.unraw().to_string();
         asserts.push(quote! {
             const _: fn() = || {
                 fn assert_field<T: ::altcanton_contract::PayloadField>() {}
@@ -444,5 +454,23 @@ mod tests {
         assert_eq!(out.matches("assert_field ::").count(), 2, "{out}");
         assert!(out.contains("\"owner\""), "{out}");
         assert!(out.contains("\"amount\""), "{out}");
+    }
+
+    #[test]
+    fn a_generic_payload_is_rejected_because_its_fields_are_a_wire_identity() {
+        let out = payload_impl(syn::parse_quote! { pub struct Generic<T> { pub a: T } })
+            .unwrap_err()
+            .to_compile_error()
+            .to_string();
+        assert!(out.contains("may not be generic"), "{out}");
+    }
+
+    #[test]
+    fn a_raw_field_identifier_unraws_to_its_plain_leaf_path() {
+        let out = payload_impl(syn::parse_quote! { pub struct Bad { pub r#type: i64 } })
+            .unwrap()
+            .to_string();
+        assert!(out.contains("\"type\""), "{out}");
+        assert!(!out.contains("\"r#type\""), "{out}");
     }
 }

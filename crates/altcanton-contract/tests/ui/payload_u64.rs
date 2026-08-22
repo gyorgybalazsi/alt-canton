@@ -5,9 +5,9 @@
 //! already been built and sent. No `impl PayloadScalar for u64` exists, so an over-range amount is
 //! now a compile error instead of a runtime rejection an author only sees at commit.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub n: u64 }
 
 fn main() {}

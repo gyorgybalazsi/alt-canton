@@ -1,4 +1,6 @@
-//! Every program `guest!` rejects is a test, and every rejection's wording is pinned.
+//! Every program this crate rejects at compile time is a test, and every rejection's wording is
+//! pinned. Most of these come from `guest!`; the `payload*` family rejects on a derive or a
+//! trait bound instead, and never touches `guest!` at all.
 //!
 //! A rejection is a compile failure, so no ordinary test can reach one. Before this, every guard
 //! could be deleted and the suite stayed green. Guard 4 matters most: the per-template exports
@@ -22,7 +24,7 @@
 //! `form*` covers the two `compile_error!` arms that reject a malformed invocation, and the missing
 //! `module!` declaration that guard 1 made a requirement of invoking `guest!` at all.
 //!
-//! `payload*` covers the bans `#[derive(DerivePayload)]` and the three sealed payload traits
+//! `payload*` covers the bans `#[derive(Payload)]` and the three sealed payload traits
 //! enforce: an unnamed (tuple-struct) field, a scalar the boundary has no representation for
 //! (`f64`, `u64`), a type alias hiding one of those — proving the bound resolves the alias rather
 //! than reading the name written in the struct — a dynamic-key map, the nesting shapes
@@ -37,7 +39,7 @@
 //! the compiler, so a wording change arrives as an edit somebody approves.
 
 #[test]
-fn guest_rejects_every_program_it_exists_to_reject() {
+fn this_crate_rejects_every_program_it_exists_to_reject() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/ui/*.rs");
 }

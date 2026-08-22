@@ -8,9 +8,9 @@
 //! `LoweringError::Float`). This is the same ban, moved from a runtime rejection to a compile
 //! error the derive cannot let through.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub rate: f64 }
 
 fn main() {}

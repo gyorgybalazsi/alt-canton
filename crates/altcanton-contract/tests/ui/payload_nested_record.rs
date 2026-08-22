@@ -1,6 +1,6 @@
 //! A derived struct cannot be nested inside another payload as a field.
 //!
-//! `#[derive(DerivePayload)]` gives `Inner` `ToPayload` and `ChoiceResult`, not `PayloadField`,
+//! `#[derive(Payload)]` gives `Inner` `ToPayload` and `ChoiceResult`, not `PayloadField`,
 //! `PayloadInner`, or `PayloadScalar` — those three stay sealed to the handful of leaf types this
 //! crate implements them for, and the derive adds no impl of any of them. So `Inner` composes
 //! only at the top level, as a template's own fields or a choice's own result, never as one field
@@ -9,12 +9,12 @@
 //! support: a nested record lowers to dotted paths in the old JSON scheme, and the typed payload
 //! has no equivalent path-composition step to fall back on.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Inner { pub a: i64 }
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub inner: Inner }
 
 fn main() {}

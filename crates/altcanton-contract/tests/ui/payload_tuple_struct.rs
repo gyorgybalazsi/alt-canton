@@ -6,9 +6,9 @@
 //! stay green even if every `PayloadField`/`PayloadInner`/`PayloadScalar` assertion were deleted,
 //! which is exactly why it needs a case of its own rather than folding into a field-type ban.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad(i64);
 
 fn main() {}

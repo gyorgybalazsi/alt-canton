@@ -6,9 +6,9 @@
 //! on the next read. Without this ban, a payload could construct a value the store cannot
 //! round-trip.
 
-use altcanton_contract::DerivePayload;
+use altcanton_contract::Payload;
 
-#[derive(DerivePayload)]
+#[derive(Payload)]
 pub struct Bad { pub x: Option<Option<String>> }
 
 fn main() {}
