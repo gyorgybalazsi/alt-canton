@@ -7,12 +7,19 @@ measurement below was taken at that commit.
 
 ## 1. Purpose
 
-alt-canton carries contract payloads as opaque JSON across the WIT boundary. The
+**Today** alt-canton carries contract payloads as opaque JSON across the WIT boundary. The
 2026-07-11 boundary design records that as a deliberate divergence from Daml-LF, with the
 canonical encoding **deferred**. This spec takes that deferred decision.
 
-A payload becomes a **typed value**. The guest emits it, the host stores it, the hash
-consumes it, and the Layer 3 wire carries it. JSON leaves the payload path entirely.
+**After this change** a payload is a **typed value**. The guest emits it, the host stores
+it, the hash consumes it, and the Layer 3 wire carries it. JSON leaves the payload path
+entirely.
+
+**What still uses serde, and why none of it is a payload.** `altcanton-model` keeps
+`Serialize` and `Deserialize` on the transaction tree — `Transaction`, `Create` and
+`Exercise` — which is host-side structure and never compiles to wasm. Test code keeps
+`serde_json`, and it becomes a dev-dependency of `altcanton-contract`. A choice result
+stays author-chosen bytes (§7), so an author could use JSON there; no example does.
 
 ## 2. Why now
 
