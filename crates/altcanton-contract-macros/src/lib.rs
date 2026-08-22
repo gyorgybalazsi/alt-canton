@@ -5,7 +5,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, ImplItem, ItemImpl, Type, parse_quote, spanned::Spanned};
+use syn::{Error, ImplItem, ItemImpl, Type, ext::IdentExt, parse_quote, spanned::Spanned};
 
 /// Derives `Template::MODULE` from the crate's `module!` declaration, and `Template::NAME` from
 /// the type's own name.
@@ -156,6 +156,124 @@ fn expect_no_const(item: &ItemImpl, name: &str, which: Which) -> syn::Result<()>
         }
     }
     Ok(())
+}
+
+/// Derives the payload conversion from a struct's Rust field types, and asserts
+/// that each field's type is a legal payload field.
+#[proc_macro_derive(Payload)]
+pub fn derive_payload(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(item as syn::DeriveInput);
+    payload_impl(input).unwrap_or_else(Error::into_compile_error).into()
+}
+
+fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
+    let name = &input.ident;
+    let syn::Data::Struct(data) = &input.data else {
+        return Err(Error::new(input.ident.span(), "a payload must be a struct"));
+    };
+    if !input.generics.params.is_empty() {
+        return Err(Error::new(
+            input.generics.params.span(),
+            "a payload struct may not be generic: its field names and types are a wire identity",
+        ));
+    }
+    // The struct's own shape is checked here rather than by a trait bound. The
+    // derive sees its own item, so no type alias can hide its shape.
+    // A unit struct and a fieldless struct are both fine. They were banned in an
+    // earlier draft because serde could not deserialize a unit struct from the `{}`
+    // the field map returned. This derive uses no serde and no JSON: it emits no
+    // leaves and reconstructs the value from the type, so nothing is ambiguous.
+    // A tuple struct is still rejected, because a leaf needs a field name.
+    let empty: syn::punctuated::Punctuated<syn::Field, syn::Token![,]> = syn::punctuated::Punctuated::new();
+    let fields = match &data.fields {
+        syn::Fields::Named(f) => &f.named,
+        syn::Fields::Unit => &empty,
+        syn::Fields::Unnamed(_) => return Err(Error::new(
+            input.ident.span(),
+            "a payload must have named fields: a leaf needs a name, and a tuple field has none",
+        )),
+    };
+
+    let mut asserts = Vec::new();
+    let mut writes = Vec::new();
+    let mut reads = Vec::new();
+    for f in fields {
+        let id = f.ident.as_ref().expect("named");
+        let ty = &f.ty;
+        // A `syn::Ident` on a named field can never contain a dot, but it can be
+        // raw (`r#type`), and `Ident::to_string` keeps the `r#` prefix. Strip it
+        // with `unraw`, or a field named `r#type` leaves a leaf path of `r#type`
+        // rather than `type`.
+        let path = id.unraw().to_string();
+        // rustc allows a non-ASCII identifier and only warns about it, so `аmount`
+        // (Cyrillic а) and `amount` (Latin a) both compile as distinct fields and
+        // become two leaf paths that are byte-distinct but render identically. That
+        // passes every host-side check a leaf path gets: non-empty, no dot, no
+        // duplicate, not reserved. Reject it here, the same way a raw identifier's
+        // `r#` prefix is stripped rather than left for a host-side check to catch.
+        if !path.is_ascii() {
+            return Err(Error::new(
+                id.span(),
+                "a payload field name must be ASCII: a non-ASCII identifier can render \
+                 identically to a different one, and the wire has no way to tell them apart",
+            ));
+        }
+        asserts.push(quote! {
+            const _: fn() = || {
+                fn assert_field<T: ::altcanton_contract::PayloadField>() {}
+                assert_field::<#ty>();
+            };
+        });
+        writes.push(quote! {
+            if let Some(v) = ::altcanton_contract::PayloadField::to_leaf(&self.#id) {
+                out.push(::altcanton_contract::Leaf { path: #path.to_string(), val: v });
+            }
+        });
+        reads.push(quote! {
+            #id: <#ty as ::altcanton_contract::PayloadField>::from_leaf(p.get(#path))
+                .map_err(|e| ::std::format!("field `{}`: {}", #path, e))?,
+        });
+    }
+
+    let ctor = match &data.fields {
+        syn::Fields::Unit => quote! { Self },
+        _ => quote! { Self { #(#reads)* } },
+    };
+
+    Ok(quote! {
+        #(#asserts)*
+        impl ::altcanton_contract::ToPayload for #name {
+            fn leaves(&self) -> ::std::vec::Vec<::altcanton_contract::Leaf> {
+                let mut out = ::std::vec::Vec::new();
+                #(#writes)*
+                out
+            }
+            fn from_leaves(p: &::altcanton_contract::Payload)
+                -> ::std::result::Result<Self, ::std::string::String>
+            {
+                Ok(#ctor)
+            }
+        }
+        // A derived struct is also usable as a choice result, so a result may
+        // carry more than one value. `ChoiceResult` cannot be blanket-implemented
+        // for `ToPayload` types, because that would overlap the scalar impls.
+        impl ::altcanton_contract::ChoiceResult for #name {
+            fn to_leaves(&self) -> ::std::vec::Vec<::altcanton_contract::Leaf> {
+                ::altcanton_contract::ToPayload::leaves(self)
+            }
+            fn from_leaves(leaves: &[::altcanton_contract::Leaf])
+                -> ::std::result::Result<Self, ::std::string::String>
+            {
+                let p = ::altcanton_contract::Payload {
+                    module: ::std::string::String::new(),
+                    name: ::std::string::String::new(),
+                    choice: ::std::option::Option::None,
+                    leaves: leaves.to_vec(),
+                };
+                <Self as ::altcanton_contract::ToPayload>::from_leaves(&p)
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -319,5 +437,53 @@ mod tests {
         .expect_err("arguments are rejected")
         .to_string();
         assert_eq!(out, "`#[template]` takes no arguments");
+    }
+
+    #[test]
+    fn a_unit_struct_derives_and_emits_no_leaf() {
+        let out = payload_impl(syn::parse_quote! { pub struct Archive; }).unwrap().to_string();
+        assert!(out.contains("impl :: altcanton_contract :: ToPayload for Archive"), "{out}");
+        assert_eq!(out.matches("assert_field ::").count(), 0, "{out}");
+    }
+
+    #[test]
+    fn derive_rejects_a_tuple_struct_because_a_leaf_needs_a_name() {
+        let out = payload_impl(syn::parse_quote! { pub struct Wrong(i64); })
+            .unwrap_err()
+            .to_compile_error()
+            .to_string();
+        assert!(out.contains("named fields"), "{out}");
+    }
+
+    #[test]
+    fn derive_emits_one_assertion_and_one_leaf_per_field() {
+        let out = payload_impl(syn::parse_quote! {
+            pub struct Iou { pub owner: String, pub amount: i64 }
+        }).unwrap().to_string();
+        // Count the call form (`assert_field ::<...>()`), not the bare identifier: the
+        // local `fn assert_field<T: ...>() {}` declaration also contains the identifier,
+        // so counting it too would double the count and couple the test to that
+        // incidental repetition rather than to "one call per field".
+        assert_eq!(out.matches("assert_field ::").count(), 2, "{out}");
+        assert!(out.contains("\"owner\""), "{out}");
+        assert!(out.contains("\"amount\""), "{out}");
+    }
+
+    #[test]
+    fn a_generic_payload_is_rejected_because_its_fields_are_a_wire_identity() {
+        let out = payload_impl(syn::parse_quote! { pub struct Generic<T> { pub a: T } })
+            .unwrap_err()
+            .to_compile_error()
+            .to_string();
+        assert!(out.contains("may not be generic"), "{out}");
+    }
+
+    #[test]
+    fn a_raw_field_identifier_unraws_to_its_plain_leaf_path() {
+        let out = payload_impl(syn::parse_quote! { pub struct Bad { pub r#type: i64 } })
+            .unwrap()
+            .to_string();
+        assert!(out.contains("\"type\""), "{out}");
+        assert!(!out.contains("\"r#type\""), "{out}");
     }
 }

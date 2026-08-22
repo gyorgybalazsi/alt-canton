@@ -2,7 +2,13 @@ use serde::{Serialize, de::DeserializeOwned};
 
 mod guest;
 pub use guest::{count_pair, count_triple, str_eq, ListedIn};
-pub use altcanton_contract_macros::{choice, template};
+pub use altcanton_contract_macros::{choice, template, Payload};
+
+pub mod payload;
+pub use payload::{
+    ChoiceResult, ContractId, Leaf, PartyId, Payload, PayloadField, PayloadInner,
+    PayloadScalar, Scalar, ScalarLeaf, Timestamp, ToPayload, RESULT_LEAF,
+};
 
 /// Declares this package's module name, once per crate.
 ///

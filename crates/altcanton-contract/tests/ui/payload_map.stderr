@@ -1,0 +1,57 @@
+error[E0277]: `HashMap<String, i64>` cannot appear in a contract payload
+  --> tests/ui/payload_map.rs:13:25
+   |
+13 | pub struct Bad { pub m: std::collections::HashMap<String, i64> }
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a payload type
+   |
+   = help: the trait `PayloadField` is not implemented for `HashMap<String, i64>`
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+note: required by a bound in `assert_field`
+  --> tests/ui/payload_map.rs:12:10
+   |
+12 | #[derive(Payload)]
+   |          ^^^^^^^ required by this bound in `assert_field`
+   = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `HashMap<String, i64>` cannot appear in a contract payload
+  --> tests/ui/payload_map.rs:12:10
+   |
+12 | #[derive(Payload)]
+   |          ^^^^^^^ not a payload type
+   |
+   = help: the trait `PayloadField` is not implemented for `HashMap<String, i64>`
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
+   = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `HashMap<String, i64>` cannot appear in a contract payload
+  --> tests/ui/payload_map.rs:13:25
+   |
+13 | pub struct Bad { pub m: std::collections::HashMap<String, i64> }
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a payload type
+   |
+   = help: the trait `PayloadField` is not implemented for `HashMap<String, i64>`
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Timestamp
+             bool
+             i64
