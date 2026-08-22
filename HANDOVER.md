@@ -122,8 +122,8 @@ Each sabotage was run, one at a time, with the file restored from `HEAD` afterwa
 - **Hand `T::NAME` and `T::MODULE` to the constructor in that order inside `create_args`.** Both
   create tests turn red and both name the halves: `left: ("Sample", "sample")` in
   `altcanton-contract`, and `left: CodeRef { module: "Token", name: "token" }` in
-  `altcanton-execution`. A client can no longer make this mistake; only an edit to `create_args`
-  itself can, which is what the two tests guard.
+  `altcanton-execution`. Both exercise tests stay green. A client can no longer make this mistake;
+  only an edit to `create_args` itself can, which is what the two tests guard.
 - **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Both exercise tests turn red:
   `left: "Sample" / right: "Bump"` in `altcanton-contract`, and `left: "Token" / right: "Transfer"`
   in `altcanton-execution`, because `Transfer`'s `Tpl` is `Token`. Both create tests stay green.
