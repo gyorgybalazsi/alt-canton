@@ -226,10 +226,11 @@ Five guards reject a table that cannot dispatch.
   offending entry sits in the list.
 - **A choice whose template has no row in `templates:`** is one too, by guard 1b.
 - **A second template with the same `MODULE` and `NAME`** as one already listed, by guard 2, and **a
-  second choice with the same template and `NAME`**, by guard 3. Four of those are `const`-evaluated assertions, and
-the fifth is the `ListedIn` trait bound described above. Each message names the offending type. A
-dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
-purpose.
+  second choice with the same template and `NAME`**, by guard 3.
+
+Four of those are `const`-evaluated assertions, and the fifth is the `ListedIn` trait bound described
+above. Each message names the offending type. A dispatch table written by hand gets none of that,
+which is why `adversarial-guests/` writes one on purpose.
 
 Two more rejections cover the invocation form itself. An empty `templates:` list is a compile error,
 because a package with no template exports nothing a host can reach. A missing `choices:` list is one

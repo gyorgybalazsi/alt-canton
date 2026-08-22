@@ -80,8 +80,8 @@ pub trait ListedIn<G> {}
 /// itself listed by type identity. The first four are `const`-evaluated assertions; the fifth is a
 /// trait bound.
 ///
-/// The second exists because `ListedIn` can be implemented by hand, where the bare `Listed` could
-/// not. It asks by dispatch key what guard 5 asks by type identity, so a hand-written marker cannot
+/// Guard 1b exists because `ListedIn` can be implemented by hand, where the bare `Listed` could not.
+/// It asks by dispatch key what guard 4 asks by type identity, so a hand-written marker cannot
 /// export choice keys for a template the package never lists.
 ///
 /// **The calling crate must declare `module!`**, even when every template it lists is defined in
@@ -185,6 +185,15 @@ macro_rules! guest {
             //     template to this crate's `module!`, so a choice's template that is listed is in
             //     this package by construction. It does **not** subsume guard 4, which separates
             //     two distinct Rust types that share one key.
+            //
+            //     **One member of this family stays open, and no guard closes it.** A twin type
+            //     whose marker is hand-written passes both: guard 1b because the twin's *key* is
+            //     listed, guard 4 because the impl exists. The component then answers the
+            //     per-template exports as one type and the per-choice exports as the other.
+            //     Separating them needs type identity, type identity needs a trait bound, and the
+            //     trait must be implementable in the guest crate or the cross-package pattern stops
+            //     working. Issue #38 carries it. Do not add a sixth guard here expecting to close
+            //     it — measure first.
             //
             //     The test is `>= 1`, not `== 1`, on purpose. Guard 2 owns uniqueness, and it runs
             //     after this one. With `== 1` a template listed *twice* failed here instead, and the
