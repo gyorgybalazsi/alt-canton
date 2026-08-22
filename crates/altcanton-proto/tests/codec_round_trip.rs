@@ -2,11 +2,12 @@ use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction}
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::{decode_bytes, encode_bytes, CodecError};
 use altcanton_proto::transaction as pb;
+use altcanton_model::fm;
+use altcanton_model::fieldmap::Scalar;
 use prost::Message;
-use serde_json::json;
 
 #[test]
-fn round_trip_nested_args_and_consequences() {
+fn round_trip_every_scalar_kind_and_consequences() {
     let t = Transaction {
         seed: Seed([7u8; 32]),
         submitters: vec![PartyId("alice".into())],
@@ -16,14 +17,14 @@ fn round_trip_nested_args_and_consequences() {
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
                 observers: vec![PartyId("bob".into())],
-                arguments: json!({"amount": 10, "nested": {"flag": true, "tags": ["a","b"]}}),
+                arguments: fm!{"amount" => 10i64, "flag" => true, "tags" => vec!["a", "b"]},
             }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()),
                 choice: "Transfer".into(),
                 actors: NonEmpty::one(PartyId("alice".into())),
                 choice_observers: vec![],
-                argument: json!({"to": "bob"}),
+                argument: fm!{"to" => "bob"},
                 consuming: true,
                 consequences: vec![Action::Fetch(Fetch {
                     target: ContractId("c1".into()),
@@ -32,7 +33,7 @@ fn round_trip_nested_args_and_consequences() {
             }),
         ],
     };
-    let bytes = encode_bytes(&t).unwrap();
+    let bytes = encode_bytes(&t);
     assert_eq!(t, decode_bytes(&bytes).unwrap());
 }
 
@@ -46,10 +47,10 @@ fn empty_args_round_trip() {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({}),
+            arguments: fm!{},
         })],
     };
-    assert_eq!(t, decode_bytes(&encode_bytes(&t).unwrap()).unwrap());
+    assert_eq!(t, decode_bytes(&encode_bytes(&t)).unwrap());
 }
 
 // Everything below decodes bytes a peer could put on the wire. The sequencer
@@ -123,11 +124,11 @@ fn truncated_bytes_are_a_decode_error() {
     assert!(matches!(decode_bytes(&[0xff, 0xff, 0xff]), Err(CodecError::Decode(_))));
 }
 
-// A null payload field does not survive the trip. `fieldmap::lower` treats null
-// as an absent optional and drops the leaf, so the codec cannot restore it. The
-// arguments round-trip, the nulls do not.
+// `Timestamp` is the one scalar kind the wire gained with the typed payload, and it
+// carries the same i64 an `Int` does. Only the oneof tag separates them, so a round
+// trip that came back as `Int` would look identical in every other assertion.
 #[test]
-fn null_payload_fields_are_dropped_not_preserved() {
+fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
@@ -136,12 +137,14 @@ fn null_payload_fields_are_dropped_not_preserved() {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({"kept": 1, "dropped": null}),
+            arguments: fm!{"at" => Scalar::Timestamp(1_700_000_000_000_000), "n" => 1i64},
         })],
     };
-    let back = decode_bytes(&encode_bytes(&t).unwrap()).unwrap();
+    let back = decode_bytes(&encode_bytes(&t)).unwrap();
     let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
-    assert_eq!(c.arguments, json!({"kept": 1}));
+    assert_eq!(c.arguments.0.get("at"), Some(&Scalar::Timestamp(1_700_000_000_000_000)));
+    assert_eq!(c.arguments.0.get("n"), Some(&Scalar::Int(1)));
+    assert_eq!(back, t);
 }
 
 #[test]
@@ -252,10 +255,10 @@ fn encode_writes_the_module_to_the_module_field() {
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: json!({}),
+            arguments: fm!{},
         })],
     };
-    let out = altcanton_proto::codec::encode(&t).unwrap();
+    let out = altcanton_proto::codec::encode(&t);
     let Some(pb::action::Kind::Create(c)) = &out.roots[0].kind else { panic!("expected a create") };
     assert_eq!(c.code_ref.as_ref().unwrap().module, "m");
     assert_eq!(c.code_ref.as_ref().unwrap().name, "T");
