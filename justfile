@@ -153,6 +153,11 @@ build-contracts:
 # Run it whenever you add a test to either crate, and paste the output into the table. Three
 # hand-taken readings in that section went stale as tests arrived, which is why this exists.
 #
+# **A 0 must mean "every test passed", never "nothing was measured."** Three ways it could have lied
+# and no longer can: a sabotage whose pattern matches nothing is a no-op, so `subst` fails when the
+# file does not change; a crate that fails to compile prints `did not compile` rather than 0; and
+# `cargo test` stops at the first failing target, so every run passes `--no-fail-fast`.
+#
 # It edits `crates/altcanton-contract/src/lib.rs` in place and restores it with `git checkout`, so
 # it refuses to start when that file has uncommitted changes.
 sabotage:
@@ -164,8 +169,14 @@ sabotage:
       exit 1
     fi
     reds() {
+      local args=(-q -p "$1" --no-fail-fast)
+      [ -n "${2:-}" ] && args+=(--test "$2")
+      if ! cargo test "${args[@]}" --no-run >/dev/null 2>&1; then
+        echo "did not compile"
+        return
+      fi
       local red
-      red=$(cargo test -q -p "$1" ${2:+--test "$2"} 2>&1 | grep 'FAILED$' \
+      red=$(cargo test "${args[@]}" 2>&1 | grep 'FAILED$' \
         | sed -e 's/^test //' -e 's/^tests:://' -e 's/ *-* *FAILED$//' | paste -sd, -)
       echo "${red:-0}"
     }
@@ -175,7 +186,15 @@ sabotage:
       echo "    altcanton-execution: $(reds altcanton-execution cross_package)"
     }
     # `sed -i` differs between BSD and GNU, and getting it wrong leaves a stray `lib.rs-e` behind.
-    subst() { sed -e "$1" "$lib" > "$lib.tmp" && mv "$lib.tmp" "$lib"; }
+    # `sed` exits 0 when its pattern matches nothing, so check the file actually changed: a drifted
+    # pattern would otherwise measure an unsabotaged tree and report a green suite as lost coverage.
+    subst() {
+      sed -e "$1" "$lib" > "$lib.tmp" && mv "$lib.tmp" "$lib"
+      if git diff --quiet -- "$lib"; then
+        echo "sabotage matched nothing, so nothing was measured: $1" >&2
+        exit 1
+      fi
+    }
     trap 'git checkout -- "$lib"; rm -f "$lib.tmp"' EXIT
     subst 's/Ok((code_ref(T::MODULE, T::NAME)/Ok((code_ref(T::NAME, T::MODULE)/'
     report "S1 hand T::NAME, T::MODULE to the constructor in create_args"

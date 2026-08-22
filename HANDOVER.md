@@ -168,6 +168,17 @@ eight.** That is what naming the tests buys: a count alone shows neither.
 recipe applies each sabotage, prints the failing test names per crate, and restores the file. It
 refuses to start when `lib.rs` has uncommitted changes, because it restores with `git checkout`.
 
+**A `0` in that output means every test passed, never that nothing was measured.** Three ways it
+could have lied were found by review and closed, and each guard was then made to fire:
+
+- A sabotage whose pattern matches nothing is a no-op. `sed` exits 0 on no match, so the recipe
+  fails when the file did not change.
+- A sabotage that does not compile used to print `0`, the same as full coverage loss. It prints
+  `did not compile`.
+- `cargo test` stops at the first failing target, so a failure in `tests/compile_fail.rs` never
+  reached a cell. Every run passes `--no-fail-fast`. Measured: with both targets failing, the plain
+  form reports two and `--no-fail-fast` reports three.
+
 Three readings in this section were wrong before the recipe existed. Two were taken with
 `cargo test -p altcanton-contract` alone — **a workspace run does not save you, because it stops at
 the first failing target**. The third was correct when taken and stale two commits later, in the
@@ -205,11 +216,11 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Nineteen rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and nine were run by a different reviewer: 10, and 12 to 19.**
-Eighteen of the nineteen found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Twenty rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and ten were run by a different reviewer: 10, and 12 to 20.**
+Nineteen of the twenty found something; round 5 found nothing.
 
-**Every one of the nine outside rounds found something no self-read had.** That is the number worth
+**Every one of the ten outside rounds found something no self-read had.** That is the number worth
 carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
 measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
 adds came from an outside round, not from the author.**
@@ -234,7 +245,16 @@ adds came from an outside round, not from the author.**
 | 16 | **other** | **Both helpers' `Err` branch had no test**, and round 15's own fix left three sabotage readings stale | `ea87f24` |
 | 17 | **other** | Four counts in this section contradicting each other, and a rustdoc naming a deleted symbol | `295955d` |
 | 18 | **other** | **A sabotage row stale two commits after it was written**, and a dual impl claiming coverage no test gave | `efbc629` |
-| 19 | **other** | **The table said to run a script the repo did not contain.** Plus: the helpers have no non-test caller | below |
+| 19 | **other** | **The table said to run a script the repo did not contain.** Plus: the helpers have no non-test caller | `d7a4ad7` |
+| 20 | **other** | **Three ways the new recipe could report `0` for a measurement that never happened** | below |
+
+**Round 20 is the last link in a chain worth reading whole.** Round 13 found a reading taken in one
+crate. Round 16 built a table so readings would stop going stale. Round 18 found a row of that table
+stale. Round 19 found the script the table claimed to come from was not in the repo. Round 20 found
+that the script, once written, could report `0` three different ways when nothing had been measured.
+**Each fix was correct and each one moved the same defect one level down.** A measurement apparatus
+needs the same scrutiny as the thing it measures, and it does not get it for free by being an
+apparatus.
 
 **Round 19 found the deliverable's real gap, and it took nineteen rounds to surface.** The helpers
 exist so a submitter never writes a code ref or a choice name as a string, and **the repo's only
@@ -332,13 +352,17 @@ is that script now. Re-run it when you add a test; do not edit a cell.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Nine outside rounds ran here and all nine found something ten self-reads had not**,
+  was true. **Ten outside rounds ran here and all ten found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
   `ExErr::MissingModule("Token")`: the interpreter resolves the module before any guest runs, so no
   precondition executes. The reasoning was plausible and the message was wrong. A throwaway test
   that panics with the real error takes two minutes.
+- **A `0` from a measurement script must mean "measured, found nothing", never "did not measure".**
+  `just sabotage` could report `0` three ways without measuring: a pattern that matched nothing, a
+  sabotage that did not compile, and `cargo test` stopping at the first failing target. All three
+  are closed and each guard was made to fire before it was trusted.
 - **A comparison needs a control that says it can detect anything.** This branch's fixture A/B
   reported "identical", which is also what a build that never re-ran reports. A one-character change
   to `encode` in the same file moves `counter.wasm`, and that is the reading that makes the A/B mean
