@@ -157,7 +157,7 @@ async fn write_action(
             }
             if !fm.0.is_empty() {
                 let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
-                for (k, v) in &fm.0 { props.insert(k.clone(), scalar_to_bolt(v)); }
+                for (k, v) in &fm.0 { props.insert(k.clone(), scalar_to_bolt(v)?); }
                 txn.run(query("MATCH (n:Created {contract_id:$cid}) SET n += $props")
                     .param("cid", cid).param("props", props))
                     .await.map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -178,7 +178,7 @@ async fn write_action(
             // reserved-name guard is needed here (unlike the Create branch).
             if !fm.0.is_empty() {
                 let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
-                for (k, v) in &fm.0 { props.insert(format!("arg.{k}"), scalar_to_bolt(v)); }
+                for (k, v) in &fm.0 { props.insert(format!("arg.{k}"), scalar_to_bolt(v)?); }
                 txn.run(tmp(query("MATCH (n {tmp_offset:$tmp_offset, tmp_idx:$tmp_idx}) SET n += $props"))
                     .param("props", props))
                     .await.map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -276,25 +276,43 @@ async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str,
     Ok(())
 }
 
-fn scalar_to_bolt(s: &altcanton_model::Scalar) -> neo4rs::BoltType {
+fn scalar_to_bolt(s: &altcanton_model::Scalar) -> Result<neo4rs::BoltType, StoreError> {
     use altcanton_model::Scalar::*;
-    match s {
+    Ok(match s {
         Int(i) => (*i).into(),
         Bool(b) => (*b).into(),
         Str(s) => s.clone().into(),
         List(items) => {
-            // Neo4j arrays are homogeneous scalars; nested lists are not expected in payloads.
-            let vals: Vec<neo4rs::BoltType> = items.iter().map(scalar_to_bolt).collect();
+            // Neo4j refuses a collection inside a collection:
+            // `Neo.ClientError.Statement.TypeError`. A peer can build one, because
+            // `proto_to_scalar` recurses into `ValueList` and nothing between the wire and
+            // here flattens it. Report it rather than let Neo4j refuse it, because a store
+            // error stops the node and a peer must not be able to halt one.
+            let vals: Vec<neo4rs::BoltType> = items.iter()
+                .map(|it| match it {
+                    List(_) => Err(StoreError::Backend(
+                        "a nested list is not storable as a Neo4j property".into())),
+                    other => scalar_to_bolt(other),
+                })
+                .collect::<Result<_, _>>()?;
             vals.into()
         }
         // A Neo4j temporal value, not an integer, so a Cypher reader sees a datetime.
         // `BoltDateTime`'s fields are pub(crate) and its only public constructor is
         // `From<DateTime<FixedOffset>>`, so chrono is unavoidable here.
+        //
+        // **Fallible on purpose.** chrono represents about plus or minus 262,000 years and
+        // an i64 of micros spans about 292,000, so `i64::MAX` and `i64::MIN` have no
+        // datetime. Substituting one would store the Unix epoch for a value the contract
+        // id was hashed from, and the store's copy would disagree with its own id in
+        // silence. Report it instead.
         Timestamp(t) => {
-            let dt = chrono::DateTime::from_timestamp_micros(*t)
-                .unwrap_or_else(chrono::DateTime::<chrono::Utc>::default)
-                .fixed_offset();
-            neo4rs::BoltType::from(dt)
+            let dt = chrono::DateTime::from_timestamp_micros(*t).ok_or_else(|| {
+                StoreError::Backend(format!(
+                    "timestamp {t} is outside the range a Neo4j temporal value can hold"
+                ))
+            })?;
+            neo4rs::BoltType::from(dt.fixed_offset())
         }
-    }
+    })
 }

@@ -248,6 +248,46 @@ async fn resolve_contract_reconstructs_the_payload_including_a_timestamp() {
     assert!(row.active);
 }
 
+/// chrono represents about plus or minus 262,000 years; an i64 of micros spans about
+/// 292,000. `i64::MAX` therefore has no datetime. Substituting one would store the Unix
+/// epoch for a value the contract id was hashed from, so the store's copy would disagree
+/// with its own content-addressed id, in silence. It reports instead.
+#[tokio::test]
+async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-farfuture".into()), code_ref: CodeRef::new("m", "Iou"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"at" => altcanton_model::Scalar::Timestamp(i64::MAX)},
+        })] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("outside the range"), "{err:?}");
+
+    // And nothing was stored under a substituted value.
+    assert!(store.resolve_contract(&ContractId("cid-farfuture".into())).await.unwrap().is_none());
+}
+
+/// Neo4j refuses a collection inside a collection. A peer can build one, because the
+/// codec recurses into `ValueList` and nothing flattens it now that `lower` is gone from
+/// this path. The store names the fault itself rather than passing Neo4j something it will
+/// refuse with `Neo.ClientError.Statement.TypeError`.
+#[tokio::test]
+async fn a_nested_list_is_reported_rather_than_handed_to_neo4j() {
+    use altcanton_model::Scalar;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("cid-nested".into()), code_ref: CodeRef::new("m", "Iou"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"xs" => Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])])},
+        })] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("nested list"), "{err:?}");
+}
+
 #[tokio::test]
 async fn created_node_has_native_typed_properties() {
     let (_c, store) = start().await; // `start()` is the existing testcontainer helper at integration.rs:4

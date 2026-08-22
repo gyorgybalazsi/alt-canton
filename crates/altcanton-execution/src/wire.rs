@@ -37,10 +37,6 @@ pub struct Claim {
     pub choice: Option<String>,
 }
 
-impl Claim {
-    /// The empty claim, for a caller that names nothing.
-    pub fn none() -> Self { Self::default() }
-}
 
 /// The host resolved one code ref; the caller claimed another. They must match.
 ///

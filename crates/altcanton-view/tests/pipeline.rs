@@ -307,6 +307,71 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     }
 }
 
+/// A peer can put any i64 in a timestamp leaf, and chrono cannot represent every one.
+/// Left to the write path that is a store error, and a store error stops the node — so one
+/// peer could halt every participant with a single far-future timestamp. It rejects the
+/// transaction instead, exactly as a reserved field name does.
+#[tokio::test]
+async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    for t in [i64::MAX, i64::MIN] {
+        let tx = create_with_payload("cx", "alice",
+            fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(t)});
+        let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+        assert!(
+            matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
+            "timestamp {t} should reject, not error: got {outcome:?}"
+        );
+        assert_eq!(count_label(&store, "Created").await, 0);
+        store.inner.graph
+            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 0"))
+            .await.unwrap();
+    }
+}
+
+/// The control for the test above: a timestamp chrono *can* represent applies and stores.
+/// Without it, a check that rejected every timestamp would read the same.
+#[tokio::test]
+async fn a_representable_timestamp_still_applies() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let tx = create_with_payload("cx", "alice",
+        fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
+    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
+    assert_eq!(count_label(&store, "Created").await, 1);
+}
+
+/// A peer can nest a list: `proto_to_scalar` recurses into `ValueList`, and the model's
+/// `Scalar::List` holds `Vec<Scalar>`. Nothing between the wire and Neo4j flattens it now
+/// that `lower` is gone from the commit path.
+#[tokio::test]
+async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::fieldmap::Scalar;
+    let nested = Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])]);
+    let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
+    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    println!("OUTCOME: {outcome:?}");
+    assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
+}
+
+/// The control for the test above: a flat list is a perfectly good Neo4j property, so a
+/// check that rejected every list would read the same as one that rejects only nesting.
+#[tokio::test]
+async fn a_flat_list_still_applies() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::fieldmap::Scalar;
+    let flat = Scalar::List(vec![Scalar::Str("x".into()), Scalar::Str("y".into())]);
+    let tx = create_with_payload("cx", "alice", fm!{"xs" => flat});
+    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
+    assert_eq!(count_label(&store, "Created").await, 1);
+}
+
 /// Contract ids arrive from the wire as arbitrary strings and nothing re-derives
 /// them, so a peer can reuse one. That must reject: writing it would violate the
 /// uniqueness constraint, and the resulting store error would stop the node.
