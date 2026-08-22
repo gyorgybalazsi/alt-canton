@@ -702,9 +702,11 @@ Recorded so nobody re-opens them by accident, and so the pilot can veto any of t
 
 - **`num` accepts `i64` only**, not `i32` or `u32`. Daml has one integer type, and one
   numeric type in payloads is clearer for an author than three. One trait impl either way.
-- **The derive is `#[derive(Payload)]`**, re-exported from `altcanton-contract` as
-  `DerivePayload` so it does not clash with the `Payload` struct. All three sealed traits
-  live in `altcanton-contract`, the only possible home, because a guest must see them.
+- **The derive is `#[derive(Payload)]`**, re-exported under its own name. An earlier draft
+  aliased it to avoid a clash with the `Payload` struct; there is no clash, because a derive
+  lives in the macro namespace and a struct in the type namespace. serde ships trait
+  `Serialize` beside derive `Serialize` the same way. All three sealed traits live in
+  `altcanton-contract`, the only possible home, because a guest must see them.
 - **A single bad field produces three diagnostics**, and this design accepts that. They come
   from the field assertion, the write path and the read path, and the ten `trybuild` cases
   pin all three. An earlier draft of this section claimed the derive suppresses the
