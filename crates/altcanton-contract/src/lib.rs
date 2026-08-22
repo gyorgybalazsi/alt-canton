@@ -83,9 +83,9 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 /// earlier attempt put constructors on `Command` instead, and this restores what was specified.
 ///
 /// **The module and the name are both `&'static str`, so a caller can swap them.** Writing
-/// `CodeRef::new(name, module)` compiles, and the host then rejects a command naming code nobody
-/// wrote. Nothing here can close that, because only the caller builds the `CodeRef`. Issue #42
-/// carries it.
+/// `CodeRef::new(name, module)` compiles. Nothing here can close that, because only the caller
+/// builds the `CodeRef`. The host rejects the swapped pair before any guest runs, with
+/// `ExErr::MissingModule`. Issue #42 carries it.
 ///
 /// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
 /// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an

@@ -467,8 +467,8 @@ which is the shape the dispatch-codegen spec's §14 item 5 asked for.
 string carries the hazard a code ref written as a string did.
 
 Both return `Result`, because a template is an arbitrary author type and JSON cannot carry every
-Rust value. The untyped form reports the same failure through `ExErr::Trap`, so the helpers return
-it rather than aborting.
+Rust value. They return the error rather than panicking: a helper a submitter is told to prefer
+should not be less robust than the pair it replaces.
 
 **Serialization fails less often than you would expect, and that is the sharp edge.** Measured
 against `serde_json` 1: an out-of-range `i128` errors, but a non-finite `f64` becomes `null` and an
@@ -489,10 +489,11 @@ the *other* package's choice with the argument decoded as its type. Name a choic
 to its own template, and the collision stays unlikely. Issue #40 carries it.
 
 **One hazard survives at the call site: the module and the name are both `&'static str`.** A client
-that writes `CodeRef::new(name, module)` compiles, and the host then rejects a command naming code
-nobody wrote. The helper cannot close it, because only the client can build the `CodeRef`. Issue #42
-carries it, and it is what §14's placement costs: constructors on `Command` had no such pair to
-swap.
+that writes `CodeRef::new(name, module)` compiles. The helper cannot close it, because only the
+client can build the `CodeRef`. It fails early rather than subtly: measured, a swapped pair gives
+`ExErr::MissingModule("Token")`, because the interpreter resolves the module against its registry
+before any guest runs. Issue #42 carries it, and it is what §14's placement costs: constructors on
+`Command` had no such pair to swap.
 
 Writing both halves by hand is the hazard the guests carried before `guest!` derived their dispatch.
 A typo in either half compiles.

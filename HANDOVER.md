@@ -37,9 +37,9 @@ type the `token` component compiles. Drop them and that end-to-end proof has to 
 
 **One hazard survives that the constructors did not have.** `create_args` returns the module and the
 name as two `&'static str`, so a client writing `CodeRef::new(name, module)` compiles. Only the
-client can build the `CodeRef`, so the helper cannot close it. It fails loudly on the first run —
-`unknown template`, naming the swapped pair. **Issue #42 carries it, and it is what §14's placement
-costs.** Do not try to close it with a check inside `altcanton-contract`; that crate cannot see a
+client can build the `CodeRef`, so the helper cannot close it. It fails before any guest runs, with
+`ExErr::MissingModule("Token")` — measured, not reasoned about, because the interpreter resolves the
+module against its registry first. **Issue #42 carries it, and it is what §14's placement costs.** Do not try to close it with a check inside `altcanton-contract`; that crate cannot see a
 `CodeRef`.
 
 **The two doc samples are `ignore`d.** They name `altcanton_execution::interp::Command` and
@@ -59,6 +59,11 @@ Measure the suite in five groups, never one command.
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 7 passed | 7 |
 | `just lint` | exit 0, 7 warnings | the same 7 |
+
+The `main` column is PR #35's own measured table, which was taken on the branch that became
+`69d132c`. The ignored figure is derived rather than re-run: this branch's `altcanton_contract`
+doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
+there and one in `altcanton_contract_macros`.
 
 **No count moves and no test is added.** The two item-5 tests are the same two, rewritten to call the
 helpers. The two extra ignored tests are the two new `ignore`d doc samples. A branch that adds no
@@ -149,6 +154,11 @@ made without them.
   Guard removal turns exactly its own ui case red. Sabotaging `Mint` to create a `Listing` fails the
   create-direction test **on the code ref while the call still succeeds**, which is why the assertion
   had to be the routing one.
+- **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
+  gives `Precondition on Token#token failed: unknown template`. Running it gives
+  `ExErr::MissingModule("Token")`: the interpreter resolves the module before any guest runs, so no
+  precondition executes. The reasoning was plausible and the message was wrong. A throwaway test
+  that panics with the real error takes two minutes.
 - **A comparison needs a control that says it can detect anything.** This branch's fixture A/B
   reported "identical", which is also what a build that never re-ran reports. A one-character change
   to `encode` in the same file moves `counter.wasm`, and that is the reading that makes the A/B mean
