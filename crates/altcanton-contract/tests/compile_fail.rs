@@ -25,11 +25,12 @@
 //! `module!` declaration that guard 1 made a requirement of invoking `guest!` at all.
 //!
 //! `payload*` covers the bans `#[derive(Payload)]` and the three sealed payload traits
-//! enforce: an unnamed (tuple-struct) field, a non-ASCII field identifier — which would
-//! otherwise render identically to a different one and go unnoticed — a scalar the boundary has
-//! no representation for (`f64`, `u64`), a type alias hiding one of those — proving the bound
-//! resolves the alias rather than reading the name written in the struct — a dynamic-key map,
-//! the nesting shapes `PayloadInner`/`PayloadScalar` are missing on purpose
+//! enforce: an unnamed (tuple-struct) field, a generic struct — its field names and types are a
+//! wire identity, so a type parameter has no wire meaning — a non-ASCII field identifier — which
+//! would otherwise render identically to a different one and go unnoticed — a scalar the
+//! boundary has no representation for (`f64`, `u64`), a type alias hiding one of those — proving
+//! the bound resolves the alias rather than reading the name written in the struct — a
+//! dynamic-key map, the nesting shapes `PayloadInner`/`PayloadScalar` are missing on purpose
 //! (`Option<Option<_>>`, `Vec<Option<_>>`, `Vec<Vec<_>>`), a derived struct nested as another
 //! payload's field, and a downstream crate hand-implementing `PayloadField` for a type the
 //! derive never touched. The last proves the traits are sealed against an outside `impl`, not

@@ -1,0 +1,5 @@
+error: a payload struct may not be generic: its field names and types are a wire identity
+  --> tests/ui/payload_generic_struct.rs:12:16
+   |
+12 | pub struct Bad<T> {
+   |                ^
