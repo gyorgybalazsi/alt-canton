@@ -390,9 +390,9 @@ wire; only the guest that made the nested call consumes it. So it needs no code 
 identity. It still gets a type, because the pilot rejected leaving any byte channel
 untyped.
 
-**Every result in the repo is one of two things.** Measured across all nine choices in
-`example-contracts` and `adversarial-guests`: two return `Ok(Vec::new())`, and seven return
-a contract id as raw string bytes. None uses JSON today.
+**Every result in the repo is one of two things.** Measured across every choice in
+`example-contracts` and `adversarial-guests` on 2026-08-22: some return `Ok(Vec::new())`,
+and the rest return a contract id as raw string bytes. None uses JSON today.
 
 `Choice` gains an associated type:
 
@@ -411,8 +411,8 @@ implementations that picked different names would not interoperate. The derive a
 
 It cannot be blanket-implemented for every `PayloadField`, because that impl would overlap
 the `()` one and coherence cannot prove `()` is not a `PayloadField`. So `type Result = ()`
-and `type Result = ContractId` both work with no wrapper struct, which covers all nine
-cases in the repo.
+and `type Result = ContractId` both work with no wrapper struct, which covers every choice
+in the repo.
 
 **A leaf list rather than `option<scalar>`**, because it reuses the payload vocabulary and
 leaves room for a result with more than one value. That costs nothing today and avoids a
@@ -710,15 +710,15 @@ Recorded so nobody re-opens them by accident, and so the pilot can veto any of t
   `Serialize` beside derive `Serialize` the same way. All three sealed traits live in
   `altcanton-contract`, the only possible home, because a guest must see them.
 - **A single bad field produces three diagnostics**, and this design accepts that. They come
-  from the field assertion, the write path and the read path, and the ten `trybuild` cases
-  pin all three. An earlier draft of this section claimed the derive suppresses the
+  from the field assertion, the write path and the read path, and the `trybuild` cases pin
+  all three. An earlier draft of this section claimed the derive suppresses the
   redundant two; it does not, and no task ever implemented it — the claim was written from
   a spike measurement and never checked against the derive. The first diagnostic names the
   offending type, which is the one an author reads.
   **A follow-up worth measuring:** moving the bounds onto the `impl` itself as a
   `where` clause may collapse them to one per bad field, because the body's uses would then
   be satisfied by the clause. That is unverified, and changing it after the `.stderr` files
-  land costs a full regenerate-and-re-read of all ten.
+  land costs a full regenerate-and-re-read of every one.
 
 ### 19.3 Named, not scoped
 
