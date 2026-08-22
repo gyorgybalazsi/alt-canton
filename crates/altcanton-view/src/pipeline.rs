@@ -89,6 +89,12 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             Action::Fetch(_) => continue,
         };
         for (k, v) in args.0.iter() {
+            // Neo4j: `Neo.ClientError.Schema.TokenNameError`. The codec rejects this on
+            // the way in, so a peer's transaction cannot carry one; this keeps the rule
+            // with its two neighbours for a locally-built transaction.
+            if k.is_empty() {
+                return Err("a payload field has an empty name".to_string());
+            }
             let key = format!("{prefix}{k}");
             if RESERVED.contains(&key.as_str()) {
                 return Err(format!("payload field `{key}` collides with a structural property"));

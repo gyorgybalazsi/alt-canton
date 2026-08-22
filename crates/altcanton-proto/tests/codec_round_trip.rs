@@ -147,6 +147,89 @@ fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     assert_eq!(back, t);
 }
 
+// A guest's leaves are checked in `altcanton_execution::wire`. A peer's arrive through the
+// codec, and were checked nowhere until these two.
+
+/// An empty field name reaches Neo4j as a property name, and it answers
+/// `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
+/// the node — so one peer could halt every participant with one nameless field.
+#[test]
+fn an_empty_payload_field_name_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![pb::FieldEntry {
+                    key: String::new(),
+                    value: Some(pb::Value { v: Some(pb::value::V::Int(1)) }),
+                }],
+            })),
+        }],
+    };
+    assert_eq!(
+        decode_bytes(&p.encode_to_vec()),
+        Err(CodecError::BadFieldName(String::new())),
+    );
+}
+
+/// A repeated name silently overwrote, because the field map is a `BTreeMap`. The decoded
+/// payload then held fewer fields than the message listed, and nothing said so.
+#[test]
+fn a_repeated_payload_field_name_is_rejected_rather_than_overwriting() {
+    let entry = |k: &str, n: i64| pb::FieldEntry {
+        key: k.into(),
+        value: Some(pb::Value { v: Some(pb::value::V::Int(n)) }),
+    };
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![entry("a", 1), entry("a", 2)],
+            })),
+        }],
+    };
+    assert_eq!(
+        decode_bytes(&p.encode_to_vec()),
+        Err(CodecError::BadFieldName("a".into())),
+    );
+}
+
+/// The control for both: two distinct, non-empty names decode. Without it a check that
+/// rejected every payload would read the same.
+#[test]
+fn two_distinct_field_names_still_decode() {
+    let entry = |k: &str, n: i64| pb::FieldEntry {
+        key: k.into(),
+        value: Some(pb::Value { v: Some(pb::value::V::Int(n)) }),
+    };
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![entry("a", 1), entry("b", 2)],
+            })),
+        }],
+    };
+    let back = decode_bytes(&p.encode_to_vec()).unwrap();
+    let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.arguments, fm!{"a" => 1i64, "b" => 2i64});
+}
+
 #[test]
 fn a_create_with_no_signatory_is_rejected_on_decode() {
     // A peer's transaction reaches the model types through this codec, before

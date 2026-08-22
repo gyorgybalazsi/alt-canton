@@ -354,7 +354,6 @@ async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
     let nested = Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
     let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
-    println!("OUTCOME: {outcome:?}");
     assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
 }
 

@@ -28,6 +28,9 @@ pub enum CodecError {
     /// A required-authorizer set arrived empty. Carries the field's path, for
     /// example `Create.signatories`.
     EmptyPartySet(&'static str),
+    /// A payload field name the store cannot hold, or two entries sharing one name.
+    /// Carries the offending name.
+    BadFieldName(String),
 }
 
 impl std::fmt::Display for CodecError {
@@ -37,6 +40,7 @@ impl std::fmt::Display for CodecError {
             CodecError::BadSeedLength(n) => write!(f, "seed is {n} bytes, expected 32"),
             CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
             CodecError::EmptyPartySet(path) => write!(f, "party set {path} must not be empty"),
+            CodecError::BadFieldName(k) => write!(f, "payload field name `{k}` is empty or repeated"),
         }
     }
 }
@@ -84,13 +88,33 @@ fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
         .collect()
 }
 
-// Still fallible: `FieldEntry.value` and `Value.v` are both optional on the wire,
-// and proto3 cannot make either required.
+// Still fallible: `FieldEntry.value` and `Value.v` are both optional on the wire, and
+// proto3 cannot make either required.
+//
+// **Two of the guest boundary's three leaf-name rules are enforced here too.** A guest's
+// leaves are checked in `altcanton_execution::wire`; a peer's arrive through this function
+// and were checked nowhere. Both faults are real:
+//
+// - An **empty** name reaches Neo4j as a property name and it answers
+//   `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
+//   the node — so one peer could halt every participant with one nameless field. Measured.
+// - A **repeated** name silently overwrote, because the field map is a `BTreeMap`. The
+//   decoded payload then held fewer fields than the message listed, with no error.
+//
+// The third rule, no dot, is deliberately **not** enforced here. A dotted property name is
+// something Neo4j stores without complaint — measured — so a peer sending one is unusual
+// rather than harmful. Flatness is a rule about what a guest may *build*, and tightening the
+// wire beyond a measured harm is a protocol change, not a bug fix.
 fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError> {
     let mut m = std::collections::BTreeMap::new();
     for e in entries {
+        if e.key.is_empty() {
+            return Err(CodecError::BadFieldName(e.key.clone()));
+        }
         let v = e.value.as_ref().ok_or(CodecError::MissingField("FieldEntry.value"))?;
-        m.insert(e.key.clone(), proto_to_scalar(v)?);
+        if m.insert(e.key.clone(), proto_to_scalar(v)?).is_some() {
+            return Err(CodecError::BadFieldName(e.key.clone()));
+        }
     }
     Ok(FieldMap(m))
 }
