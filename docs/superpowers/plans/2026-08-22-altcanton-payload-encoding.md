@@ -516,10 +516,8 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     for f in fields {
         let id = f.ident.as_ref().expect("named");
         let ty = &f.ty;
+        // No dot check: `f.ident` is a `syn::Ident`, which cannot contain one.
         let path = id.to_string();
-        if path.contains('.') {
-            return Err(Error::new(id.span(), "a payload field name cannot contain a dot"));
-        }
         asserts.push(quote! {
             const _: fn() = || {
                 fn assert_field<T: ::altcanton_contract::PayloadField>() {}
