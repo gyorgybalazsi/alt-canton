@@ -193,11 +193,14 @@ mod tests {
         }
     }
 
-    // Serializing this fails: `serde_json` rejects an `i128` outside `i64`/`u64`. It is the case
-    // both helpers' rustdoc names, and without it their `Err` branch has no test — replacing either
-    // `?` with `.unwrap()` left the whole workspace green. It implements both traits, which the
-    // `Template` rustdoc says is legal as long as a caller qualifies `NAME`; that both helpers
-    // accept it is the example.
+    // Serializing an `i128` outside `i64`/`u64` fails, which is the case both helpers' rustdoc
+    // names. Without it their `Err` branch has no test: replacing either `?` with `.unwrap()` left
+    // the whole workspace green.
+    //
+    // It implements both traits, which the `Template` rustdoc says is legal, and the two `NAME`s
+    // differ on purpose. A helper reading the other trait's constant would answer `VastChoice`
+    // where `Vast` is expected, or the reverse, so the dual impl is covered rather than merely
+    // present.
     #[derive(Serialize, Deserialize)] struct Vast { big: i128 }
     impl Template for Vast {
         const MODULE: &'static str = "sample";
@@ -205,7 +208,7 @@ mod tests {
         fn signatories(&self) -> Vec<Party> { Vec::new() }
     }
     impl Choice for Vast {
-        type Tpl = Sample; const NAME: &'static str = "Vast"; const CONSUMING: bool = false;
+        type Tpl = Sample; const NAME: &'static str = "VastChoice"; const CONSUMING: bool = false;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
         fn exercise(self, _l: &dyn Ledger, _t: Sample) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
     }
@@ -254,6 +257,16 @@ mod tests {
         let (choice, arg) = exercise_args(&Rename { to: "bob".into() }).unwrap();
         assert_eq!(choice, "Rename");
         assert_eq!(arg, serde_json::json!({ "to": "bob" }));
+    }
+
+    // `Vast` implements `Template` and `Choice` with different `NAME`s, so this pins that each
+    // helper reads its own trait's constant on a type carrying both.
+    #[test]
+    fn each_helper_reads_its_own_traits_name_on_a_type_implementing_both() {
+        let (pair, _) = create_args(&Vast { big: 1 }, |m, n| (m, n)).unwrap();
+        assert_eq!(pair, ("sample", "Vast"));
+        let (choice, _) = exercise_args(&Vast { big: 1 }).unwrap();
+        assert_eq!(choice, "VastChoice");
     }
 
     // Both helpers promise to return the error rather than panic. Replacing either `?` with

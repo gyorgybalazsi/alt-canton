@@ -82,7 +82,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `69d132c` |
 |---|---|---|
-| non-Docker workspace | **210 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
+| non-Docker workspace | **211 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -105,7 +105,7 @@ The `main` column is PR #35's own measured table, which was taken on the branch 
 doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
 there and one in `altcanton_contract_macros`.
 
-**The group gains exactly five, and all five are unit tests in `altcanton-contract`.** The two
+**The group gains exactly six, and all six are unit tests in `altcanton-contract`.** The two
 item-5 tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move
 no count. The two extra ignored tests are the two new `ignore`d doc samples.
 
@@ -127,7 +127,7 @@ either `?` with `.unwrap()` left the whole workspace green. `Vast { big: i128 }`
 It implements `Template` and `Choice` both, which the `Template` rustdoc says is legal, so one type
 serves both helpers and the dual impl gets an example at the same time.
 
-**Three of the five came from a reviewer other than the author**, and each closed a documented
+**Four of the six came from a reviewer other than the author**, and each closed a documented
 behaviour no test could falsify. Grep the rustdoc for what it promises and ask which test would go
 red if the promise broke.
 
@@ -147,22 +147,27 @@ that is not a code change.
 ## Evidence the tests can fail
 
 Each sabotage was run one at a time, against **both** crates by name, with the file restored from
-`HEAD` afterwards and checked. Every count below is a reading, not an inference. The suite holds five
-`create_args`/`exercise_args` tests in `altcanton-contract` and two in `altcanton-execution`.
+`HEAD` afterwards and checked byte-identical. **Every cell below was re-read at this commit by one
+script**, `each sabotage x each crate`, because a reading taken by hand goes stale the moment a test
+is added. The suite holds six `create_args`/`exercise_args` tests in `altcanton-contract` and two in
+`altcanton-execution`.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` |
 |---|---|---|
-| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 1 red: `left: ("Sample", "sample")` | 1 red: `left: CodeRef { module: "Token", name: "token" }` |
-| Discard `arg` in `exercise_args`, answer `Value::Null` | 1 red: `left: Null / right: Object {"to": String("bob")}` | 1 red: `Transfer` will not decode from `null`, so `controllers` rejects |
-| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 2 red: `right: "Rename"` and `right: "Bump"` | 1 red: `left: "Token" / right: "Transfer"` |
-| Replace `create_args`' `?` with `.unwrap()` | 1 red: the `Err`-path test panics | 0 |
-| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: the `Err`-path test panics | 0 |
+| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_…`, `each_helper_reads_…` | 1 red: `a_client_builds_a_create_command_…` |
+| Discard `arg` in `exercise_args`, answer `Value::Null` | 2 red: `exercise_args_reads_…`, `exercise_args_returns_…` | 1 red: `a_client_builds_an_exercise_command_…` |
+| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 3 red: `exercise_args_reads_…`, `exercise_args_answers_null_…`, `each_helper_reads_…` | 1 red: `a_client_builds_an_exercise_command_…` |
+| Replace `create_args`' `?` with `.unwrap()` | 1 red: `create_args_returns_…` | 0 |
+| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: `exercise_args_returns_…` | 0 |
 
-**Run each sabotage against every crate that could see it, and re-read every count after adding a
-test.** Two readings in this section were wrong before this table existed, both the same way: taken
-with `cargo test -p altcanton-contract` alone. **A workspace run does not save you** — it stops at
-the first failing target, so the second crate never runs. The second time, the wrong reading sat four
-lines below the warning against making it.
+**Each of the eight helper tests is reddened by at least one sabotage, and no sabotage reddens all
+eight.** That is what naming the tests buys: a count alone shows neither.
+
+**Read this table from a script, never by hand, and re-run it whenever a test is added.** Three
+readings in this section were wrong before it existed. Two were taken with
+`cargo test -p altcanton-contract` alone — **a workspace run does not save you, because it stops at
+the first failing target**. The third was correct when taken and stale two commits later, which is
+why the counts now come from one run rather than five sessions of memory.
 
 The fixture A/B carries its own control, described above.
 
@@ -196,14 +201,14 @@ made without them.
 
 ## Review rounds
 
-Copilot review is not enabled on this repo and the repo has no CI. **Seventeen rounds ran. Ten were
-self-reads — rounds 1 to 9 and 11 — and seven were run by a different reviewer: 10, and 12 to 17.**
-Sixteen of the seventeen found something; round 5 found nothing.
+Copilot review is not enabled on this repo and the repo has no CI. **Eighteen rounds ran. Ten were
+self-reads — rounds 1 to 9 and 11 — and eight were run by a different reviewer: 10, and 12 to 18.**
+Seventeen of the eighteen found something; round 5 found nothing.
 
-**Every one of the seven outside rounds found something no self-read had.** That is the number worth
-carrying. The self-reads found wording. The outside rounds found the design gap, both wrong
-measurements, the unnamed hazard, and all three untestable promises. **Three of the five tests this
-branch adds came from an outside round, not from the author.**
+**Every one of the eight outside rounds found something no self-read had.** That is the number worth
+carrying. The self-reads found wording. The outside rounds found the design gap, all three wrong
+measurements, the unnamed hazard, and every untestable promise. **Four of the six tests this branch
+adds came from an outside round, not from the author.**
 
 | Round | Reader | What it found | Commit |
 |---|---|---|---|
@@ -223,7 +228,13 @@ branch adds came from an outside round, not from the author.**
 | 14 | **other** | **A mis-pairing hazard the deleted constructors did not have, named by no document** | `55efc50` |
 | 15 | **other** | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | `1ba7eca` |
 | 16 | **other** | **Both helpers' `Err` branch had no test**, and round 15's own fix left three sabotage readings stale | `ea87f24` |
-| 17 | **other** | Four counts in this section contradicting each other, and a rustdoc naming a deleted symbol | below |
+| 17 | **other** | Four counts in this section contradicting each other, and a rustdoc naming a deleted symbol | `295955d` |
+| 18 | **other** | **A sabotage row stale two commits after it was written**, and a dual impl claiming coverage no test gave | below |
+
+**Round 18 is the sharpest small one.** Round 16 built the sabotage table precisely because prose
+readings kept going stale, and round 18 found one of its rows stale two commits later — the row's
+own sabotage had started reddening a test round 16 itself added. **A table typed by hand is prose
+in a grid.** The cells now come from one script.
 
 **Round 10 is the one worth carrying.** Nine self-read rounds accepted a premise none of them
 tested: that `altcanton-contract` cannot close the swap hazard, because it cannot build a `CodeRef`.
@@ -256,8 +267,10 @@ return rather than panic; replacing either `?` with `.unwrap()` left the whole w
 **A measured count goes stale the moment a test is added.** Round 13 found a sabotage reading taken
 in one crate of two. Round 16 found three readings stale after round 15 added a test — one of them
 wrong in exactly the way round 13 had called out, four lines below this document's own warning
-against it. The readings are a table now, one row per sabotage and one column per crate, because a
-prose sentence per sabotage is what kept going stale.
+against it. **Round 18 then found a row of the table built to stop that, stale two commits after it
+was written**, because the table's cells were still typed by hand. Every cell now comes from one
+script that runs each sabotage against each crate and prints the failing test names. Re-run it when
+you add a test; do not edit a cell.
 
 ## Repo facts worth knowing before you touch anything
 
@@ -307,7 +320,7 @@ prose sentence per sabotage is what kept going stale.
 - **A reviewer who shares your premises cannot test them.** Nine self-read rounds on this branch
   polished the description of a gap that a tenth round, run by someone else, closed in one edit.
   Each round checked what the last round changed and never re-asked whether the premise underneath
-  was true. **Seven outside rounds ran here and all seven found something ten self-reads had not**,
+  was true. **Eight outside rounds ran here and all eight found something ten self-reads had not**,
   so one outside round is the floor, not the target. Keep asking for them while they keep finding.
 - **Do not state an error message you have not seen.** Issue #42 was filed saying a swapped code ref
   gives `Precondition on Token#token failed: unknown template`. Running it gives
