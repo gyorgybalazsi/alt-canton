@@ -195,9 +195,6 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
         let id = f.ident.as_ref().expect("named");
         let ty = &f.ty;
         let path = id.to_string();
-        if path.contains('.') {
-            return Err(Error::new(id.span(), "a payload field name cannot contain a dot"));
-        }
         asserts.push(quote! {
             const _: fn() = || {
                 fn assert_field<T: ::altcanton_contract::PayloadField>() {}
@@ -423,7 +420,7 @@ mod tests {
     fn a_unit_struct_derives_and_emits_no_leaf() {
         let out = payload_impl(syn::parse_quote! { pub struct Archive; }).unwrap().to_string();
         assert!(out.contains("impl :: altcanton_contract :: ToPayload for Archive"), "{out}");
-        assert_eq!(out.matches("assert_field").count(), 0, "{out}");
+        assert_eq!(out.matches("assert_field ::").count(), 0, "{out}");
     }
 
     #[test]
@@ -440,10 +437,11 @@ mod tests {
         let out = payload_impl(syn::parse_quote! {
             pub struct Iou { pub owner: String, pub amount: i64 }
         }).unwrap().to_string();
-        // Each field's assertion block names `assert_field` twice: once in the
-        // local `fn assert_field<T: ...>() {}` and once in the call that uses
-        // it. Two fields, two occurrences each.
-        assert_eq!(out.matches("assert_field").count(), 4, "{out}");
+        // Count the call form (`assert_field ::<...>()`), not the bare identifier: the
+        // local `fn assert_field<T: ...>() {}` declaration also contains the identifier,
+        // so counting it too would double the count and couple the test to that
+        // incidental repetition rather than to "one call per field".
+        assert_eq!(out.matches("assert_field ::").count(), 2, "{out}");
         assert!(out.contains("\"owner\""), "{out}");
         assert!(out.contains("\"amount\""), "{out}");
     }
