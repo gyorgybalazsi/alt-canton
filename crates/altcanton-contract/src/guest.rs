@@ -74,10 +74,13 @@ pub trait ListedIn<G> {}
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
 /// The four per-choice exports iterate `choices`; the three per-template exports iterate
-/// `templates`. Four guards keep the two lists honest: every listed template belongs to the package
-/// this crate's `module!` declares, no two templates share a dispatch key, no two choices share one,
-/// and every listed choice's template is itself listed. The first three are `const`-evaluated
-/// assertions; the fourth is a trait bound.
+/// `templates`. Five guards keep the two lists honest: every listed template belongs to the package
+/// this crate's `module!` declares, so does every listed choice's template, no two templates share a
+/// dispatch key, no two choices share one, and every listed choice's template is itself listed. The
+/// first four are `const`-evaluated assertions; the fifth is a trait bound.
+///
+/// The second exists because `ListedIn` can be implemented by hand, where the bare `Listed` could
+/// not. It stops a crate listing nothing and still exporting another package's choice key.
 ///
 /// **The calling crate must declare `module!`**, even when every template it lists is defined in
 /// another crate. Guard 1 reads that declaration.
@@ -156,6 +159,31 @@ macro_rules! guest {
                 $crate::str_eq(<$tpl as $crate::Template>::MODULE, crate::__ALTCANTON_MODULE),
                 concat!("guest!: ", stringify!($tpl),
                         " belongs to a different package than this crate's module!() declares")
+            );)*
+
+            // 1b. every listed choice's template belongs to this package too.
+            //
+            //     Guard 1 above reads `templates:`. This reads `choices:`, and it exists because
+            //     `ListedIn<AltcantonGuest>` is implementable by hand. The bare `Listed` was not:
+            //     `impl Listed for Token` needed a local `Token`, and the orphan rule rejected the
+            //     rest with `E0117`. The parameter removes that, deliberately, because it is what
+            //     lets a component list a library crate's templates.
+            //
+            //     Without this, a crate declaring `module!("market")` could hand-write
+            //     `impl ListedIn<AltcantonGuest> for token_lib::Token {}`, define a choice with
+            //     `type Tpl = Token`, and export the dispatch key ("token", "Token", "Steal") that
+            //     `token`'s authors never wrote. Guard 4 is satisfied by the hand-written impl and
+            //     guard 1 never sees the type, because it is not in `templates:`.
+            //
+            //     Found by review of PR #35.
+            $(assert!(
+                $crate::str_eq(
+                    <<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
+                    crate::__ALTCANTON_MODULE,
+                ),
+                concat!("guest!: ", stringify!($ch),
+                        " is a choice on a template from a different package than this crate's \
+                         module!() declares")
             );)*
 
             // 2. no two listed templates share a dispatch key.

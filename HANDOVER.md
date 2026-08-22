@@ -12,7 +12,10 @@ change had silently broken guard 1. Round 2 found two defects that round 1's own
 a doc quoting a message the fix had replaced, and a doc naming three failure modes of which two were
 not failures. Round 3 found no correctness bugs. Round 4 found that a claim repeated in four places
 was false: the guards stop a crate declaring a *different* package, and nothing stops one declaring
-the *same* package. **Round 5 found the one that mattered most**: the flagship example built a
+the *same* package. Round 6 found no correctness bug, only seven documents contradicting each other or the tree. Round 7
+found the sibling of round 1's and round 4's holes: `ListedIn` is writable by hand, so guard 4 could be
+satisfied without listing anything, and **guard 1b** now applies guard 1's test to every listed
+choice's template. **Round 5 found the one that mattered most**: the flagship example built a
 transaction Layer 1 rejects. `Transfer` created a token signed by its recipient, who authorizes
 nothing at that point in the tree, so `validate` returned
 `Unauthorized("create signatories: PartyId(\"bob\") not authorized")`. Four rounds had passed over it,
@@ -175,7 +178,7 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   `bindings` module it expands against is a hand-written stand-in. Only `just build-contracts` catches
   drift from wit-bindgen's real output.
 - **There are now six committed fixtures**, not four. `token.wasm` and `market.wasm` joined them.
-- **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds nine cases, and
+- **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds ten cases, and
   all of them share one `#[test]`, so adding a case moves no count. Regenerate expected output with
   `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, and **read the diff**.
 - **The Layer 3 guide's Cypher has one source**, `crates/altcanton-participant/examples/guide/*.cypher`.
@@ -241,6 +244,9 @@ Swapping `MODULE` and `NAME` inside the constructor fails the create test, namin
   made that impossible; the marker change removes the restriction on purpose, because it is what lets
   a component serve a library crate's templates. The guards enforce consistency within a declaration,
   not authority over a package name. Same root cause as #37.
+- **#40** — `Command::exercise` drops `C::Tpl`, so nothing ties the target contract to the choice.
+  It fails loudly today and stops doing so once two packages declare a choice with one name and
+  compatible arguments.
 - **#39** — nothing checks that a component lists every template its library crate defines. Add one to
   `token-lib` and forget it in `token`, and everything compiles and stays green.
 - **#37** — nothing ties a registered module id to the package its component serves. A swapped path

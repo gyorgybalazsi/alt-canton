@@ -177,6 +177,17 @@ the error a misplaced `module!` already gave, and which `docs/contract-language.
 `tests/ui/guard1_foreign_module_listed_first.rs` pins the case that slipped through. Removing guard 1
 turns it and `guard1_foreign_module.rs` red, and no other case.
 
+**A second hole, found by review round 7, needed guard 1b.** `ListedIn<AltcantonGuest>` is writable by
+hand, where the bare `Listed` was not. So a crate could declare `module!("market")`, hand-write
+`impl ListedIn<AltcantonGuest> for token_lib::Token {}`, define a choice with `type Tpl = Token`, and
+export the dispatch key `("token", "Token", "Steal")` — guard 4 satisfied by the hand-written impl,
+and guard 1 never looking, because the type is not in `templates:`. Measured: it compiled.
+
+Guard 1b applies guard 1's test to every listed **choice's** template, so it does not depend on the
+marker at all. `tests/ui/guard1b_hand_written_marker.rs` pins it, and removing guard 1b turns only
+that case red. All six components still build, and no fixture moves, because the guard is
+`const`-evaluated.
+
 ## 5. A package lists what it defines
 
 Unchanged from §7.2, and now exercised. The importing component crate lists only

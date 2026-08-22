@@ -219,9 +219,10 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Four guards reject a table that cannot dispatch. Listing a template from another package is a compile
+Five guards reject a table that cannot dispatch. Listing a template from another package is a compile
 error: guard 1 compares every listed template's `MODULE` against this crate's `module!` declaration,
-so the rule holds wherever the offending entry sits in the list. So is a second template with the
+so the rule holds wherever the offending entry sits in the list, and guard 1b applies the same test to
+every listed choice's template. So is a second template with the
 same `MODULE` and `NAME` as one already listed, and so is a second choice with the same template and
 `NAME`. Three of those are `const`-evaluated assertions, and
 the fourth is the `ListedIn` trait bound described above. Each message names the offending type. A
@@ -372,12 +373,21 @@ The host asks each component about its own templates alone.
 
 ### A crate that declares a different package cannot define a choice on your template
 
-Two guards close that from opposite sides, and a ui case pins each:
+Three guards close that, and a ui case pins each:
 
 - Leave the foreign template out of `templates:`, and guard 4 rejects the choice with
   `the trait bound 'Token: ListedIn<AltcantonGuest>' is not satisfied`.
 - List it instead, and guard 1 rejects the template with
   `guest!: Token belongs to a different package than this crate's module!() declares`.
+- Hand-write `impl ListedIn<AltcantonGuest> for Token {}` to satisfy guard 4 without listing
+  anything, and guard 1b rejects the choice with
+  `guest!: Steal is a choice on a template from a different package than this crate's module!()
+  declares`.
+
+The third is there because `ListedIn` takes a type parameter, which is what makes the cross-package
+pattern legal and also makes the impl writable by hand. The bare `Listed` it replaced was not
+writable — `impl Listed for Token` needed a local `Token`, and the orphan rule rejected the rest.
+Guard 1b reads `choices:` rather than `templates:`, so it does not depend on the marker at all.
 
 **A crate that declares the *same* package is a different matter, and the guards do not stop it.**
 `module!` is self-declared. A crate writing `altcanton_contract::module!("token")` is part of package
@@ -394,8 +404,8 @@ impl Choice for Steal { type Tpl = Token; /* … */ }   // compiles
 altcanton_contract::guest! { templates: [Token], choices: [Transfer, Steal] }
 ```
 
-Guard 1 passes, because `Token::MODULE` equals what this crate declares. Guard 4 passes, because
-`Token` is listed. Measured on 2026-08-22.
+Guard 1 passes, because `Token::MODULE` equals what this crate declares. Guard 1b passes for the same
+reason. Guard 4 passes, because `Token` is listed. Measured on 2026-08-22.
 
 **So the guards enforce consistency within a declaration, not authority over a package name.** They
 keep one `guest!` invocation coherent. They cannot tell you whether a crate is entitled to call
@@ -439,7 +449,7 @@ target's own code ref and routes by that.
 fails loudly — `no choice Transfer` — because no other package declares that name. Once two packages
 each declare a choice with the same `NAME` and structurally compatible arguments, the same call would
 run the *other* package's choice with the argument decoded as its type. Name a choice for what it
-does to its own template, and the collision stays unlikely.
+does to its own template, and the collision stays unlikely. Issue #40 carries it.
 
 Writing the pair by hand is the hazard the guests carried before `guest!` derived their dispatch. A
 typo in either half compiles, and the host then rejects a command naming code nobody wrote.
