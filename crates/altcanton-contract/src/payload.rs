@@ -238,6 +238,14 @@ impl<T: PayloadInner> PayloadField for Option<T> {
 /// A struct the derive has processed.
 pub trait ToPayload: Sized {
     fn leaves(&self) -> Vec<Leaf>;
+    /// Rebuilds `Self` from `p.leaves`, by field name. **This does not check `p.module`,
+    /// `p.name` or `p.choice` against `Self`.** Identity is checked at the host boundary
+    /// instead, where the host resolves a code ref independently of the payload it received,
+    /// so the two can genuinely disagree — that disagreement is what the check catches. A
+    /// guest-side check here has no independent second source to compare against: it could
+    /// only compare a payload against itself, which always agrees, while costing code in every
+    /// WebAssembly binary. See
+    /// `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` §7.
     fn from_leaves(p: &Payload) -> Result<Self, String>;
 }
 
