@@ -194,6 +194,23 @@ mod tests {
         }
     }
 
+    // Serializing this fails: `serde_json` rejects an `i128` outside `i64`/`u64`. It is the case
+    // both helpers' rustdoc names, and without it their `Err` branch has no test — replacing either
+    // `?` with `.unwrap()` left the whole workspace green. It implements both traits, which the
+    // `Template` rustdoc says is legal as long as a caller qualifies `NAME`; that both helpers
+    // accept it is the example.
+    #[derive(Serialize, Deserialize)] struct Vast { big: i128 }
+    impl Template for Vast {
+        const MODULE: &'static str = "sample";
+        const NAME: &'static str = "Vast";
+        fn signatories(&self) -> Vec<Party> { Vec::new() }
+    }
+    impl Choice for Vast {
+        type Tpl = Sample; const NAME: &'static str = "Vast"; const CONSUMING: bool = false;
+        fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
+        fn exercise(self, _l: &dyn Ledger, _t: Sample) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+    }
+
     // A flat 3-tuple, not a nested pair: `RefCell<Vec<((String, String), Vec<u8>)>>`
     // trips clippy::type_complexity.
     #[derive(Default)] struct MockLedger { created: RefCell<Vec<(String, String, Vec<u8>)>> }
@@ -238,6 +255,20 @@ mod tests {
         let (choice, arg) = exercise_args(&Rename { to: "bob".into() }).unwrap();
         assert_eq!(choice, "Rename");
         assert_eq!(arg, serde_json::json!({ "to": "bob" }));
+    }
+
+    // Both helpers promise to return the error rather than panic. Replacing either `?` with
+    // `.unwrap()` left the whole workspace green until these two existed.
+    #[test]
+    fn create_args_returns_the_serialization_error_rather_than_panicking() {
+        let err = create_args(&Vast { big: i128::MAX }, |m, n| (m, n)).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "got: {err}");
+    }
+
+    #[test]
+    fn exercise_args_returns_the_serialization_error_rather_than_panicking() {
+        let err = exercise_args(&Vast { big: i128::MAX }).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "got: {err}");
     }
 
     // `Bump` carries no field, so it cannot pin the argument half at all: discarding `arg` and

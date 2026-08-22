@@ -82,7 +82,7 @@ Measure the suite in five groups, never one command.
 
 | Group | This branch | `main` at `69d132c` |
 |---|---|---|
-| non-Docker workspace | **208 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
+| non-Docker workspace | **210 passed**, 0 failed, **4 ignored** | 205, 0, 2 |
 | `altcanton-store` | 13 passed | 13 |
 | `altcanton-view` | 14 passed | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
@@ -105,11 +105,11 @@ The `main` column is PR #35's own measured table, which was taken on the branch 
 doc-tests report three ignored, of which two are the samples this branch adds, so `main` reports one
 there and one in `altcanton_contract_macros`.
 
-**The group gains exactly three, and all three are unit tests in `altcanton-contract`.** The two
+**The group gains exactly five, and all five are unit tests in `altcanton-contract`.** The two
 item-5 tests in `altcanton-execution` are the same two, rewritten to call the helpers, so they move
 no count. The two extra ignored tests are the two new `ignore`d doc samples.
 
-**The two unit tests exist because the only coverage was in another crate.** `cross_package.rs`
+**The unit tests exist because the only coverage was in another crate.** `cross_package.rs`
 proves the helpers end to end, and it reaches them through a dev-dependency this branch's own
 handover tells you not to drop. The pilot's rule is a unit test per new function, and these are two
 new public functions. `create_args_hands_the_module_and_the_name_to_the_constructor_in_order` pins
@@ -120,6 +120,16 @@ carries no field, so it pinned nothing about the argument: **discarding `arg` an
 `Value::Null` left the crate's suite green at 21 passed.** That was measured, not reasoned about.
 `Rename { to }` now pins the argument half, and `Bump` keeps its own test for the fieldless answer.
 A test written against a fieldless type tests half a function.
+
+**Neither helper's `Err` branch had a test either, and three documents promised it.** Replacing
+either `?` with `.unwrap()` left the whole workspace green. `Vast { big: i128 }` closes both:
+`serde_json` rejects an `i128` outside `i64`/`u64`, which is the case both rustdocs already named.
+It implements `Template` and `Choice` both, which the `Template` rustdoc says is legal, so one type
+serves both helpers and the dual impl gets an example at the same time.
+
+**Three of these five tests came from a reviewer other than the author**, and each closed a
+documented behaviour no test could falsify. Grep the rustdoc for what it promises and ask which test
+would go red if the promise broke.
 
 **The six `.wasm` fixtures are untouched, and that was measured rather than assumed.** Both functions
 are generic and no guest calls either, so nothing is monomorphized into a guest. A same-path A/B
@@ -136,25 +146,23 @@ that is not a code change.
 
 ## Evidence the tests can fail
 
-Each sabotage was run, one at a time, with the file restored from `HEAD` afterwards and checked.
+Each sabotage was run one at a time, against **both** crates by name, with the file restored from
+`HEAD` afterwards and checked. Every count below is a reading, not an inference. The suite holds four
+`create_args`/`exercise_args` tests in `altcanton-contract` and two in `altcanton-execution`.
 
-- **Hand `T::NAME` and `T::MODULE` to the constructor in that order inside `create_args`.** Both
-  create tests turn red and both name the halves: `left: ("Sample", "sample")` in
-  `altcanton-contract`, and `left: CodeRef { module: "Token", name: "token" }` in
-  `altcanton-execution`. Both exercise tests stay green. A client can no longer make this mistake;
-  only an edit to `create_args` itself can, which is what the two tests guard.
-- **Discard `arg` inside `exercise_args` and answer `Value::Null`.** Only
-  `exercise_args_reads_the_choice_name_and_the_argument_from_the_choice_type` turns red, with
-  `left: Null / right: Object {"to": String("bob")}`. Before that test existed, this sabotage
-  reddened nothing.
-- **Read `<C as Choice>::Tpl::NAME` inside `exercise_args`.** Both exercise tests turn red:
-  `left: "Sample" / right: "Bump"` in `altcanton-contract`, and `left: "Token" / right: "Transfer"`
-  in `altcanton-execution`, because `Transfer`'s `Tpl` is `Token`. Both create tests stay green.
+| Sabotage | `altcanton-contract` | `altcanton-execution` |
+|---|---|---|
+| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 1 red: `left: ("Sample", "sample")` | 1 red: `left: CodeRef { module: "Token", name: "token" }` |
+| Discard `arg` in `exercise_args`, answer `Value::Null` | 1 red: `left: Null / right: Object {"to": String("bob")}` | 1 red: `Transfer` will not decode from `null`, so `controllers` rejects |
+| Read `<C as Choice>::Tpl::NAME` in `exercise_args` | 2 red: `right: "Rename"` and `right: "Bump"` | 1 red: `left: "Token" / right: "Transfer"` |
+| Replace `create_args`' `?` with `.unwrap()` | 1 red: the `Err`-path test panics | 0 |
+| Replace `exercise_args`' `?` with `.unwrap()` | 1 red: the `Err`-path test panics | 0 |
 
-**Run each sabotage against every crate that could see it.** The reading above first said "exactly
-its own unit test", because it was taken with `cargo test -p altcanton-contract` alone. **A workspace
-run does not save you**: it stops at the first failing target, so the second crate never runs. Name
-the crates and invoke each one.
+**Run each sabotage against every crate that could see it, and re-read every count after adding a
+test.** Two readings in this section were wrong before this table existed, both the same way: taken
+with `cargo test -p altcanton-contract` alone. **A workspace run does not save you** — it stops at
+the first failing target, so the second crate never runs. The second time, the wrong reading sat four
+lines below the warning against making it.
 
 The fixture A/B carries its own control, described above.
 
@@ -189,10 +197,11 @@ made without them.
 ## Review rounds
 
 Copilot review is not enabled on this repo and the repo has no CI. Rounds 1 to 9 and 11 are
-self-reads; **rounds 10, 12, 13, 14 and 15 are the five a different reviewer ran, and each of the
-five found something the self-reads had not.** Fifteen ran and fourteen found something. Rounds 3,
-4, 6, 11, 12, 13, 14 and 15 each found a defect an earlier round's own fix had introduced, which is
-the same pattern PR #35 hit four times.
+self-reads; **rounds 10 and 12 to 16 are the six a different reviewer ran, and each of the six found
+something the self-reads had not.** Sixteen ran and fifteen found something. Rounds 3, 4, 6, and 11
+to 16 each found a defect an earlier round's own fix had introduced, which is the same pattern
+PR #35 hit four times. **The self-reads found wording. The outside rounds found every design gap,
+every wrong measurement and every untestable promise.**
 
 | Round | What it found | Commit |
 |---|---|---|
@@ -210,7 +219,8 @@ the same pattern PR #35 hit four times.
 | 12 | **Round 10's own fix was overclaimed in five places**, plus two markdown defects | `89e9fe3` |
 | 13 | **A sabotage reading was measured in one crate and stated as exclusive.** Plus the spec still describing the rejected return shape | `eba253c` |
 | 14 | **A mis-pairing hazard the deleted constructors did not have, named by no document.** Plus a client-edge count contradicting itself across two files | `55efc50` |
-| 15 | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | below |
+| 15 | **`exercise_args`' argument half had a test that could not fail**, and round 14's hazard applies to it too | `1ba7eca` |
+| 16 | **Both helpers' `Err` branch had no test**, and round 15's own fix left three sabotage readings stale | below |
 
 **Round 10 is the one worth carrying, and it is the only round a different reviewer ran.** Nine
 self-read rounds accepted a premise none of them tested: that `altcanton-contract` cannot close the
@@ -247,7 +257,14 @@ test used `Bump`, a fieldless choice, so discarding the argument entirely left t
 rounds after it. It also found that round 14's hazard applies to `exercise_args` and that four
 documents had scoped it to templates.
 
-**Every independent round has found something the self-reads did not, five for five.** That ratio is
+**Round 16, the sixth independent one, found the same defect class twice over.** Neither helper's
+`Err` branch had a test, though the rustdoc and the authoring guide both promise the helpers return
+rather than panic — the identical gap round 15 had just closed on the argument half. And round 15's
+own fix left three sabotage readings stale, one of them wrong in exactly the way round 13 had
+called out, four lines below the warning this document carries about it. The readings are now a
+table, taken per crate.
+
+**Every independent round has found something the self-reads did not, six for six.** That ratio is
 the finding. Twelve self-reads found wording; four outside rounds found a closable design gap, an
 overclaim, a wrong measurement and an unnamed hazard.
 
