@@ -232,7 +232,10 @@ macro_rules! scalar_kind {
                 }
             }
             fn to_leaf_scalar(&self) -> ScalarLeaf {
-                match self.to_scalar() {
+                // Disambiguated: this macro implements `to_scalar` for both
+                // `PayloadScalar` and `PayloadInner` on the same type, so a bare
+                // `self.to_scalar()` is E0034.
+                match <$t as PayloadScalar>::to_scalar(self) {
                     Scalar::Boolean(b) => ScalarLeaf::Boolean(b),
                     Scalar::Num(n) => ScalarLeaf::Num(n),
                     Scalar::Text(t) => ScalarLeaf::Text(t),
