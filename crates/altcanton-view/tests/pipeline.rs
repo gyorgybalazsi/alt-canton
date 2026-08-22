@@ -357,6 +357,19 @@ async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
     assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
 }
 
+/// The codec rejects an empty field name on the way in, so a peer's transaction cannot
+/// carry one. `check_payloads` keeps the rule anyway, for a transaction built locally, and
+/// this is the test that says that second copy actually fires rather than being decoration.
+#[tokio::test]
+async fn an_empty_field_name_is_rejected_by_the_view_too() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let tx = create_with_payload("cx", "alice", fm!{"" => 1i64});
+    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
+    assert_eq!(count_label(&store, "Created").await, 0);
+}
+
 /// The control for the test above: a flat list is a perfectly good Neo4j property, so a
 /// check that rejected every list would read the same as one that rejects only nesting.
 #[tokio::test]
