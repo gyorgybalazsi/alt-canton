@@ -48,14 +48,22 @@ pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport
     let comp = component(ctx, &code_ref.module)?;
     let code = to_wit(code_ref);
     let ca = out(code_ref, None, contract_arg)?;
-    let a = out(code_ref, Some(choice), choice_arg)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
+    // The choice payload is built only for the two exports that take one. `do_create`
+    // calls the other two with no choice at all, and building a payload claiming
+    // `choice: Some("")` for them would put a value on the wire that means nothing.
     let raw = match which {
         PartyExport::Signatories => b.call_signatories(&mut store, &code, &ca),
         PartyExport::Observers => b.call_observers(&mut store, &code, &ca),
-        PartyExport::Controllers => b.call_controllers(&mut store, &code, &ca, choice, &a),
-        PartyExport::ChoiceObservers => b.call_choice_observers(&mut store, &code, &ca, choice, &a),
+        PartyExport::Controllers => {
+            let a = out(code_ref, Some(choice), choice_arg)?;
+            b.call_controllers(&mut store, &code, &ca, choice, &a)
+        }
+        PartyExport::ChoiceObservers => {
+            let a = out(code_ref, Some(choice), choice_arg)?;
+            b.call_choice_observers(&mut store, &code, &ca, choice, &a)
+        }
     }.map_err(trap)?;
     // A guest that cannot answer names its own fault. That is a deterministic
     // contract logic error, like a failed precondition, so it rejects rather
