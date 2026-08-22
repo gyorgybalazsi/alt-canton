@@ -183,8 +183,12 @@ hand, where the bare `Listed` was not. So a crate could declare `module!("market
 export the dispatch key `("token", "Token", "Steal")` — guard 4 satisfied by the hand-written impl,
 and guard 1 never looking, because the type is not in `templates:`. Measured: it compiled.
 
-Guard 1b applies guard 1's test to every listed **choice's** template, so it does not depend on the
-marker at all. `tests/ui/guard1b_hand_written_marker.rs` pins it, and removing guard 1b turns only
+Guard 1b asks, for every listed **choice's** template, whether that template has a row in
+`templates:`. It does not depend on the marker at all. **Review round 8 found the first version too
+weak**: it compared modules, so a hand-written marker for an *unlisted template of this crate's own
+package* still compiled, and the component then answered for that template's choices while having no
+row for the template. Membership subsumes the module comparison, because guard 1 already pins every
+listed template to this crate's `module!`. `tests/ui/guard1b_hand_written_marker.rs` pins it, and removing guard 1b turns only
 that case red. All six components still build, and no fixture moves, because the guard is
 `const`-evaluated.
 

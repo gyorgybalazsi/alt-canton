@@ -7,8 +7,8 @@
 //!
 //! A consequence worth knowing: this crate cannot define a choice on `token`'s template, because it
 //! declares a different package. Guard 1 rejects the foreign template, guard 4 requires a choice's
-//! template to be listed, and guard 1b rejects a choice whose template belongs to another package
-//! even when the marker is hand-written. Three guards, three ui cases.
+//! template to be listed, and guard 1b rejects a choice whose template has no row in `templates:`
+//! even when the marker is hand-written. Three guards, four ui cases.
 //!
 //! A crate declaring `module!("token")` is another matter — the guards treat it as part of that
 //! package. `module!` is self-declared, so package identity is a deployment fact rather than a

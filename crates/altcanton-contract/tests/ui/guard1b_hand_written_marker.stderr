@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: guest!: Steal is a choice on a template from a different package than this crate's module!() declares
+error[E0080]: evaluation panicked: guest!: Steal's template is not listed in templates:, so this package would answer for its choices and not for the template itself
   --> tests/ui/guard1b_hand_written_marker.rs:67:1
    |
 67 | / altcanton_contract::guest! {

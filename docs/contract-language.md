@@ -224,8 +224,8 @@ error: guard 1 compares every listed template's `MODULE` against this crate's `m
 so the rule holds wherever the offending entry sits in the list, and guard 1b applies the same test to
 every listed choice's template. So is a second template with the
 same `MODULE` and `NAME` as one already listed, and so is a second choice with the same template and
-`NAME`. Three of those are `const`-evaluated assertions, and
-the fourth is the `ListedIn` trait bound described above. Each message names the offending type. A
+`NAME`. Four of those are `const`-evaluated assertions, and
+the fifth is the `ListedIn` trait bound described above. Each message names the offending type. A
 dispatch table written by hand gets none of that, which is why `adversarial-guests/` writes one on
 purpose.
 
@@ -234,9 +234,10 @@ because a package with no template exports nothing a host can reach. A missing `
 too: write `choices: []` to say this package declares none, so a forgotten list cannot pass as a
 deliberate one.
 
-**Every one of those six rejections is a test.** `crates/altcanton-contract/tests/ui/` holds one
-program per rejection, beside the exact error that program must produce, and `tests/compile_fail.rs`
-runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
+**Every one of those seven rejections is a test** — five guards and the two `compile_error!` arms.
+`crates/altcanton-contract/tests/ui/` holds eleven programs, because three of the guards need more
+than one case to pin, beside the exact error each must produce. `tests/compile_fail.rs` runs them
+through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
 Every case was confirmed to fail that way, one rejection at a time, and each removal turns exactly its
 own case red.
 
@@ -381,13 +382,16 @@ Three guards close that, and a ui case pins each:
   `guest!: Token belongs to a different package than this crate's module!() declares`.
 - Hand-write `impl ListedIn<AltcantonGuest> for Token {}` to satisfy guard 4 without listing
   anything, and guard 1b rejects the choice with
-  `guest!: Steal is a choice on a template from a different package than this crate's module!()
-  declares`.
+  `guest!: Steal's template is not listed in templates:, so this package would answer for its
+  choices and not for the template itself`.
 
 The third is there because `ListedIn` takes a type parameter, which is what makes the cross-package
 pattern legal and also makes the impl writable by hand. The bare `Listed` it replaced was not
 writable — `impl Listed for Token` needed a local `Token`, and the orphan rule rejected the rest.
-Guard 1b reads `choices:` rather than `templates:`, so it does not depend on the marker at all.
+Guard 1b reads `choices:` and asks whether each choice's template has a row in `templates:`, so it
+does not depend on the marker at all. **It catches the same-package case too**: hand-write the marker
+for one of your own templates and leave it out of `templates:`, and the component would answer for
+that template's choices while having no row for the template itself.
 
 **A crate that declares the *same* package is a different matter, and the guards do not stop it.**
 `module!` is self-declared. A crate writing `altcanton_contract::module!("token")` is part of package
