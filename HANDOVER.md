@@ -47,25 +47,25 @@ The guest library lock files lose `serde` and `serde_json` outright.
 |---|---|---|
 | `counter.wasm` | 196038 | 120776 |
 | `disclosure.wasm` | 208729 | 126497 |
-| `iou.wasm` | 189371 | 118249 |
+| `iou.wasm` | 189371 | 118968 |
 | `market.wasm` | 197070 | 124208 |
 | `probes.wasm` | 190761 | 116324 |
 | `token.wasm` | 194692 | 123163 |
 
 ## Verified state of this branch
 
-Measure the suite in five groups, never one command. Every row measured at `4502dde`.
+Measure the suite in five groups, never one command. Every row measured at the branch head.
 
 | Group | This branch | `main` at `7311a81` |
 |---|---|---|
-| non-Docker workspace | **230 passed**, 0 failed, 0 ignored | 212, 0, 4 |
-| `altcanton-store` | 13 passed | 13 |
-| `altcanton-view` | 14 passed | 14 |
+| non-Docker workspace | **235 passed**, 0 failed, 0 ignored | 212, 0, 4 |
+| `altcanton-store` | **15 passed** | 13 |
+| `altcanton-view` | **18 passed** | 14 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
-| `just lint` | exit 0, 6 warnings | the same 6 |
+| `just lint` | exit 0, 7 warnings | the same 7, same files |
 
-**The four ignored tests are gone**, and the non-Docker group gains 18. The store and view
+**The four ignored tests are gone**, and the non-Docker group gains 23. The store and view
 suites need `-- --test-threads=3`.
 
 ## The plan was verified against the code first, and it carried eleven defects
@@ -96,6 +96,39 @@ Two defects would have shipped silently:
 The rest were wrong counts: eleven choices not nine, eight lint crates not seven, about 185
 `json!` sites not 60, five tests not three.
 
+## Review found five more defects, and four were this branch's own
+
+The plan verification ran before the code. A review pass ran after it, and the split matters:
+verification reads a document, review executes the thing.
+
+- **A timestamp outside chrono's range was silently rewritten to the Unix epoch.** Both
+  `scalar_to_bolt` copies did it. A contract holding `Timestamp(i64::MAX)` committed, and the
+  store held `1970-01-01` — a different value from the one its content-addressed id was hashed
+  from. Mine, and the exact antipattern `leaf_to_wit` documents two files away.
+- **A peer's nested list stopped the node.** `proto_to_scalar` recurses into `ValueList`, and
+  removing `lower` from the commit path removed the flattening. Neo4j answers
+  `Collections containing collections can not be stored in properties`, that is a
+  `StoreError`, and a store error stops the node.
+- **A peer's empty field name stopped the node**, with
+  `Neo.ClientError.Schema.TokenNameError`. This one predates the branch.
+- **A peer's repeated field name silently overwrote**, because the field map is a `BTreeMap`.
+- **`ac::fetch::<T>` decoded another template's contract without noticing.** `Iou` decodes
+  cleanly from a `Token`, because `Token` has every field `Iou` needs and the extra one is
+  ignored. Measured: `FetchAndFlag` fetched a `token#Token`, took its `amount: 999`, and
+  created an `iou#Iou` carrying it. Not new — serde ignored unknown fields the same way — but
+  newly *fixable*, because a payload now carries its own code ref.
+
+**Three of them are one pattern: identity present, and nobody looks at it.** The first was
+`Host::exercise` (plan verification), the second `Command::Exercise`, the third `fetch`. When
+this design hands you two independent names for the same thing, compare them. The identity
+sweep is now complete — every place a payload's identity crosses has been checked, and the
+two that correctly do *not* compare are recorded below.
+
+**Two places deliberately do not check, and both have a reason.** `create` is an import, so
+the payload is the only source and a second one would invent a disagreement rather than
+detect one. An **export** receives a payload the host built from the code ref it is passing
+as `code`, so comparing them compares a value with itself — that was the plan's tautology.
+
 ## Evidence the tests can fail
 
 **Every boundary check was proved able to fail, one at a time**, with the source restored and
@@ -109,6 +142,13 @@ confirmed byte-identical afterwards. Each sabotage turns exactly its own tests r
 | make the code-ref half of `check_agreement` always agree | the pure test **and** the end-to-end command test |
 | make the choice half always agree | `a_claim_naming_another_choice_is_rejected` |
 | disable `bolt_to_scalar`'s `DateTime` arm | `resolve_contract_reconstructs_the_payload_including_a_timestamp` |
+| restore the timestamp epoch substitution | the store's range test **and** the view's reject test |
+| disable `fetch`'s identity check | `fetching_another_templates_contract_is_rejected_and_names_both` |
+
+**Every one of those has a control that stays green**, so each says the check rejects
+something specific rather than everything: `a_representable_timestamp_still_applies`,
+`a_flat_list_still_applies`, `two_distinct_field_names_still_decode`, and
+`fetching_the_expected_template_still_reads_its_fields`.
 
 **`just sabotage` produces the table below. Re-run it whenever you add a test; do not edit a
 cell.** The two `?` sabotages are gone: `leaves()` is total, so neither helper returns a
@@ -129,10 +169,9 @@ helper call, and the recipe's grep cannot tell the two apart.
 
 ## What this branch does not do
 
-- **`docs/contract-language.md` is stale, and actively wrong.** It shows
-  `Template: Serialize + DeserializeOwned`, `Result<Vec<u8>, String>` choice bodies, and
-  `#[derive(Serialize, Deserialize)]` on every sample. A reader following it writes code that
-  does not compile. The plan schedules documentation for PR 3, Task 14.
+- **`docs/contract-language.md`'s code samples and its four wrong sections are fixed**, so a
+  reader who follows it writes code that compiles. The deeper prose PR 3, Task 14 owns is
+  untouched.
 - **Issue #23's item 2 is untouched**, and an earlier draft of this file claimed otherwise. A peer
   can still send `CodeRef { module: "", name: "" }` and it decodes:
   `an_empty_module_and_name_decode_successfully` still passes. The new boundary's only
@@ -142,6 +181,10 @@ helper call, and the recipe's grep cannot tell the two apart.
 - **No hostile guest probes the boundary yet.** PR 3, Task 13 adds one. Every check here is
   exercised by a well-behaved guest or by a unit test on the pure function.
 - **Issues #39, #41 and #47 are untouched.**
+- **The wire enforces two of the three leaf-name rules, not three.** A dotted name from a peer
+  is accepted, because Neo4j stores a dotted property name without complaint — measured. That
+  is a deliberate line: flatness is a rule about what a *guest* may build, and tightening the
+  wire past a measured harm is a protocol change rather than a bug fix.
 - **Issue #36 is closed by this branch.** A non-finite float can no longer reach a payload:
   `f64` is not a `PayloadField`, neither `Scalar` enum has a float variant, and
   `tests/ui/payload_float.rs`, `payload_float_alias.rs` and `payload_map.rs` pin all three of

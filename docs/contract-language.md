@@ -88,6 +88,11 @@ pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String>;
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String>;
 ```
 
+**`fetch` checks that the contract is the template you asked for**, and fails with both names
+when it is not. That matters more than it sounds: `Iou { owner, amount }` decodes cleanly
+from a `Token { issuer, owner, amount }`, because every field it needs is present and the
+extra one is ignored. Fetching across templates used to succeed in silence.
+
 **`create` takes no code ref.** It is a WIT import, and the payload names its own template, so a
 second parameter there could only invent a disagreement rather than detect one. Every payload a
 guest builds carries the code ref of the type it came from; a *choice* payload carries its
