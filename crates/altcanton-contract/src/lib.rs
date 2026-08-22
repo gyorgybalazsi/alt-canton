@@ -65,7 +65,7 @@ pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(T::MODU
 pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> { decode::<T>(&l.fetch(cid)?) }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>, String> { l.exercise(cid, C::NAME, &encode(arg)) }
 
-/// The two halves a `Command::Create` needs, taken from the template type itself.
+/// The parts a `Command::Create` is built from, taken from the template type itself.
 ///
 /// A submitter used to write a code ref beside an untyped `serde_json::Value`, which is the same
 /// pair the guests wrote before `guest!` derived their dispatch. A typo in either half compiled.
@@ -82,6 +82,11 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<Vec<u8>
 /// codegen spec's §14 item 5 specified this shape and said the change needs no host change; an
 /// earlier attempt put constructors on `Command` instead, and this restores what was specified.
 ///
+/// **The module and the name are both `&'static str`, so a caller can swap them.** Writing
+/// `CodeRef::new(name, module)` compiles, and the host then rejects a command naming code nobody
+/// wrote. Nothing here can close that, because only the caller builds the `CodeRef`. Issue #42
+/// carries it.
+///
 /// Fails when the author's type does not serialize to JSON. Fewer values fail than you would
 /// expect: an out-of-range `i128` errors, but a non-finite `f64` silently becomes `null` and an
 /// integer map key silently becomes a string. Issue #36 carries that.
@@ -91,7 +96,9 @@ pub fn create_args<T: Template>(
     Ok((T::MODULE, T::NAME, serde_json::to_value(tpl)?))
 }
 
-/// The two halves a `Command::Exercise` needs, taken from the choice type itself.
+/// The choice name and the argument a `Command::Exercise` carries, taken from the choice type.
+///
+/// It does not return the `target`. Only the caller knows which contract it means.
 ///
 /// ```ignore
 /// let (choice, arg) = altcanton_contract::exercise_args(&Transfer { .. })?;
@@ -102,8 +109,8 @@ pub fn create_args<T: Template>(
 /// routes by that. **So this removes the typo hazard, not the wrong-target one**: nothing here ties
 /// `target` to a contract the choice belongs to. Issue #40 carries that.
 ///
-/// `§14` names only `create_args`. This is its counterpart, because a choice name written as a
-/// string carries the same hazard a code ref written as a string did.
+/// §14 names only `create_args`. This is its counterpart, because a choice name written as a
+/// string carries the hazard a code ref written as a string did.
 pub fn exercise_args<C: Choice>(
     arg: &C,
 ) -> Result<(&'static str, serde_json::Value), serde_json::Error> {

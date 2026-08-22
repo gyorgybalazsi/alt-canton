@@ -20,7 +20,7 @@ testcontainers-modules.workspace = true
 altcanton-testkit = { path = "../altcanton-testkit" }
 # Both are dev-only, and deliberately so. §14 item 5 says typed client commands need no host
 # change, and they do not: `create_args` lives in altcanton-contract and the host's own sources
-# never mention `Template`. These two exist so a test can build a command from the very type the
-# `token` component compiles, which is the sharing the library crate buys.
+# never mention `Template` or `Choice`. These two exist so a test can build a command from the very
+# type the `token` component compiles, which is the sharing the library crate buys.
 altcanton-contract = { path = "../altcanton-contract" }
 token-lib = { path = "../../example-contracts/token-lib" }
