@@ -444,7 +444,7 @@ Append to the existing `#[cfg(test)] mod tests` in `crates/altcanton-contract-ma
 fn a_unit_struct_derives_and_emits_no_leaf() {
     let out = payload_impl(syn::parse_quote! { pub struct Archive; }).unwrap().to_string();
     assert!(out.contains("impl :: altcanton_contract :: ToPayload for Archive"), "{out}");
-    assert_eq!(out.matches("assert_field").count(), 0, "{out}");
+    assert_eq!(out.matches("assert_field ::").count(), 0, "{out}");
 }
 
 #[test]
@@ -461,7 +461,10 @@ fn derive_emits_one_assertion_and_one_leaf_per_field() {
     let out = payload_impl(syn::parse_quote! {
         pub struct Iou { pub owner: String, pub amount: i64 }
     }).unwrap().to_string();
-    assert_eq!(out.matches("assert_field").count(), 2, "{out}");
+    // Count the call form. The bare identifier appears twice per field — once
+    // declaring the local fn, once calling it — so counting it would pin an
+    // implementation detail rather than "one assertion per field".
+    assert_eq!(out.matches("assert_field ::").count(), 2, "{out}");
     assert!(out.contains("\"owner\""), "{out}");
     assert!(out.contains("\"amount\""), "{out}");
 }
