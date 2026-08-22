@@ -26,17 +26,22 @@ and they are the only places serde survives.
 | A payload in Neo4j | native properties, lowered from JSON | native properties, direct |
 | A payload feeding the contract-id hash | JSON, then lowered | the field map itself |
 | A payload on the Layer 3 wire | protobuf, lowered from JSON | protobuf, direct |
-| A **choice result** | author-chosen bytes | author-chosen bytes, unchanged (§7) |
-| The **transaction tree** | serde-derived | serde-derived, unchanged |
+| A **choice result** | author-chosen bytes | typed leaf list (§7) |
+| The **transaction tree** | a typed Rust tree, payloads aside | a typed Rust tree, no serde at all |
 
-**The transaction tree is host-side structure, not a payload.** `Transaction`, `Create` and
-`Exercise` keep `Serialize` and `Deserialize`, and none of that compiles to wasm.
+**The transaction tree was never JSON.** It is already a typed Rust tree: `Action` is an
+enum, `Exercise.consequences` is a `Vec<Action>`, and every id and party set is a newtype.
+Its only `serde_json::Value` fields were the payloads, and this change replaces those with
+`FieldMap`.
 
-**A choice result is not a payload either.** It is never stored, never hashed, and never
-crosses the Layer 3 wire. An author could use JSON there. No example contract does.
+**Its serde derives can go too.** The spike removed `Serialize` and `Deserialize` from
+`Transaction`, `Create`, `Exercise`, `Fetch` and `Action`, and every workspace library still
+built. Whether a test needs them is unverified. `PartyId`, `CodeRef`, `Seed` and `NonEmpty`
+keep theirs, because their own tests round-trip them.
 
-**In a guest, `serde_json` becomes a dev-dependency.** That is what produced the measured
-46.8% fixture cut. Test code across the host crates keeps it.
+**In a guest, `serde_json` disappears.** Not as a dev-dependency escape hatch — with the
+result channel typed too (§7), no payload path and no result path uses it. That is what
+produced the measured 46.8% fixture cut.
 
 ## 2. Why now
 
@@ -311,7 +316,7 @@ lines, and every guest binary carries a copy.
 ## 7. The boundary
 
 `crates/altcanton-execution/wit/contract.wit` holds **14 occurrences of `list<u8>` across
-9 lines**. Twelve of them carry a payload and become the typed value:
+9 lines**, and **every one of them becomes typed**. Twelve carry a payload:
 
 - `create.args`, and `fetch`'s return, which is the target's arguments;
 - `exercise.arg` on the import;
@@ -319,16 +324,40 @@ lines, and every guest binary carries a copy.
   `choice-observers`;
 - `contract-arg` on `signatories`, `observers` and `precond`.
 
-**The remaining two stay opaque bytes: the return of `exercise` and of `exercise-choice`.**
-Those carry a choice's **result**, and a choice result is not a payload. It is never
-stored, never hashed, and never crosses the Layer 3 wire. Only the guest that made the
-nested call consumes it. `Choice::exercise` returns `Result<Vec<u8>, String>` today, and
-the author picks the bytes. `Archive` returns an empty vector. `Reveal` returns a contract
-id as raw string bytes, not JSON.
+The other two are the returns of `exercise` and `exercise-choice`, which carry a choice's
+**result**. They become a **leaf list**: `result<list<leaf>, string>`.
 
-**Typing the result channel is out of scope**, and the reason is that boundary. Doing it
-would add an associated `Result` type to the public `Choice` trait for a value the ledger
-never sees. If a later sub-project needs a typed result, it is additive.
+### 7.0 The choice result is typed too
+
+A result is not a payload. It is never stored, never hashed, and never crosses the Layer 3
+wire; only the guest that made the nested call consumes it. So it needs no code ref and no
+identity. It still gets a type, because the pilot rejected leaving any byte channel
+untyped.
+
+**Every result in the repo is one of two things.** Measured across all nine choices in
+`example-contracts` and `adversarial-guests`: two return `Ok(Vec::new())`, and seven return
+a contract id as raw string bytes. None uses JSON today.
+
+`Choice` gains an associated type:
+
+```rust
+pub trait Choice: ToPayload {
+    type Tpl: Template;
+    type Result: ChoiceResult;
+    fn exercise(self, l: &dyn Ledger, tpl: Self::Tpl) -> Result<Self::Result, String>;
+}
+```
+
+`ChoiceResult` is implemented for `()`, which emits an empty leaf list, and for any
+`PayloadField`, which emits one leaf under a conventional name. So `type Result = ()` and
+`type Result = ContractId` both work with no wrapper struct, which covers all nine cases.
+
+**A leaf list rather than `option<scalar>`**, because it reuses the payload vocabulary and
+leaves room for a result with more than one value. That costs nothing today and avoids a
+second WIT change later.
+
+**This is a change to the public `Choice` trait**, so `docs/contract-language.md` records
+it (§13).
 
 **Every export keeps its explicit `code: code-ref` parameter**, and the host asserts that
 it agrees with the payload's own. A choice payload is checked twice: its `code` against the
@@ -442,10 +471,9 @@ guest depends on that crate by path. So all six fixtures compile it in today, at
 202K each. The spike measured it for one guest: **196,168 bytes to 104,356**, a 46.8% cut. The other
 five are predicted from that, not measured.
 
-**The prediction has one escape.** A choice result is author-chosen bytes (§7), so an
-author may reach for `serde_json` there and keep it in the binary. No example contract
-does today. So the payload path loses serde for certain, and the guest binary loses it
-only while no author uses it for a result.
+**The prediction has no escape left.** An earlier draft noted that a choice result was
+author-chosen bytes, so an author could keep `serde_json` in the binary through it. §7.0
+types the result channel too, so no byte channel survives and no author can.
 
 `canonical_bytes` stays, the `RESERVED` collision check stays, and the rule that a field
 name contains no dot stays, because paths remain property keys.
@@ -583,6 +611,7 @@ proves nothing.
 - Sub-project 3c itself. This unblocks it and stops there.
 - The mediator, the confirmation protocol, contract keys.
 - Decimals, maps, bytes, and any kind not in §5.2.
+- A result carrying an identity. A result is not a payload, so it needs no code ref (§7.0).
 - Changing the transaction tree, validation, authorization or projection.
 - A canonical blob beside the Neo4j properties. The pilot rejected it (§5.2).
 
