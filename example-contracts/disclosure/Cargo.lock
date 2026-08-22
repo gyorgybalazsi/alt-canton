@@ -31,9 +31,16 @@ name = "disclosure-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
- "serde",
- "serde_json",
+ "disclosure-lib",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "disclosure-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "serde",
 ]
 
 [[package]]

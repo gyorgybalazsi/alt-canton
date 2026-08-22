@@ -168,10 +168,12 @@ MATCH (n) DETACH DELETE n
 
 Everything above describes the single graph Layers 1 and 2 write. From Layer 3 (3b) there is no
 single graph. Each participant owns its own database and stores only the sub-DAG its parties
-witness. The demo's transactions come from real contracts: `example-contracts/disclosure` defines a
+witness. The demo's transactions come from real contracts: `example-contracts/disclosure-lib` defines a
 `Shared` template with an observer, a `Private` one without, and a `Reveal` choice that consumes the
-private contract and creates a `Revealed` one. The submitter runs them in WASM through the Layer 2
-interpreter, so the party sets and the content-addressed ids are the contracts' own work.
+private contract and creates a `Revealed` one, and `example-contracts/disclosure` is the component
+that serves them. The submitter runs them in WASM through the Layer 2 interpreter, so the party sets
+and the content-addressed ids are the contracts' own work — and it builds its commands from those
+same Rust types, so nothing in the demo names the package or a choice as a string.
 
 Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
 <http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to

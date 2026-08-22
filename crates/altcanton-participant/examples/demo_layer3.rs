@@ -32,7 +32,12 @@
 //! consuming flags and the content-addressed ids are all the contracts' own
 //! work rather than this file's. Run `just build-contracts` first, or use
 //! `just demo-layer3-up`, which does it for you.
+//!
+//! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
+//! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes
+//! `"disclosure"` or a choice name as a string, which is what those helpers are for.
 
+use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::{Action, Transaction};
@@ -42,6 +47,7 @@ use altcanton_participant::run;
 use altcanton_proto::{codec, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
+use disclosure_lib::{Archive, Private, Reveal, Shared};
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -120,10 +126,11 @@ fn scenario() -> Result<Scenario, BoxError> {
     let mut known: Vec<Authored> = Vec::new();
     let mut steps: Vec<(String, Transaction)> = Vec::new();
 
-    let shared_tx = author(&known, 0, &[Command::Create {
-        code_ref: CodeRef::new("disclosure", "Shared"),
-        args: serde_json::json!({"owner": "alice", "watcher": "bob", "amount": 100}),
-    }])?;
+    let (code_ref, args) = create_args(
+        &Shared { owner: "alice".into(), watcher: "bob".into(), amount: 100 },
+        CodeRef::new,
+    )?;
+    let shared_tx = author(&known, 0, &[Command::Create { code_ref, args }])?;
     record(&shared_tx, &mut known);
     let shared = known.last().expect("Shared was created").id.clone();
     steps.push((
@@ -131,10 +138,8 @@ fn scenario() -> Result<Scenario, BoxError> {
         shared_tx,
     ));
 
-    let private_tx = author(&known, 1, &[Command::Create {
-        code_ref: CodeRef::new("disclosure", "Private"),
-        args: serde_json::json!({"owner": "alice", "amount": 7}),
-    }])?;
+    let (code_ref, args) = create_args(&Private { owner: "alice".into(), amount: 7 }, CodeRef::new)?;
+    let private_tx = author(&known, 1, &[Command::Create { code_ref, args }])?;
     record(&private_tx, &mut known);
     let private = known.last().expect("Private was created").id.clone();
     steps.push((
@@ -142,10 +147,11 @@ fn scenario() -> Result<Scenario, BoxError> {
         private_tx,
     ));
 
+    let (choice, arg) = exercise_args(&Reveal { to: "bob".into() })?;
     let reveal_tx = author(&known, 2, &[Command::Exercise {
         target: private.clone(),
-        choice: "Reveal".into(),
-        arg: serde_json::json!({"to": "bob"}),
+        choice: choice.into(),
+        arg,
     }])?;
     record(&reveal_tx, &mut known);
     let revealed = known.last().expect("Reveal created a Revealed").id.clone();
@@ -158,11 +164,13 @@ fn scenario() -> Result<Scenario, BoxError> {
         reveal_tx,
     ));
 
+    // One `exercise_args(&Archive)` serves both archivals below. The choice's own template never
+    // reaches the command: the host resolves the target's code ref and routes by that.
+    let (choice, arg) = exercise_args(&Archive)?;
     let archive_tx = author(&known, 3, &[Command::Exercise {
         target: shared.clone(),
-        choice: "Archive".into(),
-        // `Archive` is a unit struct, so its argument is null rather than {}.
-        arg: serde_json::json!(null),
+        choice: choice.into(),
+        arg: arg.clone(),
     }])?;
     steps.push((
         "archive the Shared contract — a consuming exercise informs the target's \
@@ -177,9 +185,8 @@ fn scenario() -> Result<Scenario, BoxError> {
     // real double spend from a stale view, not a synthetic one.
     let replay_tx = author(&known, 4, &[Command::Exercise {
         target: shared.clone(),
-        choice: "Archive".into(),
-        // `Archive` is a unit struct, so its argument is null rather than {}.
-        arg: serde_json::json!(null),
+        choice: choice.into(),
+        arg,
     }])?;
     steps.push((
         "archive it again from a stale view — both participants hold it archived, \

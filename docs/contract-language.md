@@ -448,12 +448,11 @@ package's library crate: `altcanton-contract` for the helpers, `altcanton-model`
 `altcanton-execution` for `Command`. That is one more than the untyped form needs, and it is the
 cost of the helpers living in the authoring crate rather than beside `Command`.
 
-**The Layer 3 demo does not do this yet, and it is the first thing most readers run.**
-`crates/altcanton-participant/examples/demo_layer3.rs` still writes
-`CodeRef::new("disclosure", "Shared")` and `choice: "Reveal".into()` by hand. It cannot use the
-helpers, because they need the template and choice *types* and the `disclosure` package is a single
-guest crate rather than a library crate plus a component. Issue #45 carries the split that would fix
-it. **Copy this section, not the demo.**
+**The Layer 3 demo does exactly this, and it is the first thing most readers run.**
+`crates/altcanton-participant/examples/demo_layer3.rs` builds all five of its commands from
+`disclosure-lib`'s types. Nothing in it writes `"disclosure"` or a choice name as a string. That is
+why the `disclosure` package is split into a library crate and a component: a submitter can only
+name a type that lives in a plain library crate.
 
 ```rust
 use altcanton_contract::{create_args, exercise_args};
@@ -535,9 +534,16 @@ strings — one reading a code ref off the wire, for instance.
 
 ### When a package does not need the split
 
-A package nothing imports keeps its templates and its `guest!` in one crate. `counter`, `iou`,
-`disclosure` and `probes` all do, and they stay that way. Split a package when another package needs
-to name its types, and not before.
+A package nothing names from outside keeps its templates and its `guest!` in one crate. `counter`,
+`iou` and `probes` all do, and they stay that way.
+
+**Two things can need the split, not one.** Another package naming your types is the obvious one —
+that is `token`, which `market` imports. **A client naming them is the other**, and it is easy to
+miss: `disclosure` is imported by no package at all, and it is split because the Layer 3 demo
+submits commands built from its types. If a submitter is going to use `create_args` against your
+package, it needs a library crate for the same reason an importing package does.
+
+Split when either is true, and not before.
 
 ## The boundary: a typed ABI carrying an opaque payload
 
