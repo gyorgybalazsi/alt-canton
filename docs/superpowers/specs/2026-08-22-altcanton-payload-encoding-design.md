@@ -34,10 +34,19 @@ enum, `Exercise.consequences` is a `Vec<Action>`, and every id and party set is 
 Its only `serde_json::Value` fields were the payloads, and this change replaces those with
 `FieldMap`.
 
-**Its serde derives can go too.** The spike removed `Serialize` and `Deserialize` from
-`Transaction`, `Create`, `Exercise`, `Fetch` and `Action`, and every workspace library still
-built. Whether a test needs them is unverified. `PartyId`, `CodeRef`, `Seed` and `NonEmpty`
-keep theirs, because their own tests round-trip them.
+**Its serde derives go with them.** `Serialize` and `Deserialize` come off `Transaction`,
+`Create`, `Exercise`, `Fetch` and `Action`.
+
+Nothing in the repo serializes any of them — every serde round-trip in the tree is a
+payload. The uses a derive would serve are covered elsewhere: the client-facing wire is
+protobuf, and `Debug` still prints a tree for a human. Removing them also removes the
+phrase that made a reader take this tree for JSON.
+
+Measured: every workspace library builds without them. Whether a test round-trips a
+transaction is **unverified**, because the spike's test surfaces are unconverted.
+
+`PartyId`, `CodeRef`, `Seed` and `NonEmpty` keep their derives. Their own tests round-trip
+them on purpose.
 
 **In a guest, `serde_json` disappears.** Not as a dev-dependency escape hatch — with the
 result channel typed too (§7), no payload path and no result path uses it. That is what
