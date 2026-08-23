@@ -537,22 +537,11 @@ async fn main() -> Result<(), BoxError> {
     // otherwise — so `just demo-layer3-up` still reads as a story, and
     // `RUST_LOG=info just demo-layer3-up` shows every node's decisions.
     //
-    // The same block as the participant binary, and the same as the synchronizer's
-    // except for the neo4rs directive, which that binary omits because it links no
-    // store. See crates/altcanton-sync/src/main.rs for why there is no shared
-    // helper, and do not add the directive there to make the three match.
+    // The same block as both binaries. See crates/altcanton-sync/src/main.rs for
+    // why there is no shared helper.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::WARN.into())
         .from_env_lossy();
-    // neo4rs warns once per connection that it does not do client-side routing.
-    // This project connects to one local instance, so that warning names a risk
-    // which cannot occur here, and four of them per demo run is exactly the noise
-    // the WARN default exists to prevent. Applied only when RUST_LOG is unset, so
-    // the variable stays authoritative: `RUST_LOG=warn` shows the warning again.
-    let filter = match std::env::var_os("RUST_LOG") {
-        Some(_) => filter,
-        None => filter.add_directive("neo4rs=error".parse().expect("a literal directive")),
-    };
     tracing_subscriber::fmt()
         .json()
         .with_current_span(true)

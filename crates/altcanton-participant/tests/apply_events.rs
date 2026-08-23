@@ -143,6 +143,11 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     assert_eq!(applied[0]["fields"]["seq"], 0);
     assert_eq!(applied[0]["span"]["name"], "participant");
     assert_eq!(
+        applied[0]["fields"]["node"], "p1",
+        "on the event, not only the span: a consumer that does not project span \
+         fields onto events sees only fields"
+    );
+    assert_eq!(
         applied[0]["span"]["node"], "p1",
         "the demo runs two participants in one process, so an event must name its node"
     );

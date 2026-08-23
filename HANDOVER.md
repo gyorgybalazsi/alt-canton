@@ -33,11 +33,13 @@ both halves — the span really is `null` under that filter, and the event is re
 **The three identity spans are `error_span!` all the same, and must not be lowered.** No *level*
 filter drops one. Three review rounds found anonymous events because they sat lower.
 
-**The default filter also quiets one dependency.** neo4rs warns once per connection that it does
-not do client-side routing. This project connects to one local instance, so that names a risk
-which cannot occur. Measured: a demo run wrote six JSON lines with `RUST_LOG` unset, four of them
-that warning. It now writes two, both real rejections, one per node. The directive applies only
-when `RUST_LOG` is unset, so the variable stays authoritative.
+**No dependency is suppressed, and that reverses an earlier call in this branch.** The first
+commits quieted `neo4rs` below ERROR, to drop its once-per-connection notice about client-side
+routing — four lines per demo run against two real rejections. A directive silences a whole
+target, and that one also hid two genuine misconfiguration signals: neo4rs warns when a store
+URI's embedded credentials are ignored, and when its path is. Suppressing a real signal to save
+four harmless lines is the wrong trade, so a demo run writes six JSON lines at the default level
+again, four of them that notice.
 
 **The demo's narration is byte-identical** to a run before the change. Its per-sequence `applied`
 lines are gone on purpose: they were INFO-level facts, and `transactions witnessed: 4 of 5` is
@@ -101,7 +103,7 @@ loop reported it under the generic `store error` label — sending an operator t
 delivery problem. It names itself now, with the missing range as fields.
 
 Three smaller ones. The `neo4rs` directive was dead in the synchronizer, which links no store, so
-that binary drops it and the comment says why. The claim that a config error reports through the
+that binary dropped it — later rounds removed it everywhere, see the top of this file. The claim that a config error reports through the
 subscriber was false: `?` out of `main` goes through Rust's `Termination`, which writes one
 non-JSON line straight to stderr. Both comments now say that.
 
@@ -117,8 +119,8 @@ no `span` key at the default level and gained
 `{"node":"alice-node","name":"participant"}`.
 
 Three smaller ones. `CLAUDE.md` claimed the three subscriber blocks must stay identical, which
-the code deliberately breaks — the synchronizer omits the `neo4rs` directive because it links no
-store; that file now says so, so nobody adds it back. `submission_events.rs` anchors its fixture
+the code deliberately broke at the time — the synchronizer omitted the `neo4rs` directive.
+Later rounds removed the directive everywhere, so the three copies are identical again. `submission_events.rs` anchors its fixture
 path to `CARGO_MANIFEST_DIR`, because a bare relative path resolves only under cargo's working
 directory and breaks under a debugger. And the sequencer's reap comment justified a field by
 contrasting it with a span copy that does not exist, since the `sequencer` span carries no
@@ -162,6 +164,30 @@ public and 3d adds a mediator. A client's own mistake reports at INFO now rather
 client looping a bad request was writing one default-visible warning per attempt, carrying its
 own unbounded `act_as` and `detail`. And a Cargo.toml comment said one test reads the JSON back
 when two do.
+
+**An eighth review round found no functional bug and six things, five fixed.** The first
+reversed a call made in this branch's first commits, and the reasoning is worth keeping: a
+directive silences a whole target, not the one message that motivated it. See the top of this
+file.
+
+Two more were about which faults stay indistinguishable. `NotFound` is reachable from client
+input alone — an exercise naming an archived contract — so it joins `InvalidArgument` on the INFO
+side; a client polling one was writing a default-visible warning per attempt with its own
+unbounded content. And `request failed` carried no sequence, though two of the four faults it
+covers happen after a sequence exists. The JSON writer emits a span's fields and its name but
+never an id, so two concurrent submissions from one party could not be paired with their
+outcomes. The `submit` span now declares `seq` empty and records it.
+
+Two smaller ones. `applied`, `skipped` and `submitted` omitted the `node` field their siblings
+carried, which made CLAUDE.md's invariant false for a consumer that does not project span fields
+onto events. And the "one line that is not JSON" note missed a second source: an unparseable
+`RUST_LOG` makes `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd
+level shows neither events nor a machine-readable reason.
+
+**Issue #61 carries the sixth.** A participant reaped for lag exits 0, exactly like an orderly
+shutdown, so a supervisor does not restart it. The event is there now, but this participant
+cannot tell the two apart — the sequencer knows which it was, and that fact is in the other
+process. Changing the exit code is a behaviour change, not an observability one.
 
 **Two open questions for the pilot, both the same decision.** Decision 4 set the default to
 `warn`, and two things follow that were not visible when it was made:

@@ -190,7 +190,17 @@ impl Submission for SubmissionService {
         // anything is. It is a convenience, not a guarantee — a target-named filter
         // drops it — so the failure event below carries the same fields itself.
         let act_as = request.act_as.join(",");
-        let span = tracing::error_span!("submit", node = %self.id, act_as = %act_as);
+        // `seq` is declared empty and recorded once the sequencer answers. Two of the
+        // four faults below happen after a sequence exists, and the JSON writer
+        // serializes a span as its fields and a name — never an id — so without this
+        // two concurrent submissions from one party cannot be paired with their
+        // outcomes.
+        let span = tracing::error_span!(
+            "submit",
+            node = %self.id,
+            act_as = %act_as,
+            seq = tracing::field::Empty
+        );
         // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
         // design, and tonic's generated trait requires a `Send` future, so a guard
         // held across the awaits below does not compile. The language enforces this
@@ -228,7 +238,8 @@ impl Submission for SubmissionService {
                 crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
                     .await
                     .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
-            tracing::info!(seq = sequence, "submitted");
+            tracing::Span::current().record("seq", sequence);
+            tracing::info!(node = %self.id, seq = sequence, "submitted");
 
             let outcome = wait_for_outcome(&mut rx, sequence).await?;
             Ok(Response::new(response_of(sequence, outcome)))
@@ -245,13 +256,19 @@ impl Submission for SubmissionService {
             // so naming a field that would replace "request failed" with the status
             // text and make the label unreachable.
             if let Err(status) = &result {
-                // Split by whose fault it is. `InvalidArgument` is the client's own
-                // mistake and routine for this node, so it reports at INFO: WARN is
-                // the default filter, and a client looping a bad request would
-                // otherwise write a warning per attempt, carrying its own unbounded
-                // `act_as` and `detail`. Everything else — the sequencer refusing,
-                // the apply loop gone, an interpreter trap — is this node's problem.
-                let client_error = status.code() == tonic::Code::InvalidArgument;
+                // Split by whose fault it is. Two codes are reachable from client
+                // input alone and are routine for this node, so they report at INFO:
+                // `InvalidArgument` for a malformed request, and `NotFound` for an
+                // exercise or fetch naming a contract that is absent or archived.
+                // WARN is the default filter, and a client polling an archived
+                // contract would otherwise write a warning per attempt, carrying its
+                // own unbounded `act_as` and `detail`. Everything else — the
+                // sequencer refusing, the apply loop gone, an interpreter trap — is
+                // this node's problem.
+                let client_error = matches!(
+                    status.code(),
+                    tonic::Code::InvalidArgument | tonic::Code::NotFound
+                );
                 if client_error {
                     tracing::info!(
                         node = %self.id,

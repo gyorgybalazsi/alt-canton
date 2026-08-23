@@ -8,17 +8,14 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Newline-delimited JSON on stderr, filtered by RUST_LOG. The default is WARN,
     // so an unconfigured run reports problems and nothing else. There is no shared
-    // helper for this block: the participant binary and the Layer 3 demo carry the
-    // same one, which is what a tokio or tonic binary does.
+    // helper for this block: the three copies are identical, which is what a tokio
+    // or tonic binary does.
     //
-    // Those two also quiet `neo4rs` below ERROR. This binary does not, because it
-    // links no store — `cargo tree -p altcanton-sync -e normal` finds no neo4rs, so
-    // the directive could never match a callsite here.
-    //
-    // Built first, so the config errors below report through it. They do not
-    // entirely: `?` out of `main` goes through Rust's `Termination`, which writes
-    // one `Error: <Debug>` line straight to stderr rather than through this
-    // subscriber, so a config failure is the one line that is not JSON.
+    // Two lines can still reach stderr without being JSON. A config error leaves
+    // `main` through `?`, and Rust's `Termination` writes `Error: <Debug>` itself.
+    // And an unparseable RUST_LOG makes `from_env_lossy` print `ignoring ...` and
+    // then run at the default, so a typo'd level shows neither events nor a
+    // machine-readable reason.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::WARN.into())
         .from_env_lossy();

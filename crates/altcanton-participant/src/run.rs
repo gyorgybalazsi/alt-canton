@@ -53,8 +53,9 @@ pub async fn apply_stream(
     // a guarantee of identity, which is why every event that has a node in scope
     // carries it as a field, `altcanton-view`'s included.
     //
-    // The `node` field on each WARN and ERROR below is what actually guarantees the
-    // identity. The span is the convenience.
+    // The `node` field on every event below is what actually guarantees the
+    // identity. The span is the convenience: a consumer that does not project span
+    // fields onto events — a compact formatter, an OTLP exporter — sees only fields.
     //
     // There is no per-sequence span. Every event carries `seq` as a field, and
     // `apply_sequenced` puts the same field on its own events, so the sequence is
@@ -74,10 +75,10 @@ pub async fn apply_stream(
                         Ok(outcome) => {
                             match &outcome {
                                 ApplyOutcome::Applied => {
-                                    tracing::info!(seq = msg.sequence, "applied")
+                                    tracing::info!(node = %id, seq = msg.sequence, "applied")
                                 }
                                 ApplyOutcome::Skipped => {
-                                    tracing::debug!(seq = msg.sequence, "skipped")
+                                    tracing::debug!(node = %id, seq = msg.sequence, "skipped")
                                 }
                                 // `node` is a field as well as the span's. The span
                                 // above reaches this event at every level, and the
@@ -168,8 +169,14 @@ pub async fn apply_stream(
                 },
                 // Delivery is live-only, so this node now applies nothing more,
                 // whatever the sequencer keeps ordering. WARN rather than ERROR
-                // because an orderly sequencer shutdown ends here too, and the
-                // process goes on to exit 0.
+                // because an orderly sequencer shutdown ends here too, and this
+                // participant cannot tell the two apart: the sequencer knows which
+                // it was — `reason=full` against `reason=closed` — but that fact is
+                // in the other process.
+                //
+                // The consequence is that a participant reaped for lag exits 0, and
+                // a supervisor does not restart it. Issue #61 carries that; changing
+                // the exit code is a behaviour change, not an observability one.
                 None => {
                     tracing::warn!(parent: &node, node = %node_id, "subscription ended");
                     break;

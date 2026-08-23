@@ -82,12 +82,10 @@ count looks exactly like tests that were lost.
   a `Timestamp` arm. Spec §19.1 decision 1 covers the dedup.
 - **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
   the default is `warn`, so an unconfigured run is quiet. Each binary builds its own subscriber
-  inline in `main`; there is no shared helper. The three copies are identical **except** that
-  `altcanton-sync`'s omits the `neo4rs` directive, because that binary links no store and the
-  directive could never match a callsite there. Do not add it back to make them match.
+  inline in `main`; there is no shared helper, and the three copies are identical.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
-  event that has a node in scope carries `node` as a field of its own, `altcanton-view`'s
-  included — which is why `ParticipantStore` holds the node it belongs to. A filter that names
+  event that has a node in scope carries `node` as a field of its own — at every level, not
+  only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names
   targets disables every target it does not name: under `RUST_LOG=altcanton_view=debug` the
   apply loop's span is not recorded at all, and an event relying on it arrives anonymous.
   `altcanton-view/tests/pipeline.rs` pins exactly that case.
@@ -95,9 +93,15 @@ count looks exactly like tests that were lost.
   deliberately. Do not lower them.** A span's level says when it should be *recorded*, and a
   node's identity is significant whenever anything is, so no *level* filter drops one. Three
   review rounds found anonymous events because these spans sat lower.
-- **The default filter quiets `neo4rs` below ERROR, and only when `RUST_LOG` is unset.** It warns
-  once per connection that it does not do client-side routing, which cannot happen against one
-  local instance. Setting `RUST_LOG` at all restores it, so the variable stays authoritative.
+- **No dependency is suppressed, and do not add a suppression back.** An earlier revision quieted
+  `neo4rs` below ERROR to drop its once-per-connection notice about client-side routing. A
+  directive silences a whole target, and that one also hid two real signals: the warnings that a
+  store URI's embedded credentials and its path are being ignored. Four harmless lines per demo
+  run is the cheaper price.
+- **Two lines can reach stderr without being JSON.** A config error leaves `main` through `?` and
+  Rust's `Termination` writes `Error: <Debug>` itself. An unparseable `RUST_LOG` makes
+  `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd level shows
+  neither events nor a machine-readable reason.
 - **A test that captures events sets `set_global_default`, so it gets a file to itself.** That is
   why `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each hold one test.
   `altcanton-view`'s gate test uses the thread-local `set_default` instead, so it can live beside

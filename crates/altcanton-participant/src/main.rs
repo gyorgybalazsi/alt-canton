@@ -10,22 +10,12 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // The same block as the demo, and the same as the synchronizer binary except
-    // for the neo4rs directive, which that binary omits because it links no store.
-    // See the comment in crates/altcanton-sync/src/main.rs for why there is no
-    // shared helper, and for the one line of output that is not JSON.
+    // The same block as the synchronizer binary and the demo. See the comment in
+    // crates/altcanton-sync/src/main.rs for why there is no shared helper, and for
+    // the two ways stderr can carry a line that is not JSON.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::WARN.into())
         .from_env_lossy();
-    // neo4rs warns once per connection that it does not do client-side routing.
-    // This project connects to one local instance, so that warning names a risk
-    // which cannot occur here, and four of them per demo run is exactly the noise
-    // the WARN default exists to prevent. Applied only when RUST_LOG is unset, so
-    // the variable stays authoritative: `RUST_LOG=warn` shows the warning again.
-    let filter = match std::env::var_os("RUST_LOG") {
-        Some(_) => filter,
-        None => filter.add_directive("neo4rs=error".parse().expect("a literal directive")),
-    };
     tracing_subscriber::fmt()
         .json()
         .with_current_span(true)

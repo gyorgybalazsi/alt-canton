@@ -193,6 +193,16 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     assert_eq!(submitted[0]["span"]["name"], "submit");
     assert_eq!(submitted[0]["span"]["node"], "p1");
     assert_eq!(
+        submitted[0]["span"]["seq"], response.sequence,
+        "the sequence goes on the span too: the JSON writer emits a span's fields and \
+         its name but never an id, so nothing else pairs two concurrent submissions \
+         with their outcomes"
+    );
+    assert_eq!(
+        submitted[0]["fields"]["node"], "p1",
+        "a consumer that does not project span fields onto events sees only fields"
+    );
+    assert_eq!(
         submitted[0]["span"]["act_as"], "alice",
         "a consumer filtering by party must not have to re-parse Rust Debug syntax"
     );
