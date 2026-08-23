@@ -17,9 +17,9 @@ and the argument. §11 of this document records what else the re-derivation chan
 **No client can ask a participant to submit a transaction today.** The participant binary has
 no inbound service, so nothing outside the process can reach it.
 
-It could not build a transaction if something did. `altcanton-execution` is a
+The participant could not build a transaction if something did. `altcanton-execution` is a
 **dev-dependency** of `altcanton-participant` (`Cargo.toml:20-21`), so the participant binary
-never links the interpreter. The binary either applies the ordered stream or it sends opaque
+never links the interpreter. That binary either applies the ordered stream or it sends opaque
 bytes, and `crates/altcanton-participant/src/main.rs` refuses to do both.
 
 **Submitting a transaction is not the missing capability.** `client::submit` takes a `Vec<u8>`
@@ -41,7 +41,7 @@ Three things are absent, and 3c adds exactly those three:
 ## 2. What 3c is, and what it is not
 
 **3c is the re-tasked name, not the original one.** The Layer 3 decomposition assigned
-sequenced commit ordering and conflict resolution to 3c. 3b absorbed that work. It validates
+sequenced commit ordering and conflict resolution to 3c. 3b absorbed that work. 3b validates
 full Layer-1 consistency per projection and applies in sequence order, so first-sequenced-wins
 already emerges per participant. The 3b spec §2 recorded the shift and offered two fates for
 the name. This spec takes the second fate: 3c becomes the submission path.
@@ -273,12 +273,12 @@ hand.
 
 ### 6.2 Ordering at startup
 
-**The participant registers its subscription before it serves the submission service.**
+**The participant subscribes to the sequencer before it serves the submission service.**
 Delivery is live-only. A submission sequenced before the participant subscribes never reaches
-it, and the participant then waits for an outcome that cannot arrive. `run::subscribe` already
-separates registration from draining for this reason, and its doc comment states the rule
-(`run.rs:17-22`). The participant calls `subscribe`, spawns `apply_stream`, and binds the
-listener only then.
+the participant. The participant then waits for an outcome that cannot arrive. `run::subscribe`
+already separates registration from draining for this reason, and the doc comment on
+`run::subscribe` states the rule (`run.rs:17-22`). The participant calls `subscribe`, spawns
+`apply_stream`, and binds the listener only then.
 
 ### 6.3 Reporting the outcome back to the handler
 
