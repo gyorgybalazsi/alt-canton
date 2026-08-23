@@ -221,7 +221,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     );
     assert_eq!(
         failed[0]["fields"]["act_as"], "[\"mallory\"]",
-        "the parties are a field as well as the span's: the span is INFO and this is WARN"
+        "the parties are a field as well as the span's, so the event stands alone"
     );
     // The label survives. A field named `message` would have replaced it, because
     // that is where tracing puts the event's own text and a JSON reader keeps the

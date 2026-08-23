@@ -101,7 +101,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     );
     assert_eq!(
         dropped[0]["fields"]["subscriber"], "slow",
-        "the id is a field and not only a span, because the span is INFO and this is WARN"
+        "the sequencer span carries no fields, so who was dropped is this event's own"
     );
     assert_eq!(
         dropped[0]["fields"]["reason"], "full",

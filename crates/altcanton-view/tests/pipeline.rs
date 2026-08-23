@@ -26,10 +26,16 @@ impl Buffer {
     }
 
     fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        self.subscriber_at(tracing::Level::DEBUG)
+    }
+
+    fn subscriber_at(&self, level: tracing::Level) -> impl tracing::Subscriber + Send + Sync {
         let writer = self.clone();
         tracing_subscriber::fmt()
             .json()
-            .with_max_level(tracing::Level::DEBUG)
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_max_level(level)
             .with_writer(move || writer.clone())
             .finish()
     }
@@ -514,6 +520,25 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     assert_eq!(gap[0]["level"], "ERROR");
     assert_eq!(gap[0]["fields"]["missing_from"], 1);
     assert_eq!(gap[0]["fields"]["missing_to"], 4);
+
+    // `apply_sequenced` takes no node, so this event names one only through the
+    // apply loop's span. That span is `error_span!` precisely so it survives here:
+    // the demo runs two participants in one process, and a reader asking for errors
+    // alone still has to learn which of them lost the messages. A WARN-level span
+    // would be filtered out by this subscriber and the event would arrive anonymous.
+    let strict = Buffer::new();
+    {
+        let _default = tracing::subscriber::set_default(strict.subscriber_at(tracing::Level::ERROR));
+        let span = tracing::error_span!("participant", node = "alice-node");
+        let _entered = span.enter();
+        apply_sequenced(&store, 9, &create_tx("c9", "alice"), &alice).await.unwrap_err();
+    }
+    let gap = strict.with_message("sequence gap: deliveries were missed and cannot be recovered");
+    assert_eq!(gap.len(), 1, "an error-only reader still sees the gap");
+    assert_eq!(
+        gap[0]["span"]["node"], "alice-node",
+        "and still learns whose it was, which is the invariant CLAUDE.md states"
+    );
 }
 
 /// A participant that subscribes to a running network starts part-way through.

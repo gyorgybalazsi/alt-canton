@@ -23,10 +23,15 @@ is the only thing that tells their events apart.
 `sequencer`. Sequence 2 reads as one `sequenced` event followed by two `applied` events, one per
 participant. That is the correlation sub-project 3d needs to debug an aggregated verdict.
 
-**Every WARN and ERROR repeats the node identity as a field.** The spans are INFO, and an INFO
-span is not recorded at the default level, so a rejection carrying only a span would not say
-which node rejected. A sabotage proved it: dropping `node = %id` from the `rejected` event takes
-that field to `null` while the event itself still fires.
+**The three identity spans are `error_span!`, and that is the load-bearing choice.** A span's
+level says when it should be recorded, and a node's identity is significant whenever anything is,
+so no filter short of `off` drops one. It is also the only way `altcanton-view`'s events name
+their node, because `apply_sequenced` takes no node parameter. A sabotage proves it: lowering the
+span to WARN and reading with an error-only subscriber takes the sequence gap's node to `null`.
+
+**Every WARN and ERROR that has a node in scope repeats it as a field as well**, so an event
+stands alone if a span's level is ever lowered. A second sabotage proves that one: dropping
+`node = %id` from the `rejected` event takes that field to `null` while the event still fires.
 
 **The default filter also quiets one dependency.** neo4rs warns once per connection that it does
 not do client-side routing. This project connects to one local instance, so that names a risk

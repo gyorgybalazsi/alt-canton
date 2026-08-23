@@ -146,7 +146,7 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     assert_eq!(rejected[0]["level"], "WARN");
     assert_eq!(
         rejected[0]["fields"]["node"], "p1",
-        "node is a field here and not only the span's, because the span is INFO and this is WARN"
+        "node is a field here as well as the span's, so the event stands alone"
     );
     assert!(
         rejected[0]["fields"]["reason"].as_str().is_some_and(|r| !r.is_empty()),

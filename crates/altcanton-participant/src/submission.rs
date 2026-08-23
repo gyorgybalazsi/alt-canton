@@ -176,14 +176,13 @@ impl Submission for SubmissionService {
         let request = request.into_inner();
         // The span is built from the request's own `act_as`, before validation can
         // reject it: a rejected request is exactly the one whose parties a reader
-        // wants to see. The failure event below repeats them, because the span is
-        // INFO and the event is WARN: at the default level the span is not recorded
-        // and the parties would reach nobody.
+        // wants to see. The failure event below repeats them anyway, so that it
+        // stands alone if the span's level is ever lowered.
         let act_as = request.act_as.clone();
-        // WARN for the same reason as the apply loop's span in `run.rs`: a span's
-        // level is when it should be recorded, and identity should be recorded
-        // whenever anything is.
-        let span = tracing::warn_span!("submit", node = %self.id, act_as = ?request.act_as);
+        // ERROR for the same reason as the apply loop's span in `run.rs`: a span's
+        // level is when it should be recorded, and identity is significant whenever
+        // anything is.
+        let span = tracing::error_span!("submit", node = %self.id, act_as = ?request.act_as);
         // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
         // design, and tonic's generated trait requires a `Send` future, so a guard
         // held across the awaits below does not compile. The language enforces this

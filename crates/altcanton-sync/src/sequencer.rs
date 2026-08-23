@@ -41,7 +41,14 @@ impl SequencerHandle {
         // A spawned task does not inherit the current span, so the actor gets its
         // own. The Layer 3 demo runs this and both participants in one process, and
         // the span is how a reader tells their events apart.
-        tokio::spawn(run(rx).instrument(tracing::info_span!("sequencer")));
+        //
+        // ERROR, not INFO or WARN. A span's level says when it should be recorded, and a
+        // node's identity is significant whenever anything is. No filter short of `off`
+        // excludes ERROR, so this span reaches every event inside it at every level.
+        // Two review rounds found events that had lost their node because this level was
+        // too low: `altcanton-view`'s sequence gap, which has no node of its own to name
+        // because `apply_sequenced` takes none, and the reaped-subscriber warning.
+        tokio::spawn(run(rx).instrument(tracing::error_span!("sequencer")));
         SequencerHandle { cmds, sub_capacity }
     }
 
@@ -113,9 +120,9 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                         // 3d multi-node trace has to tell data loss from a normal
                         // disconnect, so the discriminant is a field.
                         //
-                        // The id is a field because the `sequencer` span carries none:
-                        // one process runs one sequencer, so the span's name is its
-                        // whole identity, and who was dropped is this event's own fact.
+                        // The id is a field because the `sequencer` span carries none.
+                        // The span names the actor; this field names who it dropped,
+                        // which is the event's own fact.
                         let reason = match e {
                             mpsc::error::TrySendError::Full(_) => "full",
                             mpsc::error::TrySendError::Closed(_) => "closed",

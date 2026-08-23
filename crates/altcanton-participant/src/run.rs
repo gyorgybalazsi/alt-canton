@@ -46,19 +46,20 @@ pub async fn apply_stream(
     // instrumented explicitly. The Layer 3 demo runs both participants and the
     // sequencer in one process, and this span is how a reader tells them apart.
     //
-    // WARN, not INFO. A span's level says when it should be recorded, and a node's
-    // identity should be recorded whenever anything is. At INFO the default filter
-    // dropped the span, so `altcanton-view`'s events — which have no node of their
-    // own to name, `apply_sequenced` not taking one — reached the reader anonymous.
-    // The sequence-gap ERROR was the case that showed it.
+    // ERROR, not INFO or WARN. A span's level says when it should be recorded, and a
+    // node's identity is significant whenever anything is. No filter short of `off`
+    // excludes ERROR, so this span reaches every event inside it at every level.
+    // Two review rounds found events that had lost their node because this level was
+    // too low: `altcanton-view`'s sequence gap, which has no node of its own to name
+    // because `apply_sequenced` takes none, and the reaped-subscriber warning.
     //
-    // The duplicated `node` field on each WARN and ERROR below still earns its
-    // place: at `RUST_LOG=error` this span is disabled again.
+    // The duplicated `node` field on each WARN and ERROR below is kept anyway, so
+    // that an event stands alone if this level is ever lowered again.
     //
     // There is no per-sequence span. Every event carries `seq` as a field, and
     // `apply_sequenced` puts the same field on its own events, so the sequence is
     // there without wrapping each message's body in its own future.
-    let node = tracing::warn_span!("participant", node = %id);
+    let node = tracing::error_span!("participant", node = %id);
     // The drain loop below reports the queue overrun and cannot borrow `id`, which
     // moves into the worker.
     let node_id = id.clone();
@@ -78,10 +79,10 @@ pub async fn apply_stream(
                                 ApplyOutcome::Skipped => {
                                     tracing::debug!(seq = msg.sequence, "skipped")
                                 }
-                                // `node` is a field as well as the span's, because the
-                                // span is INFO and this is WARN. At the default level
-                                // the span is not recorded, and a rejection that does
-                                // not say whose it is cannot be read in the demo.
+                                // `node` is a field as well as the span's. The span
+                                // above reaches this event at every level, and the
+                                // field is what keeps the event readable on its own
+                                // if that ever stops being true.
                                 ApplyOutcome::Rejected(r) => tracing::warn!(
                                     node = %id,
                                     seq = msg.sequence,
