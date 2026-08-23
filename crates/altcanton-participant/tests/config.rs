@@ -129,6 +129,16 @@ fn listen_without_a_component_is_rejected() {
     assert!(err.contains("--component"), "{err}");
 }
 
+/// The mirror of `listen_without_a_component_is_rejected`: a component registers
+/// with the submission service, which is not bound without --listen.
+#[test]
+fn component_without_listen_is_rejected() {
+    let err = parse_err(&[
+        "--id", "p1", "--synchronizer", "http://x", "--component", "c=/a.wasm",
+    ]);
+    assert!(err.contains("--listen"), "{err}");
+}
+
 /// A view that projects to no party witnesses nothing, stores nothing, and still
 /// looks healthy. --listen inherits the requirement through --store-uri.
 #[test]

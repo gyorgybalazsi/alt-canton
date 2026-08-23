@@ -574,14 +574,17 @@ async fn main() -> Result<(), BoxError> {
     let alice_submission_store = alice_store.inner.clone();
     let bob_submission_store = bob_store.inner.clone();
 
-    let alice_loop = tokio::spawn(run::apply_stream(
+    // The handles are dropped rather than kept: `tokio::spawn` runs a task to
+    // completion regardless, and this demo advertises both submission addresses
+    // below and leaves them live while it parks, so it never aborts these.
+    let _alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
         ParticipantStore::connect(&alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
         alice_outcomes,
     ));
-    let bob_loop = tokio::spawn(run::apply_stream(
+    let _bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
         ParticipantStore::connect(&bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
@@ -619,8 +622,6 @@ async fn main() -> Result<(), BoxError> {
 
     wait_for(&alice_store, "alice", LAST_SEQ).await?;
     wait_for(&bob_store, "bob", LAST_SEQ).await?;
-    alice_loop.abort();
-    bob_loop.abort();
 
     describe(&alice_store, "alice", &scenario.contracts).await?;
     describe(&bob_store, "bob", &scenario.contracts).await?;

@@ -24,7 +24,7 @@ rejection, at `seq=4`. Alice witnesses 4 of 5 and bob 3 of 5, unchanged.
 `--store-uri` and at least one `--component`. `--component <package>=<path>` registers a package
 and its wasm component. It is repeatable. `Neo4jStore` derives `Clone`, so the service holds an owned
 store handle that shares the apply loop's connection pool rather than opening a second one.
-`apply_stream` and `subscribe_and_apply` take a new `broadcast::Sender<(u64, ApplyOutcome)>`. The
+`apply_stream` takes a new `broadcast::Sender<(u64, ApplyOutcome)>`. The
 apply loop publishes each sequence's outcome on it. The service holds a `broadcast::Receiver`
 of the same channel and resubscribes per request, so the apply loop holds the last sender. A
 sender kept beside it would keep the channel open for the service's whole life, and a request

@@ -31,17 +31,6 @@ pub async fn subscribe(
         .into_inner())
 }
 
-pub async fn subscribe_and_apply(
-    mut client: SequencerClient<Channel>,
-    store: ParticipantStore,
-    id: String,
-    parties: Vec<PartyId>,
-    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
-) -> Result<(), BoxError> {
-    let stream = subscribe(&mut client, &id).await?;
-    apply_stream(stream, store, id, parties, outcomes).await
-}
-
 /// Drain an already-registered subscription and apply each message in order.
 pub async fn apply_stream(
     mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
@@ -79,6 +68,11 @@ pub async fn apply_stream(
                 },
                 // The sequencer hands every subscriber the same bytes, so an
                 // undecodable payload is the sender's problem, not this node's.
+                // No outcome is published for this sequence: a well-formed submission
+                // always encodes, so this arm never fires for a request this node's
+                // own submission service is waiting on. That request waits on the
+                // sequence it encoded itself, and the wait's timeout is the client's,
+                // per the spec — not this loop's, so there is nothing here to answer.
                 Err(e) => eprintln!("[{}] undecodable payload seq={}: {}", id, msg.sequence, e),
             }
         }

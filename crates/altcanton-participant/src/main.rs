@@ -16,8 +16,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut c = client::connect(cfg.synchronizer.clone()).await?;
 
     // With a store the node runs the 3b view path: subscribe, decode, project,
-    // validate and apply. `run::subscribe_and_apply` owns the subscription, so
-    // `--submit` applies only to the 3a transport path below.
+    // validate and apply. This block owns the subscription (`run::subscribe`
+    // then `run::apply_stream`), so `--submit` applies only to the 3a transport
+    // path below.
     if let Some(uri) = cfg.store_uri.clone() {
         // The view path owns the subscription and never returns, so it cannot
         // also submit. Say so rather than accepting the flag and ignoring it.
@@ -35,13 +36,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store.bootstrap().await?;
 
         let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
-        // The apply loop takes the sender itself, not a clone, so it holds the last
-        // one. A broadcast channel closes only when every sender drops, and a sender
-        // kept here would leave a request waiting on a loop that has stopped.
-        let submission_outcomes = outcomes.subscribe();
         // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a
         // handle onto one pool, so the service opens no second connection.
         let submission_store = store.inner.clone();
+
+        // The apply loop takes the sender itself, not a clone, so it holds the last
+        // one. A broadcast channel closes only when every sender drops, and a sender
+        // kept here would leave a request waiting on a loop that has stopped.
+        // Subscribed only when `--listen` is given, and before `outcomes` moves
+        // into the apply loop below: without `--listen` nothing would ever read
+        // it, and a live, never-read receiver would make `send`'s "nothing is
+        // subscribed" comment in `run.rs` false for this binary.
+        let submission_outcomes = cfg.listen.is_some().then(|| outcomes.subscribe());
 
         // Delivery is live-only. A submission sequenced before this participant
         // subscribes never reaches it, and the request then waits for an outcome
@@ -67,9 +73,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             submission_store,
             cfg.components.clone(),
             c.clone(),
-            submission_outcomes,
+            submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
         );
-        println!("participant {}: submission service listening on {}", cfg.id, listen);
+        // Worded as a start, not a success: the bind that could still fail happens
+        // inside the spawned `serve` below, after this prints.
+        println!("participant {}: submission service starting on {}", cfg.id, listen);
         let addr = listen.parse()?;
         let mut serving = tokio::spawn(
             Server::builder().add_service(SubmissionServer::new(svc)).serve(addr),

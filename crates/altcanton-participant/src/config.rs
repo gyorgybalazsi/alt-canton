@@ -13,7 +13,9 @@
 //! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
 //! and at least one `--component`.
 //! `--component <package>=<path>` adds a package and its wasm component (3c).
-//! Repeatable, and required if `--listen` is given.
+//! Repeatable, required if `--listen` is given, and rejected without it — a
+//! component registers with the submission service, which is not bound without
+//! `--listen`.
 
 #[derive(Debug)]
 pub struct ParticipantConfig {
@@ -94,6 +96,12 @@ impl ParticipantConfig {
             if components.is_empty() {
                 return Err("--listen requires at least one --component: a participant with none can interpret nothing".into());
             }
+        }
+        // A `--component` with no `--listen` parses and does nothing: only the
+        // submission service reads `components`. Say so rather than accepting the
+        // flag and ignoring it.
+        if listen.is_none() && !components.is_empty() {
+            return Err("--component requires --listen: a component registers with the submission service, which is not bound without it".into());
         }
         Ok(ParticipantConfig {
             id: id.ok_or("--id is required")?,
