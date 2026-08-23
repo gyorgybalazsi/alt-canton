@@ -524,17 +524,21 @@ async fn main() -> Result<(), BoxError> {
     let mut bob_client = client::connect(addr.clone()).await?;
     let alice_stream = run::subscribe(&mut alice_client, "alice-node").await?;
     let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
+    let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+    let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
         ParticipantStore::connect(&alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
+        alice_outcomes,
     ));
     let bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
         ParticipantStore::connect(&bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
+        bob_outcomes,
     ));
 
     // Author every transaction by running the contracts, before anything async:

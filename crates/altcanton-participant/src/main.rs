@@ -35,7 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
         store.bootstrap().await?;
-        return run::subscribe_and_apply(c, store, cfg.id.clone(), parties)
+        let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+        return run::subscribe_and_apply(c, store, cfg.id.clone(), parties, outcomes)
             .await
             .map_err(|e| -> Box<dyn std::error::Error> { e });
     }

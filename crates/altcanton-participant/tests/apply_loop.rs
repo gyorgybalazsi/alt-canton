@@ -69,11 +69,13 @@ async fn a_store_failure_stops_the_loop() {
     // so this is exact — sleeping and hoping is not, and delivery is live-only.
     let mut subscriber = client::connect(addr.clone()).await.unwrap();
     let stream = run::subscribe(&mut subscriber, "p1").await.unwrap();
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let loop_handle = tokio::spawn(run::apply_stream(
         stream,
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        outcomes,
     ));
 
     // Take the database away, then feed the node a transaction to apply.
@@ -91,4 +93,36 @@ async fn a_store_failure_stops_the_loop() {
         .unwrap();
     let err = outcome.expect_err("a store failure must surface");
     assert!(err.to_string().contains("store error"), "unexpected error: {err}");
+}
+
+/// A submitting request learns its own verdict from this channel and nothing else,
+/// so an outcome that is applied but never published leaves that request waiting
+/// forever. Assert the publish, not just the apply.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_applied_sequence_is_published_to_subscribers() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+
+    let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
+    let mut c = client::connect(addr).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let _loop_handle = tokio::spawn(run::apply_stream(
+        stream,
+        store,
+        "p1".to_string(),
+        vec![PartyId("alice".into())],
+        outcomes,
+    ));
+
+    let seq = client::submit(&mut c, "p1".into(), codec::encode_bytes(&a_create()))
+        .await
+        .unwrap();
+
+    let (got_seq, outcome) =
+        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("the loop should publish this sequence, not leave a request waiting")
+            .unwrap();
+    assert_eq!(got_seq, seq);
+    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
 }
