@@ -41,6 +41,10 @@ a broadcast channel, and each request filters that stream for its own sequence.
   nothing. Each task's "run it and watch it fail" step is not optional.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It breaks every guest.
 - **No new dependency is needed.** Everything this plan uses is already in the workspace.
+- **`cargo build --workspace` does NOT compile examples.** Measured at `332b3a6`: touching
+  `examples/demo_layer3.rs` and rebuilding recompiled nothing. Use
+  `cargo build --workspace --examples` wherever this plan says to prove the workspace builds.
+  Tasks 4, 7 and 8 all change code the demo calls, and a plain build passes with the demo broken.
 
 ---
 
@@ -641,7 +645,7 @@ before deleting.
 - [ ] **Step 6: Prove the workspace still builds**
 
 ```sh
-cargo build --workspace 2>&1 | tail -5
+cargo build --workspace --examples 2>&1 | tail -5
 rg -n 'serde_json' crates/altcanton-participant/ || echo "serde_json is gone"
 ```
 
@@ -845,7 +849,7 @@ and pass `alice_outcomes` and `bob_outcomes` as the fifth argument to the matchi
 
 ```sh
 cargo test -p altcanton-participant --test apply_loop 2>&1 | tail -12
-cargo build --workspace 2>&1 | tail -3
+cargo build --workspace --examples 2>&1 | tail -3
 ```
 
 Expected: the apply_loop tests pass, and the workspace builds.
@@ -1462,7 +1466,7 @@ impl Submission for SubmissionService {
 ```sh
 cargo test -p altcanton-participant --test submission 2>&1 | tail -12
 cargo test -p altcanton-participant --test apply_loop 2>&1 | tail -12
-cargo build --workspace 2>&1 | tail -3
+cargo build --workspace --examples 2>&1 | tail -3
 ```
 
 Expected: `test result: ok. 8 passed` for the unit tests, the apply_loop tests green including
@@ -1587,7 +1591,7 @@ use tonic::transport::Server;
 - [ ] **Step 2: Prove it builds and the flag rules hold**
 
 ```sh
-cargo build --workspace 2>&1 | tail -3
+cargo build --workspace --examples 2>&1 | tail -3
 cargo run -p altcanton-participant -- --id p1 --synchronizer http://127.0.0.1:1 \
   --store-uri bolt://127.0.0.1:7687 --listen 127.0.0.1:50061 2>&1 | tail -3
 ```
