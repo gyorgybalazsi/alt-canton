@@ -4,7 +4,7 @@ use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner}
 async fn start() -> (impl Sized, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }

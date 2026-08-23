@@ -76,7 +76,7 @@ async fn start_sequencer() -> String {
 async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -220,7 +220,11 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     let after_refusal = events(&buffer);
     let failed = with_message(&after_refusal, "request failed");
     assert_eq!(failed.len(), 1, "a request refused in silence is the thing this closes");
-    assert_eq!(failed[0]["level"], "WARN");
+    assert_eq!(
+        failed[0]["level"], "INFO",
+        "a client naming a party this node does not host made its own mistake; WARN is \
+         the default filter, and a looping client would write one warning per attempt"
+    );
     assert_eq!(failed[0]["fields"]["node"], "p1");
     assert_eq!(
         failed[0]["fields"]["code"], "InvalidArgument",

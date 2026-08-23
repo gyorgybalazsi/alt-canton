@@ -67,7 +67,7 @@ async fn start_sequencer() -> String {
 async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }

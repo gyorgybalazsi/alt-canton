@@ -47,14 +47,14 @@ pub async fn apply_stream(
     // sequencer in one process, and this span is how a reader tells them apart.
     //
     // ERROR, not INFO or WARN. A span's level says when it should be recorded, and a
-    // node's identity is significant whenever anything is. No filter short of `off`
-    // excludes ERROR, so this span reaches every event inside it at every level.
-    // Two review rounds found events that had lost their node because this level was
-    // too low: `altcanton-view`'s sequence gap, which has no node of its own to name
-    // because `apply_sequenced` takes none, and the reaped-subscriber warning.
+    // node's identity is significant whenever anything is, so no *level* filter
+    // excludes this one. A filter that names targets does: `RUST_LOG=altcanton_sync=debug`
+    // disables every target it does not name, this span included. So a span is not
+    // a guarantee of identity, which is why every event that has a node in scope
+    // carries it as a field, `altcanton-view`'s included.
     //
-    // The duplicated `node` field on each WARN and ERROR below is kept anyway, so
-    // that an event stands alone if this level is ever lowered again.
+    // The `node` field on each WARN and ERROR below is what actually guarantees the
+    // identity. The span is the convenience.
     //
     // There is no per-sequence span. Every event carries `seq` as a field, and
     // `apply_sequenced` puts the same field on its own events, so the sequence is

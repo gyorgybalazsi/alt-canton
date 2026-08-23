@@ -35,7 +35,7 @@ async fn start_sequencer() -> String {
 async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -236,7 +236,7 @@ async fn a_second_command_targets_what_the_first_created() {
     let (_container, store) = start_store().await;
     // A clone shares the connection pool with the store `start_participant` takes,
     // so reads against it see what the apply loop just wrote.
-    let reader = ParticipantStore { inner: store.inner.clone() };
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
@@ -277,7 +277,7 @@ async fn a_second_command_targets_what_the_first_created() {
 async fn archiving_twice_is_rejected_with_layer_ones_reason() {
     let addr = start_sequencer().await;
     let (_container, store) = start_store().await;
-    let reader = ParticipantStore { inner: store.inner.clone() };
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 

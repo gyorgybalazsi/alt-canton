@@ -43,12 +43,18 @@ impl SequencerHandle {
         // the span is how a reader tells their events apart.
         //
         // ERROR, not INFO or WARN. A span's level says when it should be recorded, and a
-        // node's identity is significant whenever anything is. No filter short of `off`
-        // excludes ERROR, so this span reaches every event inside it at every level.
-        // Two review rounds found events that had lost their node because this level was
-        // too low: `altcanton-view`'s sequence gap, which has no node of its own to name
-        // because `apply_sequenced` takes none, and the reaped-subscriber warning.
-        tokio::spawn(run(rx).instrument(tracing::error_span!("sequencer")));
+        // node's identity is significant whenever anything is, so no *level* filter
+        // excludes this one. A filter that names targets does: `RUST_LOG=altcanton_sync=debug`
+        // disables every target it does not name, this span included. So a span is not
+        // a guarantee of identity, which is why every event that has a node in scope
+        // carries it as a field, `altcanton-view`'s included.
+        // The span is created inside the spawned future, not here. Built at this
+        // call site it would take whatever span is current in the *caller* as its
+        // parent, for the actor's whole life. No caller is inside a span today, but
+        // `spawn` is public and 3d adds a mediator.
+        tokio::spawn(async move {
+            run(rx).instrument(tracing::error_span!("sequencer")).await;
+        });
         SequencerHandle { cmds, sub_capacity }
     }
 

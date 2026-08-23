@@ -13,7 +13,7 @@ altcanton-store = { path = "../altcanton-store" }
 neo4rs = { workspace = true }
 serde_json = { workspace = true }
 # No tracing-subscriber here: this crate has no binary. The dev-dependency below
-# is for the one test that reads back the JSON these events produce.
+# is for the tests that read back the JSON these events produce.
 tracing = { workspace = true }
 
 [dev-dependencies]

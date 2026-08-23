@@ -40,6 +40,21 @@ impl Buffer {
             .finish()
     }
 
+    /// A subscriber filtered by target, the way an operator watching one crate
+    /// writes it. This shape is why the pipeline's events carry their own `node`:
+    /// naming a target disables every target it does not name, so the apply loop's
+    /// span is gone and an event relying on it arrives anonymous.
+    fn subscriber_for(&self, directives: &str) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .json()
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_env_filter(tracing_subscriber::EnvFilter::new(directives))
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+
     fn with_message(&self, message: &str) -> Vec<serde_json::Value> {
         String::from_utf8(self.0.lock().unwrap().clone())
             .unwrap()
@@ -53,7 +68,7 @@ impl Buffer {
 async fn start() -> (impl Sized, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("alice-node", &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -544,6 +559,31 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     assert_eq!(
         gap[0]["span"]["node"], "alice-node",
         "and still learns whose it was, which is the invariant CLAUDE.md states"
+    );
+
+    // The case an error-only reader does not cover: a filter that names a target
+    // disables every other target, so the apply loop's span is not recorded at all.
+    // `RUST_LOG=altcanton_view=debug` is how an operator watches the reject gates,
+    // and the demo runs two participants in one process.
+    let scoped = Buffer::new();
+    {
+        use tracing::Instrument as _;
+        let _default =
+            tracing::subscriber::set_default(scoped.subscriber_for("altcanton_view=debug"));
+        apply_sequenced(&store, 11, &create_tx("c11", "alice"), &alice)
+            .instrument(tracing::error_span!("participant", node = "alice-node"))
+            .await
+            .unwrap_err();
+    }
+    let gap = scoped.with_message("sequence gap: deliveries were missed and cannot be recovered");
+    assert_eq!(gap.len(), 1);
+    assert!(
+        gap[0]["span"].is_null(),
+        "the premise: a target-named filter drops the span, so a span-only identity is gone"
+    );
+    assert_eq!(
+        gap[0]["fields"]["node"], "alice-node",
+        "the event carries its own node, which is why it is still readable"
     );
 }
 

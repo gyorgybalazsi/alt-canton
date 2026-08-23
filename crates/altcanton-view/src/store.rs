@@ -25,11 +25,30 @@ use neo4rs::query;
 /// per database is the operator's job.
 pub struct ParticipantStore {
     pub inner: Neo4jStore,
+    /// Which participant this store belongs to, carried so that the pipeline's
+    /// events can name it.
+    ///
+    /// `apply_sequenced` took no node and had none of its own, so its events named
+    /// one only through the apply loop's span. That held only while the reader's
+    /// filter kept that span: `RUST_LOG=altcanton_view=debug` names a target and so
+    /// disables every target it does not name, span included, and the events then
+    /// arrived anonymous. The Layer 3 demo runs two participants in one process, so
+    /// anonymous is unreadable. Storage and identity sitting together is the price;
+    /// one process owns one store, per the type's own rule above.
+    pub node: String,
 }
 
 impl ParticipantStore {
-    pub async fn connect(uri: &str, user: &str, pass: &str) -> Result<Self, StoreError> {
-        Ok(Self { inner: Neo4jStore::connect(uri, user, pass).await? })
+    pub async fn connect(
+        node: &str,
+        uri: &str,
+        user: &str,
+        pass: &str,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            inner: Neo4jStore::connect(uri, user, pass).await?,
+            node: node.to_string(),
+        })
     }
 
     pub async fn bootstrap(&self) -> Result<(), StoreError> {

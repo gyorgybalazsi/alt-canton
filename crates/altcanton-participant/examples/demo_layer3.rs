@@ -573,8 +573,8 @@ async fn main() -> Result<(), BoxError> {
     println!("stylesheet:    http://localhost:{guide_port}/demo.grass");
     println!("alice's store: {alice_uri}");
     println!("bob's store:   {bob_uri}");
-    let alice_store = ParticipantStore::connect(&alice_uri, &user, &pass).await?;
-    let bob_store = ParticipantStore::connect(&bob_uri, &user, &pass).await?;
+    let alice_store = ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?;
+    let bob_store = ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?;
     alice_store.bootstrap().await?;
     bob_store.bootstrap().await?;
 
@@ -610,14 +610,14 @@ async fn main() -> Result<(), BoxError> {
     // below and leaves them live while it parks, so it never aborts these.
     let _alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
-        ParticipantStore::connect(&alice_uri, &user, &pass).await?,
+        ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
         alice_outcomes,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
-        ParticipantStore::connect(&bob_uri, &user, &pass).await?,
+        ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
         bob_outcomes,

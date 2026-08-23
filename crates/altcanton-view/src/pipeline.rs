@@ -132,7 +132,7 @@ pub async fn apply_sequenced(
     // Idempotency / ordering (watermark).
     let applied = store.applied_seq().await?;
     if (seq as i64) <= applied {
-        tracing::debug!(seq, applied, "skipped: below the watermark");
+        tracing::debug!(node = %store.node, seq, applied, "skipped: below the watermark");
         return Ok(ApplyOutcome::Skipped);
     }
     // A gap means this participant missed messages it can never get back:
@@ -145,7 +145,13 @@ pub async fn apply_sequenced(
         // Named here, because the apply loop reports every `StoreError` under one
         // label, `store error`. This one is not the store's fault, and an operator
         // reading that label alone goes to Neo4j for a delivery problem.
+        //
+        // `node` comes from the store rather than the surrounding span. A filter
+        // that names targets — `RUST_LOG=altcanton_view=debug` — disables every
+        // target it does not name, the apply loop's span included, and this event
+        // would then arrive anonymous into a demo running two participants.
         tracing::error!(
+            node = %store.node,
             seq,
             applied,
             missing_from = applied + 1,
@@ -170,11 +176,11 @@ pub async fn apply_sequenced(
         }
     }
     if witnessed.is_empty() {
-        tracing::debug!(seq, "skipped: not witnessed");
+        tracing::debug!(node = %store.node, seq, "skipped: not witnessed");
         set_applied(store, seq).await?; // record progress even for no-op
         return Ok(ApplyOutcome::Skipped);
     }
-    tracing::debug!(seq, witnessed = witnessed.len(), "projected");
+    tracing::debug!(node = %store.node, seq, witnessed = witnessed.len(), "projected");
 
     // Validate against the partial snapshot (tolerant consistency + root authz).
     //
@@ -182,17 +188,17 @@ pub async fn apply_sequenced(
     // WARN. One transaction produces one warning and one debug line, and neither
     // restates the other's level.
     if let Err(r) = check_root_authorization(tx) {
-        tracing::debug!(seq, gate = "root_authorization", reason = %r, "rejecting");
+        tracing::debug!(node = %store.node, seq, gate = "root_authorization", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
     }
     if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
-        tracing::debug!(seq, gate = "consistency", reason = %r, "rejecting");
+        tracing::debug!(node = %store.node, seq, gate = "consistency", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
     }
     if let Err(r) = check_payloads(tx, &witnessed) {
-        tracing::debug!(seq, gate = "payload", reason = %r, "rejecting");
+        tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(r));
     }
@@ -205,7 +211,7 @@ pub async fn apply_sequenced(
     for cid in &creates {
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
             let reason = format!("contract {} already exists in this store", cid.0);
-            tracing::debug!(seq, gate = "duplicate_contract", reason = %reason, "rejecting");
+            tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
             set_applied(store, seq).await?;
             return Ok(ApplyOutcome::Rejected(reason));
         }

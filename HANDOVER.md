@@ -23,15 +23,15 @@ is the only thing that tells their events apart.
 `sequencer`. Sequence 2 reads as one `sequenced` event followed by two `applied` events, one per
 participant. That is the correlation sub-project 3d needs to debug an aggregated verdict.
 
-**The three identity spans are `error_span!`, and that is the load-bearing choice.** A span's
-level says when it should be recorded, and a node's identity is significant whenever anything is,
-so no filter short of `off` drops one. It is also the only way `altcanton-view`'s events name
-their node, because `apply_sequenced` takes no node parameter. A sabotage proves it: lowering the
-span to WARN and reading with an error-only subscriber takes the sequence gap's node to `null`.
+**Every event that has a node in scope carries `node` as a field. That is the guarantee; the
+span is a convenience.** `ParticipantStore` holds the node it belongs to, so `altcanton-view`'s
+events name themselves too. A filter that names targets disables every target it does not name:
+under `RUST_LOG=altcanton_view=debug` the apply loop's span is not recorded, and an event relying
+on it arrives anonymous into a demo that runs two participants in one process. The gap test pins
+both halves — the span really is `null` under that filter, and the event is readable anyway.
 
-**Every WARN and ERROR that has a node in scope repeats it as a field as well**, so an event
-stands alone if a span's level is ever lowered. A second sabotage proves that one: dropping
-`node = %id` from the `rejected` event takes that field to `null` while the event still fires.
+**The three identity spans are `error_span!` all the same, and must not be lowered.** No *level*
+filter drops one. Three review rounds found anonymous events because they sat lower.
 
 **The default filter also quiets one dependency.** neo4rs warns once per connection that it does
 not do client-side routing. This project connects to one local instance, so that names a risk
@@ -143,6 +143,25 @@ sequencer's warnings is not woken by a restart. The test drives both.
 `fields.message` alone, so an unscoped capture was correct only while no dependency emitted an
 event by the same name — with bollard, hyper, h2, tonic, neo4rs and a wasmtime compile all
 running under it.
+
+**A seventh review round found the last real hole, by measuring a claim rather than reading
+it.** Three rounds had rested identity on a span, and the claim justifying that — "no filter
+short of `off` excludes ERROR" — is false. `EnvFilter` disables every target a directive set does
+not name, whatever the level. Under `RUST_LOG=altcanton_view=debug`, which is how an operator
+watches the reject gates, the apply loop's span is not recorded at all.
+
+**So `ParticipantStore` now holds the node it belongs to, and every pipeline event names itself.**
+That closes the class rather than the instance, and it removes a special case this file, CLAUDE.md
+and the plan each had to explain: `apply_sequenced` no longer has "no node of its own". Measured
+on the real demo under that exact filter: eleven events, every one with `span: null` and every one
+carrying its node.
+
+Three smaller ones. The `sequencer` span was built at the `spawn` call site, so it would have
+taken a caller's span as its parent for the actor's whole life — latent today, but `spawn` is
+public and 3d adds a mediator. A client's own mistake reports at INFO now rather than WARN: a
+client looping a bad request was writing one default-visible warning per attempt, carrying its
+own unbounded `act_as` and `detail`. And a Cargo.toml comment said one test reads the JSON back
+when two do.
 
 **Two open questions for the pilot, both the same decision.** Decision 4 set the default to
 `warn`, and two things follow that were not visible when it was made:

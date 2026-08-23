@@ -187,7 +187,8 @@ impl Submission for SubmissionService {
         //
         // ERROR for the same reason as the apply loop's span in `run.rs`: a span's
         // level is when it should be recorded, and identity is significant whenever
-        // anything is.
+        // anything is. It is a convenience, not a guarantee — a target-named filter
+        // drops it — so the failure event below carries the same fields itself.
         let act_as = request.act_as.join(",");
         let span = tracing::error_span!("submit", node = %self.id, act_as = %act_as);
         // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
@@ -244,13 +245,30 @@ impl Submission for SubmissionService {
             // so naming a field that would replace "request failed" with the status
             // text and make the label unreachable.
             if let Err(status) = &result {
-                tracing::warn!(
-                    node = %self.id,
-                    act_as = %act_as,
-                    code = ?status.code(),
-                    detail = %status.message(),
-                    "request failed"
-                );
+                // Split by whose fault it is. `InvalidArgument` is the client's own
+                // mistake and routine for this node, so it reports at INFO: WARN is
+                // the default filter, and a client looping a bad request would
+                // otherwise write a warning per attempt, carrying its own unbounded
+                // `act_as` and `detail`. Everything else — the sequencer refusing,
+                // the apply loop gone, an interpreter trap — is this node's problem.
+                let client_error = status.code() == tonic::Code::InvalidArgument;
+                if client_error {
+                    tracing::info!(
+                        node = %self.id,
+                        act_as = %act_as,
+                        code = ?status.code(),
+                        detail = %status.message(),
+                        "request failed"
+                    );
+                } else {
+                    tracing::warn!(
+                        node = %self.id,
+                        act_as = %act_as,
+                        code = ?status.code(),
+                        detail = %status.message(),
+                        "request failed"
+                    );
+                }
             }
             result
         }

@@ -58,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let parties: Vec<altcanton_model::PartyId> =
             cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
         let store = altcanton_view::ParticipantStore::connect(
+            &cfg.id,
             &uri,
             cfg.store_user.as_deref().unwrap_or("neo4j"),
             cfg.store_pass.as_deref().unwrap_or("neo4j"),
