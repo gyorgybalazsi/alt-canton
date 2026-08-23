@@ -81,6 +81,25 @@ These were settled with the pilot on 2026-08-23, before this plan was written.
 
 ---
 
+## What execution changed
+
+Read this before the tasks. Two things below are superseded.
+
+1. **The subscriber block grew.** Every task that shows
+   `.with_env_filter(EnvFilter::builder()...)` inline in the `fmt()` chain is superseded. The
+   filter is now built in two steps, because a dependency's warning had to be quieted at the
+   default level. Measured on a demo run with `RUST_LOG` unset: six JSON lines, four of them
+   neo4rs saying it does not do client-side routing, which cannot happen against one local
+   instance. The directive applies only when `RUST_LOG` is unset, so the variable stays
+   authoritative. This grew the duplicated block from six lines to about eighteen, in three
+   places, which is worth revisiting against decision 3.
+2. **Task 6's code was rewritten against the merged 3c.** `SubmissionService` holds a
+   `broadcast::Receiver`, not a `Sender`, and the body calls `resubscribe()`.
+
+Everything else executed as written.
+
+---
+
 ## The event table
 
 This is the contract this plan implements. Every row is either a span or an event, and every
