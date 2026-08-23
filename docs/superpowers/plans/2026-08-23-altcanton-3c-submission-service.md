@@ -1818,3 +1818,19 @@ and its implementation. `status_of` takes `ExErr` by value in both.
 **No placeholders.** Every code step carries the code. Task 8's steps 1 to 3 describe edits to a
 570-line example rather than quoting it whole; each names the exact items to delete, the helper to
 add in full, and the file's own existing pattern to follow.
+
+## Corrections after execution, 2026-08-23
+
+One thing this plan prescribed turned out to be wrong. It is recorded here rather than edited
+away, because the plan is what sub-project 3d reads next.
+
+1. **`SubmissionService::new` does not take a `Sender`.** Task 6's interface (the signature near
+   line 1044, and the `use tokio::sync::broadcast::Sender;` near line 1311) has the service store
+   `outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>`. A broadcast channel closes only
+   when every sender drops, so a sender held by the service for its whole life kept the channel
+   open regardless of the apply loop, and `wait_for_outcome`'s `Aborted` branch could never fire in
+   the assembled participant. Commit `4e786e1` changed the field to
+   `outcomes: tokio::sync::broadcast::Receiver<(u64, ApplyOutcome)>`, resubscribed per request with
+   `self.outcomes.resubscribe()`, and gave the apply loop the sender itself. `resubscribe` starts
+   from the channel's current tail, exactly as `Sender::subscribe` does, so per-request behaviour
+   is unchanged from what this plan intended.
