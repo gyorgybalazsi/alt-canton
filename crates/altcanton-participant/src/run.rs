@@ -5,7 +5,7 @@
 
 use altcanton_model::PartyId;
 use altcanton_proto::{codec, SequencerClient, SubscribeRequest};
-use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
+use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
 use tokio::sync::mpsc::error::TrySendError;
 use tonic::transport::Channel;
 use tracing::Instrument;
@@ -124,12 +124,33 @@ pub async fn apply_stream(
                     // own submission service is waiting on. That request waits on the
                     // sequence it encoded itself, and the wait's timeout is the client's,
                     // per the spec — not this loop's, so there is nothing here to answer.
-                    Err(e) => tracing::warn!(
-                        node = %id,
-                        seq = msg.sequence,
-                        error = %e,
-                        "undecodable payload"
-                    ),
+                    //
+                    // The watermark still has to move. It was delivered; it just held
+                    // nothing to apply. Left behind, the next sequence reads as a hole
+                    // and `apply_sequenced` stops the node for a delivery that was never
+                    // missed — so one sender's malformed bytes would take down every
+                    // store-backed participant, which is the opposite of what the
+                    // paragraph above says this arm is for.
+                    Err(e) => {
+                        tracing::warn!(
+                            node = %id,
+                            seq = msg.sequence,
+                            error = %e,
+                            "undecodable payload"
+                        );
+                        if let Err(store_err) = record_skipped(&store, msg.sequence).await {
+                            tracing::error!(
+                                node = %id,
+                                seq = msg.sequence,
+                                error = ?store_err,
+                                "store error"
+                            );
+                            return Err(format!(
+                                "[{}] store error at seq {}: {:?}",
+                                id, msg.sequence, store_err
+                            ));
+                        }
+                    }
                 }
             }
             Ok(())

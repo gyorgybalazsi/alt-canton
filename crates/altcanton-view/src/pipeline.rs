@@ -156,7 +156,7 @@ pub async fn apply_sequenced(
             applied,
             missing_from = applied + 1,
             missing_to = seq as i64 - 1,
-            "sequence gap: deliveries were missed and cannot be recovered"
+            "sequence gap: this store applied nothing for these sequences and cannot recover them"
         );
         return Err(StoreError::Backend(format!(
             "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
@@ -220,6 +220,22 @@ pub async fn apply_sequenced(
     // Apply: materialize the witnessed sub-DAG.
     write_projection(store, seq, tx, &witnessed, &snapshot).await?;
     Ok(ApplyOutcome::Applied)
+}
+
+/// Account for a sequence that was delivered but produced nothing to apply.
+///
+/// The apply loop calls this for a payload it could not decode. Without it the
+/// watermark stays behind, the next delivered sequence looks like a hole, and
+/// `apply_sequenced` stops the node for a delivery that was never missed. One
+/// sender's malformed bytes would take down every store-backed participant on
+/// the network — which is the opposite of the apply loop's own rule that an
+/// undecodable payload is the sender's problem, not this node's.
+///
+/// It is the same bookkeeping `ApplyOutcome::Skipped` already does for a
+/// transaction this participant does not witness: nothing applied, progress
+/// recorded.
+pub async fn record_skipped(store: &ParticipantStore, seq: u64) -> Result<(), StoreError> {
+    set_applied(store, seq).await
 }
 
 /// Advance the watermark. The counter holds the *next expected* sequence, so it

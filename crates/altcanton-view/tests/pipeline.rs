@@ -530,7 +530,7 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
     assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
 
-    let gap = buffer.with_message("sequence gap: deliveries were missed and cannot be recovered");
+    let gap = buffer.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
     assert_eq!(gap.len(), 1, "the one fatal path that does not name itself is unreadable");
     assert_eq!(gap[0]["level"], "ERROR");
     assert_eq!(gap[0]["fields"]["missing_from"], 1);
@@ -554,7 +554,7 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
             .await
             .unwrap_err();
     }
-    let gap = strict.with_message("sequence gap: deliveries were missed and cannot be recovered");
+    let gap = strict.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
     assert_eq!(gap.len(), 1, "an error-only reader still sees the gap");
     assert_eq!(
         gap[0]["span"]["node"], "alice-node",
@@ -575,7 +575,7 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
             .await
             .unwrap_err();
     }
-    let gap = scoped.with_message("sequence gap: deliveries were missed and cannot be recovered");
+    let gap = scoped.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
     assert_eq!(gap.len(), 1);
     assert!(
         gap[0]["span"].is_null(),

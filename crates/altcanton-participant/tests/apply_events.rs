@@ -121,16 +121,22 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
 
     // seq 0 applies: alice signs it and alice submits it.
     client::submit(&mut c, "p1".into(), codec::encode_bytes(&a_create("c0"))).await.unwrap();
-    // seq 1 is rejected at the root-authorization gate: alice signs it, bob submits
-    // it, and alice witnesses it as a signatory.
+
+    // seq 1 does not decode. The sequencer hands every subscriber the same bytes, so
+    // this is a sender's fault rather than this node's, and the loop must carry on —
+    // it publishes no outcome, which is why the wait below counts two, not three.
+    //
+    // It goes here rather than last on purpose. A watermark that does not account
+    // for this sequence leaves the next one looking like a missed delivery, and the
+    // node stops for good. Submitted last, this test could not see that.
+    client::submit(&mut c, "p1".into(), vec![0xff, 0xff, 0xff]).await.unwrap();
+
+    // seq 2 is rejected at the root-authorization gate: alice signs it, bob submits
+    // it, and alice witnesses it as a signatory. It arrives after the undecodable
+    // one, so it only reaches the gate if the loop survived that.
     let mut unauthorized = a_create("c1");
     unauthorized.submitters = vec![PartyId("bob".into())];
     client::submit(&mut c, "p1".into(), codec::encode_bytes(&unauthorized)).await.unwrap();
-
-    // seq 2 does not decode. The sequencer hands every subscriber the same bytes, so
-    // this is a sender's fault rather than this node's, and the loop carries on —
-    // which is why it publishes no outcome and the wait below counts two, not three.
-    client::submit(&mut c, "p1".into(), vec![0xff, 0xff, 0xff]).await.unwrap();
 
     // Read both verdicts off the broadcast before reading the buffer, so the events
     // are written by the time this asserts on them.
@@ -159,7 +165,7 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
 
     let rejected = with_message(&first_pass, "rejected");
     assert_eq!(rejected.len(), 1, "one event for the one rejected sequence");
-    assert_eq!(rejected[0]["fields"]["seq"], 1);
+    assert_eq!(rejected[0]["fields"]["seq"], 2);
     assert_eq!(rejected[0]["level"], "WARN");
     assert_eq!(
         rejected[0]["fields"]["node"], "p1",
@@ -171,8 +177,9 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
         rejected[0]
     );
 
-    // The undecodable payload arrives after both verdicts, since the sequencer
-    // delivers in order and the worker is serial. Read the buffer again for it.
+    // The undecodable payload arrived between the two verdicts, so it is already in
+    // the buffer. Read it again anyway, so a reordering of this test does not turn
+    // the assertions below into a race.
     let after = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let seen = events(&buffer);
@@ -189,7 +196,7 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     assert_eq!(undecodable.len(), 1);
     assert_eq!(undecodable[0]["level"], "WARN");
     assert_eq!(undecodable[0]["fields"]["node"], "p1");
-    assert_eq!(undecodable[0]["fields"]["seq"], 2);
+    assert_eq!(undecodable[0]["fields"]["seq"], 1);
     assert!(
         undecodable[0]["fields"]["error"].as_str().is_some_and(|e| !e.is_empty()),
         "the decode failure is the whole content of this event: {:?}",

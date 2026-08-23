@@ -216,6 +216,27 @@ and the sequencer emits an event per submit from inside the single ordering acto
 the default level, where nothing on that path fires. The fix is a non-blocking writer, which
 trades dropped events for the block and deserves its own decision.
 
+**A tenth review round found a real bug, and this branch's own test had been arranged so it
+could not show.** The apply loop did not advance its watermark for a payload it could not decode.
+The next delivered sequence then read as a hole, `apply_sequenced` reported a sequence gap, and
+the node stopped for good — so one sender's malformed bytes would have taken down every
+store-backed participant on the network. That is the opposite of the arm's own rule, which says
+an undecodable payload is the sender's problem and not this node's.
+
+**The test submitted the garbage last**, so nothing followed it and the failure never surfaced.
+Moved to the middle it fails with `Closed` on the outcome channel, because the loop is dead.
+`altcanton_view::record_skipped` fixes it, doing the same bookkeeping `ApplyOutcome::Skipped`
+already did for a transaction a participant does not witness: nothing applied, progress recorded.
+
+**The bug predates this branch.** What this branch did was rewrite that arm, add the gap's ERROR
+event, and write the first test that drives it. This is the one behaviour change in an otherwise
+observability-only PR.
+
+**The gap event no longer asserts a cause it cannot know.** It said "deliveries were missed",
+which was wrong for exactly the case above — the delivery arrived and this node dropped it. It
+now reports what it observed: this store applied nothing for those sequences and cannot recover
+them.
+
 **Two open questions for the pilot, both the same decision.** Decision 4 set the default to
 `warn`, and two things follow that were not visible when it was made:
 
