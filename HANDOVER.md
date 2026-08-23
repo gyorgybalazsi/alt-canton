@@ -11,8 +11,8 @@ this file is short.
 
 **3c is done**, on `feature/layer3-3c-service`. The participant now serves a `Submission` gRPC
 service. A client submits commands to one participant. The participant interprets them against
-its own store. It submits the result to the sequencer, waits for its own apply loop to process
-that sequence, and reports the outcome. `crates/altcanton-proto/proto/participant.proto` carries
+its own store. It submits the result to the sequencer. It waits for its own apply loop to process
+that sequence. It reports the outcome. `crates/altcanton-proto/proto/participant.proto` carries
 the wire, and `docs/contract-language.md` now names it beside `interp.rs`'s `Command` as
 something a client assembles.
 
@@ -20,21 +20,22 @@ something a client assembles.
 instead of calling the interpreter directly. It still produces five transactions with one
 rejection, at `seq=4`. Alice witnesses 4 of 5 and bob 3 of 5, unchanged.
 
-**Four pieces carry the wiring.** `--listen <host:port>` binds the service and requires
-`--store-uri` and at least one `--component`; `--component <package>=<path>` registers a package
-and its wasm component, repeatably. `Neo4jStore` derives `Clone`, so the service holds an owned
+**Four pieces carry the wiring.** `--listen <host:port>` binds the service. It requires
+`--store-uri` and at least one `--component`. `--component <package>=<path>` registers a package
+and its wasm component. It is repeatable. `Neo4jStore` derives `Clone`, so the service holds an owned
 store handle that shares the apply loop's connection pool rather than opening a second one.
-`apply_stream` and `subscribe_and_apply` take a new `broadcast::Sender<(u64, ApplyOutcome)>`: the
-apply loop publishes each sequence's outcome on it, and the service waits on it for its own
+`apply_stream` and `subscribe_and_apply` take a new `broadcast::Sender<(u64, ApplyOutcome)>`. The
+apply loop publishes each sequence's outcome on it. The service waits on it for its own
 submission's outcome. `altcanton_proto::codec::args_to_proto` and `proto_to_args` are now public,
 for the same request the service decodes and the transaction it builds.
 
-**This closes issue #15.** `--submit` was silently ignored once `--store-uri` was set, because
-the 3b view path owns the subscription and never returns. The submission service replaces that
-one-shot flag: a participant with a store now takes commands over gRPC instead.
+**This closes issue #15.** `main.rs` rejects `--submit` once `--store-uri` is set, because the
+3b view path owns the subscription and never returns. Before 3c, that left a participant with a
+store unable to submit at all. The submission service closes that gap: a participant with a
+store now takes commands over gRPC.
 
 **Issue #54 records an accepted trade, not a fix.** A client supplies the 32-byte seed a request
-commits with, and a colliding seed lets a client choose the contract ids it produces. The issue
+commits with. A colliding seed lets a client choose the contract ids it produces. The issue
 names why that is accepted rather than closed.
 
 Measured at `725dfda`, and green in all five groups:
@@ -49,9 +50,9 @@ Measured at `725dfda`, and green in all five groups:
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
 
 `altcanton-store` gains one test, `a_cloned_store_reads_what_the_original_wrote`, pinning the new
-`Clone` impl. The other four non-Docker groups' new tests sit in `altcanton-participant` and
-`altcanton-proto`: `tests/apply_loop.rs`, `tests/submission.rs`, and
-`tests/participant_wire.rs`, all new this sub-project.
+`Clone` impl. The non-Docker workspace group gains three new test files. `altcanton-participant`
+gains `tests/apply_loop.rs` and `tests/submission.rs`. `altcanton-proto` gains
+`tests/participant_wire.rs`. All three are new this sub-project.
 
 ## What is next
 
