@@ -25,9 +25,12 @@ rejection, at `seq=4`. Alice witnesses 4 of 5 and bob 3 of 5, unchanged.
 and its wasm component. It is repeatable. `Neo4jStore` derives `Clone`, so the service holds an owned
 store handle that shares the apply loop's connection pool rather than opening a second one.
 `apply_stream` and `subscribe_and_apply` take a new `broadcast::Sender<(u64, ApplyOutcome)>`. The
-apply loop publishes each sequence's outcome on it. The service waits on it for its own
-submission's outcome. `altcanton_proto::codec::args_to_proto` and `proto_to_args` are now public,
-for the same request the service decodes and the transaction it builds.
+apply loop publishes each sequence's outcome on it. The service holds a `broadcast::Receiver`
+of the same channel and resubscribes per request, so the apply loop holds the last sender. A
+sender kept beside it would keep the channel open for the service's whole life, and a request
+waiting on a loop that has stopped could never fail with `Aborted`.
+`altcanton_proto::codec::args_to_proto` and `proto_to_args` are now public, for the same
+request the service decodes and the transaction it builds.
 
 **This closes issue #15.** `main.rs` rejects `--submit` once `--store-uri` is set, because the
 3b view path owns the subscription and never returns. Before 3c, that left a participant with a
@@ -38,16 +41,25 @@ store now takes commands over gRPC.
 commits with. A colliding seed lets a client choose the contract ids it produces. The issue
 names why that is accepted rather than closed.
 
-Measured at `725dfda`, and green in all five groups:
+**The suite runs in six groups now, not five.** `altcanton-participant` takes its own group at
+`--test-threads=1`. Its `tests/apply_loop.rs` starts a Neo4j container per test and six tests
+now do, which the workspace group would have run in parallel. `CLAUDE.md` carries the commands.
+
+Measured at `4e786e1`, and green in all six groups:
 
 | Group | Now | Before, `023fb6c` |
 |---|---|---|
-| non-Docker workspace | 273 passed, 0 failed, 0 ignored | 248, 0, 0 |
+| non-Docker workspace, participant excluded | 244 passed, 0 failed, 5 ignored | 248, 0, 0 |
+| `altcanton-participant` | 31 passed | in the workspace group |
 | `altcanton-store` | 18 passed | 17 |
 | `altcanton-view` | 21 passed | 21 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
+
+The five ignored are `ignore` doc-tests in `altcanton-contract` and
+`altcanton-contract-macros`, four of them in `guest.rs` and `lib.rs`. The `023fb6c` column
+records zero ignored, which this run does not reproduce and did not re-measure.
 
 `altcanton-store` gains one test, `a_cloned_store_reads_what_the_original_wrote`, pinning the new
 `Clone` impl. The non-Docker workspace group gains three new test files. `altcanton-participant`
