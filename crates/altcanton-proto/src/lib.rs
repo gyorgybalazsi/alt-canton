@@ -10,6 +10,10 @@ pub mod transaction {
     tonic::include_proto!("altcanton.transaction");
 }
 
+pub mod participant {
+    tonic::include_proto!("altcanton.participant");
+}
+
 pub mod codec;
 
 pub use sequencer::{

@@ -82,7 +82,9 @@ fn proto_to_scalar(v: &tx::Value) -> Result<Scalar, CodecError> {
     })
 }
 
-fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
+/// Also used by a client building a `SubmitCommandsRequest`: `create_args` and
+/// `exercise_args` hand it `Vec<Leaf>`, which becomes a `FieldMap`, which becomes this.
+pub fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
     fm.0.iter()
         .map(|(k, s)| tx::FieldEntry { key: k.clone(), value: Some(scalar_to_proto(s)) })
         .collect()
@@ -105,7 +107,8 @@ fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
 // something Neo4j stores without complaint — measured — so a peer sending one is unusual
 // rather than harmful. Flatness is a rule about what a guest may *build*, and tightening the
 // wire beyond a measured harm is a protocol change, not a bug fix.
-fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError> {
+/// Also used by the 3c submission service, which decodes a client's arguments with it.
+pub fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError> {
     let mut m = std::collections::BTreeMap::new();
     for e in entries {
         if e.key.is_empty() {
