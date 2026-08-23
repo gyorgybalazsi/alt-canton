@@ -53,6 +53,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use tonic::transport::Channel;
 use tonic::{Request, Response};
+use tracing::Instrument;
 
 /// Four faults, four statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
@@ -172,39 +173,63 @@ impl Submission for SubmissionService {
         &self,
         request: Request<SubmitCommandsRequest>,
     ) -> Result<Response<SubmitCommandsResponse>, Status> {
-        let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
-        let (submitters, seed, commands) = validate_request(request.into_inner(), &hosted)?;
+        let request = request.into_inner();
+        // The span is built from the request's own `act_as`, before validation can
+        // reject it: a rejected request is exactly the one whose parties a reader
+        // wants to see.
+        let span = tracing::info_span!("submit", node = %self.id, act_as = ?request.act_as);
+        // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
+        // design, and tonic's generated trait requires a `Send` future, so a guard
+        // held across the awaits below does not compile. The language enforces this
+        // rather than a style rule.
+        async move {
+            let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
+            let (submitters, seed, commands) = validate_request(request, &hosted)?;
 
-        // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
-        // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
-        // between is what keeps that legal, and `block_in_place` gives that shape.
-        // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
-        // exactly where tonic serves this.
-        let store = self.store.clone();
-        let components = self.components.clone();
-        let handle = tokio::runtime::Handle::current();
-        let txn = tokio::task::block_in_place(move || {
-            let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
-            let interp = Interpreter::new(components)
-                .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-                .with_reader(reader);
-            interp.run_commands(submitters, seed, &commands).map_err(status_of)
-        })?;
+            // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
+            // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
+            // between is what keeps that legal, and `block_in_place` gives that shape.
+            // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
+            // exactly where tonic serves this.
+            let store = self.store.clone();
+            let components = self.components.clone();
+            let handle = tokio::runtime::Handle::current();
+            let txn = tokio::task::block_in_place(move || {
+                let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
+                let interp = Interpreter::new(components)
+                    .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+                    .with_reader(reader);
+                interp.run_commands(submitters, seed, &commands).map_err(status_of)
+            })
+            .inspect_err(|status| {
+                // `node` is a field as well as the span's, because the span is INFO
+                // and this is WARN. At the default level the span is not recorded.
+                tracing::warn!(
+                    node = %self.id,
+                    code = ?status.code(),
+                    message = %status.message(),
+                    "interpretation failed"
+                );
+            })?;
 
-        // Subscribe before submitting, and only after interpreting. The race cannot
-        // begin until the sequencer holds the transaction, and holding the receiver
-        // open across the wasm compile would widen the window in which it can lag.
-        // `resubscribe` starts from the channel's current tail, exactly as
-        // `Sender::subscribe` does, so this request sees no earlier outcome.
-        let mut rx = self.outcomes.resubscribe();
-        let mut client = self.sequencer.clone();
-        let sequence =
-            crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
-                .await
-                .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+            // Subscribe before submitting, and only after interpreting. The race cannot
+            // begin until the sequencer holds the transaction, and holding the receiver
+            // open across the wasm compile would widen the window in which it can lag.
+            // `resubscribe` starts from the channel's current tail, exactly as
+            // `Sender::subscribe` does, so this request sees no earlier outcome.
+            let mut rx = self.outcomes.resubscribe();
+            let mut client = self.sequencer.clone();
+            let sequence =
+                crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
+                    .await
+                    .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+            tracing::info!(seq = sequence, "submitted");
 
-        let outcome = wait_for_outcome(&mut rx, sequence).await?;
-        Ok(Response::new(response_of(sequence, outcome)))
+            let outcome = wait_for_outcome(&mut rx, sequence).await?;
+            Ok(Response::new(response_of(sequence, outcome)))
+        }
+        .instrument(span)
+        .await
     }
 }
 

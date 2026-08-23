@@ -1,0 +1,193 @@
+//! What one submission says about itself.
+//!
+//! A request crosses the service, the sequencer and this participant's own apply
+//! loop. Sub-project 3d adds the mediator to that path, so the span that ties the
+//! three together is what makes a wrong verdict readable.
+//!
+//! Needs Docker and the WASM fixtures (`just build-contracts`). One test in this
+//! file on purpose: `set_global_default` takes effect once per process.
+//!
+//! The harness helpers below are copied from `apply_loop.rs` rather than shared
+//! through a `tests/common/mod.rs`. That extraction would rewrite three test
+//! files this branch otherwise leaves alone, so it is filed as a follow-up.
+
+use altcanton_model::PartyId;
+use altcanton_participant::{client, run};
+use altcanton_proto::SequencerServer;
+use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_view::ParticipantStore;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::Server;
+
+const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
+
+/// A writer the test can read back. `tracing_subscriber` accepts any
+/// `Fn() -> impl Write` as its writer factory, so a clone per event is enough.
+#[derive(Clone)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn events(buffer: &Buffer) -> Vec<serde_json::Value> {
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    captured
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
+        .collect()
+}
+
+fn with_message<'a>(events: &'a [serde_json::Value], message: &str) -> Vec<&'a serde_json::Value> {
+    events.iter().filter(|e| e["fields"]["message"] == message).collect()
+}
+
+async fn start_sequencer() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let svc = SequencerService::new(handle);
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SequencerServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
+    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
+    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    store.bootstrap().await.unwrap();
+    (container, store)
+}
+
+/// A participant with both halves running: the apply loop, and the submission
+/// service in front of it. Mirrors what `main.rs` wires together.
+async fn start_participant(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
+    use altcanton_proto::participant::submission_server::SubmissionServer;
+    let inner = store.inner.clone();
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let submission_outcomes = outcomes.subscribe();
+    let mut c = client::connect(seq_addr.to_string()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    tokio::spawn(run::apply_stream(
+        stream,
+        store,
+        "p1".to_string(),
+        vec![PartyId("alice".into())],
+        outcomes,
+    ));
+    let svc = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(),
+        vec!["alice".to_string()],
+        inner,
+        components,
+        c,
+        submission_outcomes,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SubmissionServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!(
+        "http://{addr}"
+    ))
+    .await
+    .unwrap()
+}
+
+fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    use altcanton_proto::transaction as tx;
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![
+                    tx::FieldEntry {
+                        key: "owner".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                    },
+                    tx::FieldEntry {
+                        key: "count".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Int(count)) }),
+                    },
+                ],
+            }),
+        })),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
+    let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut client = start_participant(&addr, store, components).await;
+
+    let response = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_counter("alice", 1)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    let events = events(&buffer);
+
+    let submitted = with_message(&events, "submitted");
+    assert_eq!(submitted.len(), 1, "one event for the one request");
+    assert_eq!(
+        submitted[0]["fields"]["seq"], response.sequence,
+        "the event's sequence is the one the client was told"
+    );
+    assert_eq!(submitted[0]["span"]["name"], "submit");
+    assert_eq!(submitted[0]["span"]["node"], "p1");
+    assert_eq!(
+        submitted[0]["span"]["act_as"], "[\"alice\"]",
+        "the request's parties belong on the span, because a wrong verdict is read party-first"
+    );
+
+    // The same sequence appears on the apply loop's own event, under its own span.
+    // That pair is the correlation 3d needs: one submission, two actors, one number.
+    let applied = with_message(&events, "applied");
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0]["fields"]["seq"], response.sequence);
+    assert_eq!(applied[0]["span"]["name"], "participant");
+}
