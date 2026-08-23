@@ -17,10 +17,10 @@ and the argument. §11 of this document records what else the re-derivation chan
 **No client can ask a participant to submit a transaction today.** The participant binary has
 no inbound service, so nothing outside the process can reach it.
 
-It could not build a transaction if something did. `altcanton-execution` is a **dev-dependency**
-of `altcanton-participant` (`Cargo.toml:20-21`), so the binary never links the interpreter. The
-binary either applies the ordered stream or it sends opaque bytes, and
-`crates/altcanton-participant/src/main.rs` refuses to do both.
+It could not build a transaction if something did. `altcanton-execution` is a
+**dev-dependency** of `altcanton-participant` (`Cargo.toml:20-21`), so the participant binary
+never links the interpreter. The binary either applies the ordered stream or it sends opaque
+bytes, and `crates/altcanton-participant/src/main.rs` refuses to do both.
 
 **Submitting a transaction is not the missing capability.** `client::submit` takes a `Vec<u8>`
 (`client.rs:14-17`), and the sequencer accepts any bytes. `examples/demo_layer3.rs:548` submits
@@ -28,15 +28,15 @@ a real encoded transaction today. It builds that transaction itself, in its own 
 against an in-memory contract list (`InMemoryContracts`, `demo_layer3.rs:97`) rather than a
 participant's store.
 
-3c gives the participant binary a gRPC service that accepts commands. The node interprets them
-against its own store and encodes the resulting transaction. It then submits that transaction
-to the sequencer, and reports what its own view did with it.
+3c gives the participant binary a gRPC service that accepts commands. The participant
+interprets them against its own store and encodes the resulting transaction. It then submits
+that transaction to the sequencer, and reports what its own view did with it.
 
 Three things are absent, and 3c adds exactly those three:
 
-1. The binary has no way to receive a command.
-2. The binary cannot interpret one.
-3. `main.rs` rejects a node that both applies the stream and submits.
+1. The participant binary has no way to receive a command.
+2. The participant binary cannot interpret one.
+3. `main.rs` rejects a participant that both applies the stream and submits.
 
 ## 2. What 3c is, and what it is not
 
@@ -71,7 +71,7 @@ Most of the machinery is in the tree. 3c is wiring plus two interface decisions.
 | Subscribe, decode, validate, apply | `altcanton-participant`, `run::subscribe` and `run::apply_stream` |
 | The per-participant store | `altcanton-view`, `ParticipantStore` |
 
-`ParticipantStore.inner` is a `Neo4jStore` (`store.rs:27`), so a node can already build a
+`ParticipantStore.inner` is a `Neo4jStore` (`store.rs:27`), so a participant can already build a
 reader over its own view.
 
 ## 4. Keeping the door open for a non-Rust client
@@ -194,14 +194,15 @@ The message names avoid `SubmitRequest` and `SubmitResponse`. Those names alread
 `altcanton.sequencer`, and `altcanton_proto`'s `lib.rs` re-exports them unqualified
 (`proto/src/lib.rs:16-19`).
 
-### 5.1 What the client supplies, and what the node supplies
+### 5.1 What the client supplies, and what the participant supplies
 
-The client supplies the commands, the parties it acts as, and the seed. The node supplies
+The client supplies the commands, the parties it acts as, and the seed. The participant supplies
 nothing else. It interprets against its own store and submits.
 
-**The node refuses to act as a party it does not host.** `--parties` names the parties the node
-hosts. A request naming any other party fails with `InvalidArgument`. A node that acted for a
-party it does not host would build a transaction it cannot then witness.
+**The participant refuses to act as a party it does not host.** `--parties` names the parties
+the participant hosts. A request naming any other party fails with `InvalidArgument`. A
+participant that acted for a party it does not host would build a transaction it cannot then
+witness.
 
 **A client-supplied seed lets a client choose the contract ids its transaction produces.**
 Issue #54 records this, the pilot's accept, and the alternatives. Layer 1 rejects a colliding
@@ -209,11 +210,16 @@ second create, so the failure is a rejection rather than corruption.
 
 ## 6. Process structure
 
-The participant binary runs two parts.
+The participant runs two parts.
 
 1. **The apply loop.** `run::subscribe` registers, and `run::apply_stream` drains, decodes,
    projects, validates and applies.
 2. **The submission service.** A tonic server on `--listen`, serving `Submission`.
+
+**Two words, two things, used consistently below.** *The service* is the one tonic server bound
+to `--listen`. *The handler* is one in-flight `SubmitCommands` call inside it. `tonic` generates
+a trait from the `Submission` service, the participant implements it, and each call runs one
+invocation of that method on a tokio worker thread. Several handlers run at once.
 
 **The service needs one new source file**, `crates/altcanton-participant/src/submission.rs`,
 holding the `Submission` implementation and the outcome-wait helper. `client.rs`, `run.rs` and
@@ -267,11 +273,12 @@ hand.
 
 ### 6.2 Ordering at startup
 
-**The node registers its subscription before it serves the submission service.** Delivery is
-live-only. A submission sequenced before the node subscribes never reaches it, and the node
-then waits for an outcome that cannot arrive. `run::subscribe` already separates registration
-from draining for this reason, and its doc comment states the rule (`run.rs:17-22`). The binary
-calls `subscribe`, spawns `apply_stream`, and binds the listener only then.
+**The participant registers its subscription before it serves the submission service.**
+Delivery is live-only. A submission sequenced before the participant subscribes never reaches
+it, and the participant then waits for an outcome that cannot arrive. `run::subscribe` already
+separates registration from draining for this reason, and its doc comment states the rule
+(`run.rs:17-22`). The participant calls `subscribe`, spawns `apply_stream`, and binds the
+listener only then.
 
 ### 6.3 Reporting the outcome back to the handler
 
@@ -287,7 +294,7 @@ then waits for a message already gone.
 The handler filters the stream for its own sequence. Four things end the wait:
 
 - The matching outcome arrives, and the handler returns it. `SKIPPED` is an outcome the
-  handler returns rather than swallows. It means the node witnessed nothing in its own
+  handler returns rather than swallows. It means the participant witnessed nothing in its own
   transaction, which a client should see.
 - The channel closes, which means the apply loop stopped. The handler returns `Aborted`.
 - The handler lags past the channel's capacity. It returns `Internal` rather than a wrong
@@ -298,6 +305,16 @@ The handler filters the stream for its own sequence. Four things end the wait:
 bounds in-flight work at 1024, so a smaller broadcast could lag while the apply loop is
 healthy.
 
+### 6.4 The crate gains a real dependency
+
+**`altcanton-execution` moves from `[dev-dependencies]` to `[dependencies]`.** The participant
+binary links the interpreter from 3c onward, and today only the example and the tests do
+(`crates/altcanton-participant/Cargo.toml:20-21`). Nothing else in that file changes for 3c.
+
+`serde_json` is a dev-dependency that no file in the crate uses. It survived the encoding work.
+Removing it is a one-line cleanup, and it belongs in the same commit that moves
+`altcanton-execution`, because both edit the same file for the same reason.
+
 ## 7. The submission path, step by step
 
 1. The handler validates the request. `act_as` is non-empty and every party is hosted, the
@@ -307,7 +324,7 @@ healthy.
    (`codec.rs:108`).
 3. The handler subscribes to the outcome channel.
 4. Inside one `block_in_place` region, the handler builds an `Interpreter` over a `Neo4jReader`
-   on the node's own store, and calls `run_commands`.
+   on the participant's own store, and calls `run_commands`.
 5. `run_commands` validates every argument with `check_field_map` before it interprets
    anything (`interp.rs:250-255`). A client sending a field named `_lock` or `offset` is
    rejected there, rather than at commit.
@@ -315,9 +332,10 @@ healthy.
    the assigned sequence.
 7. The handler waits on the outcome channel for that sequence and returns the response.
 
-**The producer reads the node's store while the apply loop writes it.** A submission therefore
-always races the stream, and a command can interpret against a view that the next applied
-message changes. 3b models exactly that situation on purpose, and 3c does not remove it.
+**The producer reads the participant's store while the apply loop writes it.** A submission
+therefore always races the stream, and a command can interpret against a view that the next
+applied message changes. 3b models exactly that situation on purpose, and 3c does not remove
+it.
 
 **The interpreter does not check whether a target contract is active.** `resolve` in
 `interp.rs:121` reads only the code reference and the arguments, so an exercise on an archived
@@ -325,39 +343,29 @@ contract interprets cleanly and produces a transaction. Layer 1 validation rejec
 participant that holds the contract. A double spend is therefore submittable through this
 service, which is what keeps the demo's story intact (§9).
 
-### 6.4 The crate gains a real dependency
-
-**`altcanton-execution` moves from `[dev-dependencies]` to `[dependencies]`.** The binary links
-the interpreter from 3c onward, and today only the example and the tests do
-(`crates/altcanton-participant/Cargo.toml:20-21`). Nothing else in that file changes for 3c.
-
-`serde_json` is a dev-dependency that no file in the crate uses. It survived the encoding work.
-Removing it is a one-line cleanup, and it belongs in the same commit that moves
-`altcanton-execution`, because both edit the same file for the same reason.
-
 ## 8. Configuration
 
 `ParticipantConfig` gains two flags.
 
 - `--listen <host:port>` — the address the submission service binds. The synchronizer's
   `--listen` already uses a bare `host:port`, and this matches it. Note that `--synchronizer`
-  is a URI instead, because it addresses a tonic client endpoint. Without `--listen` the node
-  does not serve the service, which preserves today's behaviour.
+  is a URI instead, because it addresses a tonic client endpoint. Without `--listen` the
+  participant does not serve the service, which preserves today's behaviour.
 - `--component <package>=<path>` — repeatable. Each flag names one package and the wasm file
   that serves it, feeding `Interpreter::new`'s `Vec<(String, PathBuf)>` directly. A repeated
   package name is an error, because last-wins would silently pick one of two components.
 
-**The flag requirements chain, and the spec states all three links.** `--listen` requires
-`--store-uri`, because the producer interprets against the node's own store. `--listen`
-requires at least one `--component`, because a node with no component can interpret nothing.
-`--store-uri` already requires `--parties` (`main.rs:21-23`), so `--listen` inherits that too.
-Each of the three failures names the missing flag.
+**The flag requirements chain, and this spec states every link.** `--listen` requires
+`--store-uri`, because the producer interprets against the participant's own store. `--listen`
+requires at least one `--component`, because a participant with no component can interpret
+nothing. `--store-uri` already requires `--parties` (`main.rs:21-23`), so `--listen` inherits
+that too. Each of the three failures names the missing flag.
 
 **The rule at `main.rs` that rejects `--store-uri` with `--submit` stays.** `--submit` carries
 opaque bytes on the 3a transport path, and the apply path cannot decode them. Issue #15 asks
-for a node that applies and submits, and it names rejecting the combination as the smaller
-alternative. The service is the real fix, so **3c closes #15**, and the `--submit` restriction
-survives as the correct answer for opaque bytes.
+for a participant that applies and submits, and it names rejecting the combination as the
+smaller alternative. The service is the real fix, so **3c closes #15**, and the `--submit`
+restriction survives as the correct answer for opaque bytes.
 
 ## 9. The demo
 
@@ -370,13 +378,13 @@ port, and each carries its own component registry.
 
 Two captions change, because the mechanism behind them changes.
 
-- The demo's `author` helper and its `Authored` list go away (`demo_layer3.rs:71,96`). The node
-  reads its own store, so the submitter no longer keeps a private contract list.
+- The demo's `author` helper and its `Authored` list go away (`demo_layer3.rs:71,96`). The
+  participant reads its own store, so the submitter no longer keeps a private contract list.
 - The fifth transaction's caption today says the submitter holds a stale view. That stops being
-  true, because the node reads its own store, which shows the contract archived. The real
-  reason a double spend reaches the sequencer is §7's last paragraph: the interpreter does not
-  check activeness. The caption states that instead, and the lesson gets stronger rather than
-  weaker.
+  true, because the participant reads its own store, which shows the contract archived. The
+  real reason a double spend reaches the sequencer is §7's last paragraph: the interpreter does
+  not check activeness. The caption states that instead, and the lesson gets stronger rather
+  than weaker.
 
 The demo still names no package, template or choice as a string. `docs/contract-language.md`
 asserts that, and moving the demo onto the service must not break it. The demo keeps building
@@ -387,7 +395,7 @@ its commands with `create_args` and `exercise_args`, and converts the result to 
 1. A binary started with `--store-uri`, `--parties`, `--listen` and `--component` accepts a
    command, submits it, and reports `APPLIED` with the assigned sequence.
 2. A second command that targets a contract the first created succeeds, which proves the
-   producer reads the node's own store.
+   producer reads the participant's own store.
 3. An exercise on an archived contract returns `REJECTED` with Layer 1's reason.
 4. A fieldless choice reaches the guest as a payload with zero leaves.
 5. A request assembled without the contract crate succeeds. This is §4's rule 3.
