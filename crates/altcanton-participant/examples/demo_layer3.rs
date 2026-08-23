@@ -16,9 +16,10 @@
 //! Override the connections with env vars: ALICE_STORE_URI, BOB_STORE_URI,
 //! STORE_USER, STORE_PASSWORD.
 //!
-//! The sequencer and both participant loops run as tasks in this one process,
-//! but they talk over real gRPC on localhost and run the real apply loop, so
-//! only the process boundary is simulated.
+//! The sequencer, both participants' submission services and both apply loops
+//! run as tasks in this one process, but they talk over real gRPC on
+//! localhost and run the real interpreter and the real apply loop, so only
+//! the process boundary is simulated.
 //!
 //! The five transactions below make the whole of 3b visible in the browser:
 //! the two stores hold different graphs, bob ends up holding an event node that
@@ -27,9 +28,9 @@
 //! Each participant groups its own slice under a Transaction node of its own,
 //! so bob witnesses fewer transactions than alice and the graph says so.
 //!
-//! The submitter authors every transaction by running the `disclosure` example
-//! contracts in WASM through the Layer 2 interpreter, so the party sets, the
-//! consuming flags and the content-addressed ids are all the contracts' own
+//! The demo submits every command to alice's own 3c submission service, which runs the
+//! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
+//! sets, the consuming flags and the content-addressed ids are all the contracts' own
 //! work rather than this file's. Run `just build-contracts` first, or use
 //! `just demo-layer3-up`, which does it for you.
 //!
@@ -39,23 +40,29 @@
 //! `Shared::MODULE`. That is what those helpers are for.
 
 use altcanton_contract::{create_args, exercise_args};
-use altcanton_execution::interp::{Command, Interpreter};
-use altcanton_execution::reader::InMemoryContracts;
-use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use altcanton_model::{ContractId, PartyId};
 use altcanton_participant::client;
 use altcanton_participant::run;
-use altcanton_proto::{codec, SequencerServer, SubmitRequest};
+use altcanton_participant::submission::SubmissionService;
+use altcanton_proto::participant::submission_client::SubmissionClient;
+use altcanton_proto::participant::submission_server::SubmissionServer;
+use altcanton_proto::participant::{
+    command::Kind, Arguments, Command, CreateCommand, ExerciseCommand, Outcome,
+    SubmitCommandsRequest, SubmitCommandsResponse,
+};
+use altcanton_proto::transaction as tx;
+use altcanton_proto::{codec, SequencerServer};
+use altcanton_store::Neo4jStore;
 use altcanton_sync::{SequencerHandle, SequencerService};
-use altcanton_view::ParticipantStore;
+use altcanton_view::{ApplyOutcome, ParticipantStore};
 use altcanton_contract::Template as _;
 use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
-use std::rc::Rc;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
-use tonic::transport::Server;
+use tonic::transport::{Channel, Server};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -65,20 +72,9 @@ fn party(s: &str) -> PartyId {
     PartyId(s.into())
 }
 
-/// A contract the submitter has authored. It keeps them so a later command can
-/// resolve its target: the submitter is the only author here, so this list is a
-/// complete picture of what it has created.
-struct Authored {
-    id: String,
-    code_ref: CodeRef,
-    args: altcanton_model::FieldMap,
-    signatories: Vec<String>,
-    observers: Vec<String>,
-}
-
-/// What the demo submits, and the contract ids the contracts got.
+/// The contract ids the scenario produced, for `describe` to look up in each
+/// participant's store afterward.
 struct Scenario {
-    steps: Vec<(String, Transaction)>,
     contracts: Vec<(&'static str, String)>,
 }
 
@@ -89,138 +85,153 @@ fn wasm_path() -> String {
     )
 }
 
-/// Run commands through the interpreter against what the submitter has authored
-/// so far, and return the transaction the contract code produced. Party sets,
-/// the consuming flag and the content-addressed ids all come from the contracts,
-/// not from this file.
-fn author(known: &[Authored], seed: u8, commands: &[Command]) -> Result<Transaction, BoxError> {
-    let mut reader = InMemoryContracts::new();
-    for c in known {
-        let sigs: Vec<&str> = c.signatories.iter().map(|s| s.as_str()).collect();
-        let obs: Vec<&str> = c.observers.iter().map(|s| s.as_str()).collect();
-        reader.insert(&c.id, c.code_ref.clone(), c.args.clone(), &sigs, &obs);
-    }
-    // `Shared::MODULE`, not `"disclosure"`. Guard 1 makes the component's `module!` match the
-    // library's, so this is the last place a package name could have been written by hand — and a
-    // wrong one here fails at runtime with `MissingModule`, which no test covers.
-    let interp = Interpreter::new(vec![(Shared::MODULE.into(), wasm_path().into())])?
-        .with_reader(Rc::new(reader));
-    interp
-        .run_commands(vec![party("alice")], Seed([seed; 32]), commands)
-        .map_err(|e| format!("interpreter: {e:?}").into())
+/// The demo drives the same commands the interpreter used to run in-process. It
+/// keeps building them from the contract types, so no package, template or choice
+/// appears as a string; `docs/contract-language.md` asserts that.
+async fn submit(
+    client: &mut SubmissionClient<Channel>,
+    act_as: &str,
+    seed: u8,
+    commands: Vec<Command>,
+) -> Result<SubmitCommandsResponse, BoxError> {
+    let resp = client
+        .submit_commands(SubmitCommandsRequest {
+            act_as: vec![act_as.to_string()],
+            seed: vec![seed; 32],
+            commands,
+        })
+        .await?
+        .into_inner();
+    Ok(resp)
 }
 
-fn record(tx: &Transaction, known: &mut Vec<Authored>) {
-    for (_, action) in tx.preorder() {
-        if let Action::Create(c) = action {
-            known.push(Authored {
-                id: c.contract_id.0.clone(),
-                code_ref: c.code_ref.clone(),
-                args: c.arguments.clone(),
-                signatories: c.signatories.iter().map(|p| p.0.clone()).collect(),
-                observers: c.observers.iter().map(|p| p.0.clone()).collect(),
-            });
-        }
-    }
+/// The one active contract of a template, read from the submitter's own graph.
+/// `SubmitCommandsResponse` carries only the outcome, not what was created, so
+/// each create step looks its contract up here right after — in the same store
+/// the submission service just wrote to, since `wait_for_outcome` inside it
+/// only returns once the apply loop has committed.
+async fn active_contract_id(
+    store: &ParticipantStore,
+    module: &str,
+    name: &str,
+) -> Result<String, BoxError> {
+    let mut rows = store
+        .inner
+        .graph
+        .execute(
+            neo4rs::query(
+                "MATCH (c:Created {template_module:$m, template_name:$n}) \
+                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
+            )
+            .param("m", module)
+            .param("n", name),
+        )
+        .await?;
+    let row = rows.next().await?.ok_or("no active contract of that template")?;
+    Ok(row.get::<String>("id")?)
 }
 
-/// The scenario, in submission order. Every transaction is produced by running
-/// the `disclosure` contracts in WASM, so the party sets and ids below are the
-/// contracts' own work.
-fn scenario() -> Result<Scenario, BoxError> {
-    let mut known: Vec<Authored> = Vec::new();
-    let mut steps: Vec<(String, Transaction)> = Vec::new();
-
+/// The scenario, in submission order. Every command runs through alice's
+/// submission service and the real Layer 2 interpreter, so the party sets, the
+/// consuming flag and the content-addressed ids are all the contracts' own
+/// work rather than this file's.
+async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore) -> Result<Scenario, BoxError> {
     // Every part of the command comes from one `Shared` value, in one call. A client
     // never holds a code ref and an argument set separately, so it cannot pair one
     // template's ref with another's values.
     let create_shared = create_args(
         &Shared { owner: "alice".into(), watcher: "bob".into(), amount: 100 },
-        |module, name, leaves| Command::Create {
-            code_ref: CodeRef::new(module, name),
-            args: leaves.into(),
+        |module, name, leaves| Command {
+            kind: Some(Kind::Create(CreateCommand {
+                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+            })),
         },
     );
-    let shared_tx = author(&known, 0, &[create_shared])?;
-    record(&shared_tx, &mut known);
-    let shared = known.last().expect("Shared was created").id.clone();
-    steps.push((
-        "create a Shared contract — alice signs it and bob watches, so both store it".into(),
-        shared_tx,
-    ));
+    let resp = submit(client, "alice", 0, vec![create_shared]).await?;
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "create Shared: {}", resp.reason);
+    println!(
+        "seq {}: create a Shared contract — alice signs it and bob watches, so both store it",
+        resp.sequence
+    );
+    let shared = active_contract_id(store, Shared::MODULE, Shared::NAME).await?;
 
     let create_private = create_args(
         &Private { owner: "alice".into(), amount: 7 },
-        |module, name, leaves| Command::Create {
-            code_ref: CodeRef::new(module, name),
-            args: leaves.into(),
+        |module, name, leaves| Command {
+            kind: Some(Kind::Create(CreateCommand {
+                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+            })),
         },
     );
-    let private_tx = author(&known, 1, &[create_private])?;
-    record(&private_tx, &mut known);
-    let private = known.last().expect("Private was created").id.clone();
-    steps.push((
-        "create a Private contract — alice alone, so bob never sees it".into(),
-        private_tx,
-    ));
+    let resp = submit(client, "alice", 1, vec![create_private]).await?;
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "create Private: {}", resp.reason);
+    println!(
+        "seq {}: create a Private contract — alice alone, so bob never sees it",
+        resp.sequence
+    );
+    let private = active_contract_id(store, Private::MODULE, Private::NAME).await?;
 
     // `exercise_args` supplies the choice's **template** beside its name, so the host
     // can reject a command aimed at another package's contract. That is issue #40.
     let reveal = exercise_args(
         &Reveal { to: "bob".into() },
-        |module, name, choice, leaves| Command::Exercise {
-            target: private.clone(),
-            code_ref: Some(CodeRef::new(module, name)),
-            choice: choice.into(),
-            arg: leaves.into(),
+        |module, name, choice, leaves| Command {
+            kind: Some(Kind::Exercise(ExerciseCommand {
+                target: private.clone(),
+                choice: choice.into(),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+            })),
         },
     );
-    let reveal_tx = author(&known, 2, &[reveal])?;
-    record(&reveal_tx, &mut known);
-    let revealed = known.last().expect("Reveal created a Revealed").id.clone();
-    steps.push((
-        "exercise Reveal on the Private contract — it consumes that contract and \
+    let resp = submit(client, "alice", 2, vec![reveal]).await?;
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "Reveal: {}", resp.reason);
+    println!(
+        "seq {}: exercise Reveal on the Private contract — it consumes that contract and \
          creates a Revealed one. Bob is a choice observer, so he witnesses the \
          exercise and, by divulgence, the contract it creates — even though he \
-         holds neither of them"
-            .into(),
-        reveal_tx,
-    ));
+         holds neither of them",
+        resp.sequence
+    );
+    let revealed = active_contract_id(store, Revealed::MODULE, Revealed::NAME).await?;
 
     // One builder serves both archivals below. `Archive`'s template is `Shared`, and
     // both archivals aim at the same `Shared` contract, so the claim is the same too.
     let archive = |target: String| {
-        exercise_args(&Archive, |module, name, choice, leaves| Command::Exercise {
-            target,
-            code_ref: Some(CodeRef::new(module, name)),
-            choice: choice.into(),
-            arg: leaves.into(),
+        exercise_args(&Archive, |module, name, choice, leaves| Command {
+            kind: Some(Kind::Exercise(ExerciseCommand {
+                target,
+                choice: choice.into(),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+            })),
         })
     };
-    let archive_tx = author(&known, 3, &[archive(shared.clone())])?;
-    steps.push((
-        "archive the Shared contract — a consuming exercise informs the target's \
+    let resp = submit(client, "alice", 3, vec![archive(shared.clone())]).await?;
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "archive Shared: {}", resp.reason);
+    println!(
+        "seq {}: archive the Shared contract — a consuming exercise informs the target's \
          stakeholders, signatories and observers alike, so bob sees the archival \
-         of a contract he watches and the two copies agree"
-            .into(),
-        archive_tx,
-    ));
+         of a contract he watches and the two copies agree",
+        resp.sequence
+    );
 
-    // The submitter never learned that its own archival committed, so it still
-    // believes the contract is live and archives it a second time. That is a
-    // real double spend from a stale view, not a synthetic one.
-    let replay_tx = author(&known, 4, &[archive(shared.clone())])?;
-    steps.push((
-        "archive it again from a stale view — both participants hold it archived, \
-         so both reject it. That is first-sequenced-wins, agreed on by two \
-         participants with no coordinator between them"
-            .into(),
-        replay_tx,
-    ));
+    // The interpreter reads only a contract's code ref and arguments, not whether
+    // it is still active, so an exercise on an archived contract interprets
+    // cleanly here too. Layer 1 is what rejects it, at every participant that
+    // holds the contract, once the sequencer delivers it.
+    let resp = submit(client, "alice", 4, vec![archive(shared.clone())]).await?;
+    assert_eq!(resp.outcome, Outcome::Rejected as i32, "expected the replay to be rejected");
+    println!(
+        "seq {}: archive it again — the interpreter does not check activeness, so this \
+         reaches the sequencer, and Layer 1 rejects it there: {}",
+        resp.sequence, resp.reason
+    );
 
     Ok(Scenario {
-        steps,
-        // The captions come from the types too, so a rename cannot leave the printout lying.
+        // The labels come from the types too, so a rename cannot leave the printout lying.
         contracts: vec![
             (Shared::NAME, shared),
             (Private::NAME, private),
@@ -435,6 +446,30 @@ async fn start_sequencer() -> Result<String, BoxError> {
     Ok(format!("http://{addr}"))
 }
 
+/// Bind and serve one participant's 3c submission service on an ephemeral port,
+/// following `start_sequencer`'s bind-then-serve pattern above: binding before
+/// serving means the port is already listening when this returns.
+async fn start_submission(
+    id: String,
+    parties: Vec<String>,
+    store: Neo4jStore,
+    components: Vec<(String, PathBuf)>,
+    sequencer: altcanton_proto::SequencerClient<Channel>,
+    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
+) -> Result<String, BoxError> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let svc = SubmissionService::new(id, parties, store, components, sequencer, outcomes);
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SubmissionServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    Ok(format!("http://{addr}"))
+}
+
 /// Wait until the participant has worked through the stream. A demo can poll;
 /// a real node cannot, which is why the loop reports rather than waits.
 async fn wait_for(store: &ParticipantStore, name: &str, target: i64) -> Result<(), BoxError> {
@@ -526,32 +561,55 @@ async fn main() -> Result<(), BoxError> {
     let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+
+    // Taken before `store` moves into the apply loop below. `Neo4jStore` clones
+    // as a handle onto one pool, so the submission services open no third
+    // connection to either database.
+    let alice_submission_store = alice_store.inner.clone();
+    let bob_submission_store = bob_store.inner.clone();
+
     let alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
         ParticipantStore::connect(&alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
-        alice_outcomes,
+        alice_outcomes.clone(),
     ));
     let bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
         ParticipantStore::connect(&bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
-        bob_outcomes,
+        bob_outcomes.clone(),
     ));
 
-    // Author every transaction by running the contracts, before anything async:
-    // the interpreter is single-threaded, and this keeps it off the async path.
-    let scenario = scenario()?;
+    let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
+    let alice_submission_addr = start_submission(
+        "alice-node".to_string(),
+        vec!["alice".to_string()],
+        alice_submission_store,
+        components.clone(),
+        alice_client.clone(),
+        alice_outcomes,
+    )
+    .await?;
+    let bob_submission_addr = start_submission(
+        "bob-node".to_string(),
+        vec!["bob".to_string()],
+        bob_submission_store,
+        components,
+        bob_client.clone(),
+        bob_outcomes,
+    )
+    .await?;
+    println!("alice's submission service: {alice_submission_addr}");
+    println!("bob's submission service:   {bob_submission_addr}\n");
 
-    let mut submitter = client::connect(addr).await?;
-    for (seq, (what, tx)) in scenario.steps.iter().enumerate() {
-        println!("seq {seq}: {what}");
-        submitter
-            .submit(SubmitRequest { sender: "demo".into(), payload: codec::encode_bytes(tx) })
-            .await?;
-    }
+    // The scenario submits only as alice, exactly as before it moved onto the
+    // service. Bob's submission service is up and serving his own store too,
+    // symmetric with alice's, even though this scenario never drives it.
+    let mut alice_submitter = SubmissionClient::connect(alice_submission_addr).await?;
+    let scenario = scenario(&mut alice_submitter, &alice_store).await?;
 
     wait_for(&alice_store, "alice", LAST_SEQ).await?;
     wait_for(&bob_store, "bob", LAST_SEQ).await?;
