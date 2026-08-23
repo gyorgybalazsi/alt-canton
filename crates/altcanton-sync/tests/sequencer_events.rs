@@ -89,4 +89,9 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         dropped[0]["fields"]["subscriber"], "slow",
         "the id is a field and not only a span, because the span is INFO and this is WARN"
     );
+    assert_eq!(
+        dropped[0]["fields"]["reason"], "full",
+        "this subscriber fell behind and is losing the ledger; a reader has to tell \
+         that from an orderly hangup, which reports `closed`"
+    );
 }

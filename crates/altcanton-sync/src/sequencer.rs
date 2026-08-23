@@ -106,11 +106,21 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 // lifecycle — is a 3b concern (per the Layer 3 decomposition).
                 subs.retain(|s| match s.tx.try_send(msg.clone()) {
                     Ok(()) => true,
-                    Err(_) => {
+                    Err(e) => {
+                        // The two causes are not the same event. `Full` means a
+                        // subscriber fell behind and is now losing the ledger.
+                        // `Closed` means it hung up, which is orderly. A reader of a
+                        // 3d multi-node trace has to tell data loss from a normal
+                        // disconnect, so the discriminant is a field.
+                        //
                         // `subscriber` is a field and not only the span's, because the
                         // span above is INFO and this is WARN. At the default level the
                         // span is not recorded, and its fields would never reach a reader.
-                        tracing::warn!(subscriber = %s.id, "dropping subscriber");
+                        let reason = match e {
+                            mpsc::error::TrySendError::Full(_) => "full",
+                            mpsc::error::TrySendError::Closed(_) => "closed",
+                        };
+                        tracing::warn!(subscriber = %s.id, reason, "dropping subscriber");
                         false
                     }
                 });

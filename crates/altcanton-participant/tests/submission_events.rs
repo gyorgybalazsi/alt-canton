@@ -169,9 +169,9 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
         .unwrap()
         .into_inner();
 
-    let events = events(&buffer);
+    let after_submit = events(&buffer);
 
-    let submitted = with_message(&events, "submitted");
+    let submitted = with_message(&after_submit, "submitted");
     assert_eq!(submitted.len(), 1, "one event for the one request");
     assert_eq!(
         submitted[0]["fields"]["seq"], response.sequence,
@@ -186,8 +186,45 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
 
     // The same sequence appears on the apply loop's own event, under its own span.
     // That pair is the correlation 3d needs: one submission, two actors, one number.
-    let applied = with_message(&events, "applied");
+    let applied = with_message(&after_submit, "applied");
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0]["fields"]["seq"], response.sequence);
     assert_eq!(applied[0]["span"]["name"], "participant");
+
+    // A second request, this one refused. Four faults end this path and each is a
+    // `Status`; before the review that closed this, three of the four answered the
+    // client and wrote nothing at all.
+    let refused = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["mallory".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_counter("mallory", 1)],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+
+    let after_refusal = events(&buffer);
+    let failed = with_message(&after_refusal, "request failed");
+    assert_eq!(failed.len(), 1, "a request refused in silence is the thing this closes");
+    assert_eq!(failed[0]["level"], "WARN");
+    assert_eq!(failed[0]["fields"]["node"], "p1");
+    assert_eq!(
+        failed[0]["fields"]["code"], "InvalidArgument",
+        "one event covers all four faults, so the code is what tells them apart"
+    );
+    assert_eq!(
+        failed[0]["fields"]["act_as"], "[\"mallory\"]",
+        "the parties are a field as well as the span's: the span is INFO and this is WARN"
+    );
+    // The label survives. A field named `message` would have replaced it, because
+    // that is where tracing puts the event's own text and a JSON reader keeps the
+    // last duplicate key.
+    assert!(
+        failed[0]["fields"]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("mallory")),
+        "the status text belongs under `detail`: {:?}",
+        failed[0]
+    );
 }

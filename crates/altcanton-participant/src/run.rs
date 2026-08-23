@@ -130,7 +130,14 @@ pub async fn apply_stream(
     // apply stops the node now instead of waiting for the next message to arrive.
     loop {
         tokio::select! {
-            incoming = stream.message() => match incoming? {
+            // A broken subscription ends the loop. The participant binary surfaces
+            // the error through `main`, but the demo drops these join handles and
+            // never awaits them, so without an event a node would die in silence and
+            // show only as a lower witnessed count. Its two siblings on this path,
+            // the queue overrun and the store failure, both report.
+            incoming = stream.message() => match incoming.inspect_err(|e| {
+                tracing::error!(parent: &node, node = %node_id, error = %e, "subscription failed");
+            })? {
                 Some(msg) => match tx.try_send(msg) {
                     Ok(()) => {}
                     // Durable catch-up is deferred, so a full queue is an error

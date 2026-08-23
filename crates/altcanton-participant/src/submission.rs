@@ -176,13 +176,18 @@ impl Submission for SubmissionService {
         let request = request.into_inner();
         // The span is built from the request's own `act_as`, before validation can
         // reject it: a rejected request is exactly the one whose parties a reader
-        // wants to see.
+        // wants to see. The failure event below repeats them, because the span is
+        // INFO and the event is WARN: at the default level the span is not recorded
+        // and the parties would reach nobody.
+        let act_as = request.act_as.clone();
         let span = tracing::info_span!("submit", node = %self.id, act_as = ?request.act_as);
         // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
         // design, and tonic's generated trait requires a `Send` future, so a guard
         // held across the awaits below does not compile. The language enforces this
         // rather than a style rule.
         async move {
+            // Annotated: the `?`s inside leave the error type unconstrained.
+            let result: Result<Response<SubmitCommandsResponse>, Status> = async {
             let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
             let (submitters, seed, commands) = validate_request(request, &hosted)?;
 
@@ -200,16 +205,6 @@ impl Submission for SubmissionService {
                     .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
                     .with_reader(reader);
                 interp.run_commands(submitters, seed, &commands).map_err(status_of)
-            })
-            .inspect_err(|status| {
-                // `node` is a field as well as the span's, because the span is INFO
-                // and this is WARN. At the default level the span is not recorded.
-                tracing::warn!(
-                    node = %self.id,
-                    code = ?status.code(),
-                    message = %status.message(),
-                    "interpretation failed"
-                );
             })?;
 
             // Subscribe before submitting, and only after interpreting. The race cannot
@@ -227,6 +222,28 @@ impl Submission for SubmissionService {
 
             let outcome = wait_for_outcome(&mut rx, sequence).await?;
             Ok(Response::new(response_of(sequence, outcome)))
+            }
+            .await;
+            // Four faults end this path, and each one is a `Status`: a request that
+            // does not validate, an interpreter that rejects or traps, a sequencer
+            // that refuses, and an outcome that never arrives. One event covers all
+            // four, and `code` is what tells them apart. Reported per fault, three of
+            // the four had answered the client and written nothing.
+            //
+            // The field is `detail`, not `message`. `message` is where tracing puts
+            // the event's own text, and a JSON reader keeps the last duplicate key,
+            // so naming a field that would replace "request failed" with the status
+            // text and make the label unreachable.
+            if let Err(status) = &result {
+                tracing::warn!(
+                    node = %self.id,
+                    act_as = ?act_as,
+                    code = ?status.code(),
+                    detail = %status.message(),
+                    "request failed"
+                );
+            }
+            result
         }
         .instrument(span)
         .await
