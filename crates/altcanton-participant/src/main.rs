@@ -5,13 +5,39 @@ use altcanton_participant::submission::SubmissionService;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::SubscribeRequest;
 use tonic::transport::Server;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The same block as the synchronizer binary and the demo. See the comment
+    // in crates/altcanton-sync/src/main.rs for why there is no shared helper.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::WARN.into())
+        .from_env_lossy();
+    // neo4rs warns once per connection that it does not do client-side routing.
+    // This project connects to one local instance, so that warning names a risk
+    // which cannot occur here, and four of them per demo run is exactly the noise
+    // the WARN default exists to prevent. Applied only when RUST_LOG is unset, so
+    // the variable stays authoritative: `RUST_LOG=warn` shows the warning again.
+    let filter = match std::env::var_os("RUST_LOG") {
+        Some(_) => filter,
+        None => filter.add_directive("neo4rs=error".parse().expect("a literal directive")),
+    };
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
+        .init();
+
     let cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
-    println!(
-        "participant {} (parties: {:?}) connecting to {}",
-        cfg.id, cfg.parties, cfg.synchronizer
+    tracing::info!(
+        node = %cfg.id,
+        parties = ?cfg.parties,
+        synchronizer = %cfg.synchronizer,
+        "participant starting"
     );
     let mut c = client::connect(cfg.synchronizer.clone()).await?;
 
@@ -76,8 +102,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
         );
         // Worded as a start, not a success: the bind that could still fail happens
-        // inside the spawned `serve` below, after this prints.
-        println!("participant {}: submission service starting on {}", cfg.id, listen);
+        // inside the spawned `serve` below, after this reports.
+        tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");
         let addr = listen.parse()?;
         let mut serving = tokio::spawn(
             Server::builder().add_service(SubmissionServer::new(svc)).serve(addr),
@@ -106,15 +132,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into_inner();
     if let Some(payload) = cfg.submit.clone() {
         let seq = client::submit(&mut c, cfg.id.clone(), payload.into_bytes()).await?;
-        println!("[{}] submitted payload at seq={}", cfg.id, seq);
+        tracing::info!(node = %cfg.id, seq, "submitted payload");
     }
     while let Some(m) = stream.message().await? {
-        println!(
-            "[{}] seq={} sender={} bytes={}",
-            cfg.id,
-            m.sequence,
-            m.sender,
-            m.payload.len()
+        // The 3a path has no store and no apply loop, so this event has no span to
+        // sit in. `node` as a field is what carries the identity here.
+        tracing::info!(
+            node = %cfg.id,
+            seq = m.sequence,
+            sender = %m.sender,
+            bytes = m.payload.len(),
+            "delivered"
         );
     }
     Ok(())

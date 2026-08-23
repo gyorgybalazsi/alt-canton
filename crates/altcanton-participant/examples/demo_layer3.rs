@@ -63,6 +63,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -530,6 +532,33 @@ async fn describe(
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
+    // The demo's own narration stays on stdout as `println!`. This stream is
+    // separate, goes to stderr, and is off below WARN unless RUST_LOG says
+    // otherwise — so `just demo-layer3-up` still reads as a story, and
+    // `RUST_LOG=info just demo-layer3-up` shows every node's decisions.
+    //
+    // The same block as both binaries. See crates/altcanton-sync/src/main.rs
+    // for why there is no shared helper.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::WARN.into())
+        .from_env_lossy();
+    // neo4rs warns once per connection that it does not do client-side routing.
+    // This project connects to one local instance, so that warning names a risk
+    // which cannot occur here, and four of them per demo run is exactly the noise
+    // the WARN default exists to prevent. Applied only when RUST_LOG is unset, so
+    // the variable stays authoritative: `RUST_LOG=warn` shows the warning again.
+    let filter = match std::env::var_os("RUST_LOG") {
+        Some(_) => filter,
+        None => filter.add_directive("neo4rs=error".parse().expect("a literal directive")),
+    };
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
+        .init();
+
     let alice_uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7687".into());
     let bob_uri = std::env::var("BOB_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7688".into());
     let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
