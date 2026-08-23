@@ -184,7 +184,7 @@ value, so a zero that meant `APPLIED` would report success for a message that se
 participant validates, so a rejected submission still has one.
 
 **A command that fails to interpret never reaches the sequencer, and it has no sequence.** The
-handler answers with a gRPC error status rather than an `Outcome`, because the failure is the
+call answers with a gRPC error status rather than an `Outcome`, because the failure is the
 client's, not the ledger's. `ExErr::Reject` becomes `InvalidArgument`, which covers a bad field
 name, a missing payload field, and a code-ref disagreement. Every other `ExErr` becomes
 `FailedPrecondition`. `SubmitCommandsResponse` therefore always describes a transaction the
@@ -217,29 +217,32 @@ The participant runs two parts.
 2. **The submission service.** A tonic server on `--listen`, serving `Submission`.
 
 **Two words, two things, used consistently below.** *The service* is the one tonic server bound
-to `--listen`. *The handler* is one in-flight `SubmitCommands` call inside it. `tonic` generates
-a trait from the `Submission` service, the participant implements it, and each call runs one
-invocation of that method on a tokio worker thread. Several handlers run at once.
+to `--listen`. *A call* is one in-flight `SubmitCommands` request inside it. `tonic` generates a
+trait from the `Submission` service, and the participant implements it. Each request runs one
+invocation of that trait method. Several calls run at once.
+
+A call is not a process and not a thread. `tonic` drives it as part of a tokio task, and the
+runtime may move that task between worker threads at any await. §6.1 turns on exactly that.
 
 **The service needs one new source file**, `crates/altcanton-participant/src/submission.rs`,
 holding the `Submission` implementation and the outcome-wait helper. `client.rs`, `run.rs` and
-`config.rs` each own one concern already, and the handler fits none of them. The pilot approves
+`config.rs` each own one concern already, and this code fits none of them. The pilot approves
 the new file before implementation starts.
 
-**The outcome-wait helper is a free function, not handler-inline code.** It takes a broadcast
-receiver and a sequence, and it returns an outcome or a status. §11 tests its two error paths
-directly, which handler-inline code would not allow.
+**The outcome-wait helper is a free function, not code inlined into the call.** It takes a
+broadcast receiver and a sequence, and it returns an outcome or a status. §11 tests its two
+error paths directly, which inlined code would not allow.
 
-### 6.1 The interpreter lives in the handler
+### 6.1 The interpreter lives inside one call
 
-**A handler builds an `Interpreter` per request, runs the commands, and drops it.**
+**A call builds an `Interpreter`, runs the commands, and drops it.**
 `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and `Rc<dyn ContractReader>`
-(`interp.rs:222`). So no handler may hold one across an await. A handler that never awaits
+(`interp.rs:222`). So no call may hold one across an await. A call that never awaits
 between building the interpreter and dropping it satisfies that, and one `block_in_place`
 region gives it that shape.
 
 `Neo4jReader` needs no change. Its `resolve` calls `block_in_place(|| handle.block_on(...))`
-(`neo4j.rs:18`), which is legal on a multi-thread runtime worker thread, and a tonic handler
+(`neo4j.rs:18`), which is legal on a multi-thread runtime worker thread, and a tonic call
 runs on exactly that thread.
 
 **The cost is one wasm compile per submission.** `Interpreter::new` compiles every registered
@@ -280,24 +283,24 @@ already separates registration from draining for this reason, and the doc commen
 `run::subscribe` states the rule (`run.rs:17-22`). The participant calls `subscribe`, spawns
 `apply_stream`, and binds the listener only then.
 
-### 6.3 Reporting the outcome back to the handler
+### 6.3 Reporting the outcome back to the call
 
 **`apply_stream` gains an outcome sender.** It prints each outcome today (`run.rs:59-63`). It
 must also publish each `(sequence, outcome)` pair on a `tokio::sync::broadcast` channel, so a
-handler can learn what its own submission did. This changes a public signature, and nothing
+call can learn what its own submission did. This changes a public signature, and nothing
 outside this repo consumes it.
 
-**The handler subscribes to that channel before it submits.** Subscribing afterwards is a race.
-The apply worker can publish the outcome before the handler starts listening, and the handler
+**The call subscribes to that channel before it submits.** Subscribing afterwards is a race.
+The apply worker can publish the outcome before the call starts listening, and the call
 then waits for a message already gone.
 
-The handler filters the stream for its own sequence. Four things end the wait:
+The call filters the stream for its own sequence. Four things end the wait:
 
-- The matching outcome arrives, and the handler returns it. `SKIPPED` is an outcome the
-  handler returns rather than swallows. It means the participant witnessed nothing in its own
+- The matching outcome arrives, and the call returns it. `SKIPPED` is an outcome the call
+  returns rather than swallows. It means the participant witnessed nothing in its own
   transaction, which a client should see.
-- The channel closes, which means the apply loop stopped. The handler returns `Aborted`.
-- The handler lags past the channel's capacity. It returns `Internal` rather than a wrong
+- The channel closes, which means the apply loop stopped. The call returns `Aborted`.
+- The call lags past the channel's capacity. It returns `Internal` rather than a wrong
   answer.
 - The client's own deadline expires, which tonic enforces.
 
@@ -317,20 +320,20 @@ Removing it is a one-line cleanup, and it belongs in the same commit that moves
 
 ## 7. The submission path, step by step
 
-1. The handler validates the request. `act_as` is non-empty and every party is hosted, the
+1. The call validates the request. `act_as` is non-empty and every party is hosted, the
    seed is 32 bytes, and `commands` is non-empty.
-2. The handler decodes each `Command` into `altcanton_execution::interp::Command`. Each
+2. The call decodes each `Command` into `altcanton_execution::interp::Command`. Each
    `Arguments` becomes a `FieldMap` through the codec's existing `proto_to_args`
    (`codec.rs:108`).
-3. The handler subscribes to the outcome channel.
-4. Inside one `block_in_place` region, the handler builds an `Interpreter` over a `Neo4jReader`
+3. The call subscribes to the outcome channel.
+4. Inside one `block_in_place` region, the call builds an `Interpreter` over a `Neo4jReader`
    on the participant's own store, and calls `run_commands`.
 5. `run_commands` validates every argument with `check_field_map` before it interprets
    anything (`interp.rs:250-255`). A client sending a field named `_lock` or `offset` is
    rejected there, rather than at commit.
-6. The handler encodes the transaction with `codec` and calls `client::submit`, which returns
+6. The call encodes the transaction with `codec` and hands it to `client::submit`, which returns
    the assigned sequence.
-7. The handler waits on the outcome channel for that sequence and returns the response.
+7. The call waits on the outcome channel for that sequence and returns the response.
 
 **The producer reads the participant's store while the apply loop writes it.** A submission
 therefore always races the stream, and a command can interpret against a view that the next
@@ -437,8 +440,8 @@ explicit: a test that cannot fail proves nothing.
 
 **The two outcome-channel error paths.**
 
-- A closed channel returns `Aborted`. Drop the apply loop and assert the handler's status.
-- A lagged handler returns `Internal`. Publish past the capacity before the handler reads.
+- A closed channel returns `Aborted`. Drop the apply loop and assert the call's status.
+- A lagged call returns `Internal`. Publish past the capacity before the call reads.
 
 Both paths appeared in the 2026-08-22 draft with no test behind them. A conceded gap needs a
 disposition, and these two get tests rather than an accept.
@@ -476,7 +479,7 @@ can see why.
   unsettled. The encoding decision resolved in favour of that exact shape.
 - **`ExerciseCommand` gained `code_ref`.** `interp::Command::Exercise` gained the field in the
   encoding work, and the wire had no way to express it.
-- **The interpreter moved from a thread into the handler**, which removed the draft's open
+- **The interpreter moved from a thread into the call**, which removed the draft's open
   point 2, the second reader path.
 - **The flag chain gained `--parties`.** The draft named two of the three links.
 - **The seed collision became issue #54.** The draft accepted it with nobody named.
