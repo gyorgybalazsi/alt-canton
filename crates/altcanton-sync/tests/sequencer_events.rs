@@ -79,6 +79,10 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     assert_eq!(sequenced[0]["fields"]["seq"], 0);
     assert_eq!(sequenced[0]["fields"]["sender"], "x");
     assert_eq!(sequenced[0]["fields"]["bytes"], 1);
+    assert_eq!(
+        sequenced[0]["fields"]["node"], "synchronizer",
+        "every event in this project names its emitter as a field, not only through a span"
+    );
     assert_eq!(sequenced[9]["fields"]["seq"], 9);
     assert_eq!(
         sequenced[0]["span"]["name"], "sequencer",
@@ -115,9 +119,10 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
          that from an orderly hangup, which reports `closed`"
     );
 
-    // The orderly hangup, driven by dropping a receiver. It reaps on the next submit
-    // like any other, and reports at INFO: an operator alerting on the sequencer's
-    // warnings should not be woken by a subscriber that shut down on purpose.
+    // The other reap cause, driven by dropping a receiver. It reaps on the next
+    // submit like any other. It reports at WARN too: this actor sees the same
+    // `Closed` whether the subscriber shut down or was killed, and `reason` carries
+    // the only thing it does know.
     let gone = h.subscribe("gone".into()).await;
     drop(gone);
     h.submit("x".into(), vec![99]).await;
@@ -130,8 +135,10 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         .collect();
     assert_eq!(hangups.len(), 1, "one hangup, reaped on the next submit");
     assert_eq!(
-        hangups[0]["level"], "INFO",
-        "a subscriber that hung up on purpose is not the same event as one losing the ledger"
+        hangups[0]["level"], "WARN",
+        "a hangup reads the same to this actor whether the subscriber shut down or was \
+         killed, so it reports both and lets `reason` carry what it does know"
     );
     assert_eq!(hangups[0]["fields"]["subscriber"], "gone");
+    assert_eq!(hangups[0]["fields"]["node"], "synchronizer");
 }

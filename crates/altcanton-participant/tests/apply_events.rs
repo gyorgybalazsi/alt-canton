@@ -127,6 +127,11 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     unauthorized.submitters = vec![PartyId("bob".into())];
     client::submit(&mut c, "p1".into(), codec::encode_bytes(&unauthorized)).await.unwrap();
 
+    // seq 2 does not decode. The sequencer hands every subscriber the same bytes, so
+    // this is a sender's fault rather than this node's, and the loop carries on —
+    // which is why it publishes no outcome and the wait below counts two, not three.
+    client::submit(&mut c, "p1".into(), vec![0xff, 0xff, 0xff]).await.unwrap();
+
     // Read both verdicts off the broadcast before reading the buffer, so the events
     // are written by the time this asserts on them.
     for _ in 0..2 {
@@ -136,9 +141,9 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
             .unwrap();
     }
 
-    let events = events(&buffer);
+    let first_pass = events(&buffer);
 
-    let applied = with_message(&events, "applied");
+    let applied = with_message(&first_pass, "applied");
     assert_eq!(applied.len(), 1, "one event for the one applied sequence");
     assert_eq!(applied[0]["fields"]["seq"], 0);
     assert_eq!(applied[0]["span"]["name"], "participant");
@@ -152,7 +157,7 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
         "the demo runs two participants in one process, so an event must name its node"
     );
 
-    let rejected = with_message(&events, "rejected");
+    let rejected = with_message(&first_pass, "rejected");
     assert_eq!(rejected.len(), 1, "one event for the one rejected sequence");
     assert_eq!(rejected[0]["fields"]["seq"], 1);
     assert_eq!(rejected[0]["level"], "WARN");
@@ -164,5 +169,30 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
         rejected[0]["fields"]["reason"].as_str().is_some_and(|r| !r.is_empty()),
         "a rejection with no reason cannot be acted on: {:?}",
         rejected[0]
+    );
+
+    // The undecodable payload arrives after both verdicts, since the sequencer
+    // delivers in order and the worker is serial. Read the buffer again for it.
+    let after = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let seen = events(&buffer);
+            if !with_message(&seen, "undecodable payload").is_empty() {
+                return seen;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the loop should report a payload it could not decode");
+
+    let undecodable = with_message(&after, "undecodable payload");
+    assert_eq!(undecodable.len(), 1);
+    assert_eq!(undecodable[0]["level"], "WARN");
+    assert_eq!(undecodable[0]["fields"]["node"], "p1");
+    assert_eq!(undecodable[0]["fields"]["seq"], 2);
+    assert!(
+        undecodable[0]["fields"]["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the decode failure is the whole content of this event: {:?}",
+        undecodable[0]
     );
 }

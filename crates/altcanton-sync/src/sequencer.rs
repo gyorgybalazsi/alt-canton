@@ -2,10 +2,23 @@
 //! monotonic counter and the subscriber set; all submits/subscribes reach it
 //! over an mpsc, so there is exactly one global order and every subscriber
 //! observes it identically.
+//!
+//! **The actor writes an event per submit, and that write can block it.** The
+//! subscriber writes to stderr synchronously, so a reader that stops draining a
+//! pipe stalls global ordering for every participant. It costs nothing at the
+//! default level, where no event on this path fires. `try_send`'s promise below
+//! covers the fan-out, not the whole body. Issue #62 carries the fix, which is a
+//! non-blocking writer.
 
 use altcanton_proto::SequencedMessage;
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
+
+/// What this process calls itself in the event stream. A constant, because one
+/// process runs one sequencer — but a field all the same, so that every event in
+/// this project carries `node` whatever the consumer does with span context. The
+/// Layer 3 demo runs this actor and both participants in one process.
+const SYNCHRONIZER: &str = "synchronizer";
 
 enum Command {
     Submit {
@@ -90,7 +103,7 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
         match cmd {
             Command::Subscribe { subscriber, tx, ack } => {
                 // Before the push: `subscriber` moves into `Subscriber`.
-                tracing::info!(subscriber = %subscriber, "subscribed");
+                tracing::info!(node = SYNCHRONIZER, subscriber = %subscriber, "subscribed");
                 subs.push(Subscriber { id: subscriber, tx });
                 let _ = ack.send(());
             }
@@ -100,6 +113,7 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 let msg = SequencedMessage { sequence, sender, payload };
                 // Read off `msg`: `sender` and `payload` moved into it above.
                 tracing::info!(
+                    node = SYNCHRONIZER,
                     seq = msg.sequence,
                     sender = %msg.sender,
                     bytes = msg.payload.len(),
@@ -126,25 +140,28 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                         // 3d multi-node trace has to tell data loss from a normal
                         // disconnect, so the discriminant is a field.
                         //
-                        // The id is a field because the `sequencer` span carries none.
-                        // The span names the actor; this field names who it dropped,
-                        // which is the event's own fact.
-                        // Different levels, because they are different events. A
-                        // subscriber that fell behind is losing the ledger, which is
-                        // a problem. One that hung up did so on purpose, and an
-                        // operator alerting on WARN should not be woken by a restart.
-                        match e {
-                            mpsc::error::TrySendError::Full(_) => tracing::warn!(
-                                subscriber = %s.id,
-                                reason = "full",
-                                "dropping subscriber"
-                            ),
-                            mpsc::error::TrySendError::Closed(_) => tracing::info!(
-                                subscriber = %s.id,
-                                reason = "closed",
-                                "dropping subscriber"
-                            ),
-                        }
+                        // Both at WARN, and the `reason` field is what separates
+                        // them. An earlier revision put `closed` at INFO, on the
+                        // argument that a subscriber which hung up did so on
+                        // purpose. It need not have: a participant killed by
+                        // SIGKILL, by the OOM killer, or by a dropped link presents
+                        // to this actor as `Closed` too. Below the default filter
+                        // that left no trace in either process — the participant is
+                        // gone, and this was the only record.
+                        //
+                        // `full` means the subscriber fell behind and is losing the
+                        // ledger. `closed` means it went away, for a reason this
+                        // actor cannot know.
+                        let reason = match e {
+                            mpsc::error::TrySendError::Full(_) => "full",
+                            mpsc::error::TrySendError::Closed(_) => "closed",
+                        };
+                        tracing::warn!(
+                            node = SYNCHRONIZER,
+                            subscriber = %s.id,
+                            reason,
+                            "dropping subscriber"
+                        );
                         false
                     }
                 });

@@ -189,6 +189,33 @@ shutdown, so a supervisor does not restart it. The event is there now, but this 
 cannot tell the two apart — the sequencer knows which it was, and that fact is in the other
 process. Changing the exit code is a behaviour change, not an observability one.
 
+**A ninth review round found no logic defect and nine things, eight fixed. Two of them reversed
+earlier rounds of this branch, and the reason is the same both times.** A level was lowered on
+the argument that a client caused the fault, when the code cannot in fact tell.
+
+`NotFound` is back at WARN. A client naming an archived contract causes it, and so does a
+participant that has not yet applied the create — the interpreter cannot separate them, so this
+cannot either, and a node serving wrong answers is the costlier of the two to miss.
+`dropping subscriber` is back at WARN for both causes. A subscriber that hung up on purpose looks
+identical to one killed by SIGKILL, the OOM killer, or a dropped link; below the default filter
+that left no trace in either process. `reason` still carries `full` against `closed`.
+
+**The sequencer's events now carry `node = "synchronizer"`.** They had none at all, and the
+`sequencer` span carries only a name, so a consumer that does not project span context saw three
+events with no emitter. Measured on a demo run: six events, none of them missing a node.
+
+**Four coverage gaps closed.** The `undecodable payload` event is driven by submitting three
+bytes of garbage. The WARN half of the client-versus-node split is driven by a create for a
+package this participant never registered. And the three untested `gate` literals —
+`consistency`, `payload`, `duplicate_contract` — are each driven now, which matters because 3d
+aggregates on that field and a mistyped literal would have shipped silently.
+
+**Issue #62 carries the one worth knowing about.** The subscriber writes to stderr synchronously,
+and the sequencer emits an event per submit from inside the single ordering actor. Under
+`RUST_LOG=info` a reader that stops draining a pipe stalls global ordering. It costs nothing at
+the default level, where nothing on that path fires. The fix is a non-blocking writer, which
+trades dropped events for the block and deserves its own decision.
+
 **Two open questions for the pilot, both the same decision.** Decision 4 set the default to
 `warn`, and two things follow that were not visible when it was made:
 

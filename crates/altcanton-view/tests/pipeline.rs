@@ -627,4 +627,43 @@ async fn a_rejection_names_the_gate_that_fired() {
     assert_eq!(rejecting.len(), 1, "one gate fires, and it says so once");
     assert_eq!(rejecting[0]["fields"]["gate"], "root_authorization");
     assert_eq!(rejecting[0]["fields"]["seq"], 0);
+    assert_eq!(rejecting[0]["fields"]["node"], "alice-node");
+
+    // The other three gates. Each literal is what 3d aggregates on, so a mistyped
+    // one loses a gate from the aggregation with nothing to catch it.
+    let gate_of = |b: &Buffer| -> String {
+        let rows = b.with_message("rejecting");
+        assert_eq!(rows.len(), 1, "one gate fires per transaction");
+        rows[0]["fields"]["gate"].as_str().unwrap().to_string()
+    };
+
+    // consistency: archive a contract this store has already seen archived.
+    apply_sequenced(&store, 1, &create_tx("c1", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, 2, &archive_tx("c1", "alice"), &alice).await.unwrap();
+    let consistency = Buffer::new();
+    {
+        let _d = tracing::subscriber::set_default(consistency.subscriber());
+        apply_sequenced(&store, 3, &archive_tx("c1", "alice"), &alice).await.unwrap();
+    }
+    assert_eq!(gate_of(&consistency), "consistency");
+
+    // payload: a field named after a structural property.
+    let payload = Buffer::new();
+    {
+        let _d = tracing::subscriber::set_default(payload.subscriber());
+        let mut tx = create_tx("c4", "alice");
+        if let Action::Create(c) = &mut tx.roots[0] {
+            c.arguments = fm! {"contract_id" => "stolen"};
+        }
+        apply_sequenced(&store, 4, &tx, &alice).await.unwrap();
+    }
+    assert_eq!(gate_of(&payload), "payload");
+
+    // duplicate_contract: an id this store already holds.
+    let duplicate = Buffer::new();
+    {
+        let _d = tracing::subscriber::set_default(duplicate.subscriber());
+        apply_sequenced(&store, 5, &create_tx("c1", "alice"), &alice).await.unwrap();
+    }
+    assert_eq!(gate_of(&duplicate), "duplicate_contract");
 }

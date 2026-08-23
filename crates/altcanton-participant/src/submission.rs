@@ -256,19 +256,22 @@ impl Submission for SubmissionService {
             // so naming a field that would replace "request failed" with the status
             // text and make the label unreachable.
             if let Err(status) = &result {
-                // Split by whose fault it is. Two codes are reachable from client
-                // input alone and are routine for this node, so they report at INFO:
-                // `InvalidArgument` for a malformed request, and `NotFound` for an
-                // exercise or fetch naming a contract that is absent or archived.
-                // WARN is the default filter, and a client polling an archived
-                // contract would otherwise write a warning per attempt, carrying its
-                // own unbounded `act_as` and `detail`. Everything else — the
-                // sequencer refusing, the apply loop gone, an interpreter trap — is
-                // this node's problem.
-                let client_error = matches!(
-                    status.code(),
-                    tonic::Code::InvalidArgument | tonic::Code::NotFound
-                );
+                // Split by whose fault it is, and only where the code can tell.
+                // `InvalidArgument` means the request did not parse or named a party
+                // this node does not host — the client's own mistake, routine here,
+                // and reported at INFO so a client looping a bad request does not
+                // write a default-visible warning per attempt with its own unbounded
+                // content.
+                //
+                // `NotFound` is deliberately NOT on that side, though a client can
+                // certainly cause it by naming an archived contract. It is also how
+                // a node-side fault presents: a participant that has not yet applied
+                // a create, or rejected it, answers `NotFound` for a contract the
+                // ledger holds. The interpreter cannot tell those apart, so this
+                // cannot either, and a judgement that cannot separate two situations
+                // must not claim to. It stays WARN, because the node serving wrong
+                // answers is the costlier of the two to miss.
+                let client_error = status.code() == tonic::Code::InvalidArgument;
                 if client_error {
                     tracing::info!(
                         node = %self.id,

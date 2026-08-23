@@ -30,8 +30,10 @@ tokio-stream = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 neo4rs = { workspace = true }
-# Reading back the JSON the event tests capture. The 3c plan removed serde_json
-# from the runtime dependencies on purpose, and nothing on that path needs it back.
+# Reading back the JSON the event tests capture. This is the *direct* dependency
+# only: serde_json already builds for this crate through altcanton-model and
+# altcanton-execution, and tracing-subscriber's `json` feature pulls it in to emit
+# the very stream these tests read.
 serde_json = { workspace = true }
 
 [[bin]]

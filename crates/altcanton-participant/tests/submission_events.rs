@@ -125,6 +125,23 @@ async fn start_participant(
     .unwrap()
 }
 
+/// A create aimed at a package this participant did not register.
+fn create_in_package(module: &str, owner: &str) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    use altcanton_proto::transaction as tx;
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: module.into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![tx::FieldEntry {
+                    key: "owner".into(),
+                    value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                }],
+            }),
+        })),
+    }
+}
+
 fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Command {
     use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
     use altcanton_proto::transaction as tx;
@@ -253,5 +270,30 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
             .is_some_and(|d| d.contains("mallory")),
         "the status text belongs under `detail`: {:?}",
         failed[0]
+    );
+
+    // The other half of the split. This participant registered only `counter`, so a
+    // create for another package is a misconfigured node rather than a bad request,
+    // and it must stay above the default filter. Without this, widening the
+    // client-error set would drop a node fault below WARN and the suite would pass.
+    let misconfigured = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_in_package("nosuch", "alice")],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(misconfigured.code(), tonic::Code::FailedPrecondition);
+
+    let after_misconfig = events(&buffer);
+    let node_faults: Vec<&serde_json::Value> = with_message(&after_misconfig, "request failed")
+        .into_iter()
+        .filter(|e| e["fields"]["code"] == "FailedPrecondition")
+        .collect();
+    assert_eq!(node_faults.len(), 1);
+    assert_eq!(
+        node_faults[0]["level"], "WARN",
+        "a package this participant has no component for is its own misconfiguration"
     );
 }
