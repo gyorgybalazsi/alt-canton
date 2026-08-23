@@ -14,19 +14,29 @@ and the argument. §11 of this document records what else the re-derivation chan
 
 ## 1. Purpose
 
-A participant process cannot submit a transaction today. It either applies the ordered stream
-or it sends opaque bytes, and `crates/altcanton-participant/src/main.rs` refuses to do both.
-Only `examples/demo_layer3.rs` runs the interpreter, and it runs it in its own process against
-an in-memory contract list.
+**No client can ask a participant to submit a transaction today.** The participant binary has
+no inbound service, so nothing outside the process can reach it.
+
+It could not build a transaction if something did. `altcanton-execution` is a **dev-dependency**
+of `altcanton-participant` (`Cargo.toml:20-21`), so the binary never links the interpreter. The
+binary either applies the ordered stream or it sends opaque bytes, and
+`crates/altcanton-participant/src/main.rs` refuses to do both.
+
+**Submitting a transaction is not the missing capability.** `client::submit` takes a `Vec<u8>`
+(`client.rs:14-17`), and the sequencer accepts any bytes. `examples/demo_layer3.rs:548` submits
+a real encoded transaction today. It builds that transaction itself, in its own process,
+against an in-memory contract list (`InMemoryContracts`, `demo_layer3.rs:97`) rather than a
+participant's store.
 
 3c gives the participant binary a gRPC service that accepts commands. The node interprets them
 against its own store and encodes the resulting transaction. It then submits that transaction
 to the sequencer, and reports what its own view did with it.
 
-Two things are absent, and 3c adds exactly those two:
+Three things are absent, and 3c adds exactly those three:
 
 1. The binary has no way to receive a command.
-2. `main.rs` rejects a node that both applies the stream and submits.
+2. The binary cannot interpret one.
+3. `main.rs` rejects a node that both applies the stream and submits.
 
 ## 2. What 3c is, and what it is not
 
@@ -295,6 +305,16 @@ message changes. 3b models exactly that situation on purpose, and 3c does not re
 contract interprets cleanly and produces a transaction. Layer 1 validation rejects it at every
 participant that holds the contract. A double spend is therefore submittable through this
 service, which is what keeps the demo's story intact (§9).
+
+### 6.4 The crate gains a real dependency
+
+**`altcanton-execution` moves from `[dev-dependencies]` to `[dependencies]`.** The binary links
+the interpreter from 3c onward, and today only the example and the tests do
+(`crates/altcanton-participant/Cargo.toml:20-21`). Nothing else in that file changes for 3c.
+
+`serde_json` is a dev-dependency that no file in the crate uses. It survived the encoding work.
+Removing it is a one-line cleanup, and it belongs in the same commit that moves
+`altcanton-execution`, because both edit the same file for the same reason.
 
 ## 8. Configuration
 
