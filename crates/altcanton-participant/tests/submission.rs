@@ -72,11 +72,11 @@ fn no_commands_is_refused() {
     assert!(err.message().contains("commands"), "{}", err.message());
 }
 
-/// A client sending a field named `_lock` builds a transaction that only fails at
-/// commit, and a store error stops the participant. `check_field_map` rejects it
-/// first, and this asserts the status that rejection becomes.
+/// This asserts the status mapping only. That `run_commands` actually applies the
+/// reserved-name rule to a client's field map is a separate claim, and
+/// `tests/apply_loop.rs` asserts it by submitting such a create through the service.
 #[test]
-fn a_reserved_field_name_becomes_invalid_argument() {
+fn a_rejected_field_name_maps_to_invalid_argument() {
     use altcanton_execution::interp::ExErr;
     let s = status_of(ExErr::Reject("payload leaf name `_lock` is reserved".into()));
     assert_eq!(s.code(), tonic::Code::InvalidArgument);

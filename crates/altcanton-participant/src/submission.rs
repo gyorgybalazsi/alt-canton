@@ -51,7 +51,6 @@ use altcanton_proto::{codec, transaction as tx, SequencerClient};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
 use std::rc::Rc;
-use tokio::sync::broadcast::Sender;
 use tonic::transport::Channel;
 use tonic::{Request, Response};
 
@@ -147,7 +146,11 @@ pub struct SubmissionService {
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: SequencerClient<Channel>,
-    outcomes: Sender<(u64, ApplyOutcome)>,
+    /// A receiver, not a sender, so that the apply loop holds the last sender. A
+    /// broadcast channel closes only when every sender drops, so a sender kept
+    /// here would keep the channel open for as long as the service lives, and
+    /// `wait_for_outcome`'s `Aborted` branch could never fire.
+    outcomes: Receiver<(u64, ApplyOutcome)>,
 }
 
 impl SubmissionService {
@@ -157,7 +160,7 @@ impl SubmissionService {
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
         sequencer: SequencerClient<Channel>,
-        outcomes: Sender<(u64, ApplyOutcome)>,
+        outcomes: Receiver<(u64, ApplyOutcome)>,
     ) -> Self {
         Self { id, parties, store, components, sequencer, outcomes }
     }
@@ -191,7 +194,9 @@ impl Submission for SubmissionService {
         // Subscribe before submitting, and only after interpreting. The race cannot
         // begin until the sequencer holds the transaction, and holding the receiver
         // open across the wasm compile would widen the window in which it can lag.
-        let mut rx = self.outcomes.subscribe();
+        // `resubscribe` starts from the channel's current tail, exactly as
+        // `Sender::subscribe` does, so this request sees no earlier outcome.
+        let mut rx = self.outcomes.resubscribe();
         let mut client = self.sequencer.clone();
         let sequence =
             crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
@@ -219,6 +224,10 @@ mod tests {
 
     /// The apply loop stops when a store write fails. Nothing will ever report this
     /// sequence, so waiting forever is the one answer that must not happen.
+    ///
+    /// This is the helper's contract, driven by a hand-dropped sender. That the
+    /// assembled participant actually closes the channel is a separate claim, and
+    /// `tests/apply_loop.rs` asserts it against a real service.
     #[tokio::test]
     async fn a_closed_channel_aborts_rather_than_hanging() {
         let (tx, mut rx) = broadcast::channel::<(u64, ApplyOutcome)>(16);

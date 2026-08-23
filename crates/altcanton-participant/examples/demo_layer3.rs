@@ -455,7 +455,7 @@ async fn start_submission(
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: altcanton_proto::SequencerClient<Channel>,
-    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
+    outcomes: tokio::sync::broadcast::Receiver<(u64, ApplyOutcome)>,
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -562,6 +562,12 @@ async fn main() -> Result<(), BoxError> {
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
 
+    // Each apply loop takes its sender itself, not a clone, so it holds the last
+    // one. A broadcast channel closes only when every sender drops, and a sender
+    // kept here would leave a request waiting on a loop that has stopped.
+    let alice_submission_outcomes = alice_outcomes.subscribe();
+    let bob_submission_outcomes = bob_outcomes.subscribe();
+
     // Taken before `store` moves into the apply loop below. `Neo4jStore` clones
     // as a handle onto one pool, so the submission services open no third
     // connection to either database.
@@ -573,14 +579,14 @@ async fn main() -> Result<(), BoxError> {
         ParticipantStore::connect(&alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
-        alice_outcomes.clone(),
+        alice_outcomes,
     ));
     let bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
         ParticipantStore::connect(&bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
-        bob_outcomes.clone(),
+        bob_outcomes,
     ));
 
     let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
@@ -590,7 +596,7 @@ async fn main() -> Result<(), BoxError> {
         alice_submission_store,
         components.clone(),
         alice_client.clone(),
-        alice_outcomes,
+        alice_submission_outcomes,
     )
     .await?;
     let bob_submission_addr = start_submission(
@@ -599,7 +605,7 @@ async fn main() -> Result<(), BoxError> {
         bob_submission_store,
         components,
         bob_client.clone(),
-        bob_outcomes,
+        bob_submission_outcomes,
     )
     .await?;
     println!("alice's submission service: {alice_submission_addr}");

@@ -35,6 +35,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store.bootstrap().await?;
 
         let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+        // The apply loop takes the sender itself, not a clone, so it holds the last
+        // one. A broadcast channel closes only when every sender drops, and a sender
+        // kept here would leave a request waiting on a loop that has stopped.
+        let submission_outcomes = outcomes.subscribe();
         // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a
         // handle onto one pool, so the service opens no second connection.
         let submission_store = store.inner.clone();
@@ -50,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             store,
             cfg.id.clone(),
             parties,
-            outcomes.clone(),
+            outcomes,
         ));
 
         let Some(listen) = cfg.listen.clone() else {
@@ -63,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             submission_store,
             cfg.components.clone(),
             c.clone(),
-            outcomes,
+            submission_outcomes,
         );
         println!("participant {}: submission service listening on {}", cfg.id, listen);
         let addr = listen.parse()?;

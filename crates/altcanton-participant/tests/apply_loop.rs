@@ -131,22 +131,32 @@ async fn every_applied_sequence_is_published_to_subscribers() {
 
 /// A participant with both halves running: the apply loop, and the submission
 /// service in front of it. Mirrors what `main.rs` wires together.
+///
+/// Returns the apply loop's handle as well as a client, so a test can stop the
+/// loop and see what the service then answers.
 async fn start_participant(
     seq_addr: &str,
     store: ParticipantStore,
     components: Vec<(String, std::path::PathBuf)>,
-) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
+) -> (
+    altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+) {
     use altcanton_proto::participant::submission_server::SubmissionServer;
     // Task 3's `Clone` is what makes this possible: one pool, two handles.
     let inner = store.inner.clone();
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    // The apply loop takes the sender itself, not a clone, so it holds the last
+    // one. Anything else keeps the channel open past the loop's death, exactly as
+    // `main.rs` avoids.
+    let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    tokio::spawn(run::apply_stream(
-        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes.clone(),
+    let apply = tokio::spawn(run::apply_stream(
+        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
-        "p1".to_string(), vec!["alice".to_string()], inner, components, c, outcomes,
+        "p1".to_string(), vec!["alice".to_string()], inner, components, c, submission_outcomes,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -157,9 +167,12 @@ async fn start_participant(
             .await
             .unwrap();
     });
-    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!("http://{addr}"))
-        .await
-        .unwrap()
+    let client = altcanton_proto::participant::submission_client::SubmissionClient::connect(
+        format!("http://{addr}"),
+    )
+    .await
+    .unwrap();
+    (client, apply)
 }
 
 /// The one active contract of a template, read from the participant's own graph.
@@ -225,7 +238,7 @@ async fn a_second_command_targets_what_the_first_created() {
     // so reads against it see what the apply loop just wrote.
     let reader = ParticipantStore { inner: store.inner.clone() };
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
-    let mut client = start_participant(&addr, store, components).await;
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
 
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
@@ -237,6 +250,9 @@ async fn a_second_command_targets_what_the_first_created() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    // The sequencer numbers from zero, and this client is its only submitter, so
+    // the assigned sequence is exact. Reporting it is the response's whole point.
+    assert_eq!(resp.sequence, 0);
 
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
@@ -250,6 +266,7 @@ async fn a_second_command_targets_what_the_first_created() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    assert_eq!(resp.sequence, 1);
 }
 
 /// `Increment` is consuming, so the second command targets an archived contract.
@@ -262,16 +279,19 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
     let (_container, store) = start_store().await;
     let reader = ParticipantStore { inner: store.inner.clone() };
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
-    let mut client = start_participant(&addr, store, components).await;
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
 
-    client
+    let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
             act_as: vec!["alice".into()],
             seed: vec![3u8; 32],
             commands: vec![create_counter("alice", 0)],
         })
         .await
-        .unwrap();
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    assert_eq!(resp.sequence, 0);
 
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
@@ -285,6 +305,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    assert_eq!(resp.sequence, 1);
 
     // The contract `id` names is now archived. The interpreter does not check
     // activeness, so this reaches the sequencer and Layer 1 rejects it on apply.
@@ -298,5 +319,91 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32);
+    // The sequencer orders a rejected submission like any other, so it carries a
+    // sequence too.
+    assert_eq!(resp.sequence, 2);
     assert!(!resp.reason.is_empty(), "a rejection must carry a reason");
+}
+
+/// A create whose one field carries a name the store writes structurally.
+/// `check_field_map` must reject it, and only a request through the service
+/// proves that `run_commands` applies those rules to a client's field map.
+fn create_with_a_reserved_field(owner: &str) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    use altcanton_proto::transaction as tx;
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![
+                    tx::FieldEntry {
+                        key: "owner".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                    },
+                    tx::FieldEntry {
+                        key: "_lock".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Int(1)) }),
+                    },
+                ],
+            }),
+        })),
+    }
+}
+
+/// `_lock` is reserved for a structural store property, so a create carrying it
+/// would only fail at commit, and a commit failure stops the participant.
+/// PR #53 found this exact class of gap once: a client's field map missed the
+/// leaf-name rules entirely, and only a request through the real route shows
+/// that `run_commands` now applies them.
+///
+/// The message assertion is what discriminates. With the check disabled the guest
+/// rejects the same create for a missing `count`, which is also
+/// `InvalidArgument`, and only `check_field_map` names `_lock`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reserved_field_name_is_rejected_on_the_clients_route() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+
+    let err = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![7u8; 32],
+            commands: vec![create_with_a_reserved_field("alice")],
+        })
+        .await
+        .expect_err("a reserved field name must not reach the sequencer");
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("_lock"), "{}", err.message());
+}
+
+/// The apply loop holds the last sender, so stopping it closes the outcome
+/// channel and a waiting request learns that nobody will ever report its
+/// sequence. This asserts that against the assembled participant: the unit test
+/// in `submission.rs` drops a sender by hand, a shape the wiring never produces.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_apply_loop_aborts_the_request() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, apply) = start_participant(&addr, store, components).await;
+
+    // Aborting drops the apply loop's own future, which drops the queue sender
+    // feeding its worker. The worker then ends, and the broadcast sender it holds
+    // goes with it.
+    apply.abort();
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![8u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        }),
+    )
+    .await
+    .expect("the request must fail, not wait for a verdict nobody will publish");
+    let err = result.expect_err("a stopped apply loop cannot report an outcome");
+    assert_eq!(err.code(), tonic::Code::Aborted);
 }
