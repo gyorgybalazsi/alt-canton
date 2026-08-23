@@ -10,12 +10,32 @@ use neo4rs::query;
 /// are still on the node when the payload is written, `write_transaction` strips
 /// them later, and an overwrite would break the edge and party MATCHes on them.
 ///
-/// `altcanton-view` writes `Created` nodes as well and keeps its own, wider
-/// list. The binding invariant is that this list covers every writer's
-/// structural properties, because `reads::resolve_contract` skips exactly these
-/// when it rebuilds a payload.
-pub(crate) const RESERVED_CREATED: &[&str] =
-    &["contract_id", "template_module", "template_name", "offset", "tmp_offset", "tmp_idx"];
+/// This is the only such list. `altcanton-view` writes `Created` nodes as well
+/// and reads this one, and `altcanton-execution`'s payload boundary rejects
+/// these names before a transaction exists. `reads::resolve_contract` skips
+/// exactly these when it rebuilds a payload, which is what binds the three
+/// readers together.
+///
+/// **The host rejects these names in every payload, not only a create.** A
+/// choice argument lands under an `arg.` prefix, so it cannot collide today.
+/// That prefix is one writer's detail rather than a guarantee, and an author
+/// should not have to know which payload makes a name legal.
+///
+/// **Two names come from one writer each, and both belong here.** This module
+/// sets `_lock` on the target of an exercise or a fetch and removes it at the
+/// end of the commit, so a payload field of that name is overwritten and then
+/// deleted. `altcanton-view` strips `tmp_tx` from every node in the transaction,
+/// `Created` included, so a payload field of that name vanishes in silence.
+/// Both losses leave the stored payload disagreeing with the contract id it was
+/// hashed from.
+///
+/// **`choice_name` is deliberately absent**, though `altcanton-view` once listed
+/// it. It belongs to an `Exercised` node, whose payload keys all carry the
+/// `arg.` prefix. No writer sets or removes it on a `Created` node.
+pub const RESERVED_CREATED: &[&str] = &[
+    "contract_id", "template_module", "template_name", "offset", "tmp_offset", "tmp_idx",
+    "tmp_tx", "_lock",
+];
 
 #[derive(Debug)]
 pub struct Committed {
@@ -276,7 +296,19 @@ async fn wire_parties(txn: &mut neo4rs::Txn, offset: i64, idx: usize, rel: &str,
     Ok(())
 }
 
-fn scalar_to_bolt(s: &altcanton_model::Scalar) -> Result<neo4rs::BoltType, StoreError> {
+/// Whether a timestamp has a Neo4j temporal representation.
+///
+/// chrono spans about plus or minus 262,000 years, and an i64 of microseconds spans
+/// about 292,000, so the extremes have no datetime. [`scalar_to_bolt`] fails on one of
+/// them, and a store error stops the node. Every writer upstream rejects first, and
+/// each calls this so the three cannot disagree about the range.
+pub fn timestamp_is_storable(micros: i64) -> bool {
+    chrono::DateTime::from_timestamp_micros(micros).is_some()
+}
+
+/// Convert one payload scalar to the Bolt value Neo4j stores. `altcanton-view`
+/// writes the same node shapes, so it calls this rather than keeping a copy.
+pub fn scalar_to_bolt(s: &altcanton_model::Scalar) -> Result<neo4rs::BoltType, StoreError> {
     use altcanton_model::Scalar::*;
     Ok(match s {
         Int(i) => (*i).into(),

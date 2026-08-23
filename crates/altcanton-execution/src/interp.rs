@@ -197,7 +197,8 @@ fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap,
     let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
     match b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).map_err(trap)? {
         // A result comes from the same untrusted guest a payload does, so its leaf
-        // names get the same three checks.
+        // names get the same four checks. The reserved-name rule reaches a result that
+        // never becomes a node property, which the uniform rule accepts on purpose.
         Ok(leaves) => crate::wire::fieldmap_from_leaves(leaves)
             .map_err(|e| ExErr::Reject(format!("Exercise on {code_ref} returned a bad result: {e}"))),
         Err(msg) => Err(ExErr::Reject(format!("Exercise on {code_ref} failed: {msg}"))),
@@ -242,6 +243,16 @@ impl Interpreter {
     pub fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
         let (ctx, builder) = self.start(submitters, seed);
         for cmd in commands {
+            // A command's arguments never become leaves, so they miss the leaf path's
+            // rules entirely. Without this a client submitting a field named `offset`
+            // or `_lock` builds a transaction that only fails at commit, which is the
+            // store error those rules exist to prevent.
+            match cmd {
+                Command::Create { args, .. } | Command::Exercise { arg: args, .. } => {
+                    crate::wire::check_field_map(args).map_err(ExErr::Reject)?;
+                }
+                Command::Fetch { .. } => {}
+            }
             match cmd {
                 Command::Create { code_ref, args } => {
                     do_create(&ctx, code_ref, args.clone())?;

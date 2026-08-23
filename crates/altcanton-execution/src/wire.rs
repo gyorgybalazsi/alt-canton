@@ -2,8 +2,18 @@
 //!
 //! **This is the trust boundary.** A guest builds its own leaves now, so the
 //! well-formedness `lower` used to guarantee becomes a check here: no empty name, no
-//! dot, no duplicate. Everything a component sends crosses through `payload_from_wit`
-//! or `fieldmap_from_leaves`, and both apply the same three rules.
+//! dot, no duplicate, and no name a store writes structurally. Everything a component
+//! sends crosses through `payload_from_wit` or `fieldmap_from_leaves`, and both apply
+//! the same four rules.
+//!
+//! **One rule is about a value, not a name.** A `timestamp` leaf carries an i64, and
+//! the extremes have no Neo4j temporal representation. Left to the write path that is
+//! a store error, and a store error stops the node, so it is rejected here with the
+//! four name rules.
+//!
+//! A client's command does not arrive as leaves, so it misses that path entirely.
+//! [`check_field_map`] applies the same rules to a field map, and `Interpreter`'s
+//! command entry points call it before any component runs.
 
 use altcanton_model::fieldmap::{FieldMap, Scalar};
 use altcanton_model::{CodeRef, ContractId};
@@ -64,26 +74,69 @@ pub fn check_agreement(
     Ok(())
 }
 
+/// The four name rules, for one field name.
+fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("payload leaf has an empty name".into());
+    }
+    if name.contains('.') {
+        return Err(format!("payload leaf name `{name}` contains a dot; payloads are flat"));
+    }
+    // A store writes these on the node the payload lands on, so a leaf of the same
+    // name is overwritten, stripped, or both. Rejecting here keeps the failure a
+    // rejection: left to the write path it is a store error, and a store error stops
+    // the node. See `RESERVED_CREATED` for the list.
+    if altcanton_store::commit::RESERVED_CREATED.contains(&name) {
+        return Err(format!(
+            "payload leaf name `{name}` is reserved for a structural store property"
+        ));
+    }
+    Ok(())
+}
+
+/// The one value rule: a timestamp a Neo4j temporal value cannot hold.
+fn check_value(name: &str, s: &Scalar) -> Result<(), String> {
+    match s {
+        Scalar::Timestamp(t) if !altcanton_store::commit::timestamp_is_storable(*t) => {
+            Err(format!(
+                "payload leaf `{name}` holds timestamp {t}, which is outside the range \
+                 a Neo4j temporal value can hold"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The leaves a component sent, as a field map.
 ///
-/// The three rules are the whole check. A WIT `scalar` has no shape the host cannot
-/// hold, so only the *names* need checking.
+/// Four rules about names and one about a value. A WIT `scalar` otherwise has no shape
+/// the host cannot hold.
 pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<FieldMap, String> {
     let mut m = BTreeMap::new();
     for leaf in leaves {
-        if leaf.path.is_empty() {
-            return Err("payload leaf has an empty name".into());
-        }
-        if leaf.path.contains('.') {
-            return Err(format!(
-                "payload leaf name `{}` contains a dot; payloads are flat", leaf.path
-            ));
-        }
-        if m.insert(leaf.path.clone(), scalar_from_wit(leaf.val)).is_some() {
+        check_name(&leaf.path)?;
+        let val = scalar_from_wit(leaf.val);
+        check_value(&leaf.path, &val)?;
+        if m.insert(leaf.path.clone(), val).is_some() {
             return Err(format!("payload names `{}` twice", leaf.path));
         }
     }
     Ok(FieldMap(m))
+}
+
+/// The same rules over a field map a client built.
+///
+/// A command's arguments never become leaves, so they miss `fieldmap_from_leaves`
+/// entirely. Without this a client submitting a field named `offset` or `_lock` builds
+/// a transaction that only fails at commit, which is the store error the rules exist to
+/// prevent. A map cannot hold a duplicate, so the fourth name rule has nothing to do
+/// here.
+pub fn check_field_map(fm: &FieldMap) -> Result<(), String> {
+    for (name, val) in &fm.0 {
+        check_name(name)?;
+        check_value(name, val)?;
+    }
+    Ok(())
 }
 
 /// A guest-supplied payload crossing into the host, with the code ref and choice it
