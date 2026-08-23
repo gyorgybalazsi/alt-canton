@@ -10,8 +10,10 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // The same block as the synchronizer binary and the demo. See the comment
-    // in crates/altcanton-sync/src/main.rs for why there is no shared helper.
+    // The same block as the demo, and the same as the synchronizer binary except
+    // for the neo4rs directive, which that binary omits because it links no store.
+    // See the comment in crates/altcanton-sync/src/main.rs for why there is no
+    // shared helper, and for the one line of output that is not JSON.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::WARN.into())
         .from_env_lossy();
@@ -125,7 +127,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 3a behaviour: subscribe first (live-only), so the node observes its own
-    // submission in the ordered stream, then log what arrives.
+    // submission in the ordered stream, then report what arrives.
+    //
+    // Every event below is INFO, and the default filter is WARN, so an unconfigured
+    // run of this path prints nothing at all. That path's whole purpose is showing
+    // what arrives, so run it as `RUST_LOG=info altcanton-participant --id ...`.
+    // Recorded rather than fixed: raising the default is the pilot's decision 4, and
+    // HANDOVER.md carries the open question.
     let mut stream = c
         .subscribe(SubscribeRequest { subscriber: cfg.id.clone() })
         .await?

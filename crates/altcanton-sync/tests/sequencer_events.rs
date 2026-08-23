@@ -79,6 +79,20 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         "an event with no node on it cannot be read in the demo, where three nodes share one process"
     );
 
+    // The reap closes the channel rather than erroring it. That is why a reaped
+    // participant sees `Ok(None)` from its gRPC stream and not `Err`: the service
+    // wraps this very receiver in a `ReceiverStream`, which ends cleanly when the
+    // sequencer drops its sender. `run.rs`'s end-of-stream arm is the one that
+    // fires, and this is the measurement behind that claim.
+    //
+    // Bounded, because the failure mode is a hang: if the reap never happens the
+    // sender is still alive and `recv` waits for ever. A hanging test blocks the
+    // suite instead of reporting.
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), slow.recv())
+        .await
+        .expect("a reaped subscriber's channel closes promptly");
+    assert!(closed.is_none(), "the channel closes, it does not error");
+
     let dropped = with_message(&events, "dropping subscriber");
     assert_eq!(dropped.len(), 1, "exactly the slow subscriber");
     assert_eq!(

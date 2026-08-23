@@ -130,11 +130,16 @@ pub async fn apply_stream(
     // apply stops the node now instead of waiting for the next message to arrive.
     loop {
         tokio::select! {
-            // A broken subscription ends the loop. The participant binary surfaces
-            // the error through `main`, but the demo drops these join handles and
-            // never awaits them, so without an event a node would die in silence and
-            // show only as a lower witnessed count. Its two siblings on this path,
-            // the queue overrun and the store failure, both report.
+            // Two ways this subscription ends, and they are different events.
+            // A transport fault answers `Err`. A reaped subscriber answers `Ok(None)`
+            // instead: the sequencer drops its `Subscriber`'s sender, the
+            // `ReceiverStream` behind the gRPC service yields `None`, and the stream
+            // ends cleanly. Reaping is the common one, so the arm below matters more
+            // than this one.
+            //
+            // Neither may be silent. The participant binary surfaces an `Err` through
+            // `main`, but the demo drops these join handles and never awaits them, so
+            // a node would die showing only a lower witnessed count.
             incoming = stream.message() => match incoming.inspect_err(|e| {
                 tracing::error!(parent: &node, node = %node_id, error = %e, "subscription failed");
             })? {
@@ -151,7 +156,14 @@ pub async fn apply_stream(
                     // The worker is gone; await it below for the real cause.
                     Err(TrySendError::Closed(_)) => break,
                 },
-                None => break,
+                // Delivery is live-only, so this node now applies nothing more,
+                // whatever the sequencer keeps ordering. WARN rather than ERROR
+                // because an orderly sequencer shutdown ends here too, and the
+                // process goes on to exit 0.
+                None => {
+                    tracing::warn!(parent: &node, node = %node_id, "subscription ended");
+                    break;
+                }
             },
             finished = &mut worker => {
                 finished?.map_err(|e| -> BoxError { e.into() })?;

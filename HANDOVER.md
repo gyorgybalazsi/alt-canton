@@ -39,10 +39,13 @@ lines are gone on purpose: they were INFO-level facts, and `transactions witness
 what proves the claim. Alice still witnesses 4 of 5 and bob 3 of 5, and `Shared` is still
 `4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`.
 
-**Four assertions were each proved able to fail** before being trusted: deleting the `sequenced`
-event, downgrading the reaped-subscriber warning to INFO, deleting the `rejected` event, dropping
-its `node` field, mislabelling the root-authorization gate, and reporting `sequence + 1` from the
-submission service. Each turned the intended assertion red, not a neighbouring one.
+**Ten assertions were each proved able to fail** before being trusted, and each turned the
+intended assertion red rather than a neighbouring one: deleting the `sequenced` event,
+downgrading the reaped-subscriber warning to INFO, deleting the `rejected` event, dropping its
+`node` field, mislabelling the root-authorization gate, reporting `sequence + 1` from the
+submission service, renaming `detail` back to `message` on the failure event, reporting a full
+channel as `closed`, widening the sequence gap's `missing_from`, and keeping a reaped subscriber
+in the list.
 
 Measured at this branch's head, and green in all six groups:
 
@@ -81,11 +84,34 @@ apart. The reaped-subscriber warning regained the full-versus-closed discriminan
 carried, as a `reason` field. A broken subscription gained the ERROR event its two siblings
 already had.
 
-**The fifth was declined.** Both binaries are silent on a successful start, because
-`sequencer listening` is INFO and the default is WARN. That is decision 4 working as chosen. It
-costs the readiness signal a human gets when starting the synchronizer by hand, and nothing
-scripts either binary today. Changing it means overriding a stated answer, so it waits for the
-pilot.
+**A second review round found six more, and five are fixed.** The first mattered most: the
+round-one `subscription failed` event covers the rarer arm. A reaped subscriber ends the stream
+*cleanly* — the sequencer drops its sender, the `ReceiverStream` yields `None`, and
+`stream.message()` answers `Ok(None)`, never `Err`. The end-of-stream arm now reports too, and
+`sequencer_events.rs` pins the mechanism behind that claim: after a reap the subscriber's channel
+closes rather than erroring, bounded at five seconds so a regression fails instead of hanging.
+
+The sequence-gap path was the one fatal path in `apply_sequenced` with no event, and the apply
+loop reported it under the generic `store error` label — sending an operator to Neo4j for a
+delivery problem. It names itself now, with the missing range as fields.
+
+Three smaller ones. The `neo4rs` directive was dead in the synchronizer, which links no store, so
+that binary drops it and the comment says why. The claim that a config error reports through the
+subscriber was false: `?` out of `main` goes through Rust's `Termination`, which writes one
+non-JSON line straight to stderr. Both comments now say that.
+
+**Two open questions for the pilot, both the same decision.** Decision 4 set the default to
+`warn`, and two things follow that were not visible when it was made:
+
+1. Both binaries are silent on a successful start. `sequencer listening` is INFO, so a human
+   starting the synchronizer by hand gets no confirmation it came up.
+2. The 3a transport path is silent altogether. Its `delivered` event per message is its entire
+   observable purpose, and an unconfigured `altcanton-participant --id p1 --synchronizer ...` is
+   now indistinguishable from a hung process.
+
+Both are recorded in the code rather than fixed, because changing them means overriding a stated
+answer. The options are raising the default to `info`, or making those particular lines
+`println!` narration as the demo's are.
 
 **What is not covered, and why.** The three subscriber blocks have no assertion, because they are
 inline in each `main` and there is no function to call. Both halves were measured against the real
@@ -94,7 +120,8 @@ unset writes zero bytes. Six DEBUG events in `altcanton-view` and two ERROR even
 loop have no assertion, and that is accepted — they are diagnostics, and a wrong one costs a
 confused reader rather than a wrong verdict. The `subscription failed` event the review added is
 a third such ERROR: driving it means breaking a live gRPC stream deterministically, which is more
-rig than the event is worth.
+rig than the event is worth. Its sibling `subscription ended` is untested for the same reason,
+and the reap mechanism behind it is pinned in `sequencer_events.rs` instead.
 
 ## What is next
 

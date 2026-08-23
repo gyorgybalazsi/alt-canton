@@ -4,6 +4,46 @@ use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
+/// Captures the JSON a real subscriber writes, so a test can assert on the events
+/// under test rather than on a function call. `set_default` is thread-local, so
+/// each test's subscriber is its own and these tests still run in parallel.
+#[derive(Clone)]
+struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Buffer {
+    fn new() -> Self {
+        Buffer(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+    }
+
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+
+    fn with_message(&self, message: &str) -> Vec<serde_json::Value> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|e| e["fields"]["message"] == message)
+            .collect()
+    }
+}
+
 async fn start() -> (impl Sized, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
@@ -458,9 +498,22 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     let alice = [PartyId("alice".into())];
     apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
-    let err = apply_sequenced(&store, 5, &create_tx("c5", "alice"), &alice).await.unwrap_err();
+    // Captured, because the apply loop reports every `StoreError` under one label,
+    // `store error`. An operator who reads only that label goes to Neo4j for a
+    // delivery problem, so the gap has to name itself here.
+    let buffer = Buffer::new();
+    let err = {
+        let _default = tracing::subscriber::set_default(buffer.subscriber());
+        apply_sequenced(&store, 5, &create_tx("c5", "alice"), &alice).await.unwrap_err()
+    };
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
     assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+
+    let gap = buffer.with_message("sequence gap: deliveries were missed and cannot be recovered");
+    assert_eq!(gap.len(), 1, "the one fatal path that does not name itself is unreadable");
+    assert_eq!(gap[0]["level"], "ERROR");
+    assert_eq!(gap[0]["fields"]["missing_from"], 1);
+    assert_eq!(gap[0]["fields"]["missing_to"], 4);
 }
 
 /// A participant that subscribes to a running network starts part-way through.
@@ -485,21 +538,6 @@ async fn a_fresh_store_may_start_part_way_through_the_stream() {
 /// test does not disturb the others in this file, which run in parallel.
 #[tokio::test]
 async fn a_rejection_names_the_gate_that_fired() {
-    use std::io::Write;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct Buffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Buffer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(bytes)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     // Signed by alice, submitted by bob, witnessed by alice as a signatory. This
@@ -507,26 +545,14 @@ async fn a_rejection_names_the_gate_that_fired() {
     let mut tx = create_tx("c0", "alice");
     tx.submitters = vec![PartyId("bob".into())];
 
-    let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
-    let writer = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(move || writer.clone())
-        .finish();
-
+    let buffer = Buffer::new();
     let outcome = {
-        let _default = tracing::subscriber::set_default(subscriber);
+        let _default = tracing::subscriber::set_default(buffer.subscriber());
         apply_sequenced(&store, 0, &tx, &alice).await.unwrap()
     };
     assert!(matches!(outcome, ApplyOutcome::Rejected(_)));
 
-    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-    let rejecting: Vec<serde_json::Value> = captured
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|e| e["fields"]["message"] == "rejecting")
-        .collect();
+    let rejecting = buffer.with_message("rejecting");
     assert_eq!(rejecting.len(), 1, "one gate fires, and it says so once");
     assert_eq!(rejecting[0]["fields"]["gate"], "root_authorization");
     assert_eq!(rejecting[0]["fields"]["seq"], 0);

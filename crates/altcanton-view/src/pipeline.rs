@@ -142,6 +142,16 @@ pub async fn apply_sequenced(
     // a participant that subscribes to a running network legitimately starts
     // part-way through (spec section 11).
     if applied >= 0 && seq as i64 > applied + 1 {
+        // Named here, because the apply loop reports every `StoreError` under one
+        // label, `store error`. This one is not the store's fault, and an operator
+        // reading that label alone goes to Neo4j for a delivery problem.
+        tracing::error!(
+            seq,
+            applied,
+            missing_from = applied + 1,
+            missing_to = seq as i64 - 1,
+            "sequence gap: deliveries were missed and cannot be recovered"
+        );
         return Err(StoreError::Backend(format!(
             "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
             applied + 1,

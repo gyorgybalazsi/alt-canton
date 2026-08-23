@@ -11,20 +11,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // helper for this block: the participant binary and the Layer 3 demo carry the
     // same one, which is what a tokio or tonic binary does.
     //
-    // Built before the config is parsed, so a bad flag is reported through the same
-    // stream as everything else.
+    // Those two also quiet `neo4rs` below ERROR. This binary does not, because it
+    // links no store — `cargo tree -p altcanton-sync -e normal` finds no neo4rs, so
+    // the directive could never match a callsite here.
+    //
+    // Built first, so the config errors below report through it. They do not
+    // entirely: `?` out of `main` goes through Rust's `Termination`, which writes
+    // one `Error: <Debug>` line straight to stderr rather than through this
+    // subscriber, so a config failure is the one line that is not JSON.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::WARN.into())
         .from_env_lossy();
-    // neo4rs warns once per connection that it does not do client-side routing.
-    // This project connects to one local instance, so that warning names a risk
-    // which cannot occur here, and four of them per demo run is exactly the noise
-    // the WARN default exists to prevent. Applied only when RUST_LOG is unset, so
-    // the variable stays authoritative: `RUST_LOG=warn` shows the warning again.
-    let filter = match std::env::var_os("RUST_LOG") {
-        Some(_) => filter,
-        None => filter.add_directive("neo4rs=error".parse().expect("a literal directive")),
-    };
     tracing_subscriber::fmt()
         .json()
         .with_current_span(true)
