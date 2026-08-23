@@ -356,9 +356,10 @@ Removing it is a one-line cleanup, and it belongs in the same commit that moves
    seed is 32 bytes, and `commands` is non-empty. `act_as` becomes `run_commands`' `submitters`,
    and the seed's 32 bytes become `altcanton_model::Seed`.
 2. The service decodes each `Command` into `altcanton_execution::interp::Command`. Each
-   `Arguments` becomes a `FieldMap` through the codec's `proto_to_args` (`codec.rs:108`), which
-   **becomes `pub`**. It is private today, and this is the only interface change 3c makes to
-   `altcanton-proto` beyond the new module.
+   `Arguments` becomes a `FieldMap` through the codec's `proto_to_args` (`codec.rs:108`). Both
+   halves of that codec **become `pub`**, `args_to_proto` (`codec.rs:85`) included, because
+   §9's demo encodes its own arguments with it. Both are private today, and they are the only interface
+   change 3c makes to `altcanton-proto` beyond the new module.
 3. Inside one `block_in_place` region, the service builds an `Interpreter` over a `Neo4jReader`
    on the participant's own store, and runs `run_commands`.
 4. `run_commands` validates every argument with `check_field_map` before it interprets

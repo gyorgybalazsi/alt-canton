@@ -79,7 +79,7 @@ already, and none of them fits a request handler.
 - Create: `crates/altcanton-proto/proto/participant.proto`
 - Modify: `crates/altcanton-proto/build.rs`
 - Modify: `crates/altcanton-proto/src/lib.rs`
-- Modify: `crates/altcanton-proto/src/codec.rs:108`
+- Modify: `crates/altcanton-proto/src/codec.rs:85,108`
 - Test: `crates/altcanton-proto/tests/participant_wire.rs` (create)
 
 **Interfaces:**
@@ -87,7 +87,9 @@ already, and none of them fits a request handler.
 - Produces: `altcanton_proto::participant::{SubmitCommandsRequest, SubmitCommandsResponse,
   Command, CreateCommand, ExerciseCommand, FetchCommand, Arguments, Outcome}`, the generated
   `submission_server::{Submission, SubmissionServer}` and `submission_client::SubmissionClient`,
-  and `altcanton_proto::codec::proto_to_args(&[tx::FieldEntry]) -> Result<FieldMap, CodecError>`.
+  and both halves of the field-map codec, which become public together:
+  `altcanton_proto::codec::proto_to_args(&[tx::FieldEntry]) -> Result<FieldMap, CodecError>` and
+  `altcanton_proto::codec::args_to_proto(&FieldMap) -> Vec<tx::FieldEntry>`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -163,6 +165,16 @@ fn proto_to_args_is_reachable_and_rejects_a_repeated_name() {
     assert_eq!(ok.0.len(), 2);
     let err = altcanton_proto::codec::proto_to_args(&[entry("a", 1), entry("a", 2)]).unwrap_err();
     assert!(format!("{err:?}").contains('a'), "{err:?}");
+}
+
+/// The demo builds its requests from the contract types: `exercise_args` hands it
+/// `Vec<Leaf>`, `From` turns that into a `FieldMap`, and this turns that into the
+/// wire. Both halves must be reachable, and they must agree.
+#[test]
+fn args_to_proto_is_reachable_and_round_trips_with_its_twin() {
+    let entries = vec![entry("a", 1), entry("b", 2)];
+    let fm = altcanton_proto::codec::proto_to_args(&entries).unwrap();
+    assert_eq!(altcanton_proto::codec::args_to_proto(&fm), entries);
 }
 ```
 
@@ -270,15 +282,24 @@ pub mod participant {
 Do **not** re-export `SubmitCommandsRequest` or `SubmitCommandsResponse` unqualified. The
 unqualified `SubmitRequest` and `SubmitResponse` already belong to `altcanton.sequencer`.
 
-In `crates/altcanton-proto/src/codec.rs`, make the decoder reachable. Change line 108 from
-`fn proto_to_args` to:
+In `crates/altcanton-proto/src/codec.rs`, make both halves of the field-map codec reachable.
+They are a pair and 3c needs both: the service decodes a client's arguments, and the demo
+encodes its own. Change line 85 from `fn args_to_proto` to:
+
+```rust
+/// Also used by a client building a `SubmitCommandsRequest`: `create_args` and
+/// `exercise_args` hand it `Vec<Leaf>`, which becomes a `FieldMap`, which becomes this.
+pub fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
+```
+
+and line 108 from `fn proto_to_args` to:
 
 ```rust
 /// Also used by the 3c submission service, which decodes a client's arguments with it.
 pub fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError> {
 ```
 
-Leave the long comment above it exactly as it is.
+Leave the long comment above `proto_to_args` exactly as it is.
 
 - [ ] **Step 5: Run the test and watch it pass**
 
@@ -286,7 +307,7 @@ Leave the long comment above it exactly as it is.
 cargo test -p altcanton-proto --test participant_wire 2>&1 | tail -12
 ```
 
-Expected: `test result: ok. 4 passed`.
+Expected: `test result: ok. 5 passed`.
 
 - [ ] **Step 6: Commit**
 
@@ -304,9 +325,10 @@ against the code ref it resolves itself. Without the field a client
 built by hand could never make the claim, so it would get weaker
 validation than a Rust client for good.
 
-proto_to_args becomes pub. The service decodes a client's arguments
-with it, and it already rejects an empty field name and a repeated
-one because a peer's transaction arrives through it too."
+Both halves of the field-map codec become pub. The service decodes a
+client's arguments with one, and the demo encodes its own with the
+other. proto_to_args already rejects an empty field name and a
+repeated one, because a peer's transaction arrives through it too."
 ```
 
 ---
@@ -1507,6 +1529,9 @@ moved into `ParticipantConfig::parse`; keep the `--submit` check exactly as it i
         store.bootstrap().await?;
 
         let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+        // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a
+        // handle onto one pool, so the service opens no second connection.
+        let submission_store = store.inner.clone();
 
         // Delivery is live-only. A submission sequenced before this participant
         // subscribes never reaches it, and the request then waits for an outcome
@@ -1524,12 +1549,6 @@ moved into `ParticipantConfig::parse`; keep the `--submit` check exactly as it i
             return apply.await?.map_err(|e| -> Box<dyn std::error::Error> { e });
         };
 
-        let submission_store = altcanton_store::Neo4jStore::connect(
-            &uri,
-            cfg.store_user.as_deref().unwrap_or("neo4j"),
-            cfg.store_pass.as_deref().unwrap_or("neo4j"),
-        )
-        .await?;
         let svc = SubmissionService::new(
             cfg.id.clone(),
             cfg.parties.clone(),
@@ -1620,8 +1639,8 @@ report, answering every one with Aborted."
 In `main`, after each `apply_stream` spawn, build and serve a `SubmissionService` for that
 participant on an ephemeral port, following `start_sequencer`'s existing `TcpListener::bind
 ("127.0.0.1:0")` plus `TcpListenerStream` pattern in the same file. Give each participant its
-own `Neo4jStore::connect` against its own `--store-uri`, and give both the same one-entry
-component list the old `author` helper used:
+own store, taken as `store.inner.clone()` **before** that `ParticipantStore` moves into its apply
+loop, and give both the same one-entry component list the old `author` helper used:
 
 ```rust
     let components = vec![(Shared::MODULE.to_string(), std::path::PathBuf::from(wasm_path()))];
