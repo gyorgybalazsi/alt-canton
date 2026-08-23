@@ -151,7 +151,7 @@ fn an_exercise_command_carries_its_template_claim_or_no_claim() {
 /// response that set nothing would report success.
 #[test]
 fn an_unset_outcome_is_unspecified_rather_than_applied() {
-    let empty = SubmitCommandsResponse::decode([].as_slice()).unwrap();
+    let empty = SubmitCommandsResponse::decode(&[] as &[u8]).unwrap();
     assert_eq!(empty.outcome(), Outcome::Unspecified);
     assert_eq!(Outcome::Unspecified as i32, 0);
 }
@@ -537,8 +537,8 @@ one connection pool serves every request.
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `crates/altcanton-store/tests/integration.rs`. Follow the container setup the file's
-existing tests use — copy the fixture/harness call from the test directly above this one.
+Append to `crates/altcanton-store/tests/integration.rs`. It already imports everything below;
+`start()` is the file's own container helper and it does **not** bootstrap, so the test does.
 
 ```rust
 /// The 3c submission service holds one store and clones it into an `Rc` per request,
@@ -546,32 +546,22 @@ existing tests use — copy the fixture/harness call from the test directly abov
 /// back what the original committed is what proves they are the same pool.
 #[tokio::test]
 async fn a_cloned_store_reads_what_the_original_wrote() {
-    let (_c, uri) = neo4j().await;
-    let store = Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
-
-    let args = fm! {"owner" => "alice", "count" => 1i64};
-    let tx = Transaction {
-        seed: Seed::ZERO,
-        submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-clone".into()),
-            code_ref: CodeRef::new("counter", "Counter"),
-            signatories: NonEmpty::one(PartyId("alice".into())),
-            observers: vec![],
-            arguments: args.clone(),
-        })],
-    };
-    store.commit(&tx).await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"x" => 1i64} })
+    ] };
+    // `commit` derives the stored id; the one in the `Create` is not it.
+    let committed = store.commit(&tx).await.unwrap();
+    let cid = committed.contract_ids[0].clone();
 
     let twin = store.clone();
-    let row = twin.resolve_contract(&ContractId("cid-clone".into())).await.unwrap().unwrap();
-    assert_eq!(row.arguments, args);
+    let row = twin.resolve_contract(&cid).await.unwrap().unwrap();
+    assert_eq!(row.arguments, fm!{"x" => 1i64});
 }
 ```
-
-If the file's container helper is not named `neo4j()`, use whatever the neighbouring tests call
-and match their setup exactly. Do not add a second helper.
 
 - [ ] **Step 2: Run it and watch it fail**
 
@@ -688,8 +678,9 @@ altcanton-participant, because the binary links the interpreter from
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `crates/altcanton-participant/tests/apply_loop.rs`. Reuse the file's existing
-`start_sequencer()` and its Neo4j container setup exactly as the neighbouring tests do.
+Append to `crates/altcanton-participant/tests/apply_loop.rs`. `start_store()`, `start_sequencer()`
+and `a_create()` are the file's own helpers; `start_store` bootstraps and `start_sequencer`
+returns an `http://host:port` string.
 
 ```rust
 /// A submitting request learns its own verdict from this channel and nothing else,
@@ -697,43 +688,29 @@ Append to `crates/altcanton-participant/tests/apply_loop.rs`. Reuse the file's e
 /// forever. Assert the publish, not just the apply.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_applied_sequence_is_published_to_subscribers() {
-    let (_c, store_uri) = neo4j().await;
     let addr = start_sequencer().await;
-    let store = ParticipantStore::connect(&store_uri, "neo4j", "password").await.unwrap();
-    store.bootstrap().await.unwrap();
+    let (_container, store) = start_store().await;
 
     let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
-    let mut c = client::connect(addr.clone()).await.unwrap();
+    let mut c = client::connect(addr).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let parties = vec![PartyId("alice".into())];
     let _loop_handle = tokio::spawn(run::apply_stream(
         stream,
         store,
         "p1".to_string(),
-        parties,
+        vec![PartyId("alice".into())],
         outcomes,
     ));
 
-    let tx = Transaction {
-        seed: Seed::ZERO,
-        submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
-            contract_id: ContractId("cid-published".into()),
-            code_ref: CodeRef::new("counter", "Counter"),
-            signatories: NonEmpty::one(PartyId("alice".into())),
-            observers: vec![],
-            arguments: fm! {"owner" => "alice", "count" => 0i64},
-        })],
-    };
-    let seq = client::submit(&mut c, "p1".into(), codec::encode_bytes(&tx)).await.unwrap();
+    let seq = client::submit(&mut c, "p1".into(), codec::encode_bytes(&a_create()))
+        .await
+        .unwrap();
 
-    let (got_seq, outcome) = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        rx.recv(),
-    )
-    .await
-    .expect("no outcome was published within 20s")
-    .unwrap();
+    let (got_seq, outcome) =
+        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("the loop should publish this sequence, not leave a request waiting")
+            .unwrap();
     assert_eq!(got_seq, seq);
     assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
 }
@@ -810,7 +787,26 @@ publishes:
                 },
 ```
 
-- [ ] **Step 4: Fix the two demo call sites**
+- [ ] **Step 4: Fix the three existing call sites**
+
+`a_store_failure_stops_the_loop` in `crates/altcanton-participant/tests/apply_loop.rs:72-77`
+calls `run::apply_stream` with four arguments. That test does not care about outcomes, so give
+it a channel and drop the receiver:
+
+```rust
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let loop_handle = tokio::spawn(run::apply_stream(
+        stream,
+        store,
+        "p1".to_string(),
+        vec![PartyId("alice".into())],
+        outcomes,
+    ));
+```
+
+A `send` with no receivers is not an error, so dropping the receiver is safe.
+
+Then the demo's two call sites.
 
 In `crates/altcanton-participant/examples/demo_layer3.rs`, Task 8 rewrites this file properly.
 For now give each `run::apply_stream` call a channel so the workspace compiles. Add before the
@@ -1359,11 +1355,106 @@ cargo build --workspace 2>&1 | tail -3
 
 Expected: `test result: ok. 8 passed`, and the workspace builds.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Write the two integration tests, and watch them fail**
+
+Append to `crates/altcanton-participant/tests/apply_loop.rs`, reusing `start_sequencer()` and
+`start_store()`. **Both need `flavor = "multi_thread"`**: the service calls `block_in_place`,
+which panics on a current-thread runtime.
+
+Each test starts a participant's apply loop, binds a `SubmissionService` on an ephemeral port
+the way `start_sequencer` binds one, and drives it with a `SubmissionClient`. Write one helper
+for that setup and use it in both:
+
+```rust
+/// A participant with both halves running: the apply loop, and the submission
+/// service in front of it. Mirrors what `main.rs` wires together.
+async fn start_participant(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
+    use altcanton_proto::participant::submission_server::SubmissionServer;
+    // Task 3's `Clone` is what makes this possible: one pool, two handles.
+    let inner = store.inner.clone();
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let mut c = client::connect(seq_addr.to_string()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    tokio::spawn(run::apply_stream(
+        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes.clone(),
+    ));
+    let svc = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(), vec!["alice".to_string()], inner, components, c, outcomes,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SubmissionServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap()
+}
+```
+
+A response carries no contract ids, so read the created one out of the participant's own graph.
+The schema is `(:Created {contract_id, template_module, template_name})`, and a contract is
+active when nothing `CONSUMES` it — `docs/demo-cypher.md` documents both:
+
+```rust
+/// The one active contract of a template, read from the participant's own graph.
+async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) -> String {
+    let mut rows = store
+        .inner
+        .graph
+        .execute(
+            neo4rs::query(
+                "MATCH (c:Created {template_module:$m, template_name:$n}) \
+                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
+            )
+            .param("m", module)
+            .param("n", name),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().expect("exactly one active contract");
+    row.get::<String>("id").unwrap()
+}
+```
+
+Both tests use the `counter` fixture at `../altcanton-execution/tests/fixtures/counter.wasm`,
+whose `Counter` template takes `owner: Party` and `count: i64`, and whose `Increment` choice is
+consuming.
+
+1. **`a_second_command_targets_what_the_first_created`** — submit a `CreateCommand` for
+   `counter#Counter` with `owner: "alice"` and `count: 0`, and assert `APPLIED`. Read the id
+   with `active_contract_id(&store, "counter", "Counter")`. Submit an `ExerciseCommand` naming
+   `Increment` on it, and assert `APPLIED` again. This is success criterion 2: it passes only if
+   the service read the participant's own store, because nothing else knows that contract exists.
+2. **`archiving_twice_is_rejected_with_layer_ones_reason`** — create a `Counter`, exercise
+   `Increment` on it and assert `APPLIED`, then exercise `Increment` on **the same id** and
+   assert `REJECTED` with a non-empty `reason`. `Increment` is consuming, so the second command
+   targets an archived contract. The interpreter does not check activeness, so it interprets
+   cleanly and Layer 1 rejects it at apply time — which is the behaviour §7's last paragraph
+   describes and the demo depends on.
+
+Run them and watch them fail before the service exists in `main.rs` — they exercise
+`SubmissionService` directly, so they should pass once Task 6's implementation lands. If either
+passes before you write the assertion it is testing, the assertion is wrong.
+
+```sh
+cargo test -p altcanton-participant --test apply_loop 2>&1 | tail -20
+```
+
+- [ ] **Step 6: Commit**
 
 ```bash
 git add crates/altcanton-participant/src/submission.rs \
         crates/altcanton-participant/tests/submission.rs \
+        crates/altcanton-participant/tests/apply_loop.rs \
         crates/altcanton-participant/Cargo.toml
 git commit -m "feat: add the submission service
 
@@ -1536,6 +1627,21 @@ component list the old `author` helper used:
     let components = vec![(Shared::MODULE.to_string(), std::path::PathBuf::from(wasm_path()))];
 ```
 
+Add the client and server imports at the top of the file:
+
+```rust
+use altcanton_proto::participant::submission_client::SubmissionClient;
+use altcanton_proto::participant::submission_server::SubmissionServer;
+use altcanton_proto::participant::{
+    command::Kind, Arguments, Command, CreateCommand, ExerciseCommand, SubmitCommandsRequest,
+    SubmitCommandsResponse,
+};
+use altcanton_participant::submission::SubmissionService;
+```
+
+`start_sequencer` binds its `TcpListener` before it serves, so the port is already listening when
+it returns. Follow that exactly, and the demo needs no sleep before its first submission.
+
 - [ ] **Step 2: Replace `author` with a call to the service**
 
 Delete `fn author`, `struct Authored`, `fn record`, the `known` vector, and the
@@ -1679,11 +1785,9 @@ five groups; criterion 4 → Task 8; criterion 5 → Task 6's last test; criteri
 the test steps throughout. §4's three rules → Task 1 (rule 1, in the proto's comment), Task 1
 (rule 2, the `code_ref` field), Task 6 (rule 3, the hand-built test).
 
-**One gap the plan carries deliberately.** §11 asks for two integration tests against Docker and
-a real Neo4j — create-then-exercise, and archive-twice — and Task 6 covers only the unit surface.
-Those two need the same container-plus-sequencer harness `tests/apply_loop.rs` already builds. Add
-them to `tests/apply_loop.rs` rather than a new file, in Task 6, following that file's setup
-exactly. They are listed here so their absence is not mistaken for coverage.
+**§11's two Docker integration tests are Task 6 step 5.** They live in `tests/apply_loop.rs`,
+which already builds the container-plus-sequencer harness they need, rather than in a new file.
+Both must declare `flavor = "multi_thread"`, because the service calls `block_in_place`.
 
 **Type consistency.** `wait_for_outcome` takes `&mut Receiver<(u64, ApplyOutcome)>` in Task 5 and
 is called that way in Task 6. `apply_stream`'s fifth parameter is
