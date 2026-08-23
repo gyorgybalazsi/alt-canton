@@ -43,11 +43,17 @@ fn with_message<'a>(events: &'a [serde_json::Value], message: &str) -> Vec<&'a s
 async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropped() {
     let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
     let writer = buffer.clone();
+    // Scoped to this project's targets rather than a bare max level. These
+    // assertions match on `fields.message` alone, so an unscoped capture would be
+    // correct only for as long as no dependency emits an event called `sequenced`
+    // or `dropping subscriber`. It also keeps the buffer small.
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_current_span(true)
         .with_span_list(true)
-        .with_max_level(tracing::Level::DEBUG)
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "altcanton_sync=debug,altcanton_participant=debug,altcanton_view=debug",
+        ))
         .with_writer(move || writer.clone())
         .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
@@ -64,11 +70,11 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     }
     while slow.try_recv().is_ok() {}
 
-    let events = events(&buffer);
+    let first_pass = events(&buffer);
 
-    assert_eq!(with_message(&events, "subscribed").len(), 2, "one per registration");
+    assert_eq!(with_message(&first_pass, "subscribed").len(), 2, "one per registration");
 
-    let sequenced = with_message(&events, "sequenced");
+    let sequenced = with_message(&first_pass, "sequenced");
     assert_eq!(sequenced.len(), 10, "one event per assigned sequence");
     assert_eq!(sequenced[0]["fields"]["seq"], 0);
     assert_eq!(sequenced[0]["fields"]["sender"], "x");
@@ -93,7 +99,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         .expect("a reaped subscriber's channel closes promptly");
     assert!(closed.is_none(), "the channel closes, it does not error");
 
-    let dropped = with_message(&events, "dropping subscriber");
+    let dropped = with_message(&first_pass, "dropping subscriber");
     assert_eq!(dropped.len(), 1, "exactly the slow subscriber");
     assert_eq!(
         dropped[0]["level"], "WARN",
@@ -108,4 +114,24 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         "this subscriber fell behind and is losing the ledger; a reader has to tell \
          that from an orderly hangup, which reports `closed`"
     );
+
+    // The orderly hangup, driven by dropping a receiver. It reaps on the next submit
+    // like any other, and reports at INFO: an operator alerting on the sequencer's
+    // warnings should not be woken by a subscriber that shut down on purpose.
+    let gone = h.subscribe("gone".into()).await;
+    drop(gone);
+    h.submit("x".into(), vec![99]).await;
+    fast.recv().await.unwrap();
+
+    let after = events(&buffer);
+    let hangups: Vec<&serde_json::Value> = with_message(&after, "dropping subscriber")
+        .into_iter()
+        .filter(|e| e["fields"]["reason"] == "closed")
+        .collect();
+    assert_eq!(hangups.len(), 1, "one hangup, reaped on the next submit");
+    assert_eq!(
+        hangups[0]["level"], "INFO",
+        "a subscriber that hung up on purpose is not the same event as one losing the ledger"
+    );
+    assert_eq!(hangups[0]["fields"]["subscriber"], "gone");
 }

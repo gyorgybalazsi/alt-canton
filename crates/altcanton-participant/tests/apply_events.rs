@@ -90,11 +90,18 @@ fn a_create(cid: &str) -> Transaction {
 async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
     let writer = buffer.clone();
+    // Scoped to this project's targets rather than a bare max level. These
+    // assertions match on `fields.message` alone, so an unscoped capture would be
+    // correct only for as long as no dependency emits an event by the same name.
+    // It also keeps the buffer small: bollard, hyper, h2, tonic, neo4rs and a
+    // wasmtime compile all run under this subscriber.
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_current_span(true)
         .with_span_list(true)
-        .with_max_level(tracing::Level::DEBUG)
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "altcanton_sync=debug,altcanton_participant=debug,altcanton_view=debug",
+        ))
         .with_writer(move || writer.clone())
         .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();

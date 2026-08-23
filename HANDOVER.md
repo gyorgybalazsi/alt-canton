@@ -124,6 +124,26 @@ directory and breaks under a debugger. And the sequencer's reap comment justifie
 contrasting it with a span copy that does not exist, since the `sequencer` span carries no
 fields.
 
+**A sixth review round found no correctness defect and five things, four fixed.** The plan
+document was the one that mattered: it still carried `info_span!` in its event table under the
+words "the contract this plan implements", so sub-project 3d could have copied it and reinstated
+the anonymous-event bug that two rounds paid to fix. It now opens with the eight ways execution
+diverged, and the table says it is superseded.
+
+**A test this branch added held a span guard across an await** — the exact footgun the branch
+documents elsewhere. Under a current-thread runtime the guard stays entered while other tasks
+run on the same thread, so their events would have been attributed to alice. It uses
+`.instrument` now.
+
+**An orderly hangup is no longer a warning.** `full` means a subscriber is losing the ledger and
+stays WARN; `closed` means it hung up on purpose and is now INFO, so an operator alerting on the
+sequencer's warnings is not woken by a restart. The test drives both.
+
+**The three capture tests scope their subscriber to `altcanton_*` targets.** They match on
+`fields.message` alone, so an unscoped capture was correct only while no dependency emitted an
+event by the same name — with bollard, hyper, h2, tonic, neo4rs and a wasmtime compile all
+running under it.
+
 **Two open questions for the pilot, both the same decision.** Decision 4 set the default to
 `warn`, and two things follow that were not visible when it was made:
 

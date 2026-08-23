@@ -123,11 +123,22 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                         // The id is a field because the `sequencer` span carries none.
                         // The span names the actor; this field names who it dropped,
                         // which is the event's own fact.
-                        let reason = match e {
-                            mpsc::error::TrySendError::Full(_) => "full",
-                            mpsc::error::TrySendError::Closed(_) => "closed",
-                        };
-                        tracing::warn!(subscriber = %s.id, reason, "dropping subscriber");
+                        // Different levels, because they are different events. A
+                        // subscriber that fell behind is losing the ledger, which is
+                        // a problem. One that hung up did so on purpose, and an
+                        // operator alerting on WARN should not be woken by a restart.
+                        match e {
+                            mpsc::error::TrySendError::Full(_) => tracing::warn!(
+                                subscriber = %s.id,
+                                reason = "full",
+                                "dropping subscriber"
+                            ),
+                            mpsc::error::TrySendError::Closed(_) => tracing::info!(
+                                subscriber = %s.id,
+                                reason = "closed",
+                                "dropping subscriber"
+                            ),
+                        }
                         false
                     }
                 });

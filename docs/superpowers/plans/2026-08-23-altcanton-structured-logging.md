@@ -83,27 +83,45 @@ These were settled with the pilot on 2026-08-23, before this plan was written.
 
 ## What execution changed
 
-Read this before the tasks. Two things below are superseded.
+**Read this before anything below it. The tasks and the event table record what was planned,
+not what shipped.** Six review rounds followed, and they changed the design. For the shipped
+contract read `CLAUDE.md`'s logging bullets and the code; for the history read `HANDOVER.md`.
 
-1. **The subscriber block grew.** Every task that shows
-   `.with_env_filter(EnvFilter::builder()...)` inline in the `fmt()` chain is superseded. The
-   filter is now built in two steps, because a dependency's warning had to be quieted at the
-   default level. Measured on a demo run with `RUST_LOG` unset: six JSON lines, four of them
-   neo4rs saying it does not do client-side routing, which cannot happen against one local
-   instance. The directive applies only when `RUST_LOG` is unset, so the variable stays
-   authoritative. This grew the duplicated block from six lines to about eighteen, in three
-   places, which is worth revisiting against decision 3.
-2. **Task 6's code was rewritten against the merged 3c.** `SubmissionService` holds a
+What differs:
+
+1. **All three identity spans are `error_span!`, not `info_span!`.** Every `info_span!` in the
+   tasks below is superseded. A span's level says when it should be recorded, and a node's
+   identity is significant whenever anything is. Two rounds found anonymous events because these
+   spans sat lower, and `CLAUDE.md` now says do not lower them. `altcanton-view`'s events have no
+   node of their own, because `apply_sequenced` takes no node parameter, so the span is the only
+   thing naming them.
+2. **The subscriber block grew and is not identical in all three copies.** The filter is built in
+   two steps, because `neo4rs` warns once per connection about client-side routing — a risk that
+   cannot occur against one local instance, and four lines per demo run. The synchronizer omits
+   that directive, because it links no store.
+3. **The submission service's failure event is `request failed` with a `detail` field**, not
+   `interpretation failed` with a `message` field. `message` is where `tracing` puts an event's
+   own text, and a JSON reader keeps the last duplicate key, so the planned field would have made
+   the label unreachable. One event now covers all four faults on that path; three of them
+   reported nothing at all as planned.
+4. **`dropping subscriber` carries a `reason`, and splits by level.** `full` is a WARN, because
+   the subscriber is losing the ledger. `closed` is an INFO, because it hung up on purpose.
+5. **Four events have no row in the table below**: `subscription failed`, `subscription ended`,
+   the sequence-gap ERROR in `altcanton-view`, and the participant binary's `delivered`.
+6. **The startup event is `submission service starting`, not `... listening`**, because the bind
+   that can still fail happens after it.
+7. **Task 6's code was rewritten against the merged 3c.** `SubmissionService` holds a
    `broadcast::Receiver`, not a `Sender`, and the body calls `resubscribe()`.
-
-Everything else executed as written.
+8. **The parties are recorded as a comma-joined string**, not with `?`. `Debug` on a
+   `Vec<String>` writes escaped Rust syntax into the JSON.
 
 ---
 
 ## The event table
 
-This is the contract this plan implements. Every row is either a span or an event, and every
-event names the task that adds it.
+**Superseded — this is what was planned, not what shipped.** Read the section above for the
+eight differences, and `CLAUDE.md` for the contract that holds. Every row is either a span or an
+event, and every event names the task that added it.
 
 | Crate | Site | Kind | Level | Name | Fields | Task |
 |---|---|---|---|---|---|---|

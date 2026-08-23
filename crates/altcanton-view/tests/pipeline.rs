@@ -528,10 +528,16 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     // would be filtered out by this subscriber and the event would arrive anonymous.
     let strict = Buffer::new();
     {
+        use tracing::Instrument as _;
         let _default = tracing::subscriber::set_default(strict.subscriber_at(tracing::Level::ERROR));
-        let span = tracing::error_span!("participant", node = "alice-node");
-        let _entered = span.enter();
-        apply_sequenced(&store, 9, &create_tx("c9", "alice"), &alice).await.unwrap_err();
+        // `.instrument`, not `span.enter()`. This runtime is current-thread, so a
+        // guard held across the await below would still be entered while the runtime
+        // polls other tasks on this thread, and their events would be attributed to
+        // alice. `submission.rs` documents the same rule.
+        apply_sequenced(&store, 9, &create_tx("c9", "alice"), &alice)
+            .instrument(tracing::error_span!("participant", node = "alice-node"))
+            .await
+            .unwrap_err();
     }
     let gap = strict.with_message("sequence gap: deliveries were missed and cannot be recovered");
     assert_eq!(gap.len(), 1, "an error-only reader still sees the gap");
