@@ -800,7 +800,8 @@ Update this document when any of these change:
   no package, template or choice as a string, and teaches the split rule from that package. Fold the
   library crate back in, or put a literal back in the demo, and both claims here go stale;
 - in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, which a client assembles from
-  what `create_args` and `exercise_args` return;
+  what `create_args` and `exercise_args` return, and in `crates/altcanton-proto/proto/participant.proto`:
+  the same assembly, made over gRPC;
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world

@@ -9,59 +9,57 @@ this file is short.
 
 ## Where things stand — 2026-08-23
 
-**PR 3 of the encoding is done**, on `feature/payload-encoding-pr3`. It carries the
-hostile-guest probes, the documentation, and the dedup that spec §19.1 decision 1 left to the
-pilot. It also carries a bug the dedup uncovered.
+**3c is done**, on `feature/layer3-3c-service`. The participant now serves a `Submission` gRPC
+service. A client submits commands to one participant. The participant interprets them against
+its own store. It submits the result to the sequencer, waits for its own apply loop to process
+that sequence, and reports the outcome. `crates/altcanton-proto/proto/participant.proto` carries
+the wire, and `docs/contract-language.md` now names it beside `interp.rs`'s `Command` as
+something a client assembles.
 
-**Two reserved-name lists had drifted, and neither was correct.** Each writer touches one name
-the other does not. `altcanton-store` sets `_lock` on the target of an exercise or a fetch and
-removes it when the commit ends. `altcanton-view` strips `tmp_tx` from every node in the
-transaction, `Created` included. A payload field of either name was destroyed, and the stored
-payload then disagreed with the contract id it was hashed from. Measured before the fix: a
-contract created with `_lock` in its payload read back as `FieldMap({"v": Int(1)})` after one
-non-consuming exercise.
+**The demo now drives through the service.** `demo_layer3.rs` submits every command over gRPC
+instead of calling the interpreter directly. It still produces five transactions with one
+rejection, at `seq=4`. Alice witnesses 4 of 5 and bob 3 of 5, unchanged.
 
-There is now one list, in `altcanton-store`, holding eight names. It drops `choice_name`, which
-no writer touches on a `Created` node. `altcanton-execution`'s `fieldmap_from_leaves` reads it
-too, so the boundary has a fourth rule beside no-empty-name, no-dot and no-duplicate.
+**Four pieces carry the wiring.** `--listen <host:port>` binds the service and requires
+`--store-uri` and at least one `--component`; `--component <package>=<path>` registers a package
+and its wasm component, repeatably. `Neo4jStore` derives `Clone`, so the service holds an owned
+store handle that shares the apply loop's connection pool rather than opening a second one.
+`apply_stream` and `subscribe_and_apply` take a new `broadcast::Sender<(u64, ApplyOutcome)>`: the
+apply loop publishes each sequence's outcome on it, and the service waits on it for its own
+submission's outcome. `altcanton_proto::codec::args_to_proto` and `proto_to_args` are now public,
+for the same request the service decodes and the transaction it builds.
 
-**A review pass after the code found six more defects**, and all six are fixed. Two mattered.
-A client's command carries a field map rather than leaves, so it missed the boundary's rules
-entirely. And a `timestamp` leaf's extremes have no Neo4j representation, which is the same
-store-error-stops-the-node hazard the name rules close, so the boundary rejects one of those too.
+**This closes issue #15.** `--submit` was silently ignored once `--store-uri` was set, because
+the 3b view path owns the subscription and never returns. The submission service replaces that
+one-shot flag: a participant with a store now takes commands over gRPC instead.
 
-Measured after those fixes, and green in all five groups:
+**Issue #54 records an accepted trade, not a fix.** A client supplies the 32-byte seed a request
+commits with, and a colliding seed lets a client choose the contract ids it produces. The issue
+names why that is accepted rather than closed.
 
-| Group | Now | Before, `21723a2` |
+Measured at `725dfda`, and green in all five groups:
+
+| Group | Now | Before, `023fb6c` |
 |---|---|---|
-| non-Docker workspace | 248 passed, 0 failed, 0 ignored | 235, 0, 0 |
-| `altcanton-store` | 17 passed | 15 |
-| `altcanton-view` | 21 passed | 19 |
+| non-Docker workspace | 273 passed, 0 failed, 0 ignored | 248, 0, 0 |
+| `altcanton-store` | 18 passed | 17 |
+| `altcanton-view` | 21 passed | 21 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
 
-**Four routes carry a payload to the store, and all four are covered.** A guest's leaves meet
-`payload_from_wit`; a client's command meets `check_field_map` in `run_commands`; a peer's
-transaction meets `check_payloads` in `apply_sequenced`. The fourth, a hand-built `Transaction`
-through `validate_and_commit`, relies on the store's own guard and reports a store error rather
-than a rejection. That is accepted, not overlooked: `validate_and_commit` is Layer 1's direct API
-and its only callers are that layer's demo and tests.
-
-**The Layer 3 demo runs unchanged.** `Shared` is still
-`4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`, alice witnesses 4 of 5
-transactions and bob 3 of 5.
-
-**Only `probes.wasm` moved.** A forced rebuild printed six `Creating component` lines and the
-other five fixtures came out byte-identical, so the unchanged hashes mean something.
+`altcanton-store` gains one test, `a_cloned_store_reads_what_the_original_wrote`, pinning the new
+`Clone` impl. The other four non-Docker groups' new tests sit in `altcanton-participant` and
+`altcanton-proto`: `tests/apply_loop.rs`, `tests/submission.rs`, and
+`tests/participant_wire.rs`, all new this sub-project.
 
 ## What is next
 
 - **Issue #50** — `leaf` and `path` name a tree the payload no longer has. **Sequenced behind
   issue #30 on purpose**: a WIT rename rebuilds six committed `.wasm` fixtures, and a fixture
   diff means nothing while the build embeds an absolute path. Do not start the rename first.
-- Then **3c** (`feature/layer3-3c-submission-service`, spec written, marked blocked), then **3d**.
-- Open issues carry the rest: #47, #41, #39, #38, #37, #30, #16, #15.
+- Then **3d**.
+- Open issues carry the rest: #56, #55, #54, #47, #41, #39, #38, #37, #30, #16.
 - **Spec §19.1 decision 2 was answered no.** The deferred payload-encoding decision gets no
   GitHub issue of its own. The merged spec and the CHANGELOG record the closure, and an issue
   opened only to close it adds nothing.
@@ -73,14 +71,21 @@ cell.** The two `?` sabotages are gone: `leaves()` is total, so neither helper r
 `Result` any more. Two leaf sabotages replace them, because the leaves are what the `Result`
 used to carry.
 
-| Sabotage | `altcanton-contract` | `altcanton-execution` | `altcanton-model` | `altcanton-participant` |
-|---|---|---|---|---|
-| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both` | 1 red: `a_client_builds_a_create_command_from_the_template_type` | 0 | no test names a helper |
-| Discard the template's leaves in `create_args` | 1 red: `create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order` | 1 red: `a_client_builds_a_create_command_from_the_template_type` | 0 | no test names a helper |
-| Discard the choice's leaves in `exercise_args` | 1 red: `exercise_args_passes_the_templates_key_beside_the_choices_own_name` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` | 0 | no test names a helper |
-| Pass the choice's own name where `exercise_args` owes the template's | 2 red: `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_passes_the_templates_key_beside_the_choices_own_name` | 2 red: `a_choice_aimed_at_another_packages_contract_is_rejected`, `a_client_builds_an_exercise_command_from_the_choice_type` | 0 | no test names a helper |
-| Pass the template's name where `exercise_args` owes its module | 2 red: `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_passes_the_templates_key_beside_the_choices_own_name` | 2 red: `a_choice_aimed_at_another_packages_contract_is_rejected`, `a_client_builds_an_exercise_command_from_the_choice_type` | 0 | no test names a helper |
+| Sabotage | `altcanton-contract` | `altcanton-execution` | `altcanton-model` | `altcanton-participant` | `altcanton-proto` |
+|---|---|---|---|---|---|
+| Hand `T::NAME`, `T::MODULE` to the constructor in `create_args` | 2 red: `create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order`, `each_helper_reads_its_own_traits_name_on_a_type_implementing_both` | 1 red: `a_client_builds_a_create_command_from_the_template_type` | 0 | 0 | 0 |
+| Discard the template's leaves in `create_args` | 1 red: `create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order` | 1 red: `a_client_builds_a_create_command_from_the_template_type` | 0 | 0 | 0 |
+| Discard the choice's leaves in `exercise_args` | 1 red: `exercise_args_passes_the_templates_key_beside_the_choices_own_name` | 1 red: `a_client_builds_an_exercise_command_from_the_choice_type` | 0 | 0 | 0 |
+| Pass the choice's own name where `exercise_args` owes the template's | 2 red: `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_passes_the_templates_key_beside_the_choices_own_name` | 2 red: `a_choice_aimed_at_another_packages_contract_is_rejected`, `a_client_builds_an_exercise_command_from_the_choice_type` | 0 | 0 | 0 |
+| Pass the template's name where `exercise_args` owes its module | 2 red: `each_helper_reads_its_own_traits_name_on_a_type_implementing_both`, `exercise_args_passes_the_templates_key_beside_the_choices_own_name` | 2 red: `a_choice_aimed_at_another_packages_contract_is_rejected`, `a_client_builds_an_exercise_command_from_the_choice_type` | 0 | 0 | 0 |
 
 **`altcanton-model` joined the table by discovery**, because `fieldmap.rs`'s rustdoc names
 `create_args`. Its `0` is honest — measured, nothing red — but it is a doc mention rather than a
 helper call, and the recipe's grep cannot tell the two apart.
+
+**`altcanton-participant` and `altcanton-proto` join the table the same way, new this
+sub-project.** `crates/altcanton-participant/tests/submission.rs` names `exercise_args` in a
+comment, and `crates/altcanton-proto/tests/participant_wire.rs` does too. Neither test calls
+either helper. Both `0`s are honest — measured, nothing red — but they are doc mentions, not
+guarded calls. `demo_layer3.rs` is the one real caller in this branch, and it stays an example,
+so it never reaches this table at all.
