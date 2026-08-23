@@ -258,10 +258,14 @@ impl Submission for SubmissionService {
             if let Err(status) = &result {
                 // Split by whose fault it is, and only where the code can tell.
                 // `InvalidArgument` means the request did not parse or named a party
-                // this node does not host — the client's own mistake, routine here,
-                // and reported at INFO so a client looping a bad request does not
-                // write a default-visible warning per attempt with its own unbounded
-                // content.
+                // this node does not host — the client's own mistake and routine
+                // here, so it reports at INFO. Both levels are visible at the default
+                // now, so this is not about volume: it is so that anything a reader
+                // filters or alerts on at WARN is a fault of this node's.
+                //
+                // A client looping a bad request still writes one line per attempt,
+                // carrying its own unbounded `act_as` and `detail`. Nothing here
+                // bounds that.
                 //
                 // `NotFound` is deliberately NOT on that side, though a client can
                 // certainly cause it by naming an archived contract. It is also how

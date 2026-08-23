@@ -60,7 +60,12 @@ pub async fn apply_stream(
     // There is no per-sequence span. Every event carries `seq` as a field, and
     // `apply_sequenced` puts the same field on its own events, so the sequence is
     // there without wrapping each message's body in its own future.
-    let node = tracing::error_span!("participant", node = %id);
+    // `parent: None` rather than relying on every caller spawning this future. An
+    // async fn's body runs on first poll, so a caller that spawns it is safe today;
+    // one that awaits it from inside a span would nest every apply event under that
+    // span for the node's whole life. `apply_stream` is public and 3d adds a
+    // mediator. `sequencer.rs` carries the same guard for the same reason.
+    let node = tracing::error_span!(parent: None, "participant", node = %id);
     // The drain loop below reports the queue overrun and cannot borrow `id`, which
     // moves into the worker.
     let node_id = id.clone();

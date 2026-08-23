@@ -1,13 +1,15 @@
 use altcanton_proto::SequencerServer;
-use altcanton_sync::{SequencerHandle, SequencerService, SyncConfig};
+use altcanton_sync::{SequencerHandle, SequencerService, SyncConfig, SYNCHRONIZER};
 use tonic::transport::Server;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Newline-delimited JSON on stderr, filtered by RUST_LOG. The default is WARN,
-    // so an unconfigured run reports problems and nothing else. There is no shared
+    // Newline-delimited JSON on stderr, filtered by RUST_LOG. The default is INFO,
+    // so an unconfigured run reports what each node did as well as what went wrong.
+    // A node that says nothing is then a node that did nothing, which is what the
+    // 3a transport path needs: its whole output is one event per delivered message. There is no shared
     // helper for this block: the three copies are identical, which is what a tokio
     // or tonic binary does.
     //
@@ -17,8 +19,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // then run at the default, so a typo'd level shows neither events nor a
     // machine-readable reason.
     let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::WARN.into())
+        .with_default_directive(LevelFilter::INFO.into())
         .from_env_lossy();
+    // neo4rs talks at INFO about its connection pool — eight lines per demo run
+    // about pool sizes and new connections, none of them about the ledger. This
+    // cuts that target to WARN, which keeps every warning it raises: the
+    // client-side-routing notice, and the two that matter, telling an operator that
+    // a store URI's embedded credentials and its path are being ignored. An earlier
+    // revision used `neo4rs=error` here and lost those two.
+    //
+    // Applied only when RUST_LOG is unset, so the variable stays authoritative.
+    let filter = match std::env::var_os("RUST_LOG") {
+        Some(_) => filter,
+        None => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+    };
     tracing_subscriber::fmt()
         .json()
         .with_current_span(true)
@@ -31,7 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = cfg.listen.parse()?;
     let handle = SequencerHandle::spawn(1024);
     let svc = SequencerService::new(handle);
-    tracing::info!(listen = %cfg.listen, "sequencer listening");
+    // `node` here too. This event is outside the actor, so it has no span, and it
+    // is the one event a reader of this binary's stream sees first.
+    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, "sequencer listening");
     Server::builder()
         .add_service(SequencerServer::new(svc))
         .serve(addr)

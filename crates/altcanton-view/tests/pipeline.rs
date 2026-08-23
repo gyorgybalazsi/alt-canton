@@ -1,7 +1,7 @@
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
-use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
+use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
 /// Captures the JSON a real subscriber writes, so a test can assert on the events
@@ -585,6 +585,35 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
         gap[0]["fields"]["node"], "alice-node",
         "the event carries its own node, which is why it is still readable"
     );
+}
+
+/// `record_skipped` moves the watermark for a payload the apply loop could not
+/// decode. It must not move it over sequences this store never saw.
+///
+/// The scenario: a participant restarts against its own persisted store while the
+/// network has run on. If the first message it receives after resubscribing
+/// happens not to decode, an unconditional write would jump the watermark past
+/// everything in between and the node would carry on serving a store that had
+/// silently lost it. The gap guard exists to stop that, and `record_skipped` once
+/// went round it.
+#[tokio::test]
+async fn recording_a_skip_cannot_jump_the_watermark_over_a_gap() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 0);
+
+    let err = record_skipped(&store, 7).await.unwrap_err();
+    assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
+    assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+
+    // The next one in order still works, which is what the apply loop needs.
+    record_skipped(&store, 1).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1);
+
+    // And replaying one already accounted for is a no-op rather than a rewind.
+    record_skipped(&store, 0).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1, "the watermark must not go backwards");
 }
 
 /// A participant that subscribes to a running network starts part-way through.

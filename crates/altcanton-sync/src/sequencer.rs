@@ -18,7 +18,9 @@ use tracing::Instrument;
 /// process runs one sequencer — but a field all the same, so that every event in
 /// this project carries `node` whatever the consumer does with span context. The
 /// Layer 3 demo runs this actor and both participants in one process.
-const SYNCHRONIZER: &str = "synchronizer";
+///
+/// Public because `main.rs` reports its own startup and must use the same name.
+pub const SYNCHRONIZER: &str = "synchronizer";
 
 enum Command {
     Submit {
@@ -61,13 +63,13 @@ impl SequencerHandle {
         // disables every target it does not name, this span included. So a span is not
         // a guarantee of identity, which is why every event that has a node in scope
         // carries it as a field, `altcanton-view`'s included.
-        // The span is created inside the spawned future, not here. Built at this
-        // call site it would take whatever span is current in the *caller* as its
-        // parent, for the actor's whole life. No caller is inside a span today, but
-        // `spawn` is public and 3d adds a mediator.
-        tokio::spawn(async move {
-            run(rx).instrument(tracing::error_span!("sequencer")).await;
-        });
+        // `parent: None` rather than relying on where this line sits. Without it the
+        // span takes whatever span is current in the caller, for the actor's whole
+        // life. No caller is inside a span today, but `spawn` is public and 3d adds
+        // a mediator.
+        tokio::spawn(
+            run(rx).instrument(tracing::error_span!(parent: None, "sequencer")),
+        );
         SequencerHandle { cmds, sub_capacity }
     }
 
@@ -145,9 +147,9 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                         // argument that a subscriber which hung up did so on
                         // purpose. It need not have: a participant killed by
                         // SIGKILL, by the OOM killer, or by a dropped link presents
-                        // to this actor as `Closed` too. Below the default filter
-                        // that left no trace in either process — the participant is
-                        // gone, and this was the only record.
+                        // to this actor as `Closed` too. A reap is the only record
+                        // either process keeps of that, so it does not get a level
+                        // that says nothing is wrong.
                         //
                         // `full` means the subscriber fell behind and is losing the
                         // ledger. `closed` means it went away, for a reason this

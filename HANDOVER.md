@@ -46,13 +46,15 @@ lines are gone on purpose: they were INFO-level facts, and `transactions witness
 what proves the claim. Alice still witnesses 4 of 5 and bob 3 of 5, and `Shared` is still
 `4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`.
 
-**Ten assertions were each proved able to fail** before being trusted, and each turned the
+**Fourteen assertions were each proved able to fail** before being trusted, and each turned the
 intended assertion red rather than a neighbouring one: deleting the `sequenced` event,
 downgrading the reaped-subscriber warning to INFO, deleting the `rejected` event, dropping its
 `node` field, mislabelling the root-authorization gate, reporting `sequence + 1` from the
 submission service, renaming `detail` back to `message` on the failure event, reporting a full
-channel as `closed`, widening the sequence gap's `missing_from`, and keeping a reaped subscriber
-in the list.
+channel as `closed`, widening the sequence gap's `missing_from`, keeping a reaped subscriber in
+the list, putting the `Debug` form of the parties back, dropping `node` from the sequence-gap
+event, lowering the `participant` span to `warn_span!`, and restoring `record_skipped`'s
+unguarded write.
 
 Measured at this branch's head, and green in all six groups:
 
@@ -61,7 +63,7 @@ Measured at this branch's head, and green in all six groups:
 | non-Docker workspace, participant excluded | 245 passed, 0 failed, 5 ignored | 244, 0, 5 |
 | `altcanton-participant` | 34 passed | 32 |
 | `altcanton-store` | 18 passed | 18 |
-| `altcanton-view` | 22 passed | 21 |
+| `altcanton-view` | 23 passed | 21 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
@@ -69,7 +71,7 @@ Measured at this branch's head, and green in all six groups:
 **The `Before` column is derived, not run.** Every group was measured at this branch's head. The
 `Before` figures are those numbers minus a delta counted exactly: `git ls-tree` at `4492b54` and
 at this head gives 9 versus 10 test functions in `altcanton-sync`, 32 versus 34 in
-`altcanton-participant`, and 21 versus 22 in `altcanton-view`, with `altcanton-store` and
+`altcanton-participant`, and 21 versus 23 in `altcanton-view`, with `altcanton-store` and
 `altcanton-ledger` unmoved. Those four are the tests this branch adds, and every group is green,
 so no existing test changed state.
 
@@ -137,9 +139,9 @@ documents elsewhere. Under a current-thread runtime the guard stays entered whil
 run on the same thread, so their events would have been attributed to alice. It uses
 `.instrument` now.
 
-**An orderly hangup is no longer a warning.** `full` means a subscriber is losing the ledger and
-stays WARN; `closed` means it hung up on purpose and is now INFO, so an operator alerting on the
-sequencer's warnings is not woken by a restart. The test drives both.
+**That round split the reap by level**, putting `closed` at INFO. The ninth round reversed it —
+see the top of this file — because a subscriber killed by SIGKILL presents as `Closed` too. Both
+are WARN now, and `reason` carries the discriminant. The test drives both causes either way.
 
 **The three capture tests scope their subscriber to `altcanton_*` targets.** They match on
 `fields.message` alone, so an unscoped capture was correct only while no dependency emitted an
@@ -237,28 +239,45 @@ which was wrong for exactly the case above — the delivery arrived and this nod
 now reports what it observed: this store applied nothing for those sequences and cannot recover
 them.
 
-**Two open questions for the pilot, both the same decision.** Decision 4 set the default to
-`warn`, and two things follow that were not visible when it was made:
+**An eleventh review round found a hole in the tenth round's own fix.** `record_skipped` wrote
+the watermark unconditionally, going round both guards `apply_sequenced` applies. A participant
+restarting against a persisted store at sequence 42, on a network that has reached 100, would
+jump its watermark to 101 if the first message after resubscribing happened not to decode — and
+carry on serving a store that had silently lost 43 to 99. The gap guard exists to stop exactly
+that.
 
-1. Both binaries are silent on a successful start. `sequencer listening` is INFO, so a human
-   starting the synchronizer by hand gets no confirmation it came up.
-2. The 3a transport path is silent altogether. Its `delivered` event per message is its entire
-   observable purpose, and an unconfigured `altcanton-participant --id p1 --synchronizer ...` is
-   now indistinguishable from a hung process.
+**One guard now serves both callers.** `check_watermark` holds the idempotency check and the gap
+check, and `apply_sequenced` and `record_skipped` both go through it. Converging the two is what
+made the hole visible, which is the same technique that found `_lock` during the encoding work. A
+test drives all three cases, and reverting to the unguarded write turns it red.
 
-Both are recorded in the code rather than fixed, because changing them means overriding a stated
-answer. The options are raising the default to `info`, or making those particular lines
-`println!` narration as the demo's are.
+Three smaller ones. The synchronizer binary's own startup event named no emitter, because
+`SYNCHRONIZER` was private to `sequencer.rs` — the demo measurement could not have caught it,
+since the demo never runs that binary. Both identity spans now say `parent: None` rather than
+relying on where the line sits: `apply_stream` is public, and a 3d caller awaiting it from inside
+a mediator span would have nested every apply event under that span for the node's life. And a
+sixth-round paragraph in this file still described a level the ninth round had reversed.
 
-**What is not covered, and why.** The three subscriber blocks have no assertion, because they are
-inline in each `main` and there is no function to call. Both halves were measured against the real
-binary instead: `RUST_LOG=info` writes one JSON line naming the listen address, and `RUST_LOG`
-unset writes zero bytes. Six DEBUG events in `altcanton-view` and two ERROR events in the apply
-loop have no assertion, and that is accepted — they are diagnostics, and a wrong one costs a
-confused reader rather than a wrong verdict. The `subscription failed` event the review added is
-a third such ERROR: driving it means breaking a live gRPC stream deterministically, which is more
-rig than the event is worth. Its sibling `subscription ended` is untested for the same reason,
-and the reap mechanism behind it is pinned in `sequencer_events.rs` instead.
+## The pilot's decision on the default level — 2026-08-23
+
+**The default is `info`, and `neo4rs` is cut to WARN.** The `warn` default hid five lines that
+used to print unconditionally, and the sharp case was the 3a transport path: its whole output is
+one event per delivered message, so an unconfigured run was indistinguishable from a hung process.
+
+Measured on one demo run: 6 JSON lines at the old `warn` default, 33 at a plain `info`, 25 with
+the `neo4rs` cut. The eight lines that cut removes are connection-pool chatter — pool sizes and
+new connections — and every warning neo4rs raises survives, including that a store URI's embedded
+credentials or its path are being ignored. An earlier revision used `neo4rs=error` and lost those
+two; `warn` is the level that keeps them.
+
+Measured on the 3a path with `RUST_LOG` unset, which is what this changed: the participant writes
+`participant starting`, `submitted payload` and `delivered`, and the synchronizer writes
+`sequencer listening`, `subscribed` and `sequenced`. The round trip reads end to end across two
+processes.
+
+**The cost is the demo.** Its narration is stdout and the events are stderr, so in a terminal the
+two interleave. `just demo-layer3-up 2>/dev/null` reads the story alone, and `1>/dev/null` reads
+the events alone. The narration itself is byte-identical to a run before this branch.
 
 ## What is next
 
