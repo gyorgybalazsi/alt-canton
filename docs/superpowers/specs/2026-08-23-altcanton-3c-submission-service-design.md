@@ -356,17 +356,25 @@ Removing it is a one-line cleanup, and it belongs in the same commit that moves
    seed is 32 bytes, and `commands` is non-empty. `act_as` becomes `run_commands`' `submitters`,
    and the seed's 32 bytes become `altcanton_model::Seed`.
 2. The service decodes each `Command` into `altcanton_execution::interp::Command`. Each
-   `Arguments` becomes a `FieldMap` through the codec's existing `proto_to_args`
-   (`codec.rs:108`).
+   `Arguments` becomes a `FieldMap` through the codec's `proto_to_args` (`codec.rs:108`), which
+   **becomes `pub`**. It is private today, and this is the only interface change 3c makes to
+   `altcanton-proto` beyond the new module.
 3. Inside one `block_in_place` region, the service builds an `Interpreter` over a `Neo4jReader`
    on the participant's own store, and runs `run_commands`.
 4. `run_commands` validates every argument with `check_field_map` before it interprets
    anything (`interp.rs:250-255`). A client sending a field named `_lock` or `offset` is
    rejected there, rather than at commit.
 5. The service subscribes to the outcome channel.
+
 6. The service encodes the transaction with `codec` and hands it to `client::submit`, which
    returns the assigned sequence.
 7. The service waits on the outcome channel for that sequence and returns the response.
+
+**A client's arguments are checked twice, by design.** `proto_to_args` already rejects an empty
+field name and a repeated one, because a peer's transaction reaches it too. It deliberately
+allows a dot, which Neo4j stores without complaint. `check_field_map` then applies all four name
+rules and the timestamp rule. The decode check bounds what any peer may send. The interpret
+check bounds what this participant will build.
 
 **Step 5 sits after interpretation on purpose.** The race §6.3 describes cannot begin until the
 sequencer has the transaction, so subscribing any time before step 6 is safe. Subscribing before
