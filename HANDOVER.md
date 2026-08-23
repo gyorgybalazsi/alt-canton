@@ -62,9 +62,15 @@ The five ignored are `ignore` doc-tests in `altcanton-contract` and
 records zero ignored, which this run does not reproduce and did not re-measure.
 
 `altcanton-store` gains one test, `a_cloned_store_reads_what_the_original_wrote`, pinning the new
-`Clone` impl. The non-Docker workspace group gains three new test files. `altcanton-participant`
-gains `tests/apply_loop.rs` and `tests/submission.rs`. `altcanton-proto` gains
-`tests/participant_wire.rs`. All three are new this sub-project.
+`Clone` impl.
+
+**Two test files are new since `023fb6c`, not three.** `crates/altcanton-participant/tests/submission.rs`
+holds 8 tests and runs in the participant group. `crates/altcanton-proto/tests/participant_wire.rs`
+holds 5 tests and runs in the workspace group. `git diff --diff-filter=A --name-only 023fb6c HEAD
+-- crates/` names those two and no other test file.
+
+**`crates/altcanton-participant/tests/apply_loop.rs` is not new.** It existed at `023fb6c` with
+one test, and it holds six now. That growth is why the participant needs its own group.
 
 ## What is next
 
