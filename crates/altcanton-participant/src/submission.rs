@@ -40,6 +40,169 @@ pub async fn wait_for_outcome(
     }
 }
 
+use altcanton_execution::interp::{Command, ExErr, Interpreter};
+use altcanton_execution::neo4j::Neo4jReader;
+use altcanton_model::{CodeRef, PartyId, Seed};
+use altcanton_proto::participant::{
+    submission_server::Submission, Arguments, Command as ProtoCommand, Outcome,
+    SubmitCommandsRequest, SubmitCommandsResponse,
+};
+use altcanton_proto::{codec, transaction as tx, SequencerClient};
+use altcanton_store::Neo4jStore;
+use std::path::PathBuf;
+use std::rc::Rc;
+use tokio::sync::broadcast::Sender;
+use tonic::transport::Channel;
+use tonic::{Request, Response};
+
+/// Four faults, four statuses. Collapsing them tells a client its request was wrong
+/// when the participant is misconfigured, or when a contract trapped.
+pub fn status_of(e: ExErr) -> Status {
+    match e {
+        ExErr::Reject(m) => Status::invalid_argument(m),
+        ExErr::NotFound(m) => Status::not_found(m),
+        ExErr::MissingModule(m) => {
+            Status::failed_precondition(format!("this participant has no component for package {m}"))
+        }
+        ExErr::Trap(e) => Status::internal(format!("{e:#}")),
+    }
+}
+
+fn code_ref_of(c: Option<tx::CodeRef>, field: &str) -> Result<CodeRef, Status> {
+    let c = c.ok_or_else(|| Status::invalid_argument(format!("{field} is not set")))?;
+    Ok(CodeRef::new(&c.module, &c.name))
+}
+
+fn args_of(a: Option<Arguments>) -> Result<altcanton_model::fieldmap::FieldMap, Status> {
+    // An absent `Arguments` is a payload with no fields, which is what a fieldless
+    // choice sends. `proto_to_args` rejects an empty or repeated field name here,
+    // before `check_field_map` applies the remaining rules inside `run_commands`.
+    let entries = a.map(|a| a.fields).unwrap_or_default();
+    codec::proto_to_args(&entries)
+        .map_err(|e| Status::invalid_argument(format!("bad arguments: {e:?}")))
+}
+
+fn command_of(c: ProtoCommand) -> Result<Command, Status> {
+    use altcanton_proto::participant::command::Kind;
+    match c.kind.ok_or_else(|| Status::invalid_argument("a command has no kind set"))? {
+        Kind::Create(x) => Ok(Command::Create {
+            code_ref: code_ref_of(x.code_ref, "CreateCommand.code_ref")?,
+            args: args_of(x.arguments)?,
+        }),
+        Kind::Exercise(x) => Ok(Command::Exercise {
+            target: x.target,
+            // A claim of `None` asserts nothing, and the target's own code ref
+            // stands. A claim that is set gets compared against it.
+            code_ref: x.code_ref.map(|c| CodeRef::new(&c.module, &c.name)),
+            choice: x.choice,
+            arg: args_of(x.argument)?,
+        }),
+        Kind::Fetch(x) => Ok(Command::Fetch {
+            target: x.target,
+            actors: x.actors.into_iter().map(PartyId).collect(),
+        }),
+    }
+}
+
+/// Everything checkable before the interpreter runs. `hosted` is `--parties`.
+pub fn validate_request(
+    req: SubmitCommandsRequest,
+    hosted: &[&str],
+) -> Result<(Vec<PartyId>, Seed, Vec<Command>), Status> {
+    if req.act_as.is_empty() {
+        return Err(Status::invalid_argument("act_as is empty: name at least one party"));
+    }
+    for p in &req.act_as {
+        // A participant that acted for a party it does not host would build a
+        // transaction it cannot then witness.
+        if !hosted.iter().any(|h| h == p) {
+            return Err(Status::invalid_argument(format!(
+                "this participant does not host party {p}"
+            )));
+        }
+    }
+    let seed: [u8; 32] = req.seed.as_slice().try_into().map_err(|_| {
+        Status::invalid_argument(format!("seed must be 32 bytes, got {}", req.seed.len()))
+    })?;
+    if req.commands.is_empty() {
+        return Err(Status::invalid_argument("commands is empty: send at least one"));
+    }
+    let commands =
+        req.commands.into_iter().map(command_of).collect::<Result<Vec<_>, Status>>()?;
+    Ok((req.act_as.into_iter().map(PartyId).collect(), Seed(seed), commands))
+}
+
+fn response_of(sequence: u64, outcome: ApplyOutcome) -> SubmitCommandsResponse {
+    let (o, reason) = match outcome {
+        ApplyOutcome::Applied => (Outcome::Applied, String::new()),
+        ApplyOutcome::Skipped => (Outcome::Skipped, String::new()),
+        ApplyOutcome::Rejected(r) => (Outcome::Rejected, r),
+    };
+    SubmitCommandsResponse { sequence, outcome: o as i32, reason }
+}
+
+pub struct SubmissionService {
+    id: String,
+    parties: Vec<String>,
+    store: Neo4jStore,
+    components: Vec<(String, PathBuf)>,
+    sequencer: SequencerClient<Channel>,
+    outcomes: Sender<(u64, ApplyOutcome)>,
+}
+
+impl SubmissionService {
+    pub fn new(
+        id: String,
+        parties: Vec<String>,
+        store: Neo4jStore,
+        components: Vec<(String, PathBuf)>,
+        sequencer: SequencerClient<Channel>,
+        outcomes: Sender<(u64, ApplyOutcome)>,
+    ) -> Self {
+        Self { id, parties, store, components, sequencer, outcomes }
+    }
+}
+
+#[tonic::async_trait]
+impl Submission for SubmissionService {
+    async fn submit_commands(
+        &self,
+        request: Request<SubmitCommandsRequest>,
+    ) -> Result<Response<SubmitCommandsResponse>, Status> {
+        let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
+        let (submitters, seed, commands) = validate_request(request.into_inner(), &hosted)?;
+
+        // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
+        // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
+        // between is what keeps that legal, and `block_in_place` gives that shape.
+        // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
+        // exactly where tonic serves this.
+        let store = self.store.clone();
+        let components = self.components.clone();
+        let handle = tokio::runtime::Handle::current();
+        let txn = tokio::task::block_in_place(move || {
+            let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
+            let interp = Interpreter::new(components)
+                .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+                .with_reader(reader);
+            interp.run_commands(submitters, seed, &commands).map_err(status_of)
+        })?;
+
+        // Subscribe before submitting, and only after interpreting. The race cannot
+        // begin until the sequencer holds the transaction, and holding the receiver
+        // open across the wasm compile would widen the window in which it can lag.
+        let mut rx = self.outcomes.subscribe();
+        let mut client = self.sequencer.clone();
+        let sequence =
+            crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
+                .await
+                .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+
+        let outcome = wait_for_outcome(&mut rx, sequence).await?;
+        Ok(Response::new(response_of(sequence, outcome)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

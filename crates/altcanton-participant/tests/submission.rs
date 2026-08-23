@@ -1,0 +1,137 @@
+//! The submission service's request validation and its status mapping.
+//!
+//! These need no Docker and no sequencer: they stop before the interpreter runs.
+//! The paths that do reach Neo4j are covered by the integration tests this file's
+//! sibling module drives; see the plan's Task 6 integration step.
+
+use altcanton_participant::submission::{status_of, validate_request};
+use altcanton_proto::participant::{
+    command::Kind, Arguments, Command, CreateCommand, SubmitCommandsRequest,
+};
+use altcanton_proto::transaction as tx;
+
+fn a_create() -> Command {
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![tx::FieldEntry {
+                    key: "count".into(),
+                    value: Some(tx::Value { v: Some(tx::value::V::Int(1)) }),
+                }],
+            }),
+        })),
+    }
+}
+
+fn req(act_as: &[&str], seed_len: usize, commands: Vec<Command>) -> SubmitCommandsRequest {
+    SubmitCommandsRequest {
+        act_as: act_as.iter().map(|s| s.to_string()).collect(),
+        seed: vec![0u8; seed_len],
+        commands,
+    }
+}
+
+const HOSTED: &[&str] = &["alice", "bob"];
+
+#[test]
+fn a_well_formed_request_validates() {
+    let (submitters, _seed, commands) =
+        validate_request(req(&["alice"], 32, vec![a_create()]), HOSTED).unwrap();
+    assert_eq!(submitters.len(), 1);
+    assert_eq!(commands.len(), 1);
+}
+
+/// A participant that acted for a party it does not host would build a transaction
+/// it cannot then witness.
+#[test]
+fn a_party_this_participant_does_not_host_is_refused() {
+    let err = validate_request(req(&["carol"], 32, vec![a_create()]), HOSTED).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("carol"), "{}", err.message());
+}
+
+#[test]
+fn an_empty_act_as_is_refused() {
+    let err = validate_request(req(&[], 32, vec![a_create()]), HOSTED).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("act_as"), "{}", err.message());
+}
+
+#[test]
+fn a_seed_of_the_wrong_length_is_refused() {
+    let err = validate_request(req(&["alice"], 31, vec![a_create()]), HOSTED).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("32"), "{}", err.message());
+}
+
+#[test]
+fn no_commands_is_refused() {
+    let err = validate_request(req(&["alice"], 32, vec![]), HOSTED).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("commands"), "{}", err.message());
+}
+
+/// A client sending a field named `_lock` builds a transaction that only fails at
+/// commit, and a store error stops the participant. `check_field_map` rejects it
+/// first, and this asserts the status that rejection becomes.
+#[test]
+fn a_reserved_field_name_becomes_invalid_argument() {
+    use altcanton_execution::interp::ExErr;
+    let s = status_of(ExErr::Reject("payload leaf name `_lock` is reserved".into()));
+    assert_eq!(s.code(), tonic::Code::InvalidArgument);
+    assert!(s.message().contains("_lock"), "{}", s.message());
+}
+
+/// Four ExErr variants, four different faults. Collapsing them into one status
+/// tells a client "your request was wrong" when the participant is misconfigured
+/// or a contract trapped.
+#[test]
+fn each_interpreter_failure_gets_its_own_status() {
+    use altcanton_execution::interp::ExErr;
+    assert_eq!(status_of(ExErr::Reject("x".into())).code(), tonic::Code::InvalidArgument);
+    assert_eq!(status_of(ExErr::NotFound("x".into())).code(), tonic::Code::NotFound);
+    assert_eq!(
+        status_of(ExErr::MissingModule("counter".into())).code(),
+        tonic::Code::FailedPrecondition
+    );
+    assert_eq!(
+        status_of(ExErr::Trap(anyhow::anyhow!("fuel exhausted"))).code(),
+        tonic::Code::Internal
+    );
+}
+
+/// Section 4's rule 3. Once the demo drives everything through `exercise_args`,
+/// this is the only thing exercising the path a client in another language takes,
+/// so it imports no contract crate and writes the field names by hand.
+#[test]
+fn a_request_built_without_the_contract_crate_validates() {
+    let hand_built = SubmitCommandsRequest {
+        act_as: vec!["alice".to_string()],
+        seed: vec![9u8; 32],
+        commands: vec![Command {
+            kind: Some(Kind::Create(CreateCommand {
+                code_ref: Some(tx::CodeRef {
+                    module: "counter".to_string(),
+                    name: "Counter".to_string(),
+                }),
+                arguments: Some(Arguments {
+                    fields: vec![
+                        tx::FieldEntry {
+                            key: "owner".to_string(),
+                            value: Some(tx::Value {
+                                v: Some(tx::value::V::Str("alice".to_string())),
+                            }),
+                        },
+                        tx::FieldEntry {
+                            key: "count".to_string(),
+                            value: Some(tx::Value { v: Some(tx::value::V::Int(0)) }),
+                        },
+                    ],
+                }),
+            })),
+        }],
+    };
+    let (_, _, commands) = validate_request(hand_built, HOSTED).unwrap();
+    assert_eq!(commands.len(), 1);
+}

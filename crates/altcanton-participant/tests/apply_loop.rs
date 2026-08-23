@@ -15,6 +15,8 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
+const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
+
 async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -125,4 +127,176 @@ async fn every_applied_sequence_is_published_to_subscribers() {
             .unwrap();
     assert_eq!(got_seq, seq);
     assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
+}
+
+/// A participant with both halves running: the apply loop, and the submission
+/// service in front of it. Mirrors what `main.rs` wires together.
+async fn start_participant(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
+    use altcanton_proto::participant::submission_server::SubmissionServer;
+    // Task 3's `Clone` is what makes this possible: one pool, two handles.
+    let inner = store.inner.clone();
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let mut c = client::connect(seq_addr.to_string()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    tokio::spawn(run::apply_stream(
+        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes.clone(),
+    ));
+    let svc = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(), vec!["alice".to_string()], inner, components, c, outcomes,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SubmissionServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap()
+}
+
+/// The one active contract of a template, read from the participant's own graph.
+async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) -> String {
+    let mut rows = store
+        .inner
+        .graph
+        .execute(
+            neo4rs::query(
+                "MATCH (c:Created {template_module:$m, template_name:$n}) \
+                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
+            )
+            .param("m", module)
+            .param("n", name),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().expect("exactly one active contract");
+    row.get::<String>("id").unwrap()
+}
+
+fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    use altcanton_proto::transaction as tx;
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![
+                    tx::FieldEntry {
+                        key: "owner".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                    },
+                    tx::FieldEntry {
+                        key: "count".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Int(count)) }),
+                    },
+                ],
+            }),
+        })),
+    }
+}
+
+fn exercise_increment(target: &str) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, ExerciseCommand};
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: target.into(),
+            choice: "Increment".into(),
+            argument: Some(Arguments { fields: vec![] }),
+            code_ref: None,
+        })),
+    }
+}
+
+/// This is success criterion 2: it passes only if the service read the
+/// participant's own store, because nothing else knows that contract exists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_command_targets_what_the_first_created() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    // A clone shares the connection pool with the store `start_participant` takes,
+    // so reads against it see what the apply loop just wrote.
+    let reader = ParticipantStore { inner: store.inner.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut client = start_participant(&addr, store, components).await;
+
+    let resp = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![1u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+
+    let id = active_contract_id(&reader, "counter", "Counter").await;
+
+    let resp = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![2u8; 32],
+            commands: vec![exercise_increment(&id)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+}
+
+/// `Increment` is consuming, so the second command targets an archived contract.
+/// The interpreter does not check activeness, so it interprets cleanly and Layer 1
+/// rejects it at apply time — the behaviour §7's last paragraph describes and the
+/// demo depends on.
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_twice_is_rejected_with_layer_ones_reason() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut client = start_participant(&addr, store, components).await;
+
+    client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![3u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        })
+        .await
+        .unwrap();
+
+    let id = active_contract_id(&reader, "counter", "Counter").await;
+
+    let resp = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![4u8; 32],
+            commands: vec![exercise_increment(&id)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+
+    // The contract `id` names is now archived. The interpreter does not check
+    // activeness, so this reaches the sequencer and Layer 1 rejects it on apply.
+    let resp = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![5u8; 32],
+            commands: vec![exercise_increment(&id)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32);
+    assert!(!resp.reason.is_empty(), "a rejection must carry a reason");
 }
