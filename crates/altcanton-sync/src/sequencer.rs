@@ -5,6 +5,7 @@
 
 use altcanton_proto::SequencedMessage;
 use tokio::sync::{mpsc, oneshot};
+use tracing::Instrument;
 
 enum Command {
     Submit {
@@ -37,7 +38,10 @@ impl SequencerHandle {
     /// subscriber whose channel fills is dropped rather than stalling ordering.
     pub fn spawn(sub_capacity: usize) -> SequencerHandle {
         let (cmds, rx) = mpsc::channel(1024);
-        tokio::spawn(run(rx));
+        // A spawned task does not inherit the current span, so the actor gets its
+        // own. The Layer 3 demo runs this and both participants in one process, and
+        // the span is how a reader tells their events apart.
+        tokio::spawn(run(rx).instrument(tracing::info_span!("sequencer")));
         SequencerHandle { cmds, sub_capacity }
     }
 
@@ -72,6 +76,8 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
     while let Some(cmd) = rx.recv().await {
         match cmd {
             Command::Subscribe { subscriber, tx, ack } => {
+                // Before the push: `subscriber` moves into `Subscriber`.
+                tracing::info!(subscriber = %subscriber, "subscribed");
                 subs.push(Subscriber { id: subscriber, tx });
                 let _ = ack.send(());
             }
@@ -79,6 +85,13 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 let sequence = next;
                 next += 1;
                 let msg = SequencedMessage { sequence, sender, payload };
+                // Read off `msg`: `sender` and `payload` moved into it above.
+                tracing::info!(
+                    seq = msg.sequence,
+                    sender = %msg.sender,
+                    bytes = msg.payload.len(),
+                    "sequenced"
+                );
                 // Fan out in sequence order. `try_send` never blocks the actor:
                 // a subscriber whose bounded channel is Full, or that has hung up
                 // (Closed), is dropped and logged — it cannot stall the global
@@ -94,7 +107,10 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 subs.retain(|s| match s.tx.try_send(msg.clone()) {
                     Ok(()) => true,
                     Err(_) => {
-                        eprintln!("sequencer: dropping subscriber {} (channel full or closed)", s.id);
+                        // `subscriber` is a field and not only the span's, because the
+                        // span above is INFO and this is WARN. At the default level the
+                        // span is not recorded, and its fields would never reach a reader.
+                        tracing::warn!(subscriber = %s.id, "dropping subscriber");
                         false
                     }
                 });

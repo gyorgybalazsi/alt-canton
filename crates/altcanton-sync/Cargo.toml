@@ -9,6 +9,8 @@ altcanton-proto = { path = "../altcanton-proto" }
 tokio = { workspace = true }
 tonic = { workspace = true }
 tokio-stream = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [[bin]]
 name = "altcanton-sync"
@@ -17,3 +19,4 @@ path = "src/main.rs"
 [dev-dependencies]
 tokio = { workspace = true }
 altcanton-participant = { path = "../altcanton-participant" }
+serde_json = { workspace = true }
