@@ -700,6 +700,8 @@ altcanton-participant, because the binary links the interpreter from
 
   pub const QUEUE: usize = 1024;
   ```
+  **`subscribe_and_apply` above is superseded. See "Corrections after execution" below.**
+
   `ApplyOutcome` already derives `Clone`, which `broadcast` requires.
 
 - [ ] **Step 1: Write the failing test**
@@ -775,6 +777,8 @@ pub async fn subscribe_and_apply(
     apply_stream(stream, store, id, parties, outcomes).await
 }
 ```
+
+`subscribe_and_apply` above is superseded. See "Corrections after execution" below.
 
 ```rust
 pub async fn apply_stream(
@@ -1045,6 +1049,8 @@ answer with a later transaction's verdict."
       ) -> Self;
   }
   ```
+  **The `outcomes` field above is superseded. See "Corrections after execution" below.**
+
   plus `impl Submission for SubmissionService`, so Task 7 can wrap it in
   `SubmissionServer::new`.
 
@@ -1293,6 +1299,9 @@ Expected: both FAIL to compile — `cannot find function 'validate_request'`, an
 neither can pass by accident.
 
 - [ ] **Step 4: Write the decoding, the validation and the status mapping**
+
+The code block below still gives `outcomes` as a `Sender`, in the import, the struct field and
+`new`'s parameter. That shape is superseded. See "Corrections after execution" below.
 
 Append to `crates/altcanton-participant/src/submission.rs`, above `mod tests`:
 
@@ -1821,11 +1830,12 @@ add in full, and the file's own existing pattern to follow.
 
 ## Corrections after execution, 2026-08-23
 
-One thing this plan prescribed turned out to be wrong. It is recorded here rather than edited
-away, because the plan is what sub-project 3d reads next.
+Two things this plan prescribed turned out to be wrong. They are recorded here rather than edited
+away, because the plan is what sub-project 3d reads next. Every wrong spot now carries a pointer
+back to this section.
 
 1. **`SubmissionService::new` does not take a `Sender`.** Task 6's interface (the signature near
-   line 1044, and the `use tokio::sync::broadcast::Sender;` near line 1311) has the service store
+   line 1048, and the `use tokio::sync::broadcast::Sender;` near line 1320) has the service store
    `outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>`. A broadcast channel closes only
    when every sender drops, so a sender held by the service for its whole life kept the channel
    open regardless of the apply loop, and `wait_for_outcome`'s `Aborted` branch could never fire in
@@ -1834,3 +1844,11 @@ away, because the plan is what sub-project 3d reads next.
    `self.outcomes.resubscribe()`, and gave the apply loop the sender itself. `resubscribe` starts
    from the channel's current tail, exactly as `Sender::subscribe` does, so per-request behaviour
    is unchanged from what this plan intended.
+
+2. **`subscribe_and_apply` was built and then never called.** Task 4's interface (near line 693)
+   and its implementation step (near line 769) both add `run::subscribe_and_apply`, which
+   subscribes and then calls `apply_stream`. Commit `da88f85` rewired `main.rs` to call
+   `run::subscribe` and `run::apply_stream` directly instead, so it could bind the submission
+   service's listener only after the subscription registered. That left `subscribe_and_apply`
+   with no caller anywhere in the workspace. Commit `125620e` deleted it from `run.rs`, and
+   corrected `main.rs`'s comment and the CHANGELOG and HANDOVER lines that still named it.
