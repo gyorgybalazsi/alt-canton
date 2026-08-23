@@ -35,10 +35,10 @@ async fn start_sequencer() -> String {
 
 /// One participant's own Neo4j database. The container handle is returned so the
 /// caller keeps it alive for the length of the test.
-async fn start_store() -> (impl Sized, ParticipantStore) {
+async fn start_store(node: &str) -> (impl Sized, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect(node, &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -129,8 +129,8 @@ fn archive(cid: &str) -> Transaction {
 #[tokio::test]
 async fn two_participants_build_different_views_of_one_ordered_stream() {
     let addr = start_sequencer().await;
-    let (_alice_container, alice_store) = start_store().await;
-    let (_bob_container, bob_store) = start_store().await;
+    let (_alice_container, alice_store) = start_store("alice-node").await;
+    let (_bob_container, bob_store) = start_store("bob-node").await;
 
     // Both subscribe before anything is submitted. Delivery is live-only, and
     // registration completes before Subscribe returns, so neither misses a message.

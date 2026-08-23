@@ -1,13 +1,74 @@
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
-use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
+use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+
+/// Captures the JSON a real subscriber writes, so a test can assert on the events
+/// under test rather than on a function call. `set_default` is thread-local, so
+/// each test's subscriber is its own and these tests still run in parallel.
+#[derive(Clone)]
+struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Buffer {
+    fn new() -> Self {
+        Buffer(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+    }
+
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        self.subscriber_at(tracing::Level::DEBUG)
+    }
+
+    fn subscriber_at(&self, level: tracing::Level) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .json()
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_max_level(level)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+
+    /// A subscriber filtered by target, the way an operator watching one crate
+    /// writes it. This shape is why the pipeline's events carry their own `node`:
+    /// naming a target disables every target it does not name, so the apply loop's
+    /// span is gone and an event relying on it arrives anonymous.
+    fn subscriber_for(&self, directives: &str) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .json()
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_env_filter(tracing_subscriber::EnvFilter::new(directives))
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+
+    fn with_message(&self, message: &str) -> Vec<serde_json::Value> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|e| e["fields"]["message"] == message)
+            .collect()
+    }
+}
 
 async fn start() -> (impl Sized, ParticipantStore) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(&uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("alice-node", &uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -458,9 +519,101 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     let alice = [PartyId("alice".into())];
     apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
-    let err = apply_sequenced(&store, 5, &create_tx("c5", "alice"), &alice).await.unwrap_err();
+    // Captured, because the apply loop reports every `StoreError` under one label,
+    // `store error`. An operator who reads only that label goes to Neo4j for a
+    // delivery problem, so the gap has to name itself here.
+    let buffer = Buffer::new();
+    let err = {
+        let _default = tracing::subscriber::set_default(buffer.subscriber());
+        apply_sequenced(&store, 5, &create_tx("c5", "alice"), &alice).await.unwrap_err()
+    };
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
     assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+
+    let gap = buffer.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
+    assert_eq!(gap.len(), 1, "the one fatal path that does not name itself is unreadable");
+    assert_eq!(gap[0]["level"], "ERROR");
+    assert_eq!(gap[0]["fields"]["missing_from"], 1);
+    assert_eq!(gap[0]["fields"]["missing_to"], 4);
+
+    // `apply_sequenced` takes no node, so this event names one only through the
+    // apply loop's span. That span is `error_span!` precisely so it survives here:
+    // the demo runs two participants in one process, and a reader asking for errors
+    // alone still has to learn which of them lost the messages. A WARN-level span
+    // would be filtered out by this subscriber and the event would arrive anonymous.
+    let strict = Buffer::new();
+    {
+        use tracing::Instrument as _;
+        let _default = tracing::subscriber::set_default(strict.subscriber_at(tracing::Level::ERROR));
+        // `.instrument`, not `span.enter()`. This runtime is current-thread, so a
+        // guard held across the await below would still be entered while the runtime
+        // polls other tasks on this thread, and their events would be attributed to
+        // alice. `submission.rs` documents the same rule.
+        apply_sequenced(&store, 9, &create_tx("c9", "alice"), &alice)
+            .instrument(tracing::error_span!("participant", node = "alice-node"))
+            .await
+            .unwrap_err();
+    }
+    let gap = strict.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
+    assert_eq!(gap.len(), 1, "an error-only reader still sees the gap");
+    assert_eq!(
+        gap[0]["span"]["node"], "alice-node",
+        "and still learns whose it was, which is the invariant CLAUDE.md states"
+    );
+
+    // The case an error-only reader does not cover: a filter that names a target
+    // disables every other target, so the apply loop's span is not recorded at all.
+    // `RUST_LOG=altcanton_view=debug` is how an operator watches the reject gates,
+    // and the demo runs two participants in one process.
+    let scoped = Buffer::new();
+    {
+        use tracing::Instrument as _;
+        let _default =
+            tracing::subscriber::set_default(scoped.subscriber_for("altcanton_view=debug"));
+        apply_sequenced(&store, 11, &create_tx("c11", "alice"), &alice)
+            .instrument(tracing::error_span!("participant", node = "alice-node"))
+            .await
+            .unwrap_err();
+    }
+    let gap = scoped.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
+    assert_eq!(gap.len(), 1);
+    assert!(
+        gap[0]["span"].is_null(),
+        "the premise: a target-named filter drops the span, so a span-only identity is gone"
+    );
+    assert_eq!(
+        gap[0]["fields"]["node"], "alice-node",
+        "the event carries its own node, which is why it is still readable"
+    );
+}
+
+/// `record_skipped` moves the watermark for a payload the apply loop could not
+/// decode. It must not move it over sequences this store never saw.
+///
+/// The scenario: a participant restarts against its own persisted store while the
+/// network has run on. If the first message it receives after resubscribing
+/// happens not to decode, an unconditional write would jump the watermark past
+/// everything in between and the node would carry on serving a store that had
+/// silently lost it. The gap guard exists to stop that, and `record_skipped` once
+/// went round it.
+#[tokio::test]
+async fn recording_a_skip_cannot_jump_the_watermark_over_a_gap() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 0);
+
+    let err = record_skipped(&store, 7).await.unwrap_err();
+    assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
+    assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+
+    // The next one in order still works, which is what the apply loop needs.
+    record_skipped(&store, 1).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1);
+
+    // And replaying one already accounted for is a no-op rather than a rewind.
+    record_skipped(&store, 0).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1, "the watermark must not go backwards");
 }
 
 /// A participant that subscribes to a running network starts part-way through.
@@ -474,4 +627,72 @@ async fn a_fresh_store_may_start_part_way_through_the_stream() {
         ApplyOutcome::Applied
     ));
     assert_eq!(store.applied_seq().await.unwrap(), 7);
+}
+
+/// Four gates can reject a transaction and the apply loop reports only that one
+/// did. Without the `gate` field, finding out which one means reading the reason
+/// string, and a reason string is prose that changes. 3d aggregates these
+/// verdicts across participants, so which gate fired is the question.
+///
+/// `set_default` rather than `set_global_default`: it is thread-local, so this
+/// test does not disturb the others in this file, which run in parallel.
+#[tokio::test]
+async fn a_rejection_names_the_gate_that_fired() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    // Signed by alice, submitted by bob, witnessed by alice as a signatory. This
+    // is `root_unauthorized_is_rejected`'s transaction, driven for its event.
+    let mut tx = create_tx("c0", "alice");
+    tx.submitters = vec![PartyId("bob".into())];
+
+    let buffer = Buffer::new();
+    let outcome = {
+        let _default = tracing::subscriber::set_default(buffer.subscriber());
+        apply_sequenced(&store, 0, &tx, &alice).await.unwrap()
+    };
+    assert!(matches!(outcome, ApplyOutcome::Rejected(_)));
+
+    let rejecting = buffer.with_message("rejecting");
+    assert_eq!(rejecting.len(), 1, "one gate fires, and it says so once");
+    assert_eq!(rejecting[0]["fields"]["gate"], "root_authorization");
+    assert_eq!(rejecting[0]["fields"]["seq"], 0);
+    assert_eq!(rejecting[0]["fields"]["node"], "alice-node");
+
+    // The other three gates. Each literal is what 3d aggregates on, so a mistyped
+    // one loses a gate from the aggregation with nothing to catch it.
+    let gate_of = |b: &Buffer| -> String {
+        let rows = b.with_message("rejecting");
+        assert_eq!(rows.len(), 1, "one gate fires per transaction");
+        rows[0]["fields"]["gate"].as_str().unwrap().to_string()
+    };
+
+    // consistency: archive a contract this store has already seen archived.
+    apply_sequenced(&store, 1, &create_tx("c1", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, 2, &archive_tx("c1", "alice"), &alice).await.unwrap();
+    let consistency = Buffer::new();
+    {
+        let _d = tracing::subscriber::set_default(consistency.subscriber());
+        apply_sequenced(&store, 3, &archive_tx("c1", "alice"), &alice).await.unwrap();
+    }
+    assert_eq!(gate_of(&consistency), "consistency");
+
+    // payload: a field named after a structural property.
+    let payload = Buffer::new();
+    {
+        let _d = tracing::subscriber::set_default(payload.subscriber());
+        let mut tx = create_tx("c4", "alice");
+        if let Action::Create(c) = &mut tx.roots[0] {
+            c.arguments = fm! {"contract_id" => "stolen"};
+        }
+        apply_sequenced(&store, 4, &tx, &alice).await.unwrap();
+    }
+    assert_eq!(gate_of(&payload), "payload");
+
+    // duplicate_contract: an id this store already holds.
+    let duplicate = Buffer::new();
+    {
+        let _d = tracing::subscriber::set_default(duplicate.subscriber());
+        apply_sequenced(&store, 5, &create_tx("c1", "alice"), &alice).await.unwrap();
+    }
+    assert_eq!(gate_of(&duplicate), "duplicate_contract");
 }

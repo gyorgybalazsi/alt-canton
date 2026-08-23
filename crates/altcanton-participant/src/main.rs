@@ -5,13 +5,49 @@ use altcanton_participant::submission::SubmissionService;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::SubscribeRequest;
 use tonic::transport::Server;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The same block as the synchronizer binary and the demo. See the comment in
+    // crates/altcanton-sync/src/main.rs for why there is no shared helper, and for
+    // the two ways stderr can carry a line that is not JSON.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
+    // neo4rs talks at INFO about its connection pool — eight lines per demo run
+    // about pool sizes and new connections, none of them about the ledger. This
+    // cuts that target to WARN, which keeps every warning it raises: the
+    // client-side-routing notice, and the two that matter, telling an operator that
+    // a store URI's embedded credentials and its path are being ignored. An earlier
+    // revision used `neo4rs=error` here and lost those two.
+    //
+    // Applied only when RUST_LOG carries directives, so the variable stays
+    // authoritative. Tested for a non-empty value rather than for presence:
+    // `RUST_LOG=` is set but supplies nothing, and `from_env_lossy` then yields the
+    // same filter as an unset one. Matching on presence alone would drop this cut
+    // for a shell wrapper or a compose file that exports the name empty.
+    let filter = match std::env::var("RUST_LOG") {
+        Ok(directives) if !directives.trim().is_empty() => filter,
+        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+    };
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
+        .init();
+
     let cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
-    println!(
-        "participant {} (parties: {:?}) connecting to {}",
-        cfg.id, cfg.parties, cfg.synchronizer
+    // Joined rather than recorded with `?`, for the reason submission.rs gives:
+    // `Debug` on a `Vec<String>` puts escaped Rust syntax into the JSON.
+    tracing::info!(
+        node = %cfg.id,
+        parties = %cfg.parties.join(","),
+        synchronizer = %cfg.synchronizer,
+        "participant starting"
     );
     let mut c = client::connect(cfg.synchronizer.clone()).await?;
 
@@ -28,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let parties: Vec<altcanton_model::PartyId> =
             cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
         let store = altcanton_view::ParticipantStore::connect(
+            &cfg.id,
             &uri,
             cfg.store_user.as_deref().unwrap_or("neo4j"),
             cfg.store_pass.as_deref().unwrap_or("neo4j"),
@@ -76,8 +113,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
         );
         // Worded as a start, not a success: the bind that could still fail happens
-        // inside the spawned `serve` below, after this prints.
-        println!("participant {}: submission service starting on {}", cfg.id, listen);
+        // inside the spawned `serve` below, after this reports.
+        tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");
         let addr = listen.parse()?;
         let mut serving = tokio::spawn(
             Server::builder().add_service(SubmissionServer::new(svc)).serve(addr),
@@ -99,22 +136,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 3a behaviour: subscribe first (live-only), so the node observes its own
-    // submission in the ordered stream, then log what arrives.
+    // submission in the ordered stream, then report what arrives.
+    //
+    // Every event below is INFO, and so is the default filter. This path's whole
+    // output is one event per delivered message, and it printing nothing on an
+    // unconfigured run is what settled the default level — see HANDOVER.md, "The
+    // pilot's decision on the default level".
     let mut stream = c
         .subscribe(SubscribeRequest { subscriber: cfg.id.clone() })
         .await?
         .into_inner();
     if let Some(payload) = cfg.submit.clone() {
         let seq = client::submit(&mut c, cfg.id.clone(), payload.into_bytes()).await?;
-        println!("[{}] submitted payload at seq={}", cfg.id, seq);
+        tracing::info!(node = %cfg.id, seq, "submitted payload");
     }
     while let Some(m) = stream.message().await? {
-        println!(
-            "[{}] seq={} sender={} bytes={}",
-            cfg.id,
-            m.sequence,
-            m.sender,
-            m.payload.len()
+        // The 3a path has no store and no apply loop, so this event has no span to
+        // sit in. `node` as a field is what carries the identity here.
+        tracing::info!(
+            node = %cfg.id,
+            seq = m.sequence,
+            sender = %m.sender,
+            bytes = m.payload.len(),
+            "delivered"
         );
     }
     Ok(())

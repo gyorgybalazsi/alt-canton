@@ -1,5 +1,9 @@
 //! The 3c submission service: one tonic server on `--listen`, serving `Submission`.
 //!
+//! **A request writes events on its own path, synchronously to stderr.** A reader
+//! that stops draining a pipe stalls the tonic worker thread serving it. Issue #62
+//! carries that, and issue #63 carries the volume a client can drive through it.
+//!
 //! *The service* is that server. *A request* is one in-flight `SubmitCommands`
 //! exchange inside it — tonic's own noun. A request is not a process and not a
 //! thread: tonic serves it inside a tokio task, and the runtime may move that task
@@ -53,6 +57,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use tonic::transport::Channel;
 use tonic::{Request, Response};
+use tracing::Instrument;
 
 /// Four faults, four statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
@@ -172,39 +177,160 @@ impl Submission for SubmissionService {
         &self,
         request: Request<SubmitCommandsRequest>,
     ) -> Result<Response<SubmitCommandsResponse>, Status> {
-        let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
-        let (submitters, seed, commands) = validate_request(request.into_inner(), &hosted)?;
+        let request = request.into_inner();
+        // The span is built from the request's own `act_as`, before validation can
+        // reject it: a rejected request is exactly the one whose parties a reader
+        // wants to see. The failure event below repeats them anyway, so that it
+        // stands alone if the span's level is ever lowered.
+        // Joined with a comma, not recorded with `?`. `Debug` on a `Vec<String>`
+        // writes the escaped Rust literal `[\"alice\"]` into the JSON, so a consumer
+        // filtering by party would have to re-parse Rust syntax — which defeats the
+        // point of a machine-readable stream. A structured array would need
+        // `valuable`, a dependency and an unstable cfg away. The cost of the join is
+        // that a party id containing a comma reads ambiguously.
+        //
+        // ERROR for the same reason as the apply loop's span in `run.rs`: a span's
+        // level is when it should be recorded, and identity is significant whenever
+        // anything is. It is a convenience, not a guarantee — a target-named filter
+        // drops it — so the failure event below carries the same fields itself.
+        let act_as = request.act_as.join(",");
+        // `seq` is declared empty and recorded once the sequencer answers. Two of the
+        // four faults below happen after a sequence exists, and the JSON writer
+        // serializes a span as its fields and a name — never an id — so without this
+        // two concurrent submissions from one party cannot be paired with their
+        // outcomes.
+        let span = tracing::error_span!(
+            "submit",
+            node = %self.id,
+            act_as = %act_as,
+            seq = tracing::field::Empty
+        );
+        // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
+        // design, and tonic's generated trait requires a `Send` future, so a guard
+        // held across the awaits below does not compile. The language enforces this
+        // rather than a style rule.
+        async move {
+            let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
+            // Judged here, and only here. This is the one step that examines the
+            // request without doing anything, so its verdict is the one thing about
+            // blame this code actually knows.
+            //
+            // Classifying by `Status::code()` instead cannot draw any line at all:
+            // `status_of` maps `ExErr::Reject` to `InvalidArgument`, the same code a
+            // malformed request carries, and the interpreter raises `Reject` for a
+            // guest that fails a precondition or returns a bad result.
+            let validated = validate_request(request, &hosted);
+            let from_client = validated.is_err();
+            // The sequence, once one exists. `request failed` carries it as a field
+            // as well as on the span, because the span is a convenience and the field
+            // is the guarantee — a consumer that does not project span fields onto
+            // events could not otherwise pair a failure with its submission.
+            //
+            // A `Mutex` rather than a `Cell`: the block below borrows it across an
+            // await, and tonic needs this future `Send`, which needs the borrowed
+            // value `Sync`. One uncontended lock on a path that already runs a wasm
+            // compile and two gRPC hops.
+            let sequenced_at = std::sync::Mutex::new(None::<u64>);
 
-        // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
-        // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
-        // between is what keeps that legal, and `block_in_place` gives that shape.
-        // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
-        // exactly where tonic serves this.
-        let store = self.store.clone();
-        let components = self.components.clone();
-        let handle = tokio::runtime::Handle::current();
-        let txn = tokio::task::block_in_place(move || {
-            let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
-            let interp = Interpreter::new(components)
-                .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-                .with_reader(reader);
-            interp.run_commands(submitters, seed, &commands).map_err(status_of)
-        })?;
+            // Annotated: the `?`s inside leave the error type unconstrained.
+            let result: Result<Response<SubmitCommandsResponse>, Status> = async {
+            let (submitters, seed, commands) = validated?;
 
-        // Subscribe before submitting, and only after interpreting. The race cannot
-        // begin until the sequencer holds the transaction, and holding the receiver
-        // open across the wasm compile would widen the window in which it can lag.
-        // `resubscribe` starts from the channel's current tail, exactly as
-        // `Sender::subscribe` does, so this request sees no earlier outcome.
-        let mut rx = self.outcomes.resubscribe();
-        let mut client = self.sequencer.clone();
-        let sequence =
-            crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
-                .await
-                .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+            // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
+            // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
+            // between is what keeps that legal, and `block_in_place` gives that shape.
+            // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
+            // exactly where tonic serves this.
+            let store = self.store.clone();
+            let components = self.components.clone();
+            let handle = tokio::runtime::Handle::current();
+            let txn = tokio::task::block_in_place(move || {
+                let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
+                let interp = Interpreter::new(components)
+                    .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+                    .with_reader(reader);
+                interp.run_commands(submitters, seed, &commands).map_err(status_of)
+            })?;
 
-        let outcome = wait_for_outcome(&mut rx, sequence).await?;
-        Ok(Response::new(response_of(sequence, outcome)))
+            // Subscribe before submitting, and only after interpreting. The race cannot
+            // begin until the sequencer holds the transaction, and holding the receiver
+            // open across the wasm compile would widen the window in which it can lag.
+            // `resubscribe` starts from the channel's current tail, exactly as
+            // `Sender::subscribe` does, so this request sees no earlier outcome.
+            let mut rx = self.outcomes.resubscribe();
+            let mut client = self.sequencer.clone();
+            let sequence =
+                crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
+                    .await
+                    .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+            tracing::Span::current().record("seq", sequence);
+            *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
+            tracing::info!(node = %self.id, seq = sequence, "submitted");
+
+            let outcome = wait_for_outcome(&mut rx, sequence).await?;
+            Ok(Response::new(response_of(sequence, outcome)))
+            }
+            .await;
+            // Four faults end this path, and each one is a `Status`: a request that
+            // does not validate, an interpreter that rejects or traps, a sequencer
+            // that refuses, and an outcome that never arrives. One event covers all
+            // four, and `code` is what tells them apart. Reported per fault, three of
+            // the four had answered the client and written nothing.
+            //
+            // The field is `detail`, not `message`. `message` is where tracing puts
+            // the event's own text, and a JSON reader keeps the last duplicate key,
+            // so naming a field that would replace "request failed" with the status
+            // text and make the label unreachable.
+            if let Err(status) = &result {
+                // **The level says how far the request got, not whose fault it
+                // was.** INFO means this node rejected it before doing anything.
+                // WARN means this node began work and could not finish.
+                //
+                // Blame is deliberately not claimed, because after validation it is
+                // undecidable here. A client exercising a mistyped contract id gets
+                // `NotFound` from the interpreter; so does a participant that has not
+                // yet applied the create. A guest that fails a precondition on the
+                // client's own argument values gets `Reject`; so does a node running
+                // a stale `--component`. Each pair is one code from two situations,
+                // and nothing on this path separates them. **Do not build an alert
+                // rule that reads WARN here as "this node is broken".**
+                //
+                // A client looping a bad request writes one line per attempt,
+                // carrying its own unbounded `act_as` and `detail`. Issue #63 carries
+                // that; nothing here bounds it.
+                //
+                // Three arms rather than four: validation runs before anything is
+                // sequenced, so the INFO case never has a sequence.
+                let seq_now = *sequenced_at.lock().expect("not poisoned");
+                match (from_client, seq_now) {
+                    (true, _) => tracing::info!(
+                        node = %self.id,
+                        act_as = %act_as,
+                        code = ?status.code(),
+                        detail = %status.message(),
+                        "request failed"
+                    ),
+                    (false, None) => tracing::warn!(
+                        node = %self.id,
+                        act_as = %act_as,
+                        code = ?status.code(),
+                        detail = %status.message(),
+                        "request failed"
+                    ),
+                    (false, Some(seq)) => tracing::warn!(
+                        node = %self.id,
+                        act_as = %act_as,
+                        seq,
+                        code = ?status.code(),
+                        detail = %status.message(),
+                        "request failed"
+                    ),
+                }
+            }
+            result
+        }
+        .instrument(span)
+        .await
     }
 }
 

@@ -2,12 +2,20 @@
 //! bounded channel; a single serial task applies each transaction in sequence
 //! order so the participant is never dropped by the sequencer mid-stream (3a's
 //! slow-subscriber isolation). Local-queue overrun surfaces as an error.
+//!
+//! **The worker writes an event per sequence, and that write can block it.** The
+//! subscriber writes to stderr synchronously, and every event below is INFO or
+//! above, so a reader that stops draining a pipe stalls this apply loop at the
+//! default filter. Delivery is live-only, so what the sequencer orders meanwhile
+//! is not queued for this node. Issue #62 carries the fix, a non-blocking writer,
+//! and covers the sequencer and the submission service for the same reason.
 
 use altcanton_model::PartyId;
 use altcanton_proto::{codec, SequencerClient, SubscribeRequest};
-use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
+use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
 use tokio::sync::mpsc::error::TrySendError;
 use tonic::transport::Channel;
+use tracing::Instrument;
 
 /// The apply queue's depth. The 3c outcome broadcast matches it: a smaller channel
 /// could lag a waiting request while the apply loop itself is healthy.
@@ -41,58 +49,171 @@ pub async fn apply_stream(
 ) -> Result<(), BoxError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
 
+    // A spawned task does not inherit the current span, so the worker is
+    // instrumented explicitly. The Layer 3 demo runs both participants and the
+    // sequencer in one process, and this span is how a reader tells them apart.
+    //
+    // ERROR, not INFO or WARN. A span's level says when it should be recorded, and a
+    // node's identity is significant whenever anything is, so no *level* filter
+    // excludes this one. A filter that names targets does: `RUST_LOG=altcanton_sync=debug`
+    // disables every target it does not name, this span included. So a span is not
+    // a guarantee of identity, which is why every event that has a node in scope
+    // carries it as a field, `altcanton-view`'s included.
+    //
+    // The `node` field on every event below is what actually guarantees the
+    // identity. The span is the convenience: a consumer that does not project span
+    // fields onto events — a compact formatter, an OTLP exporter — sees only fields.
+    //
+    // There is no per-sequence span. Every event carries `seq` as a field, and
+    // `apply_sequenced` puts the same field on its own events, so the sequence is
+    // there without wrapping each message's body in its own future.
+    // `parent: None` rather than relying on every caller spawning this future. An
+    // async fn's body runs on first poll, so a caller that spawns it is safe today;
+    // one that awaits it from inside a span would nest every apply event under that
+    // span for the node's whole life. `apply_stream` is public and 3d adds a
+    // mediator. `sequencer.rs` carries the same guard for the same reason.
+    let node = tracing::error_span!(parent: None, "participant", node = %id);
+    // The drain loop below reports the queue overrun and cannot borrow `id`, which
+    // moves into the worker.
+    let node_id = id.clone();
+
     // Serial worker: apply in arrival (sequence) order. It returns early only
     // when a store write fails.
-    let mut worker = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            match codec::decode_bytes(&msg.payload) {
-                Ok(txn) => match apply_sequenced(&store, msg.sequence, &txn, &parties).await {
-                    Ok(outcome) => {
-                        match &outcome {
-                            ApplyOutcome::Applied => println!("[{}] applied seq={}", id, msg.sequence),
-                            ApplyOutcome::Skipped => {}
-                            ApplyOutcome::Rejected(r) => {
-                                eprintln!("[{}] rejected seq={}: {}", id, msg.sequence, r)
+    let mut worker = tokio::spawn(
+        async move {
+            while let Some(msg) = rx.recv().await {
+                match codec::decode_bytes(&msg.payload) {
+                    Ok(txn) => match apply_sequenced(&store, msg.sequence, &txn, &parties).await {
+                        Ok(outcome) => {
+                            match &outcome {
+                                ApplyOutcome::Applied => {
+                                    tracing::info!(node = %id, seq = msg.sequence, "applied")
+                                }
+                                ApplyOutcome::Skipped => {
+                                    tracing::debug!(node = %id, seq = msg.sequence, "skipped")
+                                }
+                                // `node` is a field as well as the span's. The span
+                                // above reaches this event at every level, and the
+                                // field is what keeps the event readable on its own
+                                // if that ever stops being true.
+                                ApplyOutcome::Rejected(r) => tracing::warn!(
+                                    node = %id,
+                                    seq = msg.sequence,
+                                    reason = %r,
+                                    "rejected"
+                                ),
                             }
+                            // A submitting request waits on this. `send` fails only when
+                            // nothing is subscribed, which is the ordinary case for a
+                            // participant that never submits.
+                            let _ = outcomes.send((msg.sequence, outcome));
                         }
-                        // A submitting request waits on this. `send` fails only when
-                        // nothing is subscribed, which is the ordinary case for a
-                        // participant that never submits.
-                        let _ = outcomes.send((msg.sequence, outcome));
+                        // A store failure leaves this sequence unapplied and the
+                        // watermark unmoved. Delivery is live-only, so nothing
+                        // redelivers it, and the next success would advance the
+                        // watermark past it. Stop rather than lose it in silence.
+                        //
+                        // Both the event and the returned error are wanted. The error
+                        // is the process's dying message on a terminal; the event is
+                        // what reaches a reader of the stream.
+                        Err(e) => {
+                            tracing::error!(
+                                node = %id,
+                                seq = msg.sequence,
+                                error = ?e,
+                                "store error"
+                            );
+                            return Err(format!(
+                                "[{}] store error at seq {}: {:?}",
+                                id, msg.sequence, e
+                            ));
+                        }
+                    },
+                    // The sequencer hands every subscriber the same bytes, so an
+                    // undecodable payload is the sender's problem, not this node's.
+                    // No outcome is published for this sequence: a well-formed submission
+                    // always encodes, so this arm never fires for a request this node's
+                    // own submission service is waiting on. That request waits on the
+                    // sequence it encoded itself, and the wait's timeout is the client's,
+                    // per the spec — not this loop's, so there is nothing here to answer.
+                    //
+                    // The watermark still has to move. It was delivered; it just held
+                    // nothing to apply. Left behind, the next sequence reads as a hole
+                    // and `apply_sequenced` stops the node for a delivery that was never
+                    // missed — so one sender's malformed bytes would take down every
+                    // store-backed participant, which is the opposite of what the
+                    // paragraph above says this arm is for.
+                    Err(e) => {
+                        tracing::warn!(
+                            node = %id,
+                            seq = msg.sequence,
+                            error = %e,
+                            "undecodable payload"
+                        );
+                        if let Err(store_err) = record_skipped(&store, msg.sequence).await {
+                            tracing::error!(
+                                node = %id,
+                                seq = msg.sequence,
+                                error = ?store_err,
+                                "store error"
+                            );
+                            return Err(format!(
+                                "[{}] store error at seq {}: {:?}",
+                                id, msg.sequence, store_err
+                            ));
+                        }
                     }
-                    // A store failure leaves this sequence unapplied and the
-                    // watermark unmoved. Delivery is live-only, so nothing
-                    // redelivers it, and the next success would advance the
-                    // watermark past it. Stop rather than lose it in silence.
-                    Err(e) => return Err(format!("[{}] store error at seq {}: {:?}", id, msg.sequence, e)),
-                },
-                // The sequencer hands every subscriber the same bytes, so an
-                // undecodable payload is the sender's problem, not this node's.
-                // No outcome is published for this sequence: a well-formed submission
-                // always encodes, so this arm never fires for a request this node's
-                // own submission service is waiting on. That request waits on the
-                // sequence it encoded itself, and the wait's timeout is the client's,
-                // per the spec — not this loop's, so there is nothing here to answer.
-                Err(e) => eprintln!("[{}] undecodable payload seq={}: {}", id, msg.sequence, e),
+                }
             }
+            Ok(())
         }
-        Ok(())
-    });
+        .instrument(node.clone()),
+    );
 
     // Drain the stream promptly. Watch the worker at the same time, so a failed
     // apply stops the node now instead of waiting for the next message to arrive.
     loop {
         tokio::select! {
-            incoming = stream.message() => match incoming? {
+            // Two ways this subscription ends, and they are different events.
+            // A transport fault answers `Err`. A reaped subscriber answers `Ok(None)`
+            // instead: the sequencer drops its `Subscriber`'s sender, the
+            // `ReceiverStream` behind the gRPC service yields `None`, and the stream
+            // ends cleanly. Reaping is the common one, so the arm below matters more
+            // than this one.
+            //
+            // Neither may be silent. The participant binary surfaces an `Err` through
+            // `main`, but the demo drops these join handles and never awaits them, so
+            // a node would die showing only a lower witnessed count.
+            incoming = stream.message() => match incoming.inspect_err(|e| {
+                tracing::error!(parent: &node, node = %node_id, error = %e, "subscription failed");
+            })? {
                 Some(msg) => match tx.try_send(msg) {
                     Ok(()) => {}
                     // Durable catch-up is deferred, so a full queue is an error
-                    // rather than silent loss.
-                    Err(TrySendError::Full(_)) => return Err("participant apply queue overrun".into()),
+                    // rather than silent loss. `parent: &node` attaches the event to
+                    // the span explicitly: only the worker's future was instrumented,
+                    // and this drain loop is not inside it.
+                    Err(TrySendError::Full(_)) => {
+                        tracing::error!(parent: &node, node = %node_id, "apply queue overrun");
+                        return Err("participant apply queue overrun".into());
+                    }
                     // The worker is gone; await it below for the real cause.
                     Err(TrySendError::Closed(_)) => break,
                 },
-                None => break,
+                // Delivery is live-only, so this node now applies nothing more,
+                // whatever the sequencer keeps ordering. WARN rather than ERROR
+                // because an orderly sequencer shutdown ends here too, and this
+                // participant cannot tell the two apart: the sequencer knows which
+                // it was — `reason=full` against `reason=closed` — but that fact is
+                // in the other process.
+                //
+                // The consequence is that a participant reaped for lag exits 0, and
+                // a supervisor does not restart it. Issue #61 carries that; changing
+                // the exit code is a behaviour change, not an observability one.
+                None => {
+                    tracing::warn!(parent: &node, node = %node_id, "subscription ended");
+                    break;
+                }
             },
             finished = &mut worker => {
                 finished?.map_err(|e| -> BoxError { e.into() })?;

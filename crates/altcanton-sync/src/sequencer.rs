@@ -2,9 +2,29 @@
 //! monotonic counter and the subscriber set; all submits/subscribes reach it
 //! over an mpsc, so there is exactly one global order and every subscriber
 //! observes it identically.
+//!
+//! **The actor writes an event per submit, and that write can block it.** The
+//! subscriber writes to stderr synchronously, so a reader that stops draining a
+//! pipe stalls global ordering for every participant. `try_send`'s promise below
+//! covers the fan-out, not the whole body.
+//!
+//! **This is reachable in the default configuration.** `sequenced` is INFO and the
+//! default filter is INFO, so piping this binary's stderr into a consumer that
+//! blocks is enough. It was not reachable by default while the default was WARN,
+//! which is the premise issue #62 was filed under. Issue #62 carries the fix, a
+//! non-blocking writer, and now carries the corrected premise too.
 
 use altcanton_proto::SequencedMessage;
 use tokio::sync::{mpsc, oneshot};
+use tracing::Instrument;
+
+/// What this process calls itself in the event stream. A constant, because one
+/// process runs one sequencer — but a field all the same, so that every event in
+/// this project carries `node` whatever the consumer does with span context. The
+/// Layer 3 demo runs this actor and both participants in one process.
+///
+/// Public because `main.rs` reports its own startup and must use the same name.
+pub const SYNCHRONIZER: &str = "synchronizer";
 
 enum Command {
     Submit {
@@ -37,7 +57,23 @@ impl SequencerHandle {
     /// subscriber whose channel fills is dropped rather than stalling ordering.
     pub fn spawn(sub_capacity: usize) -> SequencerHandle {
         let (cmds, rx) = mpsc::channel(1024);
-        tokio::spawn(run(rx));
+        // A spawned task does not inherit the current span, so the actor gets its
+        // own. The Layer 3 demo runs this and both participants in one process, and
+        // the span is how a reader tells their events apart.
+        //
+        // ERROR, not INFO or WARN. A span's level says when it should be recorded, and a
+        // node's identity is significant whenever anything is, so no *level* filter
+        // excludes this one. A filter that names targets does: `RUST_LOG=altcanton_sync=debug`
+        // disables every target it does not name, this span included. So a span is not
+        // a guarantee of identity, which is why every event that has a node in scope
+        // carries it as a field, `altcanton-view`'s included.
+        // `parent: None` rather than relying on where this line sits. Without it the
+        // span takes whatever span is current in the caller, for the actor's whole
+        // life. No caller is inside a span today, but `spawn` is public and 3d adds
+        // a mediator.
+        tokio::spawn(
+            run(rx).instrument(tracing::error_span!(parent: None, "sequencer")),
+        );
         SequencerHandle { cmds, sub_capacity }
     }
 
@@ -72,6 +108,8 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
     while let Some(cmd) = rx.recv().await {
         match cmd {
             Command::Subscribe { subscriber, tx, ack } => {
+                // Before the push: `subscriber` moves into `Subscriber`.
+                tracing::info!(node = SYNCHRONIZER, subscriber = %subscriber, "subscribed");
                 subs.push(Subscriber { id: subscriber, tx });
                 let _ = ack.send(());
             }
@@ -79,6 +117,14 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 let sequence = next;
                 next += 1;
                 let msg = SequencedMessage { sequence, sender, payload };
+                // Read off `msg`: `sender` and `payload` moved into it above.
+                tracing::info!(
+                    node = SYNCHRONIZER,
+                    seq = msg.sequence,
+                    sender = %msg.sender,
+                    bytes = msg.payload.len(),
+                    "sequenced"
+                );
                 // Fan out in sequence order. `try_send` never blocks the actor:
                 // a subscriber whose bounded channel is Full, or that has hung up
                 // (Closed), is dropped and logged — it cannot stall the global
@@ -93,8 +139,35 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 // lifecycle — is a 3b concern (per the Layer 3 decomposition).
                 subs.retain(|s| match s.tx.try_send(msg.clone()) {
                     Ok(()) => true,
-                    Err(_) => {
-                        eprintln!("sequencer: dropping subscriber {} (channel full or closed)", s.id);
+                    Err(e) => {
+                        // The two causes are not the same event. `Full` means a
+                        // subscriber fell behind and is now losing the ledger.
+                        // `Closed` means it hung up, which is orderly. A reader of a
+                        // 3d multi-node trace has to tell data loss from a normal
+                        // disconnect, so the discriminant is a field.
+                        //
+                        // Both at WARN, and the `reason` field is what separates
+                        // them. An earlier revision put `closed` at INFO, on the
+                        // argument that a subscriber which hung up did so on
+                        // purpose. It need not have: a participant killed by
+                        // SIGKILL, by the OOM killer, or by a dropped link presents
+                        // to this actor as `Closed` too. A reap is the only record
+                        // either process keeps of that, so it does not get a level
+                        // that says nothing is wrong.
+                        //
+                        // `full` means the subscriber fell behind and is losing the
+                        // ledger. `closed` means it went away, for a reason this
+                        // actor cannot know.
+                        let reason = match e {
+                            mpsc::error::TrySendError::Full(_) => "full",
+                            mpsc::error::TrySendError::Closed(_) => "closed",
+                        };
+                        tracing::warn!(
+                            node = SYNCHRONIZER,
+                            subscriber = %s.id,
+                            reason,
+                            "dropping subscriber"
+                        );
                         false
                     }
                 });

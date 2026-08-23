@@ -1,0 +1,338 @@
+//! What one submission says about itself.
+//!
+//! A request crosses the service, the sequencer and this participant's own apply
+//! loop. Sub-project 3d adds the mediator to that path, so the span that ties the
+//! three together is what makes a wrong verdict readable.
+//!
+//! Needs Docker and the WASM fixtures (`just build-contracts`). One test in this
+//! file on purpose: `set_global_default` takes effect once per process.
+//!
+//! The harness helpers below are copied from `apply_loop.rs` rather than shared
+//! through a `tests/common/mod.rs`. That extraction would rewrite three test
+//! files this branch otherwise leaves alone, so it is filed as a follow-up.
+
+use altcanton_model::PartyId;
+use altcanton_participant::{client, run};
+use altcanton_proto::SequencerServer;
+use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_view::ParticipantStore;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::Server;
+
+/// Anchored to the manifest rather than the working directory. cargo sets the cwd
+/// to the package root, so a bare relative path works under `cargo test` and breaks
+/// when the binary is run straight from `target/debug/deps/`, as a debugger does.
+/// `apply_loop.rs` still carries the bare form; issue #59 covers both, because the
+/// shared harness it proposes is where this constant belongs.
+const COUNTER_WASM: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
+
+/// A writer the test can read back. `tracing_subscriber` accepts any
+/// `Fn() -> impl Write` as its writer factory, so a clone per event is enough.
+#[derive(Clone)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn events(buffer: &Buffer) -> Vec<serde_json::Value> {
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    captured
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
+        .collect()
+}
+
+fn with_message<'a>(events: &'a [serde_json::Value], message: &str) -> Vec<&'a serde_json::Value> {
+    events.iter().filter(|e| e["fields"]["message"] == message).collect()
+}
+
+async fn start_sequencer() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let svc = SequencerService::new(handle);
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SequencerServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
+    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    store.bootstrap().await.unwrap();
+    (container, store)
+}
+
+/// A participant with both halves running: the apply loop, and the submission
+/// service in front of it. Mirrors what `main.rs` wires together.
+async fn start_participant(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
+    use altcanton_proto::participant::submission_server::SubmissionServer;
+    let inner = store.inner.clone();
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let submission_outcomes = outcomes.subscribe();
+    let mut c = client::connect(seq_addr.to_string()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    tokio::spawn(run::apply_stream(
+        stream,
+        store,
+        "p1".to_string(),
+        vec![PartyId("alice".into())],
+        outcomes,
+    ));
+    let svc = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(),
+        vec!["alice".to_string()],
+        inner,
+        components,
+        c,
+        submission_outcomes,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SubmissionServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!(
+        "http://{addr}"
+    ))
+    .await
+    .unwrap()
+}
+
+/// A create aimed at a package this participant did not register.
+fn create_in_package(module: &str, owner: &str) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    use altcanton_proto::transaction as tx;
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: module.into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![tx::FieldEntry {
+                    key: "owner".into(),
+                    value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                }],
+            }),
+        })),
+    }
+}
+
+fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    use altcanton_proto::transaction as tx;
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments {
+                fields: vec![
+                    tx::FieldEntry {
+                        key: "owner".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                    },
+                    tx::FieldEntry {
+                        key: "count".into(),
+                        value: Some(tx::Value { v: Some(tx::value::V::Int(count)) }),
+                    },
+                ],
+            }),
+        })),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
+    let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
+    let writer = buffer.clone();
+    // Scoped to this project's targets rather than a bare max level. These
+    // assertions match on `fields.message` alone, so an unscoped capture would be
+    // correct only for as long as no dependency emits an event by the same name.
+    // It also keeps the buffer small: bollard, hyper, h2, tonic, neo4rs and a
+    // wasmtime compile all run under this subscriber.
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "altcanton_sync=debug,altcanton_participant=debug,altcanton_view=debug",
+        ))
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut client = start_participant(&addr, store, components).await;
+
+    let response = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_counter("alice", 1)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    let after_submit = events(&buffer);
+
+    let submitted = with_message(&after_submit, "submitted");
+    assert_eq!(submitted.len(), 1, "one event for the one request");
+    assert_eq!(
+        submitted[0]["fields"]["seq"], response.sequence,
+        "the event's sequence is the one the client was told"
+    );
+    assert_eq!(submitted[0]["span"]["name"], "submit");
+    assert_eq!(submitted[0]["span"]["node"], "p1");
+    assert_eq!(
+        submitted[0]["span"]["seq"], response.sequence,
+        "the sequence goes on the span too: the JSON writer emits a span's fields and \
+         its name but never an id, so nothing else pairs two concurrent submissions \
+         with their outcomes"
+    );
+    assert_eq!(
+        submitted[0]["fields"]["node"], "p1",
+        "a consumer that does not project span fields onto events sees only fields"
+    );
+    assert_eq!(
+        submitted[0]["span"]["act_as"], "alice",
+        "a consumer filtering by party must not have to re-parse Rust Debug syntax"
+    );
+
+    // The same sequence appears on the apply loop's own event, under its own span.
+    // That pair is the correlation 3d needs: one submission, two actors, one number.
+    let applied = with_message(&after_submit, "applied");
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0]["fields"]["seq"], response.sequence);
+    assert_eq!(applied[0]["span"]["name"], "participant");
+
+    // A second request, this one refused. Four faults end this path and each is a
+    // `Status`; before the review that closed this, three of the four answered the
+    // client and wrote nothing at all.
+    let refused = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["mallory".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_counter("mallory", 1)],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+
+    let after_refusal = events(&buffer);
+    let failed = with_message(&after_refusal, "request failed");
+    assert_eq!(failed.len(), 1, "a request refused in silence is the thing this closes");
+    assert_eq!(
+        failed[0]["level"], "INFO",
+        "the level says how far the request got: this one was rejected before the node \
+         did anything"
+    );
+    assert_eq!(failed[0]["fields"]["node"], "p1");
+    assert_eq!(
+        failed[0]["fields"]["code"], "InvalidArgument",
+        "one event covers all four faults, so the code is what tells them apart"
+    );
+    assert_eq!(
+        failed[0]["fields"]["act_as"], "mallory",
+        "the parties are a field as well as the span's, so the event stands alone"
+    );
+    // The label survives. A field named `message` would have replaced it, because
+    // that is where tracing puts the event's own text and a JSON reader keeps the
+    // last duplicate key.
+    assert!(
+        failed[0]["fields"]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("mallory")),
+        "the status text belongs under `detail`: {:?}",
+        failed[0]
+    );
+
+    // The other half of the split. This participant registered only `counter`, so a
+    // create for another package is a misconfigured node rather than a bad request,
+    // and it must stay above the default filter. Without this, widening the
+    // client-error set would drop a node fault below WARN and the suite would pass.
+    let misconfigured = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_in_package("nosuch", "alice")],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(misconfigured.code(), tonic::Code::FailedPrecondition);
+
+    let after_misconfig = events(&buffer);
+    let node_faults: Vec<&serde_json::Value> = with_message(&after_misconfig, "request failed")
+        .into_iter()
+        .filter(|e| e["fields"]["code"] == "FailedPrecondition")
+        .collect();
+    assert_eq!(node_faults.len(), 1);
+    assert_eq!(
+        node_faults[0]["level"], "WARN",
+        "this node began work and could not finish, which is what WARN means here"
+    );
+
+    // The level comes from how far the request got, not from its status code. The
+    // interpreter raises `ExErr::Reject` for a guest that fails a precondition, and
+    // `status_of` maps that to `InvalidArgument` — the same code a malformed request
+    // carries. A create for `counter#Counter` missing its `count` field reaches that
+    // path: it passes `validate_request` and fails inside the guest.
+    let after_validation = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_in_package("counter", "alice")],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        after_validation.code(),
+        tonic::Code::InvalidArgument,
+        "the premise: this carries the same code a malformed request does"
+    );
+
+    let latest = events(&buffer);
+    let interpreter_faults: Vec<&serde_json::Value> = with_message(&latest, "request failed")
+        .into_iter()
+        .filter(|e| e["fields"]["code"] == "InvalidArgument")
+        .collect();
+    // Two events now carry `InvalidArgument`: the `mallory` request, which failed
+    // validation, and this one, which failed inside the guest. That they share a
+    // code is the whole reason the split cannot be made from the code.
+    assert_eq!(interpreter_faults.len(), 2, "both faults carry the same status code");
+    let levels: Vec<&str> =
+        interpreter_faults.iter().map(|e| e["level"].as_str().unwrap()).collect();
+    assert_eq!(
+        levels,
+        vec!["INFO", "WARN"],
+        "one was rejected before the node did anything and one failed inside the guest, \
+         though tonic gives both the same code — which is why the level cannot be read \
+         off the code"
+    );
+}
+

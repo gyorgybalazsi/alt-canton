@@ -5,5 +5,5 @@
 pub mod pipeline;
 pub mod store;
 
-pub use pipeline::{apply_sequenced, ApplyOutcome};
+pub use pipeline::{apply_sequenced, record_skipped, ApplyOutcome};
 pub use store::ParticipantStore;

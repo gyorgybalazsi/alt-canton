@@ -129,23 +129,8 @@ pub async fn apply_sequenced(
     tx: &Transaction,
     parties: &[PartyId],
 ) -> Result<ApplyOutcome, StoreError> {
-    // Idempotency / ordering (watermark).
-    let applied = store.applied_seq().await?;
-    if (seq as i64) <= applied {
+    if let Position::AlreadyPassed = check_watermark(store, seq).await? {
         return Ok(ApplyOutcome::Skipped);
-    }
-    // A gap means this participant missed messages it can never get back:
-    // delivery is live-only and there is no catch-up. Advancing the watermark
-    // over the hole would claim progress it never made, and everything before
-    // the hole would then be skipped for good. A fresh store is exempt, because
-    // a participant that subscribes to a running network legitimately starts
-    // part-way through (spec section 11).
-    if applied >= 0 && seq as i64 > applied + 1 {
-        return Err(StoreError::Backend(format!(
-            "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
-            applied + 1,
-            seq as i64 - 1,
-        )));
     }
 
     // Prefetch snapshot of externally-referenced contracts.
@@ -159,20 +144,29 @@ pub async fn apply_sequenced(
         }
     }
     if witnessed.is_empty() {
+        tracing::debug!(node = %store.node, seq, "skipped: not witnessed");
         set_applied(store, seq).await?; // record progress even for no-op
         return Ok(ApplyOutcome::Skipped);
     }
+    tracing::debug!(node = %store.node, seq, witnessed = witnessed.len(), "projected");
 
     // Validate against the partial snapshot (tolerant consistency + root authz).
+    //
+    // Each gate names itself at DEBUG and the apply loop reports the rejection at
+    // WARN. One transaction produces one warning and one debug line, and neither
+    // restates the other's level.
     if let Err(r) = check_root_authorization(tx) {
+        tracing::debug!(node = %store.node, seq, gate = "root_authorization", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
     }
     if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
+        tracing::debug!(node = %store.node, seq, gate = "consistency", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
     }
     if let Err(r) = check_payloads(tx, &witnessed) {
+        tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(r));
     }
@@ -184,14 +178,91 @@ pub async fn apply_sequenced(
     let held = store.snapshot_for(&creates).await?;
     for cid in &creates {
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
+            let reason = format!("contract {} already exists in this store", cid.0);
+            tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
             set_applied(store, seq).await?;
-            return Ok(ApplyOutcome::Rejected(format!("contract {} already exists in this store", cid.0)));
+            return Ok(ApplyOutcome::Rejected(reason));
         }
     }
 
     // Apply: materialize the witnessed sub-DAG.
     write_projection(store, seq, tx, &witnessed, &snapshot).await?;
     Ok(ApplyOutcome::Applied)
+}
+
+/// Where a delivered sequence sits against this store's watermark.
+enum Position {
+    /// At or below the watermark: already accounted for, so do nothing.
+    AlreadyPassed,
+    /// Exactly the next one expected, or the first this store has ever seen.
+    Next,
+}
+
+/// The watermark guard both entry points must pass before they move it.
+///
+/// It lives in one place because it has two callers and they must not diverge:
+/// `record_skipped` once wrote the watermark unconditionally, so a participant
+/// restarting against a persisted store could jump it forward over sequences it
+/// never saw, if the first message after resubscribing happened not to decode.
+/// The gap check below exists to stop exactly that.
+async fn check_watermark(store: &ParticipantStore, seq: u64) -> Result<Position, StoreError> {
+    let applied = store.applied_seq().await?;
+    if (seq as i64) <= applied {
+        tracing::debug!(node = %store.node, seq, applied, "skipped: below the watermark");
+        return Ok(Position::AlreadyPassed);
+    }
+    // A gap means this participant missed messages it can never get back:
+    // delivery is live-only and there is no catch-up. Advancing the watermark
+    // over the hole would claim progress it never made, and everything before
+    // the hole would then be skipped for good. A fresh store is exempt, because
+    // a participant that subscribes to a running network legitimately starts
+    // part-way through (spec section 11).
+    if applied >= 0 && seq as i64 > applied + 1 {
+        // Named here, because the apply loop reports every `StoreError` under one
+        // label, `store error`. This one is not the store's fault, and an operator
+        // reading that label alone goes to Neo4j for a delivery problem.
+        //
+        // `node` comes from the store rather than the surrounding span. A filter
+        // that names targets — `RUST_LOG=altcanton_view=debug` — disables every
+        // target it does not name, the apply loop's span included, and this event
+        // would then arrive anonymous into a demo running two participants.
+        tracing::error!(
+            node = %store.node,
+            seq,
+            applied,
+            missing_from = applied + 1,
+            missing_to = seq as i64 - 1,
+            "sequence gap: this store applied nothing for these sequences and cannot recover them"
+        );
+        return Err(StoreError::Backend(format!(
+            "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
+            applied + 1,
+            seq as i64 - 1,
+        )));
+    }
+    Ok(Position::Next)
+}
+
+/// Account for a sequence that was delivered but produced nothing to apply.
+///
+/// The apply loop calls this for a payload it could not decode. Without it the
+/// watermark stays behind, the next delivered sequence looks like a hole, and
+/// `apply_sequenced` stops the node for a delivery that was never missed. One
+/// sender's malformed bytes would take down every store-backed participant on
+/// the network — which is the opposite of the apply loop's own rule that an
+/// undecodable payload is the sender's problem, not this node's.
+///
+/// It is the same bookkeeping `ApplyOutcome::Skipped` already does for a
+/// transaction this participant does not witness: nothing applied, progress
+/// recorded.
+/// It passes the same watermark guard `apply_sequenced` does, and for the same
+/// reason: an unconditional write here would let a restarted participant jump its
+/// watermark over sequences it never received.
+pub async fn record_skipped(store: &ParticipantStore, seq: u64) -> Result<(), StoreError> {
+    match check_watermark(store, seq).await? {
+        Position::AlreadyPassed => Ok(()),
+        Position::Next => set_applied(store, seq).await,
+    }
 }
 
 /// Advance the watermark. The counter holds the *next expected* sequence, so it

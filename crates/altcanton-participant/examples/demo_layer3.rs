@@ -63,6 +63,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -530,6 +532,40 @@ async fn describe(
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
+    // The demo's own narration stays on stdout as `println!`. This stream is
+    // separate and goes to stderr, so `just demo-layer3-up 2>/dev/null` reads as a
+    // story on its own. Left together in a terminal the two interleave, which is
+    // the price of the INFO default.
+    //
+    // The same block as both binaries. See crates/altcanton-sync/src/main.rs for
+    // why there is no shared helper.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
+    // neo4rs talks at INFO about its connection pool — eight lines per demo run
+    // about pool sizes and new connections, none of them about the ledger. This
+    // cuts that target to WARN, which keeps every warning it raises: the
+    // client-side-routing notice, and the two that matter, telling an operator that
+    // a store URI's embedded credentials and its path are being ignored. An earlier
+    // revision used `neo4rs=error` here and lost those two.
+    //
+    // Applied only when RUST_LOG carries directives, so the variable stays
+    // authoritative. Tested for a non-empty value rather than for presence:
+    // `RUST_LOG=` is set but supplies nothing, and `from_env_lossy` then yields the
+    // same filter as an unset one. Matching on presence alone would drop this cut
+    // for a shell wrapper or a compose file that exports the name empty.
+    let filter = match std::env::var("RUST_LOG") {
+        Ok(directives) if !directives.trim().is_empty() => filter,
+        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+    };
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
+        .init();
+
     let alice_uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7687".into());
     let bob_uri = std::env::var("BOB_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7688".into());
     let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
@@ -542,8 +578,8 @@ async fn main() -> Result<(), BoxError> {
     println!("stylesheet:    http://localhost:{guide_port}/demo.grass");
     println!("alice's store: {alice_uri}");
     println!("bob's store:   {bob_uri}");
-    let alice_store = ParticipantStore::connect(&alice_uri, &user, &pass).await?;
-    let bob_store = ParticipantStore::connect(&bob_uri, &user, &pass).await?;
+    let alice_store = ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?;
+    let bob_store = ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?;
     alice_store.bootstrap().await?;
     bob_store.bootstrap().await?;
 
@@ -579,14 +615,14 @@ async fn main() -> Result<(), BoxError> {
     // below and leaves them live while it parks, so it never aborts these.
     let _alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
-        ParticipantStore::connect(&alice_uri, &user, &pass).await?,
+        ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
         alice_outcomes,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
-        ParticipantStore::connect(&bob_uri, &user, &pass).await?,
+        ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
         bob_outcomes,

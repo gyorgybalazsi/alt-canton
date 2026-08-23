@@ -80,6 +80,36 @@ count looks exactly like tests that were lost.
   `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
 - **The two `scalar_to_bolt` copies are still duplicated**, and they differ in style. Both gained
   a `Timestamp` arm. Spec §19.1 decision 1 covers the dedup.
+- **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
+  the default is `info`, so an unconfigured run reports what each node did as well as what went
+  wrong. A node that says nothing did nothing. Each binary builds its own subscriber inline in
+  `main`; there is no shared helper, and the three copies are identical.
+- **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
+  `just demo-layer3-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+- **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
+  event that has a node in scope carries `node` as a field of its own — at every level, not
+  only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names
+  targets disables every target it does not name: under `RUST_LOG=altcanton_view=debug` the
+  apply loop's span is not recorded at all, and an event relying on it arrives anonymous.
+  `altcanton-view/tests/pipeline.rs` pins exactly that case.
+- **All three identity spans — `sequencer`, `participant`, `submit` — are `error_span!`,
+  deliberately. Do not lower them.** A span's level says when it should be *recorded*, and a
+  node's identity is significant whenever anything is, so no *level* filter drops one. Three
+  review rounds found anonymous events because these spans sat lower.
+- **The default cuts `neo4rs` to WARN, and must not cut it further.** That target talks at INFO
+  about its connection pool — eight lines per demo run about pool sizes and new connections, none
+  of them about the ledger. Cutting to WARN drops those and keeps every warning it raises,
+  including the two that matter: a store URI's embedded credentials being ignored, and its path
+  being ignored. An earlier revision used `neo4rs=error` and lost both. The directive applies only
+  when `RUST_LOG` is unset, so the variable stays authoritative.
+- **Two lines can reach stderr without being JSON.** A config error leaves `main` through `?` and
+  Rust's `Termination` writes `Error: <Debug>` itself. An unparseable `RUST_LOG` makes
+  `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd level shows
+  neither events nor a machine-readable reason.
+- **A test that captures events sets `set_global_default`, so it gets a file to itself.** That is
+  why `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each hold one test.
+  `altcanton-view`'s gate test uses the thread-local `set_default` instead, so it can live beside
+  the other pipeline tests.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
 

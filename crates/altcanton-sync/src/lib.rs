@@ -6,5 +6,5 @@ pub mod sequencer;
 pub mod service;
 
 pub use config::SyncConfig;
-pub use sequencer::SequencerHandle;
+pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;

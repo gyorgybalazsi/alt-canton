@@ -20,6 +20,10 @@ a broadcast channel, and each request filters that stream for its own sequence.
 - **Baseline:** `main` at `023fb6c`. Branch `feature/layer3-3c-service`.
 - **No CI exists, and Copilot review is unavailable.** Every quality claim rests on a local run
   whose output you paste.
+- **Superseded: the suite runs in SIX groups now, not five.** `altcanton-participant` takes its
+  own group at `--test-threads=1`. `CLAUDE.md` carries the current commands; follow those, not
+  the block below. Running the participant inside the workspace group starts a Neo4j container
+  per test in parallel, which is the startup-timeout failure this very constraint warns about.
 - **Run the suite in five groups, never one command.** Three need Docker, and running two Docker
   groups at once produces `WaitContainer(StartupTimeout)` failures that read like code faults:
   ```sh
