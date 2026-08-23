@@ -9,68 +9,71 @@ this file is short.
 
 ## Where things stand — 2026-08-23
 
-**3c is done**, on `feature/layer3-3c-service`. The participant now serves a `Submission` gRPC
-service. A client submits commands to one participant. The participant interprets them against
-its own store. It submits the result to the sequencer. It waits for its own apply loop to process
-that sequence. It reports the outcome. `crates/altcanton-proto/proto/participant.proto` carries
-the wire, and `docs/contract-language.md` now names it beside `interp.rs`'s `Command` as
-something a client assembles.
+**Structured logging is done**, on `feature/structured-logging`, branched from `main` at
+`4492b54`. The nine `println!`/`eprintln!` calls on the Layer 3 service path are now `tracing`
+events. Each binary builds a JSON subscriber inline in `main`, writing newline-delimited events
+to stderr. `RUST_LOG` selects the level and the default is `warn`.
 
-**The demo now drives through the service.** `demo_layer3.rs` submits every command over gRPC
-instead of calling the interpreter directly. It still produces five transactions with one
-rejection, at `seq=4`. Alice witnesses 4 of 5 and bob 3 of 5, unchanged.
+**Three spans carry identity.** `sequencer` wraps the synchronizer's actor. `participant` wraps a
+participant's apply loop and holds a `node` field. `submit` wraps one request and holds `node` and
+`act_as`. The Layer 3 demo runs all three logical nodes as tokio tasks in one process, so a span
+is the only thing that tells their events apart.
 
-**Four pieces carry the wiring.** `--listen <host:port>` binds the service. It requires
-`--store-uri` and at least one `--component`. `--component <package>=<path>` registers a package
-and its wasm component. It is repeatable. `Neo4jStore` derives `Clone`, so the service holds an owned
-store handle that shares the apply loop's connection pool rather than opening a second one.
-`apply_stream` takes a new `broadcast::Sender<(u64, ApplyOutcome)>`. The
-apply loop publishes each sequence's outcome on it. The service holds a `broadcast::Receiver`
-of the same channel and resubscribes per request, so the apply loop holds the last sender. A
-sender kept beside it would keep the channel open for the service's whole life, and a request
-waiting on a loop that has stopped could never fail with `Aborted`.
-`altcanton_proto::codec::args_to_proto` and `proto_to_args` are now public, for the same
-request the service decodes and the transaction it builds.
+**Measured on a demo run at `RUST_LOG=info`:** 22 events under the `participant` span and 14 under
+`sequencer`. Sequence 2 reads as one `sequenced` event followed by two `applied` events, one per
+participant. That is the correlation sub-project 3d needs to debug an aggregated verdict.
 
-**This closes issue #15.** `main.rs` rejects `--submit` once `--store-uri` is set, because the
-3b view path owns the subscription and never returns. Before 3c, that left a participant with a
-store unable to submit at all. The submission service closes that gap: a participant with a
-store now takes commands over gRPC.
+**Every WARN and ERROR repeats the node identity as a field.** The spans are INFO, and an INFO
+span is not recorded at the default level, so a rejection carrying only a span would not say
+which node rejected. A sabotage proved it: dropping `node = %id` from the `rejected` event takes
+that field to `null` while the event itself still fires.
 
-**Issue #54 records an accepted trade, not a fix.** A client supplies the 32-byte seed a request
-commits with. A colliding seed lets a client choose the contract ids it produces. The issue
-names why that is accepted rather than closed.
+**The default filter also quiets one dependency.** neo4rs warns once per connection that it does
+not do client-side routing. This project connects to one local instance, so that names a risk
+which cannot occur. Measured: a demo run wrote six JSON lines with `RUST_LOG` unset, four of them
+that warning. It now writes two, both real rejections, one per node. The directive applies only
+when `RUST_LOG` is unset, so the variable stays authoritative.
 
-**The suite runs in six groups now, not five.** `altcanton-participant` takes its own group at
-`--test-threads=1`. Its `tests/apply_loop.rs` starts a Neo4j container per test and six tests
-now do, which the workspace group would have run in parallel. `CLAUDE.md` carries the commands.
+**The demo's narration is byte-identical** to a run before the change. Its per-sequence `applied`
+lines are gone on purpose: they were INFO-level facts, and `transactions witnessed: 4 of 5` is
+what proves the claim. Alice still witnesses 4 of 5 and bob 3 of 5, and `Shared` is still
+`4e894b13447621f98a02aad1c8d8c9629cacd3d20800c6ad987670f6d1110c61`.
 
-Measured at `4e786e1`, and green in all six groups:
+**Four assertions were each proved able to fail** before being trusted: deleting the `sequenced`
+event, downgrading the reaped-subscriber warning to INFO, deleting the `rejected` event, dropping
+its `node` field, mislabelling the root-authorization gate, and reporting `sequence + 1` from the
+submission service. Each turned the intended assertion red, not a neighbouring one.
 
-| Group | Now | Before, `023fb6c` |
+Measured at this branch's head, and green in all six groups:
+
+| Group | Now | Before, `4492b54` |
 |---|---|---|
-| non-Docker workspace, participant excluded | 244 passed, 0 failed, 5 ignored | 248, 0, 0 |
-| `altcanton-participant` | 31 passed | in the workspace group |
-| `altcanton-store` | 18 passed | 17 |
-| `altcanton-view` | 21 passed | 21 |
+| non-Docker workspace, participant excluded | 245 passed, 0 failed, 5 ignored | 244, 0, 5 |
+| `altcanton-participant` | 34 passed | 32 |
+| `altcanton-store` | 18 passed | 18 |
+| `altcanton-view` | 22 passed | 21 |
 | `altcanton-ledger` | 6 passed | 6 |
 | `just test-contracts` | 8 passed | 8 |
 | `just lint` | exit 0, 7 warnings | the same 7, same files |
 
-The five ignored are `ignore` doc-tests in `altcanton-contract` and
-`altcanton-contract-macros`, four of them in `guest.rs` and `lib.rs`. The `023fb6c` column
-records zero ignored, which this run does not reproduce and did not re-measure.
+**The `Before` column is derived, not run.** Every group was measured at this branch's head. The
+`Before` figures are those numbers minus a delta counted exactly: `git ls-tree` at `4492b54` and
+at this head gives 9 versus 10 test functions in `altcanton-sync`, 32 versus 34 in
+`altcanton-participant`, and 21 versus 22 in `altcanton-view`, with `altcanton-store` and
+`altcanton-ledger` unmoved. Those four are the tests this branch adds, and every group is green,
+so no existing test changed state.
 
-`altcanton-store` gains one test, `a_cloned_store_reads_what_the_original_wrote`, pinning the new
-`Clone` impl.
+**The participant's `Before` reads 32, not the 31 this file carried previously.** That 31 was
+measured at `4e786e1`, before 3c's last review commits added a test, so it was never the
+merge-base number. `just sabotage` regenerates its table unchanged, because none of the four new
+tests names a `create_args` helper.
 
-**Two test files are new since `023fb6c`, not three.** `crates/altcanton-participant/tests/submission.rs`
-holds 8 tests and runs in the participant group. `crates/altcanton-proto/tests/participant_wire.rs`
-holds 5 tests and runs in the workspace group. `git diff --diff-filter=A --name-only 023fb6c HEAD
--- crates/` names those two and no other test file.
-
-**`crates/altcanton-participant/tests/apply_loop.rs` is not new.** It existed at `023fb6c` with
-one test, and it holds six now. That growth is why the participant needs its own group.
+**What is not covered, and why.** The three subscriber blocks have no assertion, because they are
+inline in each `main` and there is no function to call. Both halves were measured against the real
+binary instead: `RUST_LOG=info` writes one JSON line naming the listen address, and `RUST_LOG`
+unset writes zero bytes. Six DEBUG events in `altcanton-view` and two ERROR events in the apply
+loop have no assertion, and that is accepted — they are diagnostics, and a wrong one costs a
+confused reader rather than a wrong verdict.
 
 ## What is next
 
@@ -78,10 +81,14 @@ one test, and it holds six now. That growth is why the participant needs its own
   issue #30 on purpose**: a WIT rename rebuilds six committed `.wasm` fixtures, and a fixture
   diff means nothing while the build embeds an absolute path. Do not start the rename first.
 - Then **3d**.
+- **Two follow-ups this branch filed.** Issue #58: `altcanton-store::commit`'s rollback is
+  silent, and that crate emits nothing. Issue #59: six test files now duplicate their harness
+  helpers instead of sharing a `tests/common/mod.rs`.
 - Open issues carry the rest: #56, #55, #54, #47, #41, #39, #38, #37, #30, #16.
 - **Spec §19.1 decision 2 was answered no.** The deferred payload-encoding decision gets no
   GitHub issue of its own. The merged spec and the CHANGELOG record the closure, and an issue
   opened only to close it adds nothing.
+
 
 ## Evidence the tests can fail
 

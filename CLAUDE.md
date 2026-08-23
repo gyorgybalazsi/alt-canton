@@ -80,6 +80,22 @@ count looks exactly like tests that were lost.
   `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
 - **The two `scalar_to_bolt` copies are still duplicated**, and they differ in style. Both gained
   a `Timestamp` arm. Spec §19.1 decision 1 covers the dedup.
+- **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
+  the default is `warn`, so an unconfigured run is quiet. Each binary builds its own subscriber
+  inline in `main`; there is no shared helper, and the three copies must stay identical.
+- **A WARN or an ERROR event repeats the node identity as a field.** The `sequencer`,
+  `participant` and `submit` spans are INFO, and an INFO span is not recorded at the default
+  level. An event that names its node only through a span is unreadable in the demo, where three
+  nodes share one process.
+- **The default filter quiets `neo4rs` below ERROR, and only when `RUST_LOG` is unset.** It warns
+  once per connection that it does not do client-side routing, which cannot happen against one
+  local instance. Setting `RUST_LOG` at all restores it, so the variable stays authoritative.
+- **A test that captures events sets `set_global_default`, so it gets a file to itself.** That is
+  why `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each hold one test.
+  `altcanton-view`'s gate test uses the thread-local `set_default` instead, so it can live beside
+  the other pipeline tests.
+- **The demo's narration is `println!` on stdout, and must stay that way.** The event stream is
+  stderr. Mixing them makes `just demo-layer3-up` unreadable.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
 
