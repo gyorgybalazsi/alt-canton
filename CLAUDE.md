@@ -110,8 +110,6 @@ count looks exactly like tests that were lost.
   why `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each hold one test.
   `altcanton-view`'s gate test uses the thread-local `set_default` instead, so it can live beside
   the other pipeline tests.
-- **The demo's narration is `println!` on stdout, and must stay that way.** The event stream is
-  stderr. Mixing them makes `just demo-layer3-up` unreadable.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
 

@@ -12,7 +12,8 @@ this file is short.
 **Structured logging is done**, on `feature/structured-logging`, branched from `main` at
 `4492b54`. The nine `println!`/`eprintln!` calls on the Layer 3 service path are now `tracing`
 events. Each binary builds a JSON subscriber inline in `main`, writing newline-delimited events
-to stderr. `RUST_LOG` selects the level and the default is `warn`.
+to stderr. `RUST_LOG` selects the level and the default is `info` — see "The pilot's decision on the
+default level" below, which is the authoritative statement.
 
 **Three spans carry identity.** `sequencer` wraps the synchronizer's actor. `participant` wraps a
 participant's apply loop and holds a `node` field. `submit` wraps one request and holds `node` and
@@ -33,13 +34,12 @@ both halves — the span really is `null` under that filter, and the event is re
 **The three identity spans are `error_span!` all the same, and must not be lowered.** No *level*
 filter drops one. Three review rounds found anonymous events because they sat lower.
 
-**No dependency is suppressed, and that reverses an earlier call in this branch.** The first
-commits quieted `neo4rs` below ERROR, to drop its once-per-connection notice about client-side
-routing — four lines per demo run against two real rejections. A directive silences a whole
-target, and that one also hid two genuine misconfiguration signals: neo4rs warns when a store
-URI's embedded credentials are ignored, and when its path is. Suppressing a real signal to save
-four harmless lines is the wrong trade, so a demo run writes six JSON lines at the default level
-again, four of them that notice.
+**`neo4rs` is cut to WARN, and must not be cut further.** The first commits used
+`neo4rs=error`, to drop its once-per-connection notice about client-side routing. A directive
+silences a whole target, and that one also hid two genuine misconfiguration signals: neo4rs warns
+when a store URI's embedded credentials are ignored, and when its path is. The cut is `warn` now,
+which drops only the eight connection-pool lines it writes at INFO and keeps every warning. **Do
+not remove the directive** — the decision section below records why it is there.
 
 **The demo's narration is byte-identical** to a run before the change. Its per-sequence `applied`
 lines are gone on purpose: they were INFO-level facts, and `transactions witnessed: 4 of 5` is
@@ -214,9 +214,10 @@ aggregates on that field and a mistyped literal would have shipped silently.
 
 **Issue #62 carries the one worth knowing about.** The subscriber writes to stderr synchronously,
 and the sequencer emits an event per submit from inside the single ordering actor. Under
-`RUST_LOG=info` a reader that stops draining a pipe stalls global ordering. It costs nothing at
-the default level, where nothing on that path fires. The fix is a non-blocking writer, which
-trades dropped events for the block and deserves its own decision.
+`RUST_LOG=info` a reader that stops draining a pipe stalls global ordering. **Raising the default
+to INFO made that reachable without configuring anything**, which is not the premise #62 was
+filed under; the issue now says so. The fix is a non-blocking writer, which trades dropped events
+for the block and deserves its own decision.
 
 **A tenth review round found a real bug, and this branch's own test had been arranged so it
 could not show.** The apply loop did not advance its watermark for a payload it could not decode.
@@ -278,6 +279,32 @@ processes.
 **The cost is the demo.** Its narration is stdout and the events are stderr, so in a terminal the
 two interleave. `just demo-layer3-up 2>/dev/null` reads the story alone, and `1>/dev/null` reads
 the events alone. The narration itself is byte-identical to a run before this branch.
+
+**A twelfth review round found no functional bug and eight things, all fixed.** One mattered.
+The client-versus-node level split judged by `Status::code()`, and `InvalidArgument` cannot draw
+that line: `status_of` maps `ExErr::Reject` to it, and the interpreter raises `Reject` for a guest
+that fails a precondition or returns a bad result. A node started with a stale `--component` was
+reporting its own misconfiguration at INFO, under a label meaning the caller got it wrong.
+
+**The split judges by origin now.** `validate_request` is the one step that examines the request
+itself, so a failure of it is the client's and every failure after it is not. The test proves the
+distinction is real: two events now carry `InvalidArgument`, one from validation at INFO and one
+from the guest at WARN, and reverting to the code-based split turns it red.
+
+`request failed` also carries `seq` as a field where one exists, not only on the span — the
+branch's own rule is that the field is the guarantee.
+
+**Five stale claims, all created by the commit that raised the default.** The top of this file
+still said the default was `warn`, and several paragraphs cite the top as authoritative. It also
+still said no dependency is suppressed, which would have led the next session to delete the
+`neo4rs=warn` directive that CLAUDE.md says to keep. The 3a path's comment still told an operator
+to set `RUST_LOG=info` and go read an open question that is now closed. And CLAUDE.md had two
+bullets saying the same thing about stdout and stderr.
+
+**Issue #62's premise changed with it**, which is the one worth a second look. The synchronizer's
+per-submit stderr write can stall global ordering, and while the default was `warn` no event on
+that path fired unconfigured. At `info` it does, so the stall is reachable with no configuration.
+The issue carries the correction.
 
 ## What is next
 

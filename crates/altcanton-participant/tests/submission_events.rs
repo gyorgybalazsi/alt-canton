@@ -296,4 +296,44 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
         node_faults[0]["level"], "WARN",
         "a package this participant has no component for is its own misconfiguration"
     );
+
+    // The classification is by origin, not by status code. The interpreter raises
+    // `ExErr::Reject` for a guest that fails a precondition or returns a bad result,
+    // and `status_of` maps that to `InvalidArgument` — the same code a malformed
+    // request carries. A code-based split would therefore report this participant's
+    // own component fault under a label reserved for the caller's mistake. A create
+    // for `counter#Counter` missing its `count` field reaches that path: it passes
+    // `validate_request` and fails inside the guest.
+    let after_validation = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".to_string()],
+            seed: vec![0u8; 32],
+            commands: vec![create_in_package("counter", "alice")],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        after_validation.code(),
+        tonic::Code::InvalidArgument,
+        "the premise: this carries the same code a malformed request does"
+    );
+
+    let latest = events(&buffer);
+    let interpreter_faults: Vec<&serde_json::Value> = with_message(&latest, "request failed")
+        .into_iter()
+        .filter(|e| e["fields"]["code"] == "InvalidArgument")
+        .collect();
+    // Two events now carry `InvalidArgument`: the `mallory` request, which failed
+    // validation, and this one, which failed inside the guest. That they share a
+    // code is the whole reason the split cannot be made from the code.
+    assert_eq!(interpreter_faults.len(), 2, "both faults carry the same status code");
+    let levels: Vec<&str> =
+        interpreter_faults.iter().map(|e| e["level"].as_str().unwrap()).collect();
+    assert_eq!(
+        levels,
+        vec!["INFO", "WARN"],
+        "the client's own mistake is INFO and this node's component fault is WARN, \
+         though tonic gives both the same code"
+    );
 }
+

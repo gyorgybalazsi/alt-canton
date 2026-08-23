@@ -206,10 +206,31 @@ impl Submission for SubmissionService {
         // held across the awaits below does not compile. The language enforces this
         // rather than a style rule.
         async move {
+            let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
+            // Judged here, and only here. This is the one step that examines the
+            // request itself, so a failure of it is the client's own — and every
+            // failure after it is not. Classifying by `Status::code()` instead cannot
+            // draw that line: `status_of` maps `ExErr::Reject` to `InvalidArgument`
+            // too, and the interpreter raises `Reject` for a guest that traps on a
+            // precondition or returns a bad result. A node started with a stale
+            // `--component` would then report its own misconfiguration under a label
+            // reserved for the caller's mistake.
+            let validated = validate_request(request, &hosted);
+            let from_client = validated.is_err();
+            // The sequence, once one exists. `request failed` carries it as a field
+            // as well as on the span, because the span is a convenience and the field
+            // is the guarantee — a consumer that does not project span fields onto
+            // events could not otherwise pair a failure with its submission.
+            //
+            // A `Mutex` rather than a `Cell`: the block below borrows it across an
+            // await, and tonic needs this future `Send`, which needs the borrowed
+            // value `Sync`. One uncontended lock on a path that already runs a wasm
+            // compile and two gRPC hops.
+            let sequenced_at = std::sync::Mutex::new(None::<u64>);
+
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
-            let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
-            let (submitters, seed, commands) = validate_request(request, &hosted)?;
+            let (submitters, seed, commands) = validated?;
 
             // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
             // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
@@ -239,6 +260,7 @@ impl Submission for SubmissionService {
                     .await
                     .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
             tracing::Span::current().record("seq", sequence);
+            *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
             tracing::info!(node = %self.id, seq = sequence, "submitted");
 
             let outcome = wait_for_outcome(&mut rx, sequence).await?;
@@ -256,42 +278,41 @@ impl Submission for SubmissionService {
             // so naming a field that would replace "request failed" with the status
             // text and make the label unreachable.
             if let Err(status) = &result {
-                // Split by whose fault it is, and only where the code can tell.
-                // `InvalidArgument` means the request did not parse or named a party
-                // this node does not host — the client's own mistake and routine
-                // here, so it reports at INFO. Both levels are visible at the default
-                // now, so this is not about volume: it is so that anything a reader
-                // filters or alerts on at WARN is a fault of this node's.
+                // INFO when the client got it wrong, WARN when this node did. Both
+                // levels are visible at the default, so this is not about volume: it
+                // is so that anything a reader filters or alerts on at WARN is a
+                // fault of this node's.
                 //
                 // A client looping a bad request still writes one line per attempt,
                 // carrying its own unbounded `act_as` and `detail`. Nothing here
                 // bounds that.
                 //
-                // `NotFound` is deliberately NOT on that side, though a client can
-                // certainly cause it by naming an archived contract. It is also how
-                // a node-side fault presents: a participant that has not yet applied
-                // a create, or rejected it, answers `NotFound` for a contract the
-                // ledger holds. The interpreter cannot tell those apart, so this
-                // cannot either, and a judgement that cannot separate two situations
-                // must not claim to. It stays WARN, because the node serving wrong
-                // answers is the costlier of the two to miss.
-                let client_error = status.code() == tonic::Code::InvalidArgument;
-                if client_error {
-                    tracing::info!(
+                // Three arms rather than four: a client fault is always a validation
+                // fault, and validation runs before anything is sequenced.
+                let seq_now = *sequenced_at.lock().expect("not poisoned");
+                match (from_client, seq_now) {
+                    (true, _) => tracing::info!(
                         node = %self.id,
                         act_as = %act_as,
                         code = ?status.code(),
                         detail = %status.message(),
                         "request failed"
-                    );
-                } else {
-                    tracing::warn!(
+                    ),
+                    (false, None) => tracing::warn!(
                         node = %self.id,
                         act_as = %act_as,
                         code = ?status.code(),
                         detail = %status.message(),
                         "request failed"
-                    );
+                    ),
+                    (false, Some(seq)) => tracing::warn!(
+                        node = %self.id,
+                        act_as = %act_as,
+                        seq,
+                        code = ?status.code(),
+                        detail = %status.message(),
+                        "request failed"
+                    ),
                 }
             }
             result

@@ -5,10 +5,14 @@
 //!
 //! **The actor writes an event per submit, and that write can block it.** The
 //! subscriber writes to stderr synchronously, so a reader that stops draining a
-//! pipe stalls global ordering for every participant. It costs nothing at the
-//! default level, where no event on this path fires. `try_send`'s promise below
-//! covers the fan-out, not the whole body. Issue #62 carries the fix, which is a
-//! non-blocking writer.
+//! pipe stalls global ordering for every participant. `try_send`'s promise below
+//! covers the fan-out, not the whole body.
+//!
+//! **This is reachable in the default configuration.** `sequenced` is INFO and the
+//! default filter is INFO, so piping this binary's stderr into a consumer that
+//! blocks is enough. It was not reachable by default while the default was WARN,
+//! which is the premise issue #62 was filed under. Issue #62 carries the fix, a
+//! non-blocking writer, and now carries the corrected premise too.
 
 use altcanton_proto::SequencedMessage;
 use tokio::sync::{mpsc, oneshot};

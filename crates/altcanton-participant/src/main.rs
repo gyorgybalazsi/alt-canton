@@ -134,11 +134,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 3a behaviour: subscribe first (live-only), so the node observes its own
     // submission in the ordered stream, then report what arrives.
     //
-    // Every event below is INFO, and the default filter is WARN, so an unconfigured
-    // run of this path prints nothing at all. That path's whole purpose is showing
-    // what arrives, so run it as `RUST_LOG=info altcanton-participant --id ...`.
-    // Recorded rather than fixed: raising the default is the pilot's decision 4, and
-    // HANDOVER.md carries the open question.
+    // Every event below is INFO, and so is the default filter. This path's whole
+    // output is one event per delivered message, and it printing nothing on an
+    // unconfigured run is what settled the default level — see HANDOVER.md, "The
+    // pilot's decision on the default level".
     let mut stream = c
         .subscribe(SubscribeRequest { subscriber: cfg.id.clone() })
         .await?
