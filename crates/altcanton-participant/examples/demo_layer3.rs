@@ -549,10 +549,14 @@ async fn main() -> Result<(), BoxError> {
     // a store URI's embedded credentials and its path are being ignored. An earlier
     // revision used `neo4rs=error` here and lost those two.
     //
-    // Applied only when RUST_LOG is unset, so the variable stays authoritative.
-    let filter = match std::env::var_os("RUST_LOG") {
-        Some(_) => filter,
-        None => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+    // Applied only when RUST_LOG carries directives, so the variable stays
+    // authoritative. Tested for a non-empty value rather than for presence:
+    // `RUST_LOG=` is set but supplies nothing, and `from_env_lossy` then yields the
+    // same filter as an unset one. Matching on presence alone would drop this cut
+    // for a shell wrapper or a compose file that exports the name empty.
+    let filter = match std::env::var("RUST_LOG") {
+        Ok(directives) if !directives.trim().is_empty() => filter,
+        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
     };
     tracing_subscriber::fmt()
         .json()

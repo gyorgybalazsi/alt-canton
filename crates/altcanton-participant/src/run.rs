@@ -2,6 +2,13 @@
 //! bounded channel; a single serial task applies each transaction in sequence
 //! order so the participant is never dropped by the sequencer mid-stream (3a's
 //! slow-subscriber isolation). Local-queue overrun surfaces as an error.
+//!
+//! **The worker writes an event per sequence, and that write can block it.** The
+//! subscriber writes to stderr synchronously, and every event below is INFO or
+//! above, so a reader that stops draining a pipe stalls this apply loop at the
+//! default filter. Delivery is live-only, so what the sequencer orders meanwhile
+//! is not queued for this node. Issue #62 carries the fix, a non-blocking writer,
+//! and covers the sequencer and the submission service for the same reason.
 
 use altcanton_model::PartyId;
 use altcanton_proto::{codec, SequencerClient, SubscribeRequest};

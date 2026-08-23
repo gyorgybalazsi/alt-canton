@@ -249,8 +249,8 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     assert_eq!(failed.len(), 1, "a request refused in silence is the thing this closes");
     assert_eq!(
         failed[0]["level"], "INFO",
-        "a client naming a party this node does not host made its own mistake; WARN is \
-         the default filter, and a looping client would write one warning per attempt"
+        "the level says how far the request got: this one was rejected before the node \
+         did anything"
     );
     assert_eq!(failed[0]["fields"]["node"], "p1");
     assert_eq!(
@@ -294,16 +294,14 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     assert_eq!(node_faults.len(), 1);
     assert_eq!(
         node_faults[0]["level"], "WARN",
-        "a package this participant has no component for is its own misconfiguration"
+        "this node began work and could not finish, which is what WARN means here"
     );
 
-    // The classification is by origin, not by status code. The interpreter raises
-    // `ExErr::Reject` for a guest that fails a precondition or returns a bad result,
-    // and `status_of` maps that to `InvalidArgument` — the same code a malformed
-    // request carries. A code-based split would therefore report this participant's
-    // own component fault under a label reserved for the caller's mistake. A create
-    // for `counter#Counter` missing its `count` field reaches that path: it passes
-    // `validate_request` and fails inside the guest.
+    // The level comes from how far the request got, not from its status code. The
+    // interpreter raises `ExErr::Reject` for a guest that fails a precondition, and
+    // `status_of` maps that to `InvalidArgument` — the same code a malformed request
+    // carries. A create for `counter#Counter` missing its `count` field reaches that
+    // path: it passes `validate_request` and fails inside the guest.
     let after_validation = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
             act_as: vec!["alice".to_string()],
@@ -332,8 +330,9 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     assert_eq!(
         levels,
         vec!["INFO", "WARN"],
-        "the client's own mistake is INFO and this node's component fault is WARN, \
-         though tonic gives both the same code"
+        "one was rejected before the node did anything and one failed inside the guest, \
+         though tonic gives both the same code — which is why the level cannot be read \
+         off the code"
     );
 }
 

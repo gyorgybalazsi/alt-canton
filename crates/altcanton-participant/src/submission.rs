@@ -1,5 +1,9 @@
 //! The 3c submission service: one tonic server on `--listen`, serving `Submission`.
 //!
+//! **A request writes events on its own path, synchronously to stderr.** A reader
+//! that stops draining a pipe stalls the tonic worker thread serving it. Issue #62
+//! carries that, and issue #63 carries the volume a client can drive through it.
+//!
 //! *The service* is that server. *A request* is one in-flight `SubmitCommands`
 //! exchange inside it — tonic's own noun. A request is not a process and not a
 //! thread: tonic serves it inside a tokio task, and the runtime may move that task
@@ -208,13 +212,13 @@ impl Submission for SubmissionService {
         async move {
             let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
             // Judged here, and only here. This is the one step that examines the
-            // request itself, so a failure of it is the client's own — and every
-            // failure after it is not. Classifying by `Status::code()` instead cannot
-            // draw that line: `status_of` maps `ExErr::Reject` to `InvalidArgument`
-            // too, and the interpreter raises `Reject` for a guest that traps on a
-            // precondition or returns a bad result. A node started with a stale
-            // `--component` would then report its own misconfiguration under a label
-            // reserved for the caller's mistake.
+            // request without doing anything, so its verdict is the one thing about
+            // blame this code actually knows.
+            //
+            // Classifying by `Status::code()` instead cannot draw any line at all:
+            // `status_of` maps `ExErr::Reject` to `InvalidArgument`, the same code a
+            // malformed request carries, and the interpreter raises `Reject` for a
+            // guest that fails a precondition or returns a bad result.
             let validated = validate_request(request, &hosted);
             let from_client = validated.is_err();
             // The sequence, once one exists. `request failed` carries it as a field
@@ -278,17 +282,25 @@ impl Submission for SubmissionService {
             // so naming a field that would replace "request failed" with the status
             // text and make the label unreachable.
             if let Err(status) = &result {
-                // INFO when the client got it wrong, WARN when this node did. Both
-                // levels are visible at the default, so this is not about volume: it
-                // is so that anything a reader filters or alerts on at WARN is a
-                // fault of this node's.
+                // **The level says how far the request got, not whose fault it
+                // was.** INFO means this node rejected it before doing anything.
+                // WARN means this node began work and could not finish.
                 //
-                // A client looping a bad request still writes one line per attempt,
-                // carrying its own unbounded `act_as` and `detail`. Nothing here
-                // bounds that.
+                // Blame is deliberately not claimed, because after validation it is
+                // undecidable here. A client exercising a mistyped contract id gets
+                // `NotFound` from the interpreter; so does a participant that has not
+                // yet applied the create. A guest that fails a precondition on the
+                // client's own argument values gets `Reject`; so does a node running
+                // a stale `--component`. Each pair is one code from two situations,
+                // and nothing on this path separates them. **Do not build an alert
+                // rule that reads WARN here as "this node is broken".**
                 //
-                // Three arms rather than four: a client fault is always a validation
-                // fault, and validation runs before anything is sequenced.
+                // A client looping a bad request writes one line per attempt,
+                // carrying its own unbounded `act_as` and `detail`. Issue #63 carries
+                // that; nothing here bounds it.
+                //
+                // Three arms rather than four: validation runs before anything is
+                // sequenced, so the INFO case never has a sequence.
                 let seq_now = *sequenced_at.lock().expect("not poisoned");
                 match (from_client, seq_now) {
                     (true, _) => tracing::info!(

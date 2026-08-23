@@ -306,6 +306,29 @@ per-submit stderr write can stall global ordering, and while the default was `wa
 that path fired unconfigured. At `info` it does, so the stall is reachable with no configuration.
 The issue carries the correction.
 
+**A thirteenth review round found no functional bug and five things, all fixed. The first is the
+same lesson for a third time.** The level split still claimed blame, and after validation this
+code cannot know it. A client exercising a mistyped contract id gets `NotFound` from the
+interpreter; so does a participant that has not yet applied the create. A guest failing a
+precondition on the client's own argument values gets `Reject`; so does a node running a stale
+`--component`. Each pair is one code from two situations.
+
+**So the level says how far the request got, not whose fault it was.** INFO means this node
+rejected it before doing anything. WARN means this node began work and could not finish. That is
+knowable; blame is not. The comment says so, and says not to build an alert rule reading WARN as
+"this node is broken".
+
+**`RUST_LOG=` set but empty skipped the `neo4rs` cut.** `var_os` answers `Some("")`, while
+`from_env_lossy` treats an empty value as no directives at all — so the run supplied nothing and
+still lost the cut. Measured both ways on a demo run: 33 JSON lines with 8 of pool chatter before,
+25 with none after. A shell wrapper or a compose file exporting the name empty is the ordinary way
+to hit it.
+
+**Two conceded gaps got dispositions, which the discipline requires.** Issue #63 carries the
+unbounded volume and content a client can drive through `request failed`. Issue #62 widened: the
+synchronous stderr write is on the participant's apply loop and its request path too, not only the
+sequencer's ordering actor, and both modules now name it where their writes are.
+
 ## What is next
 
 - **Issue #50** — `leaf` and `path` name a tree the payload no longer has. **Sequenced behind
