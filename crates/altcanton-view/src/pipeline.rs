@@ -132,6 +132,7 @@ pub async fn apply_sequenced(
     // Idempotency / ordering (watermark).
     let applied = store.applied_seq().await?;
     if (seq as i64) <= applied {
+        tracing::debug!(seq, applied, "skipped: below the watermark");
         return Ok(ApplyOutcome::Skipped);
     }
     // A gap means this participant missed messages it can never get back:
@@ -159,20 +160,29 @@ pub async fn apply_sequenced(
         }
     }
     if witnessed.is_empty() {
+        tracing::debug!(seq, "skipped: not witnessed");
         set_applied(store, seq).await?; // record progress even for no-op
         return Ok(ApplyOutcome::Skipped);
     }
+    tracing::debug!(seq, witnessed = witnessed.len(), "projected");
 
     // Validate against the partial snapshot (tolerant consistency + root authz).
+    //
+    // Each gate names itself at DEBUG and the apply loop reports the rejection at
+    // WARN. One transaction produces one warning and one debug line, and neither
+    // restates the other's level.
     if let Err(r) = check_root_authorization(tx) {
+        tracing::debug!(seq, gate = "root_authorization", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
     }
     if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
+        tracing::debug!(seq, gate = "consistency", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(format!("{}", r)));
     }
     if let Err(r) = check_payloads(tx, &witnessed) {
+        tracing::debug!(seq, gate = "payload", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(r));
     }
@@ -184,8 +194,10 @@ pub async fn apply_sequenced(
     let held = store.snapshot_for(&creates).await?;
     for cid in &creates {
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
+            let reason = format!("contract {} already exists in this store", cid.0);
+            tracing::debug!(seq, gate = "duplicate_contract", reason = %reason, "rejecting");
             set_applied(store, seq).await?;
-            return Ok(ApplyOutcome::Rejected(format!("contract {} already exists in this store", cid.0)));
+            return Ok(ApplyOutcome::Rejected(reason));
         }
     }
 

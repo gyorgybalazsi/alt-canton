@@ -475,3 +475,59 @@ async fn a_fresh_store_may_start_part_way_through_the_stream() {
     ));
     assert_eq!(store.applied_seq().await.unwrap(), 7);
 }
+
+/// Four gates can reject a transaction and the apply loop reports only that one
+/// did. Without the `gate` field, finding out which one means reading the reason
+/// string, and a reason string is prose that changes. 3d aggregates these
+/// verdicts across participants, so which gate fired is the question.
+///
+/// `set_default` rather than `set_global_default`: it is thread-local, so this
+/// test does not disturb the others in this file, which run in parallel.
+#[tokio::test]
+async fn a_rejection_names_the_gate_that_fired() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    // Signed by alice, submitted by bob, witnessed by alice as a signatory. This
+    // is `root_unauthorized_is_rejected`'s transaction, driven for its event.
+    let mut tx = create_tx("c0", "alice");
+    tx.submitters = vec![PartyId("bob".into())];
+
+    let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+
+    let outcome = {
+        let _default = tracing::subscriber::set_default(subscriber);
+        apply_sequenced(&store, 0, &tx, &alice).await.unwrap()
+    };
+    assert!(matches!(outcome, ApplyOutcome::Rejected(_)));
+
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let rejecting: Vec<serde_json::Value> = captured
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|e| e["fields"]["message"] == "rejecting")
+        .collect();
+    assert_eq!(rejecting.len(), 1, "one gate fires, and it says so once");
+    assert_eq!(rejecting[0]["fields"]["gate"], "root_authorization");
+    assert_eq!(rejecting[0]["fields"]["seq"], 0);
+}
