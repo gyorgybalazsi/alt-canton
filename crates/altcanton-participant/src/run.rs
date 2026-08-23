@@ -9,7 +9,9 @@ use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
 use tokio::sync::mpsc::error::TrySendError;
 use tonic::transport::Channel;
 
-const QUEUE: usize = 1024;
+/// The apply queue's depth. The 3c outcome broadcast matches it: a smaller channel
+/// could lag a waiting request while the apply loop itself is healthy.
+pub const QUEUE: usize = 1024;
 
 // `Send + Sync` so callers can spawn the loop onto another task.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -29,22 +31,13 @@ pub async fn subscribe(
         .into_inner())
 }
 
-pub async fn subscribe_and_apply(
-    mut client: SequencerClient<Channel>,
-    store: ParticipantStore,
-    id: String,
-    parties: Vec<PartyId>,
-) -> Result<(), BoxError> {
-    let stream = subscribe(&mut client, &id).await?;
-    apply_stream(stream, store, id, parties).await
-}
-
 /// Drain an already-registered subscription and apply each message in order.
 pub async fn apply_stream(
     mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
+    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
 ) -> Result<(), BoxError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
 
@@ -54,9 +47,19 @@ pub async fn apply_stream(
         while let Some(msg) = rx.recv().await {
             match codec::decode_bytes(&msg.payload) {
                 Ok(txn) => match apply_sequenced(&store, msg.sequence, &txn, &parties).await {
-                    Ok(ApplyOutcome::Applied) => println!("[{}] applied seq={}", id, msg.sequence),
-                    Ok(ApplyOutcome::Skipped) => {}
-                    Ok(ApplyOutcome::Rejected(r)) => eprintln!("[{}] rejected seq={}: {}", id, msg.sequence, r),
+                    Ok(outcome) => {
+                        match &outcome {
+                            ApplyOutcome::Applied => println!("[{}] applied seq={}", id, msg.sequence),
+                            ApplyOutcome::Skipped => {}
+                            ApplyOutcome::Rejected(r) => {
+                                eprintln!("[{}] rejected seq={}: {}", id, msg.sequence, r)
+                            }
+                        }
+                        // A submitting request waits on this. `send` fails only when
+                        // nothing is subscribed, which is the ordinary case for a
+                        // participant that never submits.
+                        let _ = outcomes.send((msg.sequence, outcome));
+                    }
                     // A store failure leaves this sequence unapplied and the
                     // watermark unmoved. Delivery is live-only, so nothing
                     // redelivers it, and the next success would advance the
@@ -65,6 +68,11 @@ pub async fn apply_stream(
                 },
                 // The sequencer hands every subscriber the same bytes, so an
                 // undecodable payload is the sender's problem, not this node's.
+                // No outcome is published for this sequence: a well-formed submission
+                // always encodes, so this arm never fires for a request this node's
+                // own submission service is waiting on. That request waits on the
+                // sequence it encoded itself, and the wait's timeout is the client's,
+                // per the spec — not this loop's, so there is nothing here to answer.
                 Err(e) => eprintln!("[{}] undecodable payload seq={}: {}", id, msg.sequence, e),
             }
         }

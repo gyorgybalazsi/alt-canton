@@ -1,0 +1,65 @@
+syntax = "proto3";
+package altcanton.participant;
+
+import "transaction.proto";
+
+// A client submits commands to one participant. The participant interprets them
+// against its own view, submits the result for global ordering, and reports what
+// its own view then did. The outcome is local: there is no global verdict before 3d.
+service Submission {
+  rpc SubmitCommands(SubmitCommandsRequest) returns (SubmitCommandsResponse);
+}
+
+message SubmitCommandsRequest {
+  repeated string act_as = 1;      // the parties the client acts as
+  bytes seed = 2;                  // exactly 32 bytes, client-supplied
+  repeated Command commands = 3;   // at least one
+}
+
+message Command {
+  oneof kind {
+    CreateCommand create = 1;
+    ExerciseCommand exercise = 2;
+    FetchCommand fetch = 3;
+  }
+}
+
+message CreateCommand {
+  altcanton.transaction.CodeRef code_ref = 1;
+  Arguments arguments = 2;
+}
+
+message ExerciseCommand {
+  string target = 1;
+  string choice = 2;
+  Arguments argument = 3;
+  // The choice's template. Optional, because the target's own code ref stands when
+  // the client does not claim one. The host compares a claim it does receive.
+  optional altcanton.transaction.CodeRef code_ref = 4;
+}
+
+message FetchCommand {
+  string target = 1;
+  repeated string actors = 2;
+}
+
+// No message field may need Rust code to construct. That rule keeps a client in
+// another language possible without a schema-discovery RPC; see the spec, section 4.
+message Arguments {
+  repeated altcanton.transaction.FieldEntry fields = 1;
+}
+
+message SubmitCommandsResponse {
+  uint64 sequence = 1;   // the sequence the sequencer assigned, set for every outcome
+  Outcome outcome = 2;
+  string reason = 3;     // set only when outcome is REJECTED
+}
+
+// Mirrors altcanton_view::ApplyOutcome. UNSPECIFIED holds tag 0 deliberately:
+// proto3 reads an unset enum field as its zero value.
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  APPLIED = 1;
+  REJECTED = 2;
+  SKIPPED = 3;
+}

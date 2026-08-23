@@ -210,6 +210,7 @@ impl ContractReader for EmptyReader {
     fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
 }
 
+#[derive(Debug)]
 pub enum Command {
     Create { code_ref: CodeRef, args: FieldMap },
     /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It

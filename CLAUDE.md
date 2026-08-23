@@ -35,17 +35,22 @@ Verified, not aspirational. `just --list` is the full set.
 - Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
 - Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
 
-**Run the suite in five groups, never one command.** Three need Docker, and running two
+**Run the suite in six groups, never one command.** Four need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
 faults:
 
 ```sh
-cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger
+cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant
+cargo test -p altcanton-participant -- --test-threads=1
 cargo test -p altcanton-store -- --test-threads=3
 cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
 just test-contracts
 ```
+
+**`altcanton-participant` runs at one thread.** Its `tests/apply_loop.rs` starts a Neo4j
+container per test, and six tests now do. Left in the workspace group they run in parallel,
+which is the startup-timeout failure above.
 
 **Sum the counts with a whole-line pattern.** `grep -oE '^test result: ok\. [0-9]+ passed'`.
 An `awk` field split undercounts, because a crate runs several targets, and a quietly low

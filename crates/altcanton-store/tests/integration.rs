@@ -438,3 +438,28 @@ async fn a_payload_field_named_tmp_tx_is_rejected() {
     let err = store.commit(&tx).await.unwrap_err();
     assert!(format!("{err:?}").contains("tmp_tx"), "{err:?}");
 }
+
+/// The 3c submission service holds one store and clones it into an `Rc` per request,
+/// so a clone must share the connection pool rather than open a second one. This
+/// proves a clone can read what the original committed; it does not by itself prove
+/// the pool is shared — a clone that opened a second pool against the same database
+/// would pass it identically. The real guarantee is `Neo4jStore`'s `#[derive(Clone)]`
+/// over `neo4rs::Graph`, which is reference-counted over a `deadpool` pool, and
+/// `Clone` is a sync trait, so no implementation of it could open a connection.
+#[tokio::test]
+async fn a_cloned_store_reads_what_the_original_wrote() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: fm!{"x" => 1i64} })
+    ] };
+    // `commit` derives the stored id; the one in the `Create` is not it.
+    let committed = store.commit(&tx).await.unwrap();
+    let cid = committed.contract_ids[0].clone();
+
+    let twin = store.clone();
+    let row = twin.resolve_contract(&cid).await.unwrap().unwrap();
+    assert_eq!(row.arguments, fm!{"x" => 1i64});
+}
