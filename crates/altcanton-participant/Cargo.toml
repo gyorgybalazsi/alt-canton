@@ -14,6 +14,8 @@ altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
 tokio = { workspace = true }
 tonic = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 # The `disclosure` package's templates, so `examples/demo_layer3.rs` builds its commands from the
@@ -28,6 +30,9 @@ tokio-stream = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 neo4rs = { workspace = true }
+# Reading back the JSON the event tests capture. The 3c plan removed serde_json
+# from the runtime dependencies on purpose, and nothing on that path needs it back.
+serde_json = { workspace = true }
 
 [[bin]]
 name = "altcanton-participant"

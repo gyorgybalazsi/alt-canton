@@ -103,11 +103,14 @@ dependencies = [
  "anyhow",
  "disclosure-lib",
  "neo4rs",
+ "serde_json",
  "testcontainers",
  "testcontainers-modules",
  "tokio",
  "tokio-stream",
  "tonic",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
