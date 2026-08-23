@@ -246,6 +246,25 @@ second reader path for bare `block_on`. The pilot chose the per-request interpre
 2026-08-23. 3d puts re-interpretation on every participant's apply path for conformance, and
 that is when a long-lived interpreter earns its complexity.
 
+**3d should price a third option before it reaches for the thread.** Compilation is the
+expensive half, and `Component::from_file` is what 3d would want to stop repeating. Caching the
+compiled components across threads is therefore worth costing out.
+
+It is not free, and this spec does not claim it is. Three things need settling first:
+
+- `InterpCtx.registry` is `Rc<ComponentRegistry>` (`interp.rs:29`). Sharing across threads makes
+  it an `Arc`, which is a change in `altcanton-execution`, not in the caller.
+- `InterpCtx.reader` is `Rc<dyn ContractReader>`, and `Neo4jReader` holds `Rc<Neo4jStore>`
+  (`neo4j.rs:6-9`). The reader is `Rc` all the way down.
+- `ComponentRegistry` also holds `Linker<HostState>` (`host.rs:117`), and `HostState` is `Send`
+  only through `unsafe impl Send for HostState` (`host.rs:37`). That impl's safety argument is
+  that `HostState` "lives entirely on the thread that calls it". Sharing the registry means
+  re-reading that argument, not assuming it still holds.
+
+3c needs none of this, because 3c compiles a handful of times in a whole run. The note exists so
+3d measures the compile cost first, and picks between caching and a thread with a number in
+hand.
+
 ### 6.2 Ordering at startup
 
 **The node registers its subscription before it serves the submission service.** Delivery is
