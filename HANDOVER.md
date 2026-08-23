@@ -68,12 +68,33 @@ measured at `4e786e1`, before 3c's last review commits added a test, so it was n
 merge-base number. `just sabotage` regenerates its table unchanged, because none of the four new
 tests names a `create_args` helper.
 
+**A review pass after the code found five things, and four are fixed.** One was a real defect.
+The interpreter-failure warning declared a field named `message`, which is also where `tracing`
+puts the event's own text. A JSON reader keeps the last duplicate key, so that event reported the
+gRPC status as its message and the label was unreachable — and this branch's own
+`with_message` convention would then never find it. The field is `detail` now, and reinstating
+the bug turns the test red.
+
+Three of the four faults on the submission path wrote nothing at all, which contradicted the
+stated contract. One event at the end of the path now covers all four, and `code` tells them
+apart. The reaped-subscriber warning regained the full-versus-closed discriminant the old prose
+carried, as a `reason` field. A broken subscription gained the ERROR event its two siblings
+already had.
+
+**The fifth was declined.** Both binaries are silent on a successful start, because
+`sequencer listening` is INFO and the default is WARN. That is decision 4 working as chosen. It
+costs the readiness signal a human gets when starting the synchronizer by hand, and nothing
+scripts either binary today. Changing it means overriding a stated answer, so it waits for the
+pilot.
+
 **What is not covered, and why.** The three subscriber blocks have no assertion, because they are
 inline in each `main` and there is no function to call. Both halves were measured against the real
 binary instead: `RUST_LOG=info` writes one JSON line naming the listen address, and `RUST_LOG`
 unset writes zero bytes. Six DEBUG events in `altcanton-view` and two ERROR events in the apply
 loop have no assertion, and that is accepted — they are diagnostics, and a wrong one costs a
-confused reader rather than a wrong verdict.
+confused reader rather than a wrong verdict. The `subscription failed` event the review added is
+a third such ERROR: driving it means breaking a live gRPC stream deterministically, which is more
+rig than the event is worth.
 
 ## What is next
 
