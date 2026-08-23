@@ -85,13 +85,16 @@ count looks exactly like tests that were lost.
   inline in `main`; there is no shared helper. The three copies are identical **except** that
   `altcanton-sync`'s omits the `neo4rs` directive, because that binary links no store and the
   directive could never match a callsite there. Do not add it back to make them match.
-- **The `participant` and `submit` spans are WARN-level, deliberately.** A span's level says
-  when it should be recorded, and a node's identity should be recorded whenever anything is. At
-  INFO the default filter dropped them, and `altcanton-view`'s events — which have no node of
-  their own, because `apply_sequenced` takes none — reached the reader anonymous.
-- **A WARN or an ERROR event still repeats the node identity as a field.** At `RUST_LOG=error`
-  even a WARN span is disabled. An event that names its node only through a span is unreadable
-  in the demo, where three nodes share one process.
+- **All three identity spans — `sequencer`, `participant`, `submit` — are `error_span!`,
+  deliberately. Do not lower them.** A span's level says when it should be *recorded*, and a
+  node's identity is significant whenever anything is, so no filter short of `off` drops one.
+  It is also the only way `altcanton-view`'s events name their node, because `apply_sequenced`
+  takes no node parameter and has none of its own. Two review rounds found anonymous events
+  because these spans sat at INFO and then at WARN; the sequence-gap ERROR is the case that
+  keeps showing it, and `altcanton-view/tests/pipeline.rs` pins it with an error-only reader.
+- **A WARN or an ERROR event repeats the node identity as a field anyway.** The span above
+  reaches it at every level, and the field is what keeps the event readable on its own if that
+  ever stops being true. It is belt and braces, not dead weight.
 - **The default filter quiets `neo4rs` below ERROR, and only when `RUST_LOG` is unset.** It warns
   once per connection that it does not do client-side routing, which cannot happen against one
   local instance. Setting `RUST_LOG` at all restores it, so the variable stays authoritative.

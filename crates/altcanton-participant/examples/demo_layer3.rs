@@ -537,8 +537,10 @@ async fn main() -> Result<(), BoxError> {
     // otherwise — so `just demo-layer3-up` still reads as a story, and
     // `RUST_LOG=info just demo-layer3-up` shows every node's decisions.
     //
-    // The same block as both binaries. See crates/altcanton-sync/src/main.rs
-    // for why there is no shared helper.
+    // The same block as the participant binary, and the same as the synchronizer's
+    // except for the neo4rs directive, which that binary omits because it links no
+    // store. See crates/altcanton-sync/src/main.rs for why there is no shared
+    // helper, and do not add the directive there to make the three match.
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::WARN.into())
         .from_env_lossy();

@@ -110,13 +110,11 @@ that mattered was a violation of this branch's own invariant: the sequence-gap E
 node. `apply_sequenced` takes none to give, and the `participant` span that would have supplied
 it was INFO, so the default filter dropped it.
 
-**The two identity spans are WARN-level now.** A span's level says when it should be recorded,
-and a node's identity should be recorded whenever anything is. Measured against the previous
-commit on the same demo run: the `rejected` event had no `span` key at the default level and now
-carries `{"node":"alice-node","name":"participant"}`. That fixes the class, not just the gap —
-every `altcanton-view` warning and error inherits the node now. The duplicated `node` field on
-each WARN and ERROR still earns its place, because at `RUST_LOG=error` even a WARN span is
-disabled.
+**That round raised two of the three identity spans to WARN**, which the fourth round then
+found insufficient. See the top of this file for where they ended up. The measurement from this
+round still stands: against the previous commit on the same demo run, the `rejected` event had
+no `span` key at the default level and gained
+`{"node":"alice-node","name":"participant"}`.
 
 Three smaller ones. `CLAUDE.md` claimed the three subscriber blocks must stay identical, which
 the code deliberately breaks — the synchronizer omits the `neo4rs` directive because it links no

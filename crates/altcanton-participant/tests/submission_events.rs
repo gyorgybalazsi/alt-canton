@@ -186,8 +186,8 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     assert_eq!(submitted[0]["span"]["name"], "submit");
     assert_eq!(submitted[0]["span"]["node"], "p1");
     assert_eq!(
-        submitted[0]["span"]["act_as"], "[\"alice\"]",
-        "the request's parties belong on the span, because a wrong verdict is read party-first"
+        submitted[0]["span"]["act_as"], "alice",
+        "a consumer filtering by party must not have to re-parse Rust Debug syntax"
     );
 
     // The same sequence appears on the apply loop's own event, under its own span.
@@ -220,7 +220,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
         "one event covers all four faults, so the code is what tells them apart"
     );
     assert_eq!(
-        failed[0]["fields"]["act_as"], "[\"mallory\"]",
+        failed[0]["fields"]["act_as"], "mallory",
         "the parties are a field as well as the span's, so the event stands alone"
     );
     // The label survives. A field named `message` would have replaced it, because

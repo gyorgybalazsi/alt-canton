@@ -35,9 +35,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
+    // Joined rather than recorded with `?`, for the reason submission.rs gives:
+    // `Debug` on a `Vec<String>` puts escaped Rust syntax into the JSON.
     tracing::info!(
         node = %cfg.id,
-        parties = ?cfg.parties,
+        parties = %cfg.parties.join(","),
         synchronizer = %cfg.synchronizer,
         "participant starting"
     );
