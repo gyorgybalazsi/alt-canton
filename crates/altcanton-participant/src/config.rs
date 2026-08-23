@@ -10,6 +10,10 @@
 //! only logs the ordered stream.
 //! `--submit <payload>` is optional: if given, the node submits that payload
 //! (as UTF-8 bytes) once after subscribing (spec §5 — the participant `Submit`s).
+//! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
+//! and at least one `--component`.
+//! `--component <package>=<path>` adds a package and its wasm component (3c).
+//! Repeatable, and required if `--listen` is given.
 
 #[derive(Debug)]
 pub struct ParticipantConfig {
@@ -20,6 +24,12 @@ pub struct ParticipantConfig {
     pub store_uri: Option<String>,
     pub store_user: Option<String>,
     pub store_pass: Option<String>,
+    /// The address the submission service binds (3c). A bare `host:port`, matching
+    /// the synchronizer's `--listen` rather than `--synchronizer`, which is a URI.
+    pub listen: Option<String>,
+    /// One package and the wasm component that serves it, repeatable (3c). Feeds
+    /// `Interpreter::new` directly.
+    pub components: Vec<(String, std::path::PathBuf)>,
 }
 
 impl ParticipantConfig {
@@ -32,6 +42,8 @@ impl ParticipantConfig {
         let mut store_uri = None;
         let mut store_user = None;
         let mut store_pass = None;
+        let mut listen = None;
+        let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -50,17 +62,49 @@ impl ParticipantConfig {
                 "--store-uri" => store_uri = Some(it.next().ok_or("--store-uri needs a value")?),
                 "--store-user" => store_user = Some(it.next().ok_or("--store-user needs a value")?),
                 "--store-pass" => store_pass = Some(it.next().ok_or("--store-pass needs a value")?),
+                "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
+                "--component" => {
+                    let raw = it.next().ok_or("--component needs a value")?;
+                    let (pkg, path) = raw
+                        .split_once('=')
+                        .ok_or("--component needs <package>=<path>")?;
+                    // `ComponentRegistry::new` rejects a duplicate module id as well, but
+                    // only once the participant is already starting up. Failing here names
+                    // the flag rather than the module.
+                    if components.iter().any(|(p, _)| p == pkg) {
+                        return Err(format!("--component names package {pkg} twice"));
+                    }
+                    components.push((pkg.to_string(), std::path::PathBuf::from(path)));
+                }
                 other => return Err(format!("unexpected arg: {other}")),
+            }
+        }
+        let parties = parties.unwrap_or_default();
+        // The view projects to the hosted parties. With none, the participant
+        // witnesses nothing, stores nothing, and still looks healthy.
+        if store_uri.is_some() && parties.is_empty() {
+            return Err("--parties is required with --store-uri: it is the set the view projects to".into());
+        }
+        // The submission service interprets against the participant's own store, and a
+        // participant with no component can interpret nothing.
+        if listen.is_some() {
+            if store_uri.is_none() {
+                return Err("--listen requires --store-uri: the service interprets against this participant's store".into());
+            }
+            if components.is_empty() {
+                return Err("--listen requires at least one --component: a participant with none can interpret nothing".into());
             }
         }
         Ok(ParticipantConfig {
             id: id.ok_or("--id is required")?,
-            parties: parties.unwrap_or_default(),
+            parties,
             synchronizer: synchronizer.ok_or("--synchronizer is required")?,
             submit,
             store_uri,
             store_user,
             store_pass,
+            listen,
+            components,
         })
     }
 }
