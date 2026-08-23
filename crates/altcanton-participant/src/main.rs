@@ -1,7 +1,10 @@
 use altcanton_participant::client;
 use altcanton_participant::config::ParticipantConfig;
 use altcanton_participant::run;
+use altcanton_participant::submission::SubmissionService;
+use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::SubscribeRequest;
+use tonic::transport::Server;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,11 +19,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // validate and apply. `run::subscribe_and_apply` owns the subscription, so
     // `--submit` applies only to the 3a transport path below.
     if let Some(uri) = cfg.store_uri.clone() {
-        // The view projects to the hosted parties. With none, the node witnesses
-        // nothing, stores nothing, and still looks healthy — so refuse instead.
-        if cfg.parties.is_empty() {
-            return Err("--parties is required with --store-uri: it is the set the view projects to".into());
-        }
         // The view path owns the subscription and never returns, so it cannot
         // also submit. Say so rather than accepting the flag and ignoring it.
         if cfg.submit.is_some() {
@@ -35,10 +33,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
         store.bootstrap().await?;
+
         let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
-        return run::subscribe_and_apply(c, store, cfg.id.clone(), parties, outcomes)
+        // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a
+        // handle onto one pool, so the service opens no second connection.
+        let submission_store = store.inner.clone();
+
+        // Delivery is live-only. A submission sequenced before this participant
+        // subscribes never reaches it, and the request then waits for an outcome
+        // that cannot arrive. So register first, and bind the listener only after.
+        let stream = run::subscribe(&mut c, &cfg.id)
             .await
-            .map_err(|e| -> Box<dyn std::error::Error> { e });
+            .map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let mut apply = tokio::spawn(run::apply_stream(
+            stream,
+            store,
+            cfg.id.clone(),
+            parties,
+            outcomes.clone(),
+        ));
+
+        let Some(listen) = cfg.listen.clone() else {
+            return apply.await?.map_err(|e| -> Box<dyn std::error::Error> { e });
+        };
+
+        let svc = SubmissionService::new(
+            cfg.id.clone(),
+            cfg.parties.clone(),
+            submission_store,
+            cfg.components.clone(),
+            c.clone(),
+            outcomes,
+        );
+        println!("participant {}: submission service listening on {}", cfg.id, listen);
+        let addr = listen.parse()?;
+        let mut serving = tokio::spawn(
+            Server::builder().add_service(SubmissionServer::new(svc)).serve(addr),
+        );
+
+        // A participant whose apply loop stopped would accept submissions whose
+        // outcome it can never report, answering every one with Aborted. Stop
+        // instead, with the apply loop's own error.
+        tokio::select! {
+            applied = &mut apply => {
+                applied?.map_err(|e| -> Box<dyn std::error::Error> { e })?;
+                return Ok(());
+            }
+            served = &mut serving => {
+                served??;
+                return Ok(());
+            }
+        }
     }
 
     // 3a behaviour: subscribe first (live-only), so the node observes its own
