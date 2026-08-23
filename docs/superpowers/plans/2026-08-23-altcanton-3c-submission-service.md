@@ -512,7 +512,7 @@ Replace the trailing `Ok(ParticipantConfig { .. })` with the checks and then the
         })
 ```
 
-- [ ] **Step 4: Run them and watch them pass**
+- [ ] **Step 5: Run them and watch them pass**
 
 ```sh
 cargo test -p altcanton-participant --test config 2>&1 | tail -12
@@ -1191,15 +1191,104 @@ fn a_request_built_without_the_contract_crate_validates() {
 Add `anyhow = { workspace = true }` to `altcanton-participant`'s `[dev-dependencies]` for the
 `ExErr::Trap` case.
 
-- [ ] **Step 2: Run them and watch them fail**
+- [ ] **Step 2: Write the two integration tests**
+
+Append to `crates/altcanton-participant/tests/apply_loop.rs`, reusing `start_sequencer()` and
+`start_store()`. **Both need `flavor = "multi_thread"`**: the service calls `block_in_place`,
+which panics on a current-thread runtime.
+
+Each test starts a participant's apply loop, binds a `SubmissionService` on an ephemeral port
+the way `start_sequencer` binds one, and drives it with a `SubmissionClient`. Write one helper
+for that setup and use it in both:
+
+```rust
+/// A participant with both halves running: the apply loop, and the submission
+/// service in front of it. Mirrors what `main.rs` wires together.
+async fn start_participant(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
+    use altcanton_proto::participant::submission_server::SubmissionServer;
+    // Task 3's `Clone` is what makes this possible: one pool, two handles.
+    let inner = store.inner.clone();
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let mut c = client::connect(seq_addr.to_string()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    tokio::spawn(run::apply_stream(
+        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes.clone(),
+    ));
+    let svc = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(), vec!["alice".to_string()], inner, components, c, outcomes,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SubmissionServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap()
+}
+```
+
+A response carries no contract ids, so read the created one out of the participant's own graph.
+The schema is `(:Created {contract_id, template_module, template_name})`, and a contract is
+active when nothing `CONSUMES` it — `docs/demo-cypher.md` documents both:
+
+```rust
+/// The one active contract of a template, read from the participant's own graph.
+async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) -> String {
+    let mut rows = store
+        .inner
+        .graph
+        .execute(
+            neo4rs::query(
+                "MATCH (c:Created {template_module:$m, template_name:$n}) \
+                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
+            )
+            .param("m", module)
+            .param("n", name),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().expect("exactly one active contract");
+    row.get::<String>("id").unwrap()
+}
+```
+
+Both tests use the `counter` fixture at `../altcanton-execution/tests/fixtures/counter.wasm`,
+whose `Counter` template takes `owner: Party` and `count: i64`, and whose `Increment` choice is
+consuming.
+
+1. **`a_second_command_targets_what_the_first_created`** — submit a `CreateCommand` for
+   `counter#Counter` with `owner: "alice"` and `count: 0`, and assert `APPLIED`. Read the id
+   with `active_contract_id(&store, "counter", "Counter")`. Submit an `ExerciseCommand` naming
+   `Increment` on it, and assert `APPLIED` again. This is success criterion 2: it passes only if
+   the service read the participant's own store, because nothing else knows that contract exists.
+2. **`archiving_twice_is_rejected_with_layer_ones_reason`** — create a `Counter`, exercise
+   `Increment` on it and assert `APPLIED`, then exercise `Increment` on **the same id** and
+   assert `REJECTED` with a non-empty `reason`. `Increment` is consuming, so the second command
+   targets an archived contract. The interpreter does not check activeness, so it interprets
+   cleanly and Layer 1 rejects it at apply time — which is the behaviour §7's last paragraph
+   describes and the demo depends on.
+
+- [ ] **Step 3: Run every new test and watch it fail**
 
 ```sh
 cargo test -p altcanton-participant --test submission 2>&1 | tail -20
+cargo test -p altcanton-participant --test apply_loop 2>&1 | tail -20
 ```
 
-Expected: FAIL to compile — `cannot find function 'validate_request'`.
+Expected: both FAIL to compile — `cannot find function 'validate_request'`, and
+`SubmissionService` does not exist. Both test sets are written before the implementation, so
+neither can pass by accident.
 
-- [ ] **Step 3: Write the decoding, the validation and the status mapping**
+- [ ] **Step 4: Write the decoding, the validation and the status mapping**
 
 Append to `crates/altcanton-participant/src/submission.rs`, above `mod tests`:
 
@@ -1368,108 +1457,16 @@ impl Submission for SubmissionService {
 }
 ```
 
-- [ ] **Step 4: Run them and watch them pass**
+- [ ] **Step 5: Run them and watch them pass**
 
 ```sh
 cargo test -p altcanton-participant --test submission 2>&1 | tail -12
+cargo test -p altcanton-participant --test apply_loop 2>&1 | tail -12
 cargo build --workspace 2>&1 | tail -3
 ```
 
-Expected: `test result: ok. 8 passed`, and the workspace builds.
-
-- [ ] **Step 5: Write the two integration tests, and watch them fail**
-
-Append to `crates/altcanton-participant/tests/apply_loop.rs`, reusing `start_sequencer()` and
-`start_store()`. **Both need `flavor = "multi_thread"`**: the service calls `block_in_place`,
-which panics on a current-thread runtime.
-
-Each test starts a participant's apply loop, binds a `SubmissionService` on an ephemeral port
-the way `start_sequencer` binds one, and drives it with a `SubmissionClient`. Write one helper
-for that setup and use it in both:
-
-```rust
-/// A participant with both halves running: the apply loop, and the submission
-/// service in front of it. Mirrors what `main.rs` wires together.
-async fn start_participant(
-    seq_addr: &str,
-    store: ParticipantStore,
-    components: Vec<(String, std::path::PathBuf)>,
-) -> altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel> {
-    use altcanton_proto::participant::submission_server::SubmissionServer;
-    // Task 3's `Clone` is what makes this possible: one pool, two handles.
-    let inner = store.inner.clone();
-    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
-    let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    tokio::spawn(run::apply_stream(
-        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes.clone(),
-    ));
-    let svc = altcanton_participant::submission::SubmissionService::new(
-        "p1".to_string(), vec!["alice".to_string()], inner, components, c, outcomes,
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        Server::builder()
-            .add_service(SubmissionServer::new(svc))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-            .unwrap();
-    });
-    altcanton_proto::participant::submission_client::SubmissionClient::connect(format!("http://{addr}"))
-        .await
-        .unwrap()
-}
-```
-
-A response carries no contract ids, so read the created one out of the participant's own graph.
-The schema is `(:Created {contract_id, template_module, template_name})`, and a contract is
-active when nothing `CONSUMES` it — `docs/demo-cypher.md` documents both:
-
-```rust
-/// The one active contract of a template, read from the participant's own graph.
-async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) -> String {
-    let mut rows = store
-        .inner
-        .graph
-        .execute(
-            neo4rs::query(
-                "MATCH (c:Created {template_module:$m, template_name:$n}) \
-                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
-            )
-            .param("m", module)
-            .param("n", name),
-        )
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().expect("exactly one active contract");
-    row.get::<String>("id").unwrap()
-}
-```
-
-Both tests use the `counter` fixture at `../altcanton-execution/tests/fixtures/counter.wasm`,
-whose `Counter` template takes `owner: Party` and `count: i64`, and whose `Increment` choice is
-consuming.
-
-1. **`a_second_command_targets_what_the_first_created`** — submit a `CreateCommand` for
-   `counter#Counter` with `owner: "alice"` and `count: 0`, and assert `APPLIED`. Read the id
-   with `active_contract_id(&store, "counter", "Counter")`. Submit an `ExerciseCommand` naming
-   `Increment` on it, and assert `APPLIED` again. This is success criterion 2: it passes only if
-   the service read the participant's own store, because nothing else knows that contract exists.
-2. **`archiving_twice_is_rejected_with_layer_ones_reason`** — create a `Counter`, exercise
-   `Increment` on it and assert `APPLIED`, then exercise `Increment` on **the same id** and
-   assert `REJECTED` with a non-empty `reason`. `Increment` is consuming, so the second command
-   targets an archived contract. The interpreter does not check activeness, so it interprets
-   cleanly and Layer 1 rejects it at apply time — which is the behaviour §7's last paragraph
-   describes and the demo depends on.
-
-Run them and watch them fail before the service exists in `main.rs` — they exercise
-`SubmissionService` directly, so they should pass once Task 6's implementation lands. If either
-passes before you write the assertion it is testing, the assertion is wrong.
-
-```sh
-cargo test -p altcanton-participant --test apply_loop 2>&1 | tail -20
-```
+Expected: `test result: ok. 8 passed` for the unit tests, the apply_loop tests green including
+the two new ones, and the workspace builds.
 
 - [ ] **Step 6: Commit**
 
