@@ -111,6 +111,9 @@ wire. Four rules keep that true, and each one is checkable in review.
 **The expensive half of cryptography is not the wire.** Keys need a topology subsystem, and
 §5 covers it. None of the four rules above depends on that subsystem.
 
+**A third set of rules sits in §5A**, for the chain-ordered multi-domain phase the pilot
+intends after this one.
+
 ---
 
 ## 5. The three rules that keep the topology ledger addable
@@ -131,6 +134,63 @@ it from sequenced topology transactions, and this project intends to as well.
 what the participants themselves believe, because each participant also takes `--parties`.
 §13 says how configuration keeps the two in step. Once topology is sequenced, the map is
 ordered against the request and the disagreement becomes impossible.
+
+---
+
+## 5A. The rules that keep a chain-ordered multi-domain future addable
+
+**The pilot intends a later phase.** It is a Canton-Network-style topology of several
+synchronizers, with Solana in place of the BFT ordering layer Canton Network runs. 3d does
+not build it, and six rules keep 3d from foreclosing it.
+
+**Four facts about Solana shape the rules.** Each comes from Solana's own documentation,
+read on 2026-08-24, and each should be re-verified when that phase begins.
+
+- **A transaction is at most 1232 bytes.** That is the IPv6 minimum MTU of 1280 less 48
+  bytes of headers, and it covers the signatures as well as the message.
+- **A public chain publishes everything it orders.**
+- **Commitment has three levels**: processed, confirmed and finalized. Only finalized is
+  rooted and irreversible.
+- **Two transactions writing one account run sequentially.** Read-only accounts run in
+  parallel. A single counter account therefore serializes its writers, which is what total
+  order needs anyway, and which also caps throughput.
+
+**1. Ordering and delivery are separate concerns.** `Sequencer.Submit` today assigns a
+sequence and delivers the payload in one call. A chain can order and it cannot deliver. So
+the unit that gets ordered must be small, and payload delivery must be able to move
+elsewhere. 3d keeps both inside one service, and the interface must let them part.
+
+**2. What gets ordered is a fixed-size commitment.** A root hash is 32 bytes and a
+recipient-set digest is another 32. Both fit a 1232-byte transaction easily. A view payload
+does not, so a payload must never be what the ordering layer carries.
+
+**3. The ordering layer sees hashes and never content.** §4's third rule already puts the
+view hash over plaintext. This rule adds that the hash is the only thing allowed to leave
+the private path.
+
+**4. A sequence is a token the ordering authority issues.** Never compute it as the previous
+one plus one outside the sequencer. A Solana program can hold a consecutive counter in one
+account, so consecutiveness survives the move. The arithmetic must not be spread across the
+participants.
+
+**5. Observing an order is not the same as its being final.** 3d treats a delivery as final,
+which is true while one sequencer decides. Keep that assumption inside the sequencer client,
+so a later finality gate has exactly one place to sit.
+
+**6. Only the sequence-based deadline is safe to decentralize.** §10 gives the mediator a
+wall-clock backstop. That is sound while exactly one mediator decides. Several mediators
+reading their own clocks could reach different verdicts, so a decentralized phase drops the
+clock and keeps the sequence rule.
+
+**This reverses the recommendation in §19's first open point**, and §19 records why.
+
+**Per-view responses get expensive, and 3d keeps them anyway.** §7.2 routes one response per
+view through the sequencer. On a chain each is an ordered item with a fee, multiplied by the
+view count and by the participant count. The later phase should ask whether responses need
+ordering at all, or may go straight to the mediator. 3d does not pre-empt that.
+
+**The root hash as transaction identity is already right for it.** A transaction that later
+spans two synchronizers needs an identity no single sequencer owns, and §6.6 gives it one.
 
 ---
 
@@ -610,7 +670,7 @@ bug on the logging branch, where a test had been arranged so the defect could no
 - **Encryption, signatures and keys.** §4 keeps them addable.
 - **The topology ledger.** §5 keeps it addable.
 - **Multiple synchronizers, reassignment and vector clocks.** A later layer, as 3b §11
-  recorded.
+  recorded. **§5A carries the rules that keep the Solana-ordered form of it addable.**
 - **Durable catch-up.** Delivery stays live-only, so persisted pending state and lock
   recovery stay out with it.
 - **Weighted confirmation thresholds.** Canton supports them and no configuration here
@@ -671,7 +731,11 @@ proving it, and a reviewer should attack it rather than accept it.
    pairs a global timestamp with a per-member counter. It costs a second number on the wire
    and in the store, and `SubmitCommandsResponse` must say which of the two it reports.
 
-   **I recommend (b).** Option (a) gives back part of what 3d exists to achieve.
+   **I recommend (a), and §5A is what reversed that.** Read on its own, (b) protects the
+   global transaction count and (a) publishes it. A chain-ordered phase publishes that count
+   regardless, because a public chain publishes what it orders. Option (b) would also need
+   per-member state in the on-chain program, which puts recipient metadata on the chain. So
+   the privacy (b) buys does not survive the phase the pilot intends, and its cost does.
 
 2. **The delivery shape.** The pilot chose "spec 3d whole, then decide" on 2026-08-24. This
    document is the whole design. The question now is whether it ships as one branch or as three.
