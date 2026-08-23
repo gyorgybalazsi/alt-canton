@@ -100,6 +100,27 @@ that binary drops it and the comment says why. The claim that a config error rep
 subscriber was false: `?` out of `main` goes through Rust's `Termination`, which writes one
 non-JSON line straight to stderr. Both comments now say that.
 
+**A third review round found five, and four are fixed. It found no correctness bug.** The one
+that mattered was a violation of this branch's own invariant: the sequence-gap ERROR carried no
+node. `apply_sequenced` takes none to give, and the `participant` span that would have supplied
+it was INFO, so the default filter dropped it.
+
+**The two identity spans are WARN-level now.** A span's level says when it should be recorded,
+and a node's identity should be recorded whenever anything is. Measured against the previous
+commit on the same demo run: the `rejected` event had no `span` key at the default level and now
+carries `{"node":"alice-node","name":"participant"}`. That fixes the class, not just the gap —
+every `altcanton-view` warning and error inherits the node now. The duplicated `node` field on
+each WARN and ERROR still earns its place, because at `RUST_LOG=error` even a WARN span is
+disabled.
+
+Three smaller ones. `CLAUDE.md` claimed the three subscriber blocks must stay identical, which
+the code deliberately breaks — the synchronizer omits the `neo4rs` directive because it links no
+store; that file now says so, so nobody adds it back. `submission_events.rs` anchors its fixture
+path to `CARGO_MANIFEST_DIR`, because a bare relative path resolves only under cargo's working
+directory and breaks under a debugger. And the sequencer's reap comment justified a field by
+contrasting it with a span copy that does not exist, since the `sequencer` span carries no
+fields.
+
 **Two open questions for the pilot, both the same decision.** Decision 4 set the default to
 `warn`, and two things follow that were not visible when it was made:
 

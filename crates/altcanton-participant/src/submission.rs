@@ -180,7 +180,10 @@ impl Submission for SubmissionService {
         // INFO and the event is WARN: at the default level the span is not recorded
         // and the parties would reach nobody.
         let act_as = request.act_as.clone();
-        let span = tracing::info_span!("submit", node = %self.id, act_as = ?request.act_as);
+        // WARN for the same reason as the apply loop's span in `run.rs`: a span's
+        // level is when it should be recorded, and identity should be recorded
+        // whenever anything is.
+        let span = tracing::warn_span!("submit", node = %self.id, act_as = ?request.act_as);
         // `.instrument`, not `span.enter()`. The guard `enter` returns is `!Send` by
         // design, and tonic's generated trait requires a `Send` future, so a guard
         // held across the awaits below does not compile. The language enforces this

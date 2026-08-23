@@ -24,7 +24,13 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
-const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
+/// Anchored to the manifest rather than the working directory. cargo sets the cwd
+/// to the package root, so a bare relative path works under `cargo test` and breaks
+/// when the binary is run straight from `target/debug/deps/`, as a debugger does.
+/// `apply_loop.rs` still carries the bare form; issue #59 covers both, because the
+/// shared harness it proposes is where this constant belongs.
+const COUNTER_WASM: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
 
 /// A writer the test can read back. `tracing_subscriber` accepts any
 /// `Fn() -> impl Write` as its writer factory, so a clone per event is enough.

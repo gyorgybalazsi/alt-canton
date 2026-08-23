@@ -82,11 +82,16 @@ count looks exactly like tests that were lost.
   a `Timestamp` arm. Spec §19.1 decision 1 covers the dedup.
 - **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
   the default is `warn`, so an unconfigured run is quiet. Each binary builds its own subscriber
-  inline in `main`; there is no shared helper, and the three copies must stay identical.
-- **A WARN or an ERROR event repeats the node identity as a field.** The `sequencer`,
-  `participant` and `submit` spans are INFO, and an INFO span is not recorded at the default
-  level. An event that names its node only through a span is unreadable in the demo, where three
-  nodes share one process.
+  inline in `main`; there is no shared helper. The three copies are identical **except** that
+  `altcanton-sync`'s omits the `neo4rs` directive, because that binary links no store and the
+  directive could never match a callsite there. Do not add it back to make them match.
+- **The `participant` and `submit` spans are WARN-level, deliberately.** A span's level says
+  when it should be recorded, and a node's identity should be recorded whenever anything is. At
+  INFO the default filter dropped them, and `altcanton-view`'s events — which have no node of
+  their own, because `apply_sequenced` takes none — reached the reader anonymous.
+- **A WARN or an ERROR event still repeats the node identity as a field.** At `RUST_LOG=error`
+  even a WARN span is disabled. An event that names its node only through a span is unreadable
+  in the demo, where three nodes share one process.
 - **The default filter quiets `neo4rs` below ERROR, and only when `RUST_LOG` is unset.** It warns
   once per connection that it does not do client-side routing, which cannot happen against one
   local instance. Setting `RUST_LOG` at all restores it, so the variable stays authoritative.

@@ -113,9 +113,9 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                         // 3d multi-node trace has to tell data loss from a normal
                         // disconnect, so the discriminant is a field.
                         //
-                        // `subscriber` is a field and not only the span's, because the
-                        // span above is INFO and this is WARN. At the default level the
-                        // span is not recorded, and its fields would never reach a reader.
+                        // The id is a field because the `sequencer` span carries none:
+                        // one process runs one sequencer, so the span's name is its
+                        // whole identity, and who was dropped is this event's own fact.
                         let reason = match e {
                             mpsc::error::TrySendError::Full(_) => "full",
                             mpsc::error::TrySendError::Closed(_) => "closed",
