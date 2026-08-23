@@ -185,10 +185,17 @@ participant validates, so a rejected submission still has one.
 
 **A command that fails to interpret never reaches the sequencer, and it has no sequence.** The
 service answers with a gRPC error status rather than an `Outcome`, because the failure is the
-client's, not the ledger's. `ExErr::Reject` becomes `InvalidArgument`, which covers a bad field
-name, a missing payload field, and a code-ref disagreement. Every other `ExErr` becomes
-`FailedPrecondition`. `SubmitCommandsResponse` therefore always describes a transaction the
-sequencer ordered.
+client's, not the ledger's. `ExErr` has four variants (`interp.rs:15`) and they do not collapse
+into one status:
+
+| `ExErr` | Status | Why |
+|---|---|---|
+| `Reject(String)` | `InvalidArgument` | A bad field name, a missing payload field, a code-ref disagreement. The client sent it. |
+| `NotFound(String)` | `NotFound` | The target contract is not in this participant's view. |
+| `MissingModule(String)` | `FailedPrecondition` | The participant has no `--component` for that package. Configuration, not the request. |
+| `Trap(anyhow::Error)` | `Internal` | Fuel exhaustion, the depth limit, or a guest fault. Not the client's doing, and not a precondition it can fix. |
+
+`SubmitCommandsResponse` therefore always describes a transaction the sequencer ordered.
 
 The message names avoid `SubmitRequest` and `SubmitResponse`. Those names already belong to
 `altcanton.sequencer`, and `altcanton_proto`'s `lib.rs` re-exports them unqualified
@@ -248,6 +255,20 @@ shape.
 (`neo4j.rs:18`), which is legal on a multi-thread runtime worker thread, and `tonic` serves a
 request on exactly that thread.
 
+**Two things do change, and the store connection is not one of them.** `Neo4jReader::new` takes
+`Rc<Neo4jStore>` (`neo4j.rs:12`), and an `Rc` cannot be built from `ParticipantStore.inner`,
+which the service only borrows. Connecting to Neo4j per request would fix the types and add a
+second per-request cost this spec has not priced, so it does not.
+
+- **`Neo4jStore` derives `Clone`.** Its only field is a `neo4rs::Graph`
+  (`store/src/lib.rs:11-13`), which neo4rs documents as cheaply cloneable and reference-counted
+  across threads. The service
+  connects once at startup, holds one `Neo4jStore`, and clones it into an `Rc` per request. One
+  connection pool serves every request.
+- **`altcanton-participant` gains `altcanton-store` as a dependency.** It has none today, and
+  `altcanton-view` re-exports only `ParticipantStore`, `apply_sequenced` and `ApplyOutcome`
+  (`view/src/lib.rs:8-9`), so `Neo4jStore` cannot be named without it.
+
 **The cost is one wasm compile per submission.** `Interpreter::new` compiles every registered
 component (`interp.rs:225`). The service drives tests and the demo, which submit a handful of
 transactions, so the cost buys nothing back.
@@ -305,17 +326,25 @@ The service filters the stream for the request's own sequence. Four things end t
 - The channel closes, which means the apply loop stopped. The request fails with `Aborted`.
 - The subscription lags past the channel's capacity. The request fails with `Internal` rather
   than a wrong answer.
-- The client's own deadline expires, which tonic enforces.
+- The client's own deadline expires. 3c sets no server-side timeout and does not depend on
+  `tonic` enforcing `grpc-timeout`, so this bound is the client's to set.
 
 **The channel holds 1024 outcomes**, matching `QUEUE` in `run.rs:12`. The apply queue already
 bounds in-flight work at 1024, so a smaller broadcast could lag while the apply loop is
 healthy.
 
+**A stopped apply loop stops the participant.** `apply_stream` returns an error when a store
+write fails, and that already ends the process today. It must keep doing so once the service
+exists. A participant that kept serving would accept submissions whose outcome it can never
+report, answering every one with `Aborted`. So the binary selects over both tasks and exits
+with the apply loop's error.
+
 ### 6.4 The crate gains a real dependency
 
 **`altcanton-execution` moves from `[dev-dependencies]` to `[dependencies]`.** The participant
 binary links the interpreter from 3c onward, and today only the example and the tests do
-(`crates/altcanton-participant/Cargo.toml:20-21`). Nothing else in that file changes for 3c.
+(`crates/altcanton-participant/Cargo.toml:20-21`). `altcanton-store` joins it, for the reason
+§6.1 gives: the service must name `Neo4jStore` to build a reader.
 
 `serde_json` is a dev-dependency that no file in the crate uses. It survived the encoding work.
 Removing it is a one-line cleanup, and it belongs in the same commit that moves
@@ -324,19 +353,25 @@ Removing it is a one-line cleanup, and it belongs in the same commit that moves
 ## 7. The submission path, step by step
 
 1. The service validates the request. `act_as` is non-empty and every party is hosted, the
-   seed is 32 bytes, and `commands` is non-empty.
+   seed is 32 bytes, and `commands` is non-empty. `act_as` becomes `run_commands`' `submitters`,
+   and the seed's 32 bytes become `altcanton_model::Seed`.
 2. The service decodes each `Command` into `altcanton_execution::interp::Command`. Each
    `Arguments` becomes a `FieldMap` through the codec's existing `proto_to_args`
    (`codec.rs:108`).
-3. The service subscribes to the outcome channel.
-4. Inside one `block_in_place` region, the service builds an `Interpreter` over a `Neo4jReader`
+3. Inside one `block_in_place` region, the service builds an `Interpreter` over a `Neo4jReader`
    on the participant's own store, and runs `run_commands`.
-5. `run_commands` validates every argument with `check_field_map` before it interprets
+4. `run_commands` validates every argument with `check_field_map` before it interprets
    anything (`interp.rs:250-255`). A client sending a field named `_lock` or `offset` is
    rejected there, rather than at commit.
+5. The service subscribes to the outcome channel.
 6. The service encodes the transaction with `codec` and hands it to `client::submit`, which
    returns the assigned sequence.
 7. The service waits on the outcome channel for that sequence and returns the response.
+
+**Step 5 sits after interpretation on purpose.** The race §6.3 describes cannot begin until the
+sequencer has the transaction, so subscribing any time before step 6 is safe. Subscribing before
+step 3 instead would hold the receiver open across the wasm compile, which widens the window in
+which the subscription can lag for a request that is not yet in flight.
 
 **The producer reads the participant's store while the apply loop writes it.** A submission
 therefore always races the stream, and a command can interpret against a view that the next
@@ -359,7 +394,9 @@ service, which is what keeps the demo's story intact (§9).
   participant does not serve the service, which preserves today's behaviour.
 - `--component <package>=<path>` — repeatable. Each flag names one package and the wasm file
   that serves it, feeding `Interpreter::new`'s `Vec<(String, PathBuf)>` directly. A repeated
-  package name is an error, because last-wins would silently pick one of two components.
+  package name is an error. `ComponentRegistry::new` already rejects one (`host.rs:141-143`);
+  rejecting it at parse time names the flag rather than the module, and fails before the
+  participant connects to anything.
 
 **The flag requirements chain, and this spec states every link.** `--listen` requires
 `--store-uri`, because the producer interprets against the participant's own store. `--listen`
