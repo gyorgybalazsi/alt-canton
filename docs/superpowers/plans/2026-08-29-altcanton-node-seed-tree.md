@@ -73,8 +73,8 @@ What that run measured, and where each number appears below:
 | Reading | Value |
 |---|---|
 | Workspace test group, before | 245 passed |
-| Workspace test group, after all three tasks | 254 passed, 0 failed |
-| Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 254 (Task 3) |
+| Workspace test group, after all three tasks | 255 passed, 0 failed |
+| Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 255 (Task 3) |
 | All six groups, after | 343 passed, 0 failed |
 | Clippy over the workspace | 7 warnings before and after, none in a changed file |
 | Sabotages proving the new tests can fail | 5, each with its measured red set (Task 3 step 3) |
@@ -619,7 +619,7 @@ justfile says seven stand on purpose and credits the README; the README says not
 so this list is the reading to compare against.
 Expected: the workspace test group green, **`252 passed`**, up from 245. That is +4 from Task 1
 and +3 from this task. **It is not 254**: the last two arrive with `seed_tree.rs` in Task 3, and
-254 is the number Task 4 checks.
+255 is the number Task 4 checks.
 
 - [ ] **Step 10: Commit**
 
@@ -637,6 +637,7 @@ git commit -m "Derive a contract id from its node seed"
 
 **Files:**
 - Create: `crates/altcanton-execution/tests/seed_tree.rs`
+- Modify: `crates/altcanton-execution/src/builder.rs`, its `mod tests` only (one added test)
 
 **Interfaces:**
 - Consumes: `derive_node_seed` and the five-argument `derive_contract_id` from Task 2, and
@@ -750,16 +751,45 @@ fn every_id_re_derives_from_the_transaction_alone() {
 so a `Vec` indexed by push order is a table of seeds by preorder index. The first assertion says
 so, and fails if `visit` ever stops pushing at the index it assigned.
 
-- [ ] **Step 2: Run the tests to verify they pass**
+- [ ] **Step 2: Test the guard the derivation depends on**
+
+`record_exercise`'s `assert_eq!` is what makes the positional derivation safe, and Task 2 left it
+with no test. Add this to `crates/altcanton-execution/src/builder.rs`'s `mod tests`, beside the
+three tests Task 2 put there:
+
+```rust
+    /// The guard the positional derivation depends on. `push_frame` derives the
+    /// child's seed from the position it reserves, before the body runs. If
+    /// anything reaches the parent frame in between, the whole subtree already
+    /// derived from a number the exercise no longer sits at.
+    #[test]
+    #[should_panic(expected = "the exercise lands at")]
+    fn an_exercise_that_moves_after_its_body_ran_panics() {
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed([3u8; 32]));
+        b.push_frame();                       // root
+        b.push_frame();                       // the exercise's body, reserving root position 0
+        let consequences = b.pop_frame();
+        // A create lands in the root frame while the exercise is still unrecorded,
+        // so the exercise now falls at position 1 rather than the reserved 0.
+        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences);
+    }
+```
+
+Run: `cargo test -p altcanton-execution --lib`
+Expected: `test result: ok. 13 passed`, up from 12. **Measured.**
+
+- [ ] **Step 3: Run the interpreter tests to verify they pass**
 
 Run: `cargo test -p altcanton-execution --test seed_tree`
 Expected: `test result: ok. 2 passed`. **Measured**: this file was applied to a worktree at
 `d24f26f` on 2026-08-29 and run.
 
-Both tests are written after the mechanism rather than before it, because they name the new
-signature and could not compile earlier. Step 3 is what makes them worth having.
+All three tests are written after the mechanism rather than before it, because they name the new
+signature and could not compile earlier. Step 4 is what makes them worth having.
 
-- [ ] **Step 3: Prove the tests can fail, five ways**
+- [ ] **Step 4: Prove the tests can fail, six ways**
 
 Run each sabotage, record which tests go red, then restore the file with `git checkout` and
 re-run to green. **Never append a command after the one you are measuring.** The command that
@@ -779,6 +809,7 @@ cargo test -p altcanton-model -p altcanton-execution --no-fail-fast 2>&1 | grep 
 | S3: a child frame derives at position 0 | in `push_frame`, `derive_node_seed(&parent.seed, 0)` | 2: `identical_creates_under_different_exercises_differ`, `every_id_re_derives_from_the_transaction_alone` |
 | S4: a position counts only the creates | in `record_create`, count `Action::Create` in `frame.actions` instead of taking its length | 2: `a_creates_position_counts_every_sibling`, `every_id_re_derives_from_the_transaction_alone` |
 | S5: the seed ignores its parent | delete `h.update(parent.0);` from `derive_node_seed` | 4: `node_seed_changes_with_parent`, `node_seed_byte_format_is_pinned`, `derive_contract_id_byte_format_is_pinned`, `identical_creates_under_different_exercises_differ` |
+| S6: the reservation is never checked | in `record_exercise`, replace the `assert_eq!` with `let _ = reserved;` | 1: `an_exercise_that_moves_after_its_body_ran_panics` |
 
 **S2 does not compile if you write it the obvious way.** `derive_node_seed(&self.seed, ...)`
 while `frame` holds a mutable borrow is an E0502. Copy the seed out first, as the table says.
@@ -794,12 +825,12 @@ cannot differ. It is in the plan because `derive_is_deterministic` sits beside i
 file and states the same property for `derive_contract_id`. Keeping the pair symmetrical is the
 whole reason, and it is not evidence of anything.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 Stage the new file **by name**. `git status --short | grep -v '^??'` would drop it.
 
 ```sh
-git add crates/altcanton-execution/tests/seed_tree.rs
+git add crates/altcanton-execution/tests/seed_tree.rs crates/altcanton-execution/src/builder.rs
 git commit -m "Prove the interpreter walks the seed tree"
 ```
 
@@ -836,16 +867,16 @@ were green, and none reported a failure.
 
 | Group | Before | After |
 |---|---|---|
-| workspace | 245 | 254 |
+| workspace | 245 | 255 |
 | `altcanton-participant` | not measured | 34 |
 | `altcanton-store` | not measured | 18 |
 | `altcanton-view` | not measured | 23 |
 | `altcanton-ledger` | not measured | 6 |
 | `just test-contracts` | not measured | 8 |
-| **total** | | **343** |
+| **total** | | **344** |
 
-**Only the workspace group moves**, and the nine it gains are four in Task 1, three in Task 2 and
-two in Task 3. The other five hold no test this change adds. Their "before" column says *not
+**Only the workspace group moves**, and the ten it gains are four in Task 1, three in Task 2 and
+three in Task 3. Each part is measured; the sum is arithmetic. The other five hold no test this change adds. Their "before" column says *not
 measured* rather than a number, because only their after-state was read; each one being green is
 the claim, not that it held still.
 
