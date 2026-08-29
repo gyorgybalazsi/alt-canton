@@ -309,6 +309,10 @@ A view carries seven things.
 reading two numbers, so a wrong anchor is detectable. Ordered holes would make a reordering
 undetectable and would shift every later subview when one goes missing.
 
+**The list is seven items and it is not yet complete.** Nothing here records which core action
+is the parent of which, and §9's checks 2, 3 and 6 all need that. §20 states the gap and the
+anchor-shaped fix, which would make this list eight.
+
 ### 6.4 The node seed tree, and why Layer 1 changes
 
 **A contract id is not re-derivable inside a view today.** `derive_contract_id`
@@ -474,17 +478,20 @@ repository consumes the interface, so the change is an ordinary edit.
 4. The participant builds a confirmation request: an informee tree for the mediator, plus one
    envelope per recipient participant.
 5. The participant submits the request to the sequencer.
-6. The sequencer assigns one sequence and delivers each envelope to its named recipient. The
-   mediator receives the informee tree.
-7. Each recipient validates every view it received, per §9, then locks the contracts the
-   transaction consumes and that it holds.
-8. Each recipient sends one batched response to the mediator, through the sequencer.
-   Routing responses through the sequencer gives the mediator a total order and needs no
-   second transport.
+6. The sequencer assigns one sequence and delivers it to every subscriber, carrying only that
+   subscriber's envelopes. A subscriber addressed nothing receives an empty envelope list, per
+   §19's first point. The mediator receives the informee tree.
+7. Each recipient validates every view it received, per §9. It then locks the contracts
+   consumed by the views it would apply, and that it holds.
+8. Each recipient that hosts a confirming party sends one batched response to the mediator,
+   through the sequencer, with an entry per view it confirms. A recipient that confirms nothing
+   sends nothing. Routing responses through the sequencer gives the mediator a total order and
+   needs no second transport.
 9. The mediator aggregates per view, per §10.
-10. The verdict goes through the sequencer to every participant that received an envelope.
-11. On approve each participant applies the views that passed its own checks, discards the
-    rest, and releases its locks. On reject it releases the locks and writes nothing.
+10. The verdict goes through the sequencer, which delivers it like any other sequence.
+11. Each participant checks the verdict against its counted responses, per §11. On approve it
+    applies the views that passed its own checks, discards the rest, and releases its locks. On
+    reject it releases the locks and writes nothing.
 12. The submitting participant returns the verdict from `SubmitCommands`.
 
 ---
@@ -810,6 +817,10 @@ a run of sequences keeps applying, and does not stop. Its watermark advances acr
 later real delivery is not read as a gap. This is the test that would have caught the defect
 §11 records, and §19's first point is what makes it the right test.
 
+**Consistency at a recipient.** A view consuming a contract this participant holds and knows
+archived, asserted rejected by check 4. A view consuming a contract this participant does not
+hold, asserted to pass by tolerance, which is the vacuous case §9 names.
+
 **Conformance.** A nested core re-interprets with no ancestor available. A core whose input
 contract is absent from the recipient's store still re-interprets, because the view carries
 it. A tampered core fails.
@@ -839,7 +850,11 @@ asserted to be rejected by the recipient with nothing written. A verdict that ag
 evidence, asserted to apply. This is what §18's second accept claims the `counted` field buys,
 and nothing else pins it.
 
-**The mediator.** Approve when every confirming party approves. Reject on the first
+**The mediator.** A tree whose parent hash does not commit to its children's hashes, asserted
+rejected before the mediator waits for any response. That is §10's first check and it gates
+every later one. A rejection whose free text carries a reason code from the closed set, asserted
+not to change how the mediator aggregates, because §7.2 says the free text is never parsed and
+it is attacker-influenced. Approve when every confirming party approves. Reject on the first
 rejection. A sequence timeout. A clock timeout. Each of the three responses it must ignore,
 each asserted to leave the verdict unchanged and to write its warning. A declared view with
 no confirming party, rejected before any participant interprets it. A declared view whose
