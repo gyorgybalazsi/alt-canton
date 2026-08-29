@@ -939,7 +939,13 @@ change, and 3d changes behaviour.
 **Decomposition and hashing.** The merge predicate over the informee-role map, including two
 actions with equal informees and different confirmers. The core-and-subview split with its
 anchors. A view hash that changes when the informee set changes, which pins §18's third
-accept. A wrong anchor that a recipient detects.
+accept. A wrong subview anchor that a recipient detects. **A wrong core parent anchor that a
+recipient detects**, which §6.3's eighth item adds and which checks 2, 3 and 6 all read.
+
+**Domain separation between the field hashes.** A view whose core and input list serialize to
+the same bytes, asserted to produce different field hashes, because §6.6 gives each field its
+own separator. Without the separators a submitter could move bytes between fields and keep the
+view hash, and this is the only test that would notice.
 
 **Seeds and ids.** A contract id re-derived inside a view matches the submitter's. A create
 moved to a different position derives a different id.
