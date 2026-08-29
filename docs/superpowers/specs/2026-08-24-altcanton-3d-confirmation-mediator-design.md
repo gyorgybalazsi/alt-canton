@@ -1022,6 +1022,103 @@ grounding. One honest ungrounded party rejects, and unanimity ends the transacti
    of the spine in §9, and §10's rejection of a view that nobody must answer for. Each one
    removes the global claim's coverage if it is wrong.
 
+### 18.5 The same argument in graph terms, and the nine obligations
+
+**§18.1 to §18.4 argue in prose. This subsection states the same argument as obligations about
+graphs**, so a reviewer attacks one numbered item rather than a paragraph.
+
+**Two graphs carry the three criteria, and they are not the same graph.** The transaction is a
+forest `T = (V, E)`, where a node is an action and an edge is a consequence. Conformance and
+authorization live on `T`. The ledger is a directed acyclic graph `G`, where a vertex is a
+transaction and an edge is causal order. **Consistency lives on `G` alone.** Canton calls `G` a
+causality graph.
+
+**The view tree is a quotient of the transaction tree.** §6.1 folds a child into its parent's
+core, so a core is a connected block of `T`. The blocks partition `V` into connected subtrees,
+and contracting them gives the view tree `W = T / ~`. A quotient of a tree by connected blocks
+is again a tree, which is why `W` is one.
+
+**A participant holds complete subtrees, never an arbitrary set of views.** For a participant
+`p`, write `Vis(p)` for the views it receives. §6.5 makes `Vis(p)` descendant-closed: if `p`
+sees a view, it sees every view below that one. Everything below depends on this.
+
+**All three criteria share one proof shape.** Let `φ` be the property, `W` the structure, and
+`Vis(p)` the substructures.
+
+- **Coverage.** Every element `φ` quantifies over lies in some `Vis(p)` with `p` honest.
+- **Locality.** `φ` restricted to `Vis(p)` is decidable from `Vis(p)` alone.
+- **Binding.** Every `Vis(p)` is a substructure of one `W`.
+- **Veto.** The aggregation accepts only when every checker accepts.
+
+Together these give `⋀ φ|Vis(p) ⟹ φ|W`. §18.2 names coverage, binding and unanimity. **It does
+not name locality, and locality is the premise that fails.** It fails differently for each
+criterion, and each needs its own repair.
+
+**Conformance gets locality for free.** `conf(w)` is decidable from `w` alone, so the obligation
+reduces to covering `W`'s vertices with the honest participants' visibility sets.
+
+**Authorization is a predicate accumulated along root-to-node paths.** `authorize`
+(`authorization.rs:38`) computes `scope(root) = submitters` and grows the scope at each
+exercise. So `scope(v)` depends on the whole ancestor path of `v`, and no participant holds a
+whole path. That is exactly where locality fails.
+
+**The set identity restores it.** §6.2 gives an exercise's view the confirming parties
+`C(w) = sigs(target) ∪ actors`, and `authorization.rs:50` grows the scope by the same set. So
+
+```
+scope(v) = submitters ∪ ⋃ { C(view(e)) : e an exercise ancestor of v }
+```
+
+and `R(v) ⊆ scope(v)` becomes a search for a witness. For each required party `q` outside the
+submitters, some exercise ancestor `e` of `v` must have `q ∈ C(view(e))`.
+
+**The witness always sits inside the checking participant's own subforest.** If
+`q ∈ C(view(e))` then `q` is an informee of `view(e)`, so `q`'s participant receives `view(e)`.
+`Vis` is descendant-closed, so that participant receives `view(v)` too. §9's check 6 is then a
+reachability query inside one participant's own views.
+
+**Consistency runs on `G`, and it decomposes per contract.** For a contract `c`, let `A(c)` be
+the actions touching `c`. Consistency demands that `G` order `A(c)` linearly, and that the
+order match `create`, then any number of fetches and non-consuming exercises, then at most one
+consuming exercise. Global consistency is a conjunction indexed by contracts rather than by
+views.
+
+**Its covering obligation is about signatories, and it fails for observers.** For each `c`,
+`A(c)` must lie inside `proj_P(G)` for some signatory `P` of `c`. §18.1 records why an observer
+does not qualify. A second obligation makes the local orders compatible: they must extend to one
+linear order, which the sequencer supplies.
+
+**Binding is a statement about an authenticated tree.** `W` carries the labelling
+`λ(w) = H(content(w), λ(children(w)))` of §6.6. A participant holds a subtree and the spine,
+which is the root-to-subtree path of labels. The obligation is that `λ` separates distinct
+subtrees, so the spine certifies where a subtree sits in `W`. **This is the one part with
+existing machine-checked work**, in the Isabelle/HOL formalization of authenticated data
+structures that §20 cites.
+
+**Coverage's premise is not a graph fact.** "`p` is an honest checker of view `w`" assumes `p`
+answers only for parties it hosts, and §18's second accept concedes that nothing enforces that.
+So an adversary attacks coverage from outside the graph, by making a dishonest participant count
+as a checker. No argument in this subsection reaches that, and §4 and §5 are what would.
+
+**The nine obligations.**
+
+1. `W = T / ~` is a tree, because each core is a connected block of `T`.
+2. `Vis(p)` is descendant-closed.
+3. `C(view(e))` equals the scope increment at `e`, for every exercise `e`.
+4. A required party's authorization witness lies in `Vis` of that party's own participant.
+   Follows from 2 and 3.
+5. The visibility sets of the honest participants cover `W`'s vertices.
+6. Consistency on `G` decomposes into the per-contract conditions on each `A(c)`.
+7. `A(c)` lies inside `proj_P(G)` for some signatory `P` of `c`.
+8. The local orders extend to one linear order.
+9. `λ` separates distinct subtrees.
+
+**Obligations 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests obligation 3
+directly, and it is the weakest of the nine: a two-line set equality that changes meaning if
+anybody edits §6.2 or `authorization.rs:50`.
+
+---
+
 **The spec states the argument; the plan must defend it.** Writing it down is not the same as
 proving it, and a reviewer should attack it rather than accept it.
 
@@ -1104,8 +1201,20 @@ section still blocks implementation.
 **Nothing blocks implementation, and two questions stay open by design.**
 
 - **§18's theorem is stated and not proved.** §18.4 names the three parts a reviewer should
-  attack first. Canton does not publish a proof of the equivalent claim either, which §2's
-  policy paragraph is the reason to record rather than to copy.
+  attack first, and §18.5 states the same argument as nine obligations about graphs.
+
+  **Canton does not publish a proof of the equivalent claim either.** Its architecture pages
+  state the guarantee in prose and cite nothing, which §2's policy is the reason to record
+  rather than to copy. Read on 2026-08-29 at
+  `docs.daml.com/2.2.0/canton/architecture/overview.html` and at
+  `docs.canton.network/overview/reference/ledger-causality`. The second page states the
+  equivalence between ledger consistency and consistency of a causality graph, and marks it
+  with the word "fortunately" rather than with a proof.
+
+  **One obligation has machine-checked work behind it.** §18.5's ninth, that the hash labelling
+  separates distinct subtrees, is the subject of Lochbihler, *Authenticated Data Structures as
+  Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
+  the Canton protocol. The other eight have none.
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
