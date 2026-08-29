@@ -503,13 +503,13 @@ Per view, it runs six checks.
 3. **Conformance.** Re-interpret the core and compare the result against the subtree.
 4. **Consistency.** Check against this participant's own store, with
    `check_consistency_tolerant`.
-5. **Authorization, inside the subtree.** Check each action below this view against the scope
-   its own ancestors grant, for the ancestors this participant received. At a root view the
-   scope is the submitters, which `check_root_authorization` already handles.
-6. **Grounding.** For each party this participant confirms, check that the party holds
-   authority at this view. The party must be a submitter, or it must be a confirming party of
-   an ancestor view this participant also received. A party with neither is ungrounded, and
-   the participant rejects the view.
+5. **Authorization at a root view.** A root action's required authorizers must be submitters,
+   which `check_root_authorization` (`partial.rs:14`) already checks. This is the base case,
+   and check 6 is the inductive one.
+6. **Grounding.** For each action `v` in this view's core, and each required authorizer `q` of
+   `v`, check that `q` is a submitter, or that `q` confirms some **strict action-ancestor** of
+   `v`. An ancestor folded into `v`'s own core counts. A required authorizer with neither is
+   ungrounded, and the participant rejects the view.
 
 **Check 4 is vacuous for a recipient that holds none of the core's contracts.**
 `check_consistency_tolerant` (`consistency.rs:23`) passes a contract the store does not hold,
@@ -524,16 +524,27 @@ no ancestor. Authority accrues down the ancestor chain, which 3b §6 established
 participant seeing a pruned root cannot judge that root. Check 6 covers the difference, and
 §18 proves that it does.
 
-**Check 6 rests on one identity.** An exercise grows the authorization scope by the target's
-signatories and the actors (`authorization.rs:50`). §6.2 gives that exercise's view the same
-parties as its confirming parties. The two sets are equal, so a party's authority always comes
-from a view that party is an informee of. §6.5 has already delivered that view to the
-participant that needs it.
+**Check 6 rests on one identity, and §18.6 proves it.** An exercise grows the authorization
+scope by the target's signatories and the actors (`authorization.rs:50`). §6.2 gives that
+exercise's view the same parties as its confirming parties. The two sets are equal, so a party's
+authority always comes from a view that party is an informee of. §6.5 has already delivered that
+view to the participant that needs it.
 
-**The spine must let a recipient recognise an ancestor.** Check 6 asks whether a view this
-participant holds is an ancestor of the view it is confirming. §6.5 sends the ancestor hashes
-up to the root, so an ancestor's hash appears on the descendant's spine. The comparison is a
-hash lookup, and the plan keeps the spine ordered from the root down.
+**Check 6 quantifies over required authorizers, and not over confirming parties.** The two
+differ by the target's signatories, which §6.2 makes confirming parties and which the model
+never requires to be in scope. **An exercise adds them to the child scope precisely because
+they are not in the parent's**, so a check over confirming parties would reject almost every
+nested exercise. §16 carries the positive test that pins this.
+
+**The ancestor relation runs on actions, not on views.** A parent action folded into `v`'s own
+core is a strict action-ancestor of `v`, and it is not an ancestor view. **Self-grounding must
+stay forbidden**, because `R(v) ⊆ C(view(v))` holds for all three action kinds, so grounding a
+view against itself would make check 6 vacuous.
+
+**The spine still carries the cross-view half.** §6.5 sends the ancestor hashes up to the root,
+so an ancestor view's hash appears on the descendant's spine, and the lookup is a hash
+comparison. The plan keeps the spine ordered from the root down. **The intra-core half needs
+something the wire does not yet carry**, and §20 records that gap.
 
 **A recipient resolves a target's stakeholders from the view's inputs first, then its own
 store.** `informees` (`projection.rs:19`) reads target signatories through a `LedgerStore`, and
@@ -789,6 +800,12 @@ parties. A party ungrounded at the view it is asked to confirm, which check 6 re
 which §15 criterion 8 names. **The identity test asserts the two sets rather than an
 outcome**, because it must turn red when somebody edits §6.2 or `authorization.rs:50`. An
 outcome test would stay green while the theorem's load-bearing step drifted.
+
+**A positive case, and it is the one that catches a check 6 that is too strict.** A valid nested
+exercise whose target signatory is not in the scope at that exercise, asserted to be **accepted**.
+An ungrounded-party test alone cannot see the defect §18.6 found, because a check that rejects
+everything passes it. A grounding test needs both polarities, and only the positive one pins
+§9's quantifier.
 
 **A view that is not an ancestor must not ground a party.** The participant holds two
 disjoint top views, and the party confirms only the first. Check 6 rejects the second,
@@ -1116,7 +1133,8 @@ the hypothesis keeps its place in the argument rather than moving out of it.
 2. `Vis(p)` is descendant-closed.
 3. `C(view(e))` equals the scope increment at `e`, for every exercise `e`.
 4. A required party's authorization witness lies in `Vis` of that party's own participant.
-   Follows from 2 and 3.
+   Follows from 2 and 3. **The ancestor relation here is on `T` and not on `W`**, so a parent
+   folded into the same core is a witness like any other. §9's check 6 says the same.
 5. **Hypothesis, not an obligation.** The visibility sets of the honest participants cover `W`'s
    vertices. No proof reaches this, because "honest" is not a graph property, and §18's second
    accept concedes that nothing enforces which participant answers for which party. A reader
@@ -1129,6 +1147,51 @@ the hypothesis keeps its place in the argument rather than moving out of it.
 **Items 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests item 3 directly, and it
 is the weakest of the eight: a two-line set equality that changes meaning if anybody edits §6.2
 or `authorization.rs:50`.
+
+### 18.6 Obligation 3, discharged
+
+**Obligation 3 is the only one of the eight with a proof.** It is also the one check 6 consumes,
+so it is written out here.
+
+**Claim.** For every exercise `e`, `C(view(e))` equals the scope increment at `e`.
+
+**The definitions.** `authorization.rs:50-52` gives `increment(e) = sigs(target(e)) ∪ actors(e)`.
+§6.2 gives `conf(a)` per action — a create's signatories, and for an exercise or a fetch the
+target's signatories together with the actors — and defines a view's confirming parties as
+`C(w) = ⋃ { conf(a) : a ∈ core(w) }`.
+
+**The union is what needs an argument.** §6.1 folds children into a parent's core, so `core(w)`
+is not `{e}` in general. Without a further hypothesis `C(view(e))` is only a superset of
+`increment(e)`, and the claim fails.
+
+**Lemma A. A fold preserves the confirming set.** §6.1's predicate compares a map from party to
+role, where a role is confirming or plain. For one action `a` that map sends `conf(a)` to
+confirming and the rest of `a`'s informees to plain. It is well formed because `conf(a) ⊆ I(a)`,
+which §3's informee rule gives for all three action kinds. If `a` folds into the core holding
+`b` then their maps are equal, so the preimages of "confirming" are equal, so `conf(a) =
+conf(b)`.
+
+**§6.1 states this as the predicate's purpose.** Folding actions with different confirmers
+"would give one core two answers about its confirmers." **The predicate exists to make Lemma A
+true**, which is why the claim holds at all.
+
+**Lemma B. Every action in a core shares one confirming set.** The fold is transitive, by §6.1.
+Induct along the fold chain from Lemma A.
+
+**Proof of the claim.** `C(view(e))` is the union of `conf(a)` over `core(view(e))`, by §6.2.
+Lemma B collapses that union to `conf(e)`. §6.2's table gives `conf(e) = sigs(target(e)) ∪
+actors(e)`, which is `increment(e)`.
+
+**One side condition, and §6.6 discharges it.** The identity is definitional, so at runtime both
+sides must resolve `sigs(target(e))` from the same data. A submitter reads its store and a
+recipient reads the view's input contracts, per §9. §6.6 puts those inputs inside the view hash,
+which is what forces the two readings to agree. Without that the identity still holds and the
+two computed sets still differ.
+
+**What proving it found.** Check 6 was stated over confirming parties rather than required
+authorizers, and its ancestor relation ran on `W` rather than on `T`. §9 now carries both
+corrections. **The lemma was true and its consumer was wrong**, which is a distinction the
+obligation's name is what made expressible.
 
 ---
 
@@ -1230,6 +1293,24 @@ section still blocks implementation.
   Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
   the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
   hypothesis that no proof reaches.
+- **The wire carries no structure inside a core, and three checks need it.** §6.1 makes a core a
+  set of action indices, and §6.3 lists what a view holds. Neither records which core action is
+  the parent of which. §7.2's `CoreAction` carries a node seed and a kind, and no parent link.
+
+  **Check 6 needs it**, because a strict action-ancestor may be folded into the same core.
+  **Check 3 needs it**, because re-interpreting a merged core requires the core's tree shape.
+  **§6.4 needs it most**, because a node seed derives from its parent's seed and its position,
+  so nothing verifies a seed without the parent it came from. Check 2 re-derives a contract id
+  *from* a claimed seed, and never checks that the seed itself is right.
+
+  **The likely fix mirrors what §6.3 already does for subviews.** A subview carries an explicit
+  anchor: the core action it hangs from, and its position among that action's consequences. A
+  core action can carry the same pair, naming its parent inside the core, with the core's
+  topmost action carrying none. §6.3's reason applies unchanged — an explicit anchor makes a
+  wrong one detectable, where a positional one does not.
+
+  **This is a gap and not a decision.** It changes §6.3, §7.2 and §9, so the pilot should see it
+  before the first branch starts.
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
