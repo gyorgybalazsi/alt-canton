@@ -855,7 +855,7 @@ git commit -m "Prove the interpreter walks the seed tree"
 - Modify: `HANDOVER.md`
 
 **Interfaces:**
-- Consumes: the counts from Task 1 step 1 and the sabotage readings from Task 3 step 3.
+- Consumes: the counts from Task 1 step 1 and the six sabotage readings from Task 3 step 4.
 - Produces: the pull request.
 
 - [ ] **Step 1: Run all six groups, and sum them**
@@ -941,7 +941,11 @@ table. Replace the "Where things stand" and "What is next" sections. State:
 
 - The seed tree is built and merged into this branch. §19 decision 2 is done.
 - Ids move, and only one pinned literal in the tree recorded an id. Say where the demo does not.
-- The three sabotage readings from Task 3, with the tests each one turned red.
+- The six sabotage readings from Task 3, grouped by the mechanism each one breaks: S1 and S5
+  say the formula needs both its position and its parent; S2, S3 and S4 say the builder threads
+  each node's own seed rather than the transaction's, a fixed position, or a count blind to
+  non-create siblings; S6 says the reservation guard is checked. Name the tests each group turns
+  red.
 - The six-group total, with the commit it was measured at.
 - What is next: 3d's three branches in §19 decision 3's order — conformance and the one-core
   entry point, then the mediator and the verdict, then views on the wire.
@@ -973,7 +977,7 @@ The pull request body needs five things, and a reviewer with no context must fol
 2. **What happens now.** A node's seed derives from its parent's seed and its position. An id
    derives from that node seed. A subtree carries everything its own ids depend on.
 3. **How it was verified.** The six-group counts, the commit they were measured at, and the
-   three sabotage readings.
+   six sabotage readings, grouped by mechanism.
 4. **What enables it.** §6.4 of the 3d design, shipped ahead of 3d by §19 decision 2, so id
    churn does not look like protocol churn.
 5. **What it costs.** Every derived contract id changes. A Neo4j database written before this
