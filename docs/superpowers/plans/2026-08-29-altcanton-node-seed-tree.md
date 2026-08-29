@@ -230,6 +230,12 @@ actual value in the failure message before changing anything.
 
 - [ ] **Step 6: Prove the two new assertions can fail**
 
+**Back the file up before you sabotage it.** These steps come before the commit, so the file
+holds tests you have not committed yet. `git checkout -- <path>` restores the *committed* state
+and discards them. Task 3's implementer hit exactly this on 2026-08-29: each restore of
+`builder.rs` wiped the guard test it had just written. Use `cp <path> /tmp/keep` first and
+restore with `cp /tmp/keep <path>`, or commit before sabotaging and let `git checkout` be safe.
+
 Delete `h.update(position.to_be_bytes());`, run `cargo test -p altcanton-model`, and expect
 `node_seed_changes_with_position` and `node_seed_byte_format_is_pinned` red. Restore with
 `git checkout -- crates/altcanton-model/src/ids.rs`. Then delete `h.update(parent.0);` and expect
@@ -791,8 +797,14 @@ signature and could not compile earlier. Step 4 is what makes them worth having.
 
 - [ ] **Step 4: Prove the tests can fail, six ways**
 
-Run each sabotage, record which tests go red, then restore the file with `git checkout` and
-re-run to green. **Never append a command after the one you are measuring.** The command that
+Run each sabotage, record which tests go red, then restore the file and re-run to green.
+
+**Back the file up before you sabotage it.** These steps come before the commit, so the file
+holds tests you have not committed yet. `git checkout -- <path>` restores the *committed* state
+and discards them. Task 3's implementer hit exactly this on 2026-08-29: each restore of
+`builder.rs` wiped the guard test it had just written. Use `cp <path> /tmp/keep` first and
+restore with `cp /tmp/keep <path>`, or commit before sabotaging and let `git checkout` be safe.
+ **Never append a command after the one you are measuring.** The command that
 reads a row is:
 
 ```sh
