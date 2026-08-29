@@ -15,9 +15,9 @@ fn counter_interp_with(reader: InMemoryContracts) -> Interpreter {
 }
 
 #[test]
-fn run_commands_multi_root_shares_create_index() {
-    // Two root creates in ONE session get distinct content-addressed ids
-    // (create_index 0 and 1) — not two id-0 creates.
+fn run_commands_multi_root_gives_each_create_its_own_node_seed() {
+    // Two root creates in ONE session get distinct content-addressed ids, because
+    // they sit at positions 0 and 1 of the root frame — not two id-0 creates.
     let tx = counter_interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64} },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64} },
@@ -27,7 +27,7 @@ fn run_commands_multi_root_shares_create_index() {
         altcanton_model::transaction::Action::Create(c) => c.contract_id.0.clone(),
         _ => panic!("expected create"),
     }).collect();
-    assert_ne!(ids[0], ids[1], "identical creates in one tx must get distinct ids via create_index");
+    assert_ne!(ids[0], ids[1], "identical creates in one tx must get distinct ids via their node seeds");
 }
 
 #[test]

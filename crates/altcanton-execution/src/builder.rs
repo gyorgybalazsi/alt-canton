@@ -1,5 +1,5 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, derive_contract_id};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, derive_contract_id, derive_node_seed};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
 use std::collections::HashMap;
 
@@ -11,52 +11,80 @@ pub struct LocalContract {
     pub observers: Vec<PartyId>,
 }
 
+/// The consequences of one node, and the seed that node was given. The root frame's
+/// seed is the transaction's own, so a root action derives from it exactly as a
+/// nested action derives from its exercise.
+struct Frame {
+    seed: altcanton_model::Seed,
+    actions: Vec<Action>,
+    /// The position `push_frame` promised the child exercise. `record_exercise`
+    /// checks that the exercise really lands there, because the child's whole
+    /// subtree already derived from that number.
+    reserved: Option<u32>,
+}
+
 pub struct PartialTx {
     submitters: Vec<PartyId>,
     seed: altcanton_model::Seed,
-    frames: Vec<Vec<Action>>,
-    next_local: u32,
+    frames: Vec<Frame>,
     locals: HashMap<String, LocalContract>,
 }
 
 impl PartialTx {
     pub fn new(submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> Self {
-        Self { submitters, seed, frames: Vec::new(), next_local: 0, locals: HashMap::new() }
+        Self { submitters, seed, frames: Vec::new(), locals: HashMap::new() }
     }
-    pub fn push_frame(&mut self) { self.frames.push(Vec::new()); }
-    pub fn pop_frame(&mut self) -> Vec<Action> { self.frames.pop().expect("frame underflow") }
-    fn top(&mut self) -> &mut Vec<Action> { self.frames.last_mut().expect("no active frame") }
+    pub fn push_frame(&mut self) {
+        let seed = match self.frames.last_mut() {
+            None => self.seed,
+            Some(parent) => {
+                let position = parent.actions.len() as u32;
+                parent.reserved = Some(position);
+                derive_node_seed(&parent.seed, position)
+            }
+        };
+        self.frames.push(Frame { seed, actions: Vec::new(), reserved: None });
+    }
+    pub fn pop_frame(&mut self) -> Vec<Action> {
+        self.frames.pop().expect("frame underflow").actions
+    }
+    fn top(&mut self) -> &mut Frame { self.frames.last_mut().expect("no active frame") }
 
     /// Infallible now. It returned a `Result` only because lowering JSON could reject
     /// a float or an oversized integer, and the payload traits reject both at compile
     /// time.
     pub fn record_create(&mut self, code_ref: CodeRef, arguments: FieldMap,
         signatories: NonEmpty<PartyId>, observers: Vec<PartyId>) -> ContractId {
-        let create_index = self.next_local;
-        self.next_local += 1;
+        let frame = self.top();
+        let node_seed = derive_node_seed(&frame.seed, frame.actions.len() as u32);
         let canon = canonical_bytes(&arguments);
-        let cid = derive_contract_id(&self.seed, create_index, &code_ref, &canon, &signatories, &observers);
+        let cid = derive_contract_id(&node_seed, &code_ref, &canon, &signatories, &observers);
         self.locals.insert(cid.0.clone(), LocalContract {
             code_ref: code_ref.clone(), arguments: arguments.clone(),
             signatories: signatories.to_vec(), observers: observers.clone(),
         });
-        self.top().push(Action::Create(Create {
+        self.top().actions.push(Action::Create(Create {
             contract_id: cid.clone(), code_ref, signatories, observers, arguments }));
         cid
     }
     pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
-        self.top().push(Action::Fetch(Fetch { target, actors }));
+        self.top().actions.push(Action::Fetch(Fetch { target, actors }));
     }
     // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.
     #[allow(clippy::too_many_arguments)]
     pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: NonEmpty<PartyId>,
         choice_observers: Vec<PartyId>, argument: FieldMap, consuming: bool, consequences: Vec<Action>) {
-        self.top().push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
+        let frame = self.top();
+        let reserved = frame.reserved.take();
+        let position = frame.actions.len() as u32;
+        assert_eq!(reserved, Some(position),
+            "the exercise lands at {position}, and its body derived from {reserved:?}");
+        self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
     }
     pub fn local(&self, id: &ContractId) -> Option<&LocalContract> { self.locals.get(&id.0) }
     pub fn finish(mut self) -> Transaction {
         assert_eq!(self.frames.len(), 1, "finish requires exactly the root frame");
-        Transaction { seed: self.seed, submitters: self.submitters, roots: self.frames.pop().unwrap() }
+        Transaction { seed: self.seed, submitters: self.submitters, roots: self.frames.pop().unwrap().actions }
     }
 }
 
@@ -119,5 +147,55 @@ mod tests {
         let lc = b.local(&id).unwrap();
         assert_eq!(lc.signatories, vec![p("bob")]);
         assert_eq!(lc.arguments, fm!{"n" => 5i64});
+    }
+
+    /// A create's position counts every sibling, not only the creates. The old
+    /// transaction-wide counter ignored the fetch and gave this create index 0.
+    #[test]
+    fn a_creates_position_counts_every_sibling() {
+        let tx = altcanton_model::Seed([3u8; 32]);
+        let mut b = PartialTx::new(vec![p("alice")], tx);
+        b.push_frame();
+        b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let expected = derive_contract_id(&derive_node_seed(&tx, 1), &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
+    }
+
+    /// The nested create's seed walks two links: the exercise's own seed, then the
+    /// create's position inside the exercise's consequences.
+    #[test]
+    fn a_nested_creates_seed_walks_through_its_exercise() {
+        let tx = altcanton_model::Seed([3u8; 32]);
+        let mut b = PartialTx::new(vec![p("alice")], tx);
+        b.push_frame();                       // root
+        b.push_frame();                       // the exercise's body
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let consequences = b.pop_frame();
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences);
+        let exercise_seed = derive_node_seed(&tx, 0);
+        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 0), &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
+    }
+
+    /// Two identical creates, one under each of two exercises, at the same position
+    /// inside their own bodies. Only the path separates them.
+    #[test]
+    fn identical_creates_under_different_exercises_differ() {
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed([3u8; 32]));
+        b.push_frame();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            b.push_frame();
+            ids.push(b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64},
+                NonEmpty::one(p("alice")), vec![]));
+            let consequences = b.pop_frame();
+            b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+                vec![], fm!{}, true, consequences);
+        }
+        assert_ne!(ids[0], ids[1]);
     }
 }

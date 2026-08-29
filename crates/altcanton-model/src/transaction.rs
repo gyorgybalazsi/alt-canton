@@ -58,7 +58,8 @@ pub struct PreorderNode<'a> {
 impl Transaction {
     /// Actions in preorder (depth-first, children in `Vec` order) with full tree
     /// context (see [`PreorderNode`]). The `index` is the within-transaction action
-    /// order (§4) and the basis for assigned `contract_id`s.
+    /// order (§4). A create's `contract_id` derives from its node seed, which comes
+    /// from `parent` and `child_pos` rather than from this index (§6.4).
     pub fn preorder_nodes(&self) -> Vec<PreorderNode<'_>> {
         let mut out = Vec::new();
         let mut counter = 0usize;
