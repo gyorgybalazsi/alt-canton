@@ -365,6 +365,14 @@ subview onto a different parent.
 **The domain separator follows the convention `derive_contract_id` already uses**, documented
 at `ids.rs:49`.
 
+**`canonical` is not yet defined for an action, and the plan must define it.** `canonical_bytes`
+(`fieldmap.rs:44`) canonicalises a `FieldMap` and nothing canonicalises an action. `ids.rs`
+sets the convention the definition follows: length-prefixed fields concatenated in a fixed
+order, with `canonical_bytes` for any field map inside. **Two implementations that disagree here
+compute different view hashes**, and every participant then rejects every view. So this is a
+consensus-breaking hole rather than a stylistic one, and it is the first thing the view-tree
+branch settles.
+
 **The root hash is the transaction's global identity.** 3b §5 deferred that question here
 and this answers it. §11 puts the root hash on the `Transaction` node in the store.
 
@@ -456,8 +464,31 @@ and answer the aggregation used. A participant then checks the verdict against �
 rather than trusting the mediator to have applied it. §18's second accept records what that
 does and does not detect.
 
-**A rejection carries a code and free text.** The code is a closed set, and it reuses the
-gate literals the logging work already pins, so the mediator can aggregate on it. **The free
+**A rejection carries a code and free text.** The code is a closed set, so the mediator can
+aggregate on it. **The set is closed and therefore it is written down here.** Four literals
+exist today at `pipeline.rs:159-182`, and 3d adds nine.
+
+| Code | Raised by | New |
+|---|---|---|
+| `view_hash` | §9 check 1 | yes |
+| `contract_id` | §9 check 2 | yes |
+| `conformance` | §9 check 3 | yes |
+| `consistency` | §9 check 4 | no |
+| `root_authorization` | §9 check 5 | no |
+| `grounding` | §9 check 6 | yes |
+| `informees` | §9 check 7 | yes |
+| `conflict` | §9 check 8 | yes |
+| `payload` | an undecodable envelope | no |
+| `duplicate_contract` | the apply path | no |
+| `malformed_tree` | §10's shape check | yes |
+| `unanswerable_view` | §10's answerability check | yes |
+| `timeout` | §10's deadline | yes |
+| `verdict_evidence` | §11's verdict audit | yes |
+| `duplicate_request` | §11's pending-key collision | yes |
+
+**A code is added by editing this table and nowhere else.** A reason code that reaches the wire
+without a row here is a bug, because §11's warnings and the mediator's aggregation both key on
+it. **The free
 text is never parsed.** It is attacker-influenced, and treating it as data would repeat the
 fault that logging's twelfth review round found on the submission path.
 
