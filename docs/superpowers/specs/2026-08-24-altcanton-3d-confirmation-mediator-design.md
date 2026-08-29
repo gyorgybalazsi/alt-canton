@@ -534,8 +534,10 @@ core against everything that core produced.
 
 Per view, it runs eight checks.
 
-1. **Hash.** Recompute the view hash from the received content. Match it against the parent's
-   subview hash, then follow the blinded spine to the root hash.
+1. **Hash.** Recompute the view hash from the received content, and match it against the
+   subview hash its parent declares where this participant holds that parent. Then follow the
+   spine to the root hash, which gives the transaction's identity. **Following the spine does
+   not by itself prove where a view sits**, and §20 records what an inclusion proof would need.
 2. **Contract ids.** Re-derive every create in the core from that action's node seed, per
    §6.4, and compare against the ids the view claims.
 3. **Conformance.** Re-interpret the core and compare the result against the subtree.
@@ -1448,6 +1450,28 @@ section still blocks implementation.
   field-wise form, §7.2 carries the opaque field hashes to the mediator, and §10 gains a check:
   recompute each view hash from the informee tree and reject a tree that does not match. It is
   the only gap found so far that breaks a property §18 claims.
+- **The spine carries ancestor hashes, and check 1 needs a Merkle path.** §6.5 sends "the
+  hashes of the ancestors above them, up to the root". §9's check 1 then says to match a view
+  hash "against the parent's subview hash". **A recipient holds the parent's hash and not the
+  parent's subview hashes**, and a hash does not reveal them. So the spine as specified proves
+  nothing about where a view sits.
+
+  **§6.5's own stated purpose is the weaker one.** It says the spine exists so a recipient can
+  compute the root hash and have an identity to confirm against. That is true and it is all the
+  spine delivers. **Check 1 overclaims**, and §18.5's obligation 9 assumes the stronger reading.
+
+  **The fix is the ordinary inclusion proof.** For each ancestor, send what is needed to
+  recompute that ancestor's hash from the child's: its blinded field hashes, its threshold, and
+  its sibling subview hashes. **§20's binding gap wants the same field-wise hashing**, so one
+  change closes both.
+
+- **One spine cannot serve an envelope holding several top views.** §6.5 gives a participant
+  "the maximal views whose informees meet P's parties", which is a set and often not a
+  singleton. §7.2's `ViewEnvelope` carries `repeated bytes spine = 2` once, beside
+  `repeated FullView views = 3`. **Two disjoint top views have different ancestor chains**, and
+  one spine cannot describe both. The spine belongs with the view it authenticates, so it moves
+  into `FullView` or the envelope carries pairs.
+
 - **The wire carries no structure inside a core, and three checks need it.** §6.1 makes a core a
   set of action indices, and §6.3 lists what a view holds. Neither records which core action is
   the parent of which. §7.2's `CoreAction` carries a node seed and a kind, and no parent link.
