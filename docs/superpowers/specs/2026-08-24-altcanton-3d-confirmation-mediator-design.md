@@ -304,14 +304,17 @@ A view carries seven things.
 6. **Its subviews.**
 7. **Each subview's anchor**: the core action it hangs from, and its position among that
    action's consequences.
+8. **Each core action's parent anchor**: the core action it hangs from, and its position among
+   that action's consequences. The core's topmost action carries none.
 
-**The anchor is explicit rather than positional.** A recipient reassembles the subtree by
-reading two numbers, so a wrong anchor is detectable. Ordered holes would make a reordering
-undetectable and would shift every later subview when one goes missing.
+**Both anchors are explicit rather than positional.** A recipient reassembles a tree by reading
+two numbers, so a wrong anchor is detectable. Ordered holes would make a reordering undetectable
+and would shift every later subview when one goes missing.
 
-**The list is seven items and it is not yet complete.** Nothing here records which core action
-is the parent of which, and §9's checks 2, 3 and 6 all need that. §20 states the gap and the
-anchor-shaped fix, which would make this list eight.
+**The core's parent anchors carry the core's own shape**, which §6.1 takes away when it folds a
+child in. §9's checks 2, 3 and 6 all need it: a node seed derives from its parent's seed,
+re-interpreting a merged core needs the core's tree, and a grounding witness may be an ancestor
+inside the same core.
 
 ### 6.4 The node seed tree, and why Layer 1 changes
 
@@ -344,23 +347,58 @@ suppressed.
 **An envelope for participant P carries the maximal views whose informees meet P's parties.**
 The subviews travel inside them, so no view is sent twice.
 
-**An envelope also carries the blinded spine.** Alongside its own views, a recipient receives
-the hashes of the ancestors above them, up to the root. Without the spine a recipient cannot
-compute the transaction's root hash, and it has no identity to confirm against.
+**Each top view carries its own blinded spine, and the spine is an inclusion path.** For every
+ancestor above that view, up to the root, the recipient receives that ancestor's four field
+hashes, its threshold, and its full list of subview hashes. §6.6 makes those exactly what
+recomputing an ancestor's view hash needs. So the recipient walks from its own view hash to the
+root, recomputing each step.
+
+**A spine belongs to a view and not to an envelope.** A participant often receives several
+maximal views, and two of them have different ancestor chains. One spine per envelope could not
+describe both.
+
+**The spine costs one piece of structural metadata.** A recipient learns how many subviews each
+of its ancestors has, because it receives their hashes. It learns nothing about their content,
+their informees or their parties, all of which reach it as opaque hashes. Canton pays the same
+price for the same reason.
 
 ### 6.6 The view hash
 
 ```
-view_hash = H(DS ‖ canonical(core, with each action's node seed) ‖ inputs ‖ informees
-            ‖ threshold ‖ anchors ‖ subview_hashes)
+view_hash = H(DS ‖ H(core) ‖ H(inputs) ‖ H(informees ‖ threshold) ‖ H(anchors)
+            ‖ subview_hashes)
+
+H(core)    = H(DS_core    ‖ canonical(core, each action with its node seed and parent anchor))
+H(inputs)  = H(DS_inputs  ‖ canonical(inputs))
+H(anchors) = H(DS_anchors ‖ canonical(subview anchors))
 ```
 
-**The hash covers the informee data, not only the core.** Without that a submitter could tell
-the mediator one informee set and a recipient another, and neither could detect it. §18's
-third accept depends on this field being inside the hash.
+**The view hashes four field hashes rather than four fields.** Each field hash is a leaf that a
+holder computes and a non-holder receives whole. So any party can recompute `view_hash` while
+reading only the fields it is entitled to, and that single property is what closes the three
+gaps below.
+
+**The mediator recomputes the view hash it is given.** It receives `H(core)`, `H(inputs)` and
+`H(anchors)` as opaque values, together with the informee data in the clear, which it needs
+anyway. **Without this a submitter could tell the mediator one informee set and the recipients
+another**, and §10 would aggregate over the smaller one and discard an honest veto. §18.2's
+unanimity rests on this.
+
+**A recipient recomputes each ancestor's view hash.** §6.5's spine hands it every ancestor's
+four field hashes, threshold and subview-hash list, which is the whole preimage. So §9's check 1
+is a real inclusion proof rather than a walk over opaque values.
+
+**§4's fourth rule survives unchanged.** The mediator still reads no view content. It reads
+hashes and the informee data, and the informee data was always its input.
+
+**The hash covers the informee data, not only the core.** §18's third accept depends on that
+field being inside the hash.
 
 **The hash covers the subview hashes**, so the tree is a Merkle tree and nobody can graft a
 subview onto a different parent.
+
+**Each field hash takes its own domain separator.** Without one, a core and an input list that
+serialize alike would hash alike, and a submitter could move bytes between fields.
 
 **The domain separator follows the convention `derive_contract_id` already uses**, documented
 at `ids.rs:49`.
@@ -371,7 +409,7 @@ sets the convention the definition follows: length-prefixed fields concatenated 
 order, with `canonical_bytes` for any field map inside. **Two implementations that disagree here
 compute different view hashes**, and every participant then rejects every view. So this is a
 consensus-breaking hole rather than a stylistic one, and it is the first thing the view-tree
-branch settles.
+branch settles. The same definition serves `H(core)`, `H(inputs)` and `H(anchors)`.
 
 **The root hash is the transaction's global identity.** 3b §5 deferred that question here
 and this answers it. §11 puts the root hash on the `Transaction` node in the store.
@@ -421,14 +459,28 @@ further field is coming.
 ### 7.2 A new `confirmation.proto`
 
 ```proto
-// What the mediator receives. It holds structure and never content.
+// What the mediator receives. It holds hashes and the informee data, never content.
+// core_hash, inputs_hash and anchors_hash are opaque to it, and it recomputes
+// view_hash from all six fields, per §6.6.
 message InformeeTree { bytes root_hash = 1; repeated InformeeView views = 2; }
-message InformeeView { bytes view_hash = 1; repeated Informee informees = 2;
-                       uint32 threshold = 3; repeated bytes subview_hashes = 4; }
+message InformeeView { bytes view_hash = 1;
+                       bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
+                       repeated Informee informees = 5; uint32 threshold = 6;
+                       repeated bytes subview_hashes = 7; }
 message Informee     { string party = 1; bool confirming = 2; }
 
-// What a recipient participant receives.
-message ViewEnvelope { bytes root_hash = 1; repeated bytes spine = 2; repeated FullView views = 3; }
+// What a recipient participant receives. One TopView per maximal view, each with
+// its own spine, because two maximal views have different ancestor chains.
+message ViewEnvelope { bytes root_hash = 1; repeated TopView tops = 2; }
+message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
+
+// One ancestor, root-first. These six fields are the whole preimage of that
+// ancestor's view hash, so a recipient recomputes it. Its own child's hash
+// appears in subview_hashes.
+message AncestorStep { bytes core_hash = 1; bytes inputs_hash = 2; bytes informee_hash = 3;
+                       bytes anchors_hash = 4; uint32 threshold = 5;
+                       repeated bytes subview_hashes = 6; }
+
 message FullView     { bytes view_hash = 1;
                        repeated CoreAction core = 2; repeated InputContract inputs = 3;
                        repeated Informee informees = 4; uint32 threshold = 5;
@@ -440,7 +492,10 @@ message Subview      { uint32 anchor_core_index = 1; uint32 anchor_position = 2;
 // Each core action carries its own node seed, because a merged core holds several
 // original tree nodes. CoreCreate and CoreExercise mirror transaction.Create and
 // transaction.Exercise with the consequences removed; the plan defines both.
+// parent_index and parent_position give the core's own tree shape, which §6.1's
+// fold takes away. The core's topmost action sets has_parent false. §6.3 item 8.
 message CoreAction   { bytes node_seed = 1;
+                       bool has_parent = 5; uint32 parent_index = 6; uint32 parent_position = 7;
                        oneof kind { CoreCreate create = 2; CoreExercise exercise = 3;
                                     altcanton.transaction.Fetch fetch = 4; } }
 
@@ -541,10 +596,11 @@ core against everything that core produced.
 
 Per view, it runs eight checks.
 
-1. **Hash.** Recompute the view hash from the received content, and match it against the
-   subview hash its parent declares where this participant holds that parent. Then follow the
-   spine to the root hash, which gives the transaction's identity. **Following the spine does
-   not by itself prove where a view sits**, and §20 records what an inclusion proof would need.
+1. **Hash.** Recompute the view hash from the received content, per §6.6. Then walk the spine:
+   at each ancestor, check this view's hash appears among that ancestor's subview hashes, and
+   recompute the ancestor's own hash from the six fields the step carries. The last recomputed
+   hash must equal the envelope's `root_hash`. **This is an inclusion proof**, so it establishes
+   where the view sits and not only what the transaction is called.
 2. **Contract ids.** Re-derive every create in the core from that action's node seed, per
    §6.4, and compare against the ids the view claims.
 3. **Conformance.** Re-interpret the core and compare the result against the subtree.
@@ -604,10 +660,10 @@ core is a strict action-ancestor of `v`, and it is not an ancestor view. **Self-
 stay forbidden**, because `R(v) ⊆ C(view(v))` holds for all three action kinds, so grounding a
 view against itself would make check 6 vacuous.
 
-**The spine still carries the cross-view half.** §6.5 sends the ancestor hashes up to the root,
-so an ancestor view's hash appears on the descendant's spine, and the lookup is a hash
-comparison. The plan keeps the spine ordered from the root down. **The intra-core half needs
-something the wire does not yet carry**, and §20 records that gap.
+**Both halves of the ancestor relation are now on the wire.** §6.5's spine carries each ancestor
+view root-down, so the cross-view half is a walk over the steps a recipient already holds.
+§6.3's eighth item carries each core action's parent anchor, so the intra-core half is a lookup
+inside the core the recipient is checking.
 
 **A recipient resolves a target's stakeholders from the view's inputs first, then its own
 store.** `informees` (`projection.rs:19`) reads target signatories through a `LedgerStore`, and
@@ -642,7 +698,13 @@ first rule takes the argument for this reason, and Canton judges a request again
 of its sequencing time. A mediator that read topology as of the response would let a submitter
 move the expected set by waiting.
 
-**It checks the tree's shape first.** Every parent hash must commit to its children's hashes,
+**It recomputes every view hash it is given.** §7.2 hands it each view's opaque `core_hash`,
+`inputs_hash` and `anchors_hash` beside the informee data in the clear, which §6.6 makes the
+whole preimage. A tree whose informee data does not produce the `view_hash` beside it is
+rejected. **This is what stops a submitter declaring one confirming set to the mediator and
+another to the recipients**, and §18.2's unanimity rests on it.
+
+**It checks the tree's shape next.** Every parent hash must commit to its children's hashes,
 and the `root_hash` the tree declares must equal the one those hashes compute to. A malformed
 tree is rejected at once, so no participant spends interpretation work on it. **A declared root
 that does not match its own tree would otherwise pass**, and every response would then name a
@@ -934,9 +996,13 @@ request's pending state.
 
 **The informee tree against the envelopes.** An informee tree declaring a smaller confirming
 set than the matching view declares, asserted rejected by the mediator when it recomputes the
-view hash. **This test waits on §20's binding gap**, which must close before the branch that
-builds the mediator. A test that cannot pass is not written first, because a red suite teaches
-a reader to ignore red.
+view hash. **This is the test for §18.2's unanimity**, and it fails without §6.6's field-wise
+hash, so it is the one that proves the redesign did something.
+
+**The spine as an inclusion proof.** A view whose hash is absent from its parent step's subview
+hashes, asserted rejected by check 1. An ancestor step whose field hashes do not recompute to
+the hash the step below expects, asserted rejected. An envelope holding two maximal views on
+different branches, asserted to carry a spine each and to verify both.
 
 **The verdict's evidence.** A verdict whose counted responses do not satisfy §10's rule,
 asserted to be rejected by the recipient with nothing written. A verdict that agrees with its
@@ -1124,10 +1190,10 @@ filter, so the three properties below carry the second claim alone.
    A submitter cannot show two participants different content under one root hash, and it
    cannot graft a subview onto a different parent.
 3. **Unanimity.** A view approves only when every confirming party approves, by §6.2 and §10.
-   One honest rejection is therefore fatal. **This holds over the confirming set the mediator
-   was told**, and §20 records that nothing yet binds that set to the one the recipients see.
-   Until it does, unanimity is a property of the submitter's declaration rather than of the
-   transaction.
+   One honest rejection is therefore fatal. **The confirming set the mediator aggregates over
+   is the one the recipients see**, because §6.6 hashes the informee data as its own field and
+   §10 recomputes each view hash from it. Without that, unanimity would be a property of the
+   submitter's declaration rather than of the transaction.
 
 **Coverage says a participant checks every view. Binding says those views belong to one
 transaction. Unanimity says one honest check decides.**
@@ -1282,7 +1348,9 @@ the hypothesis keeps its place in the argument rather than moving out of it.
 6. Consistency on `G` decomposes into the per-contract conditions on each `A(c)`.
 7. `A(c)` lies inside `proj_P(G)` for some signatory `P` of `c`.
 8. The local orders extend to one linear order.
-9. `λ` separates distinct subtrees.
+9. `λ` separates distinct subtrees, and each ancestor's preimage reaches the party that must
+   recompute it. §6.6's field-wise form is what gives the second half; a single opaque hash per
+   view would give only the first.
 
 **Items 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests item 3 directly, and it
 is the weakest of the eight: a two-line set equality that changes meaning if anybody edits §6.2
@@ -1414,7 +1482,8 @@ section still blocks implementation.
 
 ## 20. What is still not decided
 
-**Nothing blocks implementation, and two questions stay open by design.**
+**Nothing blocks implementation. Two questions stay open by design, and one large piece of the
+design is newly written and unbuilt.**
 
 - **§18's theorem is stated and not proved.** §18.4 names the three parts a reviewer should
   attack first, and §18.5 states the same argument as eight obligations and one hypothesis
@@ -1433,79 +1502,12 @@ section still blocks implementation.
   Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
   the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
   hypothesis that no proof reaches.
-- **Nothing binds the mediator's informee tree to the views the recipients receive, and
-  unanimity breaks without that binding.** §7.2 sends two separate messages. `InformeeTree`
-  reaches the mediator and `ViewEnvelope` reaches a recipient. They share a `view_hash` and
-  nothing forces their informee data to agree.
+- **The §6.6 redesign of 2026-08-29 closed four gaps and is not yet built.** The field-wise view
+  hash, the per-view inclusion spine, and the core's parent anchors were added to the design
+  after nine review rounds found that one hash design caused four separate defects. **No code
+  exists for any of it**, and it changes §6.3, §6.5, §6.6, §7.2, §9 and §10. It is the largest
+  single piece the view-tree branch carries.
 
-  **The attack.** A submitter tells the mediator that view X's confirming parties are `{Alice}`,
-  while the view itself declares `{Alice, Bob}`. Bob's participant receives the view, validates
-  it, and rejects. §10 discards that rejection, because per the mediator's tree Bob hosts none
-  of X's confirming parties, and it writes a warning. Alice approves and the transaction
-  commits. **Bob is honest, sees the view, and his veto is thrown away.**
-
-  **This breaks §18.2's third property rather than its first.** Coverage holds: an honest
-  participant did check the view. Unanimity is what fails, because §10 aggregates over the
-  declared confirming set and not the true one.
-
-  **§6.6 cannot detect it as written.** The view hash covers the informee data, so a recipient
-  is bound to it. The mediator holds no core and no inputs, so it cannot recompute the view hash
-  and cannot check the informee data it was handed.
-
-  **The fix is to hash the view field by field.** Let
-  `view_hash = H(DS ‖ H(core) ‖ H(inputs) ‖ H(informees ‖ threshold) ‖ H(anchors) ‖
-  subview_hashes)`. The mediator then receives `H(core)`, `H(inputs)` and `H(anchors)` as opaque
-  values, together with the informee data in the clear, and it recomputes `view_hash` itself. A
-  submitter that lies to it produces a hash that does not match the tree. **§4's fourth rule
-  still holds**, because the mediator reads no content, only hashes and the informee data it
-  already needs.
-
-  **This changes §6.6, §7.2 and §10, and it is the gap most likely to matter.** §6.6 gains the
-  field-wise form, §7.2 carries the opaque field hashes to the mediator, and §10 gains a check:
-  recompute each view hash from the informee tree and reject a tree that does not match. It is
-  the only gap found so far that breaks a property §18 claims.
-- **The spine carries ancestor hashes, and check 1 needs a Merkle path.** §6.5 sends "the
-  hashes of the ancestors above them, up to the root". §9's check 1 then says to match a view
-  hash "against the parent's subview hash". **A recipient holds the parent's hash and not the
-  parent's subview hashes**, and a hash does not reveal them. So the spine as specified proves
-  nothing about where a view sits.
-
-  **§6.5's own stated purpose is the weaker one.** It says the spine exists so a recipient can
-  compute the root hash and have an identity to confirm against. That is true and it is all the
-  spine delivers. **Check 1 overclaims**, and §18.5's obligation 9 assumes the stronger reading.
-
-  **The fix is the ordinary inclusion proof.** For each ancestor, send what is needed to
-  recompute that ancestor's hash from the child's: its blinded field hashes, its threshold, and
-  its sibling subview hashes. **§20's binding gap wants the same field-wise hashing**, so one
-  change closes both.
-
-- **One spine cannot serve an envelope holding several top views.** §6.5 gives a participant
-  "the maximal views whose informees meet P's parties", which is a set and often not a
-  singleton. §7.2's `ViewEnvelope` carries `repeated bytes spine = 2` once, beside
-  `repeated FullView views = 3`. **Two disjoint top views have different ancestor chains**, and
-  one spine cannot describe both. The spine belongs with the view it authenticates, so it moves
-  into `FullView` or the envelope carries pairs.
-
-- **The wire carries no structure inside a core, and three checks need it.** §6.1 makes a core a
-  set of action indices, and §6.3 lists what a view holds. Neither records which core action is
-  the parent of which. §7.2's `CoreAction` carries a node seed and a kind, and no parent link.
-
-  **Check 6 needs it**, because a strict action-ancestor may be folded into the same core.
-  **Check 3 needs it**, because re-interpreting a merged core requires the core's tree shape.
-  **§6.4 needs it most**, because a node seed derives from its parent's seed and its position,
-  so nothing verifies a seed without the parent it came from. Check 2 re-derives a contract id
-  *from* a claimed seed, and never checks that the seed itself is right.
-
-  **The likely fix mirrors what §6.3 already does for subviews.** A subview carries an explicit
-  anchor: the core action it hangs from, and its position among that action's consequences. A
-  core action can carry the same pair, naming its parent inside the core, with the core's
-  topmost action carrying none. §6.3's reason applies unchanged — an explicit anchor makes a
-  wrong one detectable, where a positional one does not.
-
-  **This is a gap and not a decision.** It changes §6.3, §6.6, §7.2 and §9. §6.6 is in the list
-  because a core action's parent anchor joins what `canonical(core, ...)` hashes, so leaving it
-  out of the hash would make a wrong anchor undetectable — which is the fault §6.3 already
-  refuses for subview anchors. The pilot should see this before the first branch starts.
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
