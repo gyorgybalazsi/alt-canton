@@ -33,7 +33,7 @@ The six-group suite totals 344 passed, measured at `c70e9d2`.
 ## What is next
 
 3d ships as three branches, in §19 decision 3's order. Conformance and the new one-core entry
-point comes first. The mediator and the verdict comes second. Views on the wire comes last.
+point come first. The mediator and the verdict come second. Views on the wire come last.
 
 ## Evidence the tests can fail
 
