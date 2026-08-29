@@ -9,67 +9,96 @@ this file is short.
 
 ## Where things stand — 2026-08-30
 
-**The node seed tree is built and open as PR #65. §19 decision 2 is done.**
+**The node seed tree is merged, and 3d's design with it.** PR #65 squashed onto `main` as
+`3493b72`. PR #64 merged before it, as `f51819e`. §19 decision 2 is done, and nothing now blocks
+3d's first branch.
 
-The 3d design merged first, as PR #64. This branch was rebased onto `main` after it landed, so
-PR #65 holds the seed tree alone, across 13 files. §19 decision 2 asked for exactly that, so a
-reviewer sees that only ids moved.
+A node's seed derives from its parent's seed and its position among that parent's consequences.
+`derive_node_seed` computes it, in `crates/altcanton-model/src/ids.rs`. `derive_contract_id` takes
+that seed in place of the transaction seed and a `create_index`. A participant holding one subtree
+can re-derive every contract id inside it. §9's check 2 is what will call that.
 
-A node's seed now derives from its parent's seed and its position among that parent's
-consequences. `derive_node_seed` computes it, in `crates/altcanton-model/src/ids.rs`.
-`derive_contract_id` now takes that seed, dropping the transaction seed and a `create_index`.
-A participant holding one subtree can now re-derive every contract id inside it.
-
-**The review moved the builder's guard onto the child frame.** `push_frame` used to reserve the
-exercise's position on the parent, and it overwrote that reservation. Two faults followed. A
+**PR #65's review moved the builder's guard onto the child frame.** `push_frame` used to reserve
+the exercise's position on the parent, and it overwrote that reservation. Two faults followed. A
 rejected nested exercise left a stale reservation behind, which `host.rs:104` makes reachable: it
 hands a rejection back to the guest as an ordinary error. And a later frame's number could stand
 where the recorded exercise's own belonged. `pop_frame` now returns the position beside the
-consequences, and `record_exercise` takes it. An abandoned frame carries its position away. No
-contract id moves, because the derivation itself is untouched.
+consequences, and `record_exercise` takes it. An abandoned frame carries its position away.
 
-Every derived contract id changes. The demo records no hash. This branch changed no demo
-literal. Only one pinned literal in the tree recorded an id: `ids.rs`'s byte-format test. Task 2
-updated it. §6.4 and §14 of the 3d design both claimed the demo's recorded hashes move. This
-branch corrects both sentences in the design itself, and §6.4 now carries the seed formula it
-never gave.
+**The review also corrected the 3d design in two places.** §6.4 and §14 both said the demo's
+recorded hashes move. The demo records no hash. §6.4 also stated the rule for a node's seed and
+never gave the function. It now gives `SHA-256(DS ‖ parent ‖ position)`, with the two refusals
+behind it.
 
-Five sabotage readings confirm the mechanism, grouping the eight edits Task 3 measured. Deleting
-position or parent from the seed formula reddens 8 tests, including both byte-format pins.
-Routing a create through the transaction seed, a fixed child position, or a sibling-blind counter
-reddens 6 wiring tests, `every_id_re_derives_from_the_transaction_alone` among them. Ignoring
-position below the root reddens exactly one, `a_nested_creates_position_counts_inside_its_body_too`,
-which is the only test in the suite that composes depth with a non-zero position. Removing the
-guard the derivation depends on reddens 2 tests, both of them dedicated to it. Putting the
-guard's position back on the parent frame reddens one of those two,
-`an_exercise_recorded_after_a_later_frame_opened_panics`, which is the reading that moved it to
-the child.
+**The six-group suite reads 347 passed.** The workspace group holds 258. `just lint` exits 0 with
+7 clippy warnings, the same 7 `main` carried before. Every run below happened on PR #65's branch
+before the squash, at a tree whose code `3493b72` reproduces exactly.
 
-The six-group suite totals 347 passed, all six groups measured at `ef557ad`. The workspace group
-holds 258 of them. The rebase onto `main` moved every commit's hash and changed no file, so the
-branch diff is byte-identical either side.
-
-**Run `just neo4j-layer3-stop` before the first demo run after this change.** `just neo4j-layer3`
-starts two containers that outlive a run, and `bootstrap()` never clears them. A database written
-before this change holds ids under the old scheme. The suite needs none of this, because every
-test in it starts a fresh container.
+**Run `just neo4j-layer3-stop` before the first demo run.** `just neo4j-layer3` starts two
+containers that outlive a run, and `bootstrap()` never clears them. Any database written before
+`3493b72` holds ids under the old scheme. The suite needs none of this, because every test in it
+starts a fresh container.
 
 ## What is next
 
-3d ships as three branches, in §19 decision 3's order. Conformance and the new one-core entry
-point come first. The mediator and the verdict come second. Views on the wire come last.
+**3d's first branch: conformance, and the entry point that runs one view core.** §19 decision 3
+fixed the order and the reason. This repository has no CI, so every quality claim rests on a local
+run somebody reads. One branch carrying the view tree, the mediator and addressed delivery would
+not be reviewable at that standard.
 
-**The transaction seed is now the master key to the whole seed tree.** Anyone holding it derives
-every node seed, then confirms a create's contents by guessing them and checking the id. That was
-equally true of the old counter, so this is not a regression. It becomes load-bearing in 3d:
-`Transaction.seed` (`crates/altcanton-proto/proto/transaction.proto:5`) travels on the wire today,
-and §6.3's list of what a view carries must never include it.
+What the branch builds:
+
+- **An `altcanton-execution` entry point that runs one core.** `Interpreter::reinterpret`
+  (`interp.rs`) runs a whole transaction's roots as commands, and a view core is not a
+  transaction's roots. The new entry point takes the core, its node seeds and its input contracts.
+  §9's closing paragraph states it.
+- **A `check_conformance` sibling that takes a view.** §9's check 3 is what consumes it.
+- **The interpreter's placement, and wasmtime's compilation cache.** §12 decided both and priced
+  the cache: 1346 ms cold against 55 ms warm, over the six fixtures at `703c1ee`. §12 also names
+  two caveats a plan must handle. The cache directory is shared across concurrently running tests,
+  and the first run after a fixture rebuild pays the cold cost.
+
+What the branch does not build: the view tree on the wire, the mediator, the verdict, and
+addressed delivery. Those are branches two and three. **Issue #56 closes on the third branch and
+not before**, because privacy on the wire is what that branch builds.
+
+**Read before planning it**, in
+`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`: §9 for the eight
+checks, §12 for the interpreter, §16 for the tests 3d owes, §17 for the non-goals, and §19
+decision 3 for the split.
+
+**Two things the branch inherits.**
+
+- **The transaction seed is the master key to the whole seed tree.** Anyone holding it derives
+  every node seed, then confirms a create's contents by guessing them and checking the id. The old
+  counter had the same property, so this is not a regression. `Transaction.seed`
+  (`crates/altcanton-proto/proto/transaction.proto:5`) travels on the wire today, and §6.3's list
+  of what a view carries must never include it. **Issue #54 is the same property from the
+  submitter's side**, and the seed tree sharpened it rather than creating it.
+- **§9's check 2 concedes one gap, and it stays open until branch three.** A received subtree's
+  topmost seed cannot be checked, because its parent sits in a view this participant does not
+  hold. Nothing in the tree receives a subtree yet, so the gap is not reachable today.
+
+**Open issues carry the rest:** #63, #62, #61, #59, #58, #56, #55, #54, #50, #47, #41, #39, #38,
+#37, #30, #16. §19 decision 4 puts 3d ahead of #30 and #50.
 
 ## Evidence the tests can fail
 
+**Five sabotage readings back the seed tree**, grouping the eight edits PR #65 measured by hand
+against that same code. Deleting position or parent from the seed formula reddens 8 tests, including
+both byte-format pins. Routing a create through the transaction seed, a fixed child position, or a
+sibling-blind counter reddens 6 wiring tests. Ignoring position below the root reddens exactly one,
+`a_nested_creates_position_counts_inside_its_body_too`, which is the only test in the suite that
+composes depth with a non-zero position. Removing the builder's guard reddens 2 tests, both
+dedicated to it. Putting the guard's position back on the parent frame reddens one of those two,
+`an_exercise_recorded_after_a_later_frame_opened_panics`. **Task 3 of
+`docs/superpowers/plans/2026-08-29-altcanton-node-seed-tree.md` holds the eight rows, each with
+its edit and its measured red set.**
+
 **`just sabotage` produces the table below. Re-run it whenever you add a test; do not edit a
-cell.** This piece of work adds tests to `altcanton-model` and `altcanton-execution`. None call
-`create_args` or `exercise_args`. The table below is reproduced unchanged: no cell moved. The two
+cell.** PR #65 added tests to `altcanton-model` and `altcanton-execution`. None of them calls
+`create_args` or `exercise_args`. A fresh run reproduced the table below byte-identical, so no
+cell moved. The two
 `?` sabotages are gone: `leaves()` is total, so neither helper returns a
 `Result` any more. Two leaf sabotages replace them, because the leaves are what the `Result`
 used to carry.
