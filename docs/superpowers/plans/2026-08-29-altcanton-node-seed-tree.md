@@ -68,6 +68,11 @@ compiled, and run.** The blocks in this document are byte-identical to the code 
 diff of the plan's `derive_node_seed`, its `PartialTx` rewrite, its three builder tests, its four
 model tests and the whole of `seed_tree.rs` against the worktree's files reports no difference.
 
+**Two tests arrived after that run, and each was verified the same way.** Task 2's review found
+that `record_exercise`'s assertion had no test, and the final review found that no test composed
+depth with a non-zero position. Both tests were run green, then sabotaged to confirm they fail.
+They are rows S6 and S7 of Task 3's table. The claim above still holds for what it covers.
+
 What that run measured, and where each number appears below:
 
 | Reading | Value |
