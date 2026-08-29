@@ -867,6 +867,12 @@ reusing authority from a sibling branch**, and the spine is the only thing that 
 A recipient holds sibling subtrees routinely, by §6.5, so the case is ordinary rather than
 contrived.
 
+**The informee tree against the envelopes.** An informee tree declaring a smaller confirming
+set than the matching view declares, asserted rejected by the mediator when it recomputes the
+view hash. **This test waits on §20's binding gap**, which must close before the branch that
+builds the mediator. A test that cannot pass is not written first, because a red suite teaches
+a reader to ignore red.
+
 **The verdict's evidence.** A verdict whose counted responses do not satisfy §10's rule,
 asserted to be rejected by the recipient with nothing written. A verdict that agrees with its
 evidence, asserted to apply. This is what §18's second accept claims the `counted` field buys,
@@ -1053,7 +1059,10 @@ filter, so the three properties below carry the second claim alone.
    A submitter cannot show two participants different content under one root hash, and it
    cannot graft a subview onto a different parent.
 3. **Unanimity.** A view approves only when every confirming party approves, by §6.2 and §10.
-   One honest rejection is therefore fatal.
+   One honest rejection is therefore fatal. **This holds over the confirming set the mediator
+   was told**, and §20 records that nothing yet binds that set to the one the recipients see.
+   Until it does, unanimity is a property of the submitter's declaration rather than of the
+   transaction.
 
 **Coverage says a participant checks every view. Binding says those views belong to one
 transaction. Unanimity says one honest check decides.**
@@ -1359,6 +1368,35 @@ section still blocks implementation.
   Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
   the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
   hypothesis that no proof reaches.
+- **Nothing binds the mediator's informee tree to the views the recipients receive, and
+  unanimity breaks without that binding.** §7.2 sends two separate messages. `InformeeTree`
+  reaches the mediator and `ViewEnvelope` reaches a recipient. They share a `view_hash` and
+  nothing forces their informee data to agree.
+
+  **The attack.** A submitter tells the mediator that view X's confirming parties are `{Alice}`,
+  while the view itself declares `{Alice, Bob}`. Bob's participant receives the view, validates
+  it, and rejects. §10 discards that rejection, because per the mediator's tree Bob hosts none
+  of X's confirming parties, and it writes a warning. Alice approves and the transaction
+  commits. **Bob is honest, sees the view, and his veto is thrown away.**
+
+  **This breaks §18.2's third property rather than its first.** Coverage holds: an honest
+  participant did check the view. Unanimity is what fails, because §10 aggregates over the
+  declared confirming set and not the true one.
+
+  **§6.6 cannot detect it as written.** The view hash covers the informee data, so a recipient
+  is bound to it. The mediator holds no core and no inputs, so it cannot recompute the view hash
+  and cannot check the informee data it was handed.
+
+  **The fix is to hash the view field by field.** Let
+  `view_hash = H(DS ‖ H(core) ‖ H(inputs) ‖ H(informees ‖ threshold) ‖ H(anchors) ‖
+  subview_hashes)`. The mediator then receives `H(core)`, `H(inputs)` and `H(anchors)` as opaque
+  values, together with the informee data in the clear, and it recomputes `view_hash` itself. A
+  submitter that lies to it produces a hash that does not match the tree. **§4's fourth rule
+  still holds**, because the mediator reads no content, only hashes and the informee data it
+  already needs.
+
+  **This changes §6.6 and §7.2, and it is the gap most likely to matter.** It is the only one
+  found so far that breaks a property §18 claims.
 - **The wire carries no structure inside a core, and three checks need it.** §6.1 makes a core a
   set of action indices, and §6.3 lists what a view holds. Neither records which core action is
   the parent of which. §7.2's `CoreAction` carries a node seed and a kind, and no parent link.
