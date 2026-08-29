@@ -1,0 +1,1557 @@
+# Layer 3, sub-project 3d — the confirmation protocol and the mediator
+
+**Date:** 2026-08-24
+**Branch:** `feature/layer3-3d-confirmation-mediator`
+**Baseline:** `main` at `703c1ee` (the merge of PR #60, structured logging). Every code
+reference below was read at that commit.
+**Status:** design agreed with the pilot on 2026-08-24. The five points §19 left open closed
+on 2026-08-29, so §19 now records decisions and §20 records what stays open. Nothing blocks
+implementation.
+
+**3d is the last sub-project of Layer 3.** 3a built the transport and the sequencer. 3b gave
+each participant a persistent partial view. 3c gave a participant a submission service. Each
+of those three stopped at the same line: a participant decides locally, and no global verdict
+exists. 3d draws that verdict.
+
+---
+
+## 1. Purpose
+
+**A participant's accept-or-reject decision becomes global.** Today two participants that
+witness different parts of one conflicting transaction can reach different answers, and both
+are locally correct. 3b §6 recorded that as a known limitation and named the mediator as
+its resolution. 3d builds the mediator.
+
+Four things follow from that one change, and 3d owes all four.
+
+1. **A submitter sends a confirmation request, not a transaction.** The request carries a
+   view tree, and each recipient receives only the views it may see.
+2. **Every recipient re-interprets what it receives.** Layer 2 conformance moves onto the
+   apply path, which 3b and 3c both deferred to here.
+3. **A contract id gets re-derived rather than trusted.** 3b §12.3 deferred that here.
+4. **Authorization stops being best-effort.** 3b §6 could not claim a global authorization
+   verdict over partial views. §18 states the property 3d claims and the condition it holds
+   under.
+
+**Issue #56 closes.** Today every participant receives the whole transaction, so privacy
+holds at the store and not on the wire. Addressed envelopes fix that, and §16 says what
+evidence closes the issue.
+
+---
+
+## 2. What 3d is, and what it is not
+
+**The confirmation round exists because privacy partitions validation.** No participant holds
+enough state to judge a whole transaction. So the verdict must combine partial judgements.
+Under full replication the total order alone would be enough, because every node would run the
+same transaction and reach the same answer. 3d's sequencer already supplies that order.
+**So the vote is the price of privacy, not a consequence of distribution.** A reviewer who asks
+why 3d does not simply order and execute has the answer here.
+
+**3d follows Canton's confirmation protocol, without cryptography.** Canton blinds a view by
+encrypting it and by distributing the view key to that view's informee participants. 3d
+blinds a view by sending it only to those participants. The ledger model is the same; the
+threat model is not, and §4 says exactly what that costs.
+
+**3d reads Canton's source, and reimplements rather than ports.** Canton is Apache-2.0 and so
+is this repository, so deriving logic from it is permitted. The rule is that a derivation names
+its origin. Each one states the Canton file, the symbol, and the date the source was read, in
+the section that adopts it. §11 does this for the valid-subtransaction rule, and the repository
+root carries a `NOTICE` naming Canton.
+
+**A ported pipeline would import Canton's engineering rather than its model.**
+`TransactionProcessingSteps` runs to 1735 lines of phase machinery, and this project is twelve
+small crates by choice. So 3d adopts named decisions and leaves the structure alone. The
+project exists to model Canton's ledger semantics, which is what a decision carries and a
+pipeline does not.
+
+**A decision whose reason is absent from the code does not get adopted silently.** Canton
+carries a `commitAfterFailedActivenessCheck` parameter beside the code §11 cites, and nobody
+here knows why it exists. §19's fifth point therefore weighed three candidates rather than
+copying Canton's answer, and §20 says what reopens it.
+
+**Layer 3's transport stays plaintext and local.** That decision is 3a's and 3d does not
+revisit it. Views are a ledger-model concern rather than a transport concern, so the
+plaintext transport does not excuse sending every participant everything.
+
+**3d does not build the topology ledger.** Canton derives its party-to-participant map from
+sequenced topology transactions. 3d reads a static map from the synchronizer's configuration.
+§5 gives the three rules that keep the ledger addable.
+
+**3d does not add durable catch-up.** Delivery stays live-only, as it has since 3a. Pending
+state and locks therefore live in memory, and §11 explains why persisting them would buy
+nothing yet.
+
+---
+
+## 3. What already exists
+
+Most of what 3d needs is in the tree. The new work is the view tree, the mediator, addressed
+delivery, and one change in Layer 1.
+
+| Piece | Where it lives |
+|---|---|
+| Per-action informee sets | `altcanton-validation`, `projection.rs:19`, `informees` |
+| The witness rule, ancestor-inclusive | `altcanton-validation`, `projection.rs:44`, `walk_indexed` |
+| Tolerant consistency | `altcanton-validation`, `check_consistency_tolerant` |
+| Root authorization | `altcanton-validation`, `check_root_authorization` |
+| Conformance by re-interpretation | `altcanton-execution`, `conformance.rs`, `check_conformance` |
+| The interpreter | `altcanton-execution`, `interp.rs` |
+| Contract-id derivation | `altcanton-model`, `ids.rs:54`, `derive_contract_id` |
+| The apply pipeline | `altcanton-view`, `pipeline.rs` |
+| The watermark guard | `altcanton-view`, `check_watermark` |
+| Total-ordered broadcast | `altcanton-sync`, `sequencer.rs` |
+| The submission service | `altcanton-participant`, `submission.rs` |
+
+**`informees` already implements the rule 3d needs.** `action_informees` gives a create's
+signatories and observers, and a fetch's target signatories and actors. For an exercise it
+gives the target's signatories, the actors and the choice observers. A consuming exercise
+adds the target's observers. 3d reuses the function unchanged.
+
+**`walk_indexed` already implements the propagation rule.** Its `ancestor_witnessed` flag
+passes down the tree, so a party that is an informee of an action witnesses that action's
+whole subtree. §6.5 depends on exactly that.
+
+---
+
+## 4. The four rules that keep cryptography addable
+
+3d ships no keys, no signatures and no encryption. Adding them later must not rewrite the
+wire. Four rules keep that true, and each one is checkable in review.
+
+1. **A view's payload is an opaque byte string.** Today those bytes hold a serialized
+   plaintext view. Encryption later replaces the bytes and leaves every message shape
+   unchanged. 3a proved the technique on the sequencer's payload.
+2. **The sequencer delivers to named recipients.** If 3d broadcast instead, and asked a
+   recipient to ignore what is not its own, then encryption would change routing as well as
+   content. Addressed delivery makes encryption a payload concern alone.
+3. **A view hash covers the serialized plaintext view, never a ciphertext.** The mediator
+   identifies a view by that hash. A hash over ciphertext would change every identifier the
+   mediator holds on the day keys arrive.
+4. **The mediator never reads view content.** Letting it read content now, and hiding that
+   content later, is a protocol change rather than an encryption change.
+
+**Signatures are naturally additive**, because protobuf accepts a new field at any time.
+
+**The expensive half of cryptography is not the wire.** Keys need a topology subsystem, and
+§5 covers it. None of the four rules above depends on that subsystem.
+
+**A third set of rules sits in §5A**, for the chain-ordered multi-domain phase the pilot
+intends after this one.
+
+---
+
+## 5. The three rules that keep the topology ledger addable
+
+3d reads the party-to-participant map from the synchronizer's configuration. Canton derives
+it from sequenced topology transactions, and this project intends to as well.
+
+1. **The lookup takes a sequence from the first line of code.** Write it as
+   `hosts(party, seq)` and let the implementation ignore `seq`. Canton judges a confirmation
+   request against topology as of the request's sequencing time. Without the argument, adding
+   versioning later edits every call site.
+2. **The accessor lives in a shared crate.** Participants will need the same map, to learn
+   who else is an informee. The synchronizer must not be the only place that can answer.
+3. **No caller caches the answer for the process lifetime.** Call it per request. A cached
+   map is correct only while topology never changes, which is what the topology ledger ends.
+
+**The stopgap has one weakness, and the ledger removes it.** A static map can disagree with
+what the participants themselves believe, because each participant also takes `--parties`.
+§13 says how configuration keeps the two in step. Once topology is sequenced, the map is
+ordered against the request and the disagreement becomes impossible.
+
+---
+
+## 5A. The rules that keep a chain-ordered multi-domain future addable
+
+**The pilot intends a later phase.** It is a Canton-Network-style topology of several
+synchronizers, with Solana in place of the BFT ordering layer Canton Network runs. 3d does
+not build it, and nine rules keep 3d from foreclosing it.
+
+**Four facts about Solana shape the rules.** Each comes from Solana's own documentation,
+read on 2026-08-24, and each should be re-verified when that phase begins.
+
+- **A transaction is at most 1232 bytes.** That is the IPv6 minimum MTU of 1280 less 48
+  bytes of headers, and it covers the signatures as well as the message.
+- **A public chain publishes everything it orders.**
+- **Commitment has three levels**: processed, confirmed and finalized. Only finalized is
+  rooted and irreversible.
+- **Two transactions writing one account run sequentially.** Read-only accounts run in
+  parallel. A single counter account therefore serializes its writers, which is what total
+  order needs anyway, and which also caps throughput.
+
+**1. Ordering and delivery are separate concerns.** `Sequencer.Submit` today assigns a
+sequence and delivers the payload in one call. A chain can order and it cannot deliver. So
+the unit that gets ordered must be small, and payload delivery must be able to move
+elsewhere. 3d keeps both inside one service, and the interface must let them part.
+
+**2. What gets ordered is a fixed-size commitment.** A root hash is 32 bytes and a
+recipient-set digest is another 32. Both fit a 1232-byte transaction easily. A view payload
+does not, so a payload must never be what the ordering layer carries.
+
+**3. The ordering layer sees hashes and never content.** §4's third rule already puts the
+view hash over plaintext. This rule adds that the hash is the only thing allowed to leave
+the private path.
+
+**4. A sequence is a token the ordering authority issues.** Never compute it as the previous
+one plus one outside the sequencer. A Solana program can hold a consecutive counter in one
+account, so consecutiveness survives the move. The arithmetic must not be spread across the
+participants.
+
+**5. Observing an order is not the same as its being final.** 3d treats a delivery as final,
+which is true while one sequencer decides. Keep that assumption inside the sequencer client,
+so a later finality gate has exactly one place to sit.
+
+**6. Only the sequence-based deadline is safe to decentralize.** §10 gives the mediator a
+wall-clock backstop. That is sound while exactly one mediator decides. Several mediators
+reading their own clocks could reach different verdicts, so a decentralized phase drops the
+clock and keeps the sequence rule.
+
+**7. Conflict detection may move to order time.** A transaction may publish one blinded
+nullifier per contract it consumes, and the ordering layer may hold the set and reject a
+repeat. That would remove §11's in-memory locks and make a conflict's outcome deterministic.
+A nullifier is a hash, so rule 3 still holds. 3d keeps a conflict's reject reason as a code of
+its own, so an order-time detector can raise the same one.
+
+**8. The ordering layer may verify signatures, and only against a digest.** A program can hold
+a 32-byte digest of a view's expected responder set and count signatures against it. It must
+never hold named parties, because a public chain publishes what it orders. So a responder set
+reaches the ordering layer as a digest and never as a list.
+
+**9. A recipient identifier stays opaque.** §7.1 addresses a recipient with a string, and that
+string may later hold a public key. No code parses it, and no code assumes a human configured
+it. Then a move to key-based addressing changes no message shape.
+
+**This reversed the recommendation in §19's first point**, and §19 records why.
+
+**Responses still cost, and the batch caps the cost.** §7.2 sends one batched response per
+participant rather than one per view. On a chain each is an ordered item with a fee, so the
+count follows the participant count rather than the participant count times the view count.
+The later phase should still ask whether responses need ordering at all, or may go straight to
+the mediator. 3d does not pre-empt that.
+
+**The root hash as transaction identity is already right for it.** A transaction that later
+spans two synchronizers needs an identity no single sequencer owns, and §6.6 gives it one.
+
+---
+
+## 6. The view tree
+
+### 6.1 One view per action, merged by informee role
+
+**A view corresponds to an action.** Its core holds the action without its consequences. Its
+subviews are the views of those consequences.
+
+**A child folds into its parent's core when their informee roles match exactly.** The
+predicate compares a map from party to role, where a role is either confirming or plain. Two
+actions can share an informee set while differing in who confirms, and folding those together
+would give one core two answers about its confirmers. The fold is transitive: a grandchild
+folds in when it matches too.
+
+**So a core is a set of action indices, not a single index.** The one-to-one mapping between
+a preorder index and a view ends here. The decomposition step and the view-to-indices map are
+both new code in `altcanton-validation`.
+
+**This follows Canton.** The pilot chose fidelity over the simpler unmerged tree on
+2026-08-24, and the reason is that 3d exists to model Canton's ledger semantics.
+
+### 6.2 Who confirms a view
+
+**Confirming parties are the parties with authority over the core's actions.**
+
+| Core action | Confirming parties |
+|---|---|
+| Create | its signatories |
+| Exercise | the target's signatories, together with the actors |
+| Fetch | the target's signatories, together with the actors |
+
+A view's confirming parties are the union over its core's actions. Every other informee of
+the view is a plain informee.
+
+**Confirming is about authority, and not about holding the contract.** A confirming party has
+authority over the core's actions, which is what the table lists. It is not necessarily a
+stakeholder of the target. An actor that is neither a signatory nor an observer confirms the
+view and holds no copy of that contract, so it cannot judge whether the contract is active.
+§6.3 already relies on this, which is why a view carries its core's input contracts. Canton
+draws the same line and calls the narrower role a stakeholder informee.
+
+**The two roles overlap in the signatories, and §18.1 rests on that overlap.** A signatory both
+confirms and holds the contract. An observer holds the contract and does not confirm. A
+non-stakeholder actor confirms and holds nothing. Only a signatory carries both roles at once.
+
+**The threshold is all of them.** Every confirming party must approve for the view to
+approve. Canton supports weights and a lower threshold, and 3d does not: §17 records the
+deferral, because no configuration in this project supplies a weight.
+
+**A plain informee never votes.** It receives the view and it checks the view, and §11 says
+what it does when it disagrees.
+
+### 6.3 What a view holds
+
+A view carries eight things.
+
+1. **One node seed per core action**, per §6.4. A merged core holds several original tree
+   nodes, and each keeps its own seed. A single seed per view would be wrong the moment
+   §6.1 folds a child in.
+2. **Its core**, as actions without consequences.
+3. **Its core's input contracts.** Re-interpretation needs the target contract, and a
+   recipient is often an informee through `actors` or `choice_observers` without being a
+   stakeholder. Such a participant has never stored that contract. Canton puts core inputs in
+   the view for the same reason, and the privacy cost is the divulgence the ledger model
+   already describes.
+4. **Its informees, each marked confirming or plain.**
+5. **Its threshold.**
+6. **Its subviews.**
+7. **Each subview's anchor**: the core action it hangs from, and its position among that
+   action's consequences.
+8. **Each core action's parent anchor**: the core action it hangs from, and its position among
+   that action's consequences. The core's topmost action carries none.
+
+**Both anchors are explicit rather than positional.** A recipient reassembles a tree by reading
+two numbers, so a wrong anchor is detectable. Ordered holes would make a reordering undetectable
+and would shift every later subview when one goes missing.
+
+**The core's parent anchors carry the core's own shape**, which §6.1 takes away when it folds a
+child in. §9's checks 2, 3 and 6 all need it: a node seed derives from its parent's seed,
+re-interpreting a merged core needs the core's tree, and a grounding witness may be an ancestor
+inside the same core.
+
+### 6.4 The node seed tree, and why Layer 1 changes
+
+**A contract id is not re-derivable inside a view today.** `derive_contract_id`
+(`ids.rs:54`) hashes the transaction seed together with a `create_index`, and
+`PartialTx::record_create` (`builder.rs:35`) assigns that index from a counter running over
+the whole transaction. A participant seeing a subset does not know the global index, so it
+cannot check an id it was handed.
+
+**3d replaces the counter with a seed tree.** A node's seed derives from its parent's seed
+and its position among that parent's consequences. A create derives its id from its own node
+seed, with no global index anywhere. A view then carries everything its own ids depend on.
+
+**This changes `altcanton-model` and `altcanton-execution`.** `derive_contract_id` loses its
+`create_index` parameter and gains a node seed. `PartialTx` loses `next_local`. Both are
+Layer 1 and Layer 2 surfaces, and 3d reaches into them deliberately. **§19's second point
+ships this change ahead of 3d, in its own pull request**, so the moved ids land where a reviewer
+can see nothing else moved with them.
+
+**Existing ids change.** Every derived contract id moves, so the demo's recorded hashes move
+with them. That is expected and the demo's assertions are updated in one commit, not
+suppressed.
+
+### 6.5 Who receives what
+
+**A party that is an informee of a view receives that view and every subview below it.**
+`walk_indexed` (`projection.rs:44`) already computes exactly this set, through its
+`ancestor_witnessed` flag.
+
+**An envelope for participant P carries the maximal views whose informees meet P's parties.**
+The subviews travel inside them, so no view is sent twice.
+
+**Each top view carries its own blinded spine, and the spine is an inclusion path.** For every
+ancestor above that view, up to the root, the recipient receives that ancestor's four field
+hashes and its full list of subview hashes. §6.6 makes those exactly what
+recomputing an ancestor's view hash needs. So the recipient walks from its own view hash to the
+root, recomputing each step.
+
+**A spine belongs to a view and not to an envelope.** A participant often receives several
+maximal views, and two of them have different ancestor chains. One spine per envelope could not
+describe both.
+
+**The spine costs one piece of structural metadata.** A recipient learns how many subviews each
+of its ancestors has, because it receives their hashes. It learns nothing about their content,
+their informees or their parties, all of which reach it as opaque hashes. Canton pays the same
+price for the same reason.
+
+### 6.6 The view hash
+
+```
+view_hash = H(DS ‖ H(core) ‖ H(inputs) ‖ H(informees ‖ threshold) ‖ H(anchors)
+            ‖ subview_hashes)
+
+H(core)    = H(DS_core    ‖ canonical(core, each action with its node seed and parent anchor))
+H(inputs)  = H(DS_inputs  ‖ canonical(inputs))
+H(anchors) = H(DS_anchors ‖ canonical(subview anchors))
+```
+
+**The view hashes four field hashes rather than four fields.** Each field hash is a leaf that a
+holder computes and a non-holder receives whole. So any party can recompute `view_hash` while
+reading only the fields it is entitled to, and that single property is what closes the three
+gaps below.
+
+**The mediator recomputes the view hash it is given.** It receives `H(core)`, `H(inputs)` and
+`H(anchors)` as opaque values, together with the informee data in the clear, which it needs
+anyway. **Without this a submitter could tell the mediator one informee set and the recipients
+another**, and §10 would aggregate over the smaller one and discard an honest veto. §18.2's
+unanimity rests on this.
+
+**A recipient recomputes each ancestor's view hash.** §6.5's spine hands it every ancestor's
+four field hashes and subview-hash list, which is the whole preimage. So §9's check 1
+is a real inclusion proof rather than a walk over opaque values.
+
+**§4's fourth rule survives unchanged.** The mediator still reads no view content. It reads
+hashes and the informee data, and the informee data was always its input.
+
+**The hash covers the informee data, not only the core.** §18's third accept depends on that
+field being inside the hash.
+
+**The hash covers the subview hashes**, so the tree is a Merkle tree and nobody can graft a
+subview onto a different parent.
+
+**Each field hash takes its own domain separator.** Without one, a core and an input list that
+serialize alike would hash alike, and a submitter could move bytes between fields.
+
+**The domain separator follows the convention `derive_contract_id` already uses**, documented
+at `ids.rs:49`.
+
+**`canonical` is not yet defined for an action, and the plan must define it.** `canonical_bytes`
+(`fieldmap.rs:44`) canonicalises a `FieldMap` and nothing canonicalises an action. `ids.rs`
+sets the convention the definition follows: length-prefixed fields concatenated in a fixed
+order, with `canonical_bytes` for any field map inside. **Two implementations that disagree here
+compute different view hashes**, and every participant then rejects every view. So this is a
+consensus-breaking hole rather than a stylistic one, and it is the first thing the view-tree
+branch settles. The same definition serves `H(core)`, `H(inputs)` and `H(anchors)`.
+
+**The root hash is the transaction's global identity.** 3b §5 deferred that question here
+and this answers it. §11 puts the root hash on the `Transaction` node in the store.
+
+---
+
+## 7. The wire
+
+### 7.1 The sequencer gains addressed envelopes
+
+A confirmation request is one sequenced event carrying different bytes for different
+recipients, so one payload per submit no longer works.
+
+```proto
+message SubmitRequest    { string sender = 1; repeated Envelope envelopes = 2; }
+message Envelope         { repeated string recipients = 1; bytes payload = 2; }
+message SubmitResponse   { uint64 sequence = 1; }
+message SubscribeRequest { string subscriber = 1; }
+message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; }
+```
+
+**The sequencer assigns one sequence to the whole batch.** A confirmation request must be one
+atomic sequenced event, or two recipients could see its parts in different orders.
+
+**It delivers every sequence to every subscriber, carrying only that subscriber's envelopes.**
+A subscriber that is party to nothing in a sequence receives the message with an empty envelope
+list. Filtering the envelopes is what closes issue #56. Delivering the sequence anyway is what
+keeps `check_watermark` meaning what it means today, and §11 says why that matters.
+
+**An empty recipient list reaches every subscriber.** 3a's messages are broadcasts, and its
+tests keep their meaning. The fan-out carries one documented special case.
+
+**The mediator needs a recipient identifier, and it is not a party.** §8's fourth step addresses
+the informee tree to the mediator, and §10 has the mediator subscribe like any other member.
+`hosts(party, seq)` maps parties to participants and never names the mediator, so the identifier
+is reserved rather than derived. §13 carries it as configuration, so a test fixture and the demo
+agree on one spelling. **§5A's ninth rule applies to it unchanged**: no code parses it, so it
+can become a public key later.
+
+**Every subscriber therefore learns how many transactions the network carries.** That is a
+metadata leak, and it is the price of the decision in §19's first point. No party's data
+travels in it, which is why §16's privacy test still closes issue #56.
+
+**`SequencedMessage` is final.** §19's first point rejected a per-subscriber counter, so no
+further field is coming.
+
+### 7.2 A new `confirmation.proto`
+
+```proto
+// What the mediator receives. It holds hashes and the informee data, never content.
+// core_hash, inputs_hash and anchors_hash are opaque to it, and it recomputes
+// view_hash from all six fields, per §6.6.
+message InformeeTree { bytes root_hash = 1; repeated InformeeView views = 2; }
+message InformeeView { bytes view_hash = 1;
+                       bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
+                       repeated Informee informees = 5; uint32 threshold = 6;
+                       repeated bytes subview_hashes = 7; }
+message Informee     { string party = 1; bool confirming = 2; }
+
+// What a recipient participant receives. One TopView per maximal view, each with
+// its own spine, because two maximal views have different ancestor chains.
+message ViewEnvelope { bytes root_hash = 1; repeated TopView tops = 2; }
+message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
+
+// One ancestor, root-first. These five fields are the whole preimage of that
+// ancestor's view hash, so a recipient recomputes it. Its own child's hash
+// appears in subview_hashes. There is no threshold field: §6.6 folds the
+// threshold into informee_hash, and a recipient needs only the hash.
+message AncestorStep { bytes core_hash = 1; bytes inputs_hash = 2; bytes informee_hash = 3;
+                       bytes anchors_hash = 4; repeated bytes subview_hashes = 5; }
+
+message FullView     { bytes view_hash = 1;
+                       repeated CoreAction core = 2; repeated InputContract inputs = 3;
+                       repeated Informee informees = 4; uint32 threshold = 5;
+                       repeated Subview subviews = 6; }
+message Subview      { uint32 anchor_core_index = 1; uint32 anchor_position = 2; FullView view = 3; }
+
+// An action without its consequences. A transaction.Action nests them, and a view's
+// unfolded children are subviews rather than consequences.
+// Each core action carries its own node seed, because a merged core holds several
+// original tree nodes. CoreCreate and CoreExercise mirror transaction.Create and
+// transaction.Exercise with the consequences removed; the plan defines both.
+// parent_index and parent_position give the core's own tree shape, which §6.1's
+// fold takes away. The core's topmost action sets has_parent false. §6.3 item 8.
+message CoreAction   { bytes node_seed = 1;
+                       bool has_parent = 5; uint32 parent_index = 6; uint32 parent_position = 7;
+                       oneof kind { CoreCreate create = 2; CoreExercise exercise = 3;
+                                    altcanton.transaction.Fetch fetch = 4; } }
+
+message InputContract { string contract_id = 1; altcanton.transaction.CodeRef code_ref = 2;
+                        repeated string signatories = 3; repeated string observers = 4;
+                        repeated altcanton.transaction.FieldEntry arguments = 5; }
+
+message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views = 2; }
+message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
+                               bool approve = 3; RejectReason reason = 4; }
+message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
+                               repeated CountedResponse counted = 4; }
+message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
+message RejectReason         { string code = 1; string detail = 2; }
+```
+
+**A response batches every view a participant answers at once.** One message carries the root
+hash and one `ViewResponse` per view. The mediator still aggregates per view, so the batch and
+the per-view form mean the same thing. A participant still answers incrementally, by sending a
+second batch holding the views it had not judged yet.
+
+**This reverses the pilot's choice of 2026-08-24, and the pilot made the reversal on
+2026-08-29.** The per-view form sent one sequenced message per view, which multiplied sequencer
+traffic by the view count. The batch sends one sequenced message per participant instead.
+
+**A verdict carries what the mediator counted.** The `counted` field names every view, party
+and answer the aggregation used. A participant then checks the verdict against §10's rule
+rather than trusting the mediator to have applied it. §18's second accept records what that
+does and does not detect.
+
+**A rejection carries a code and free text.** The code is a closed set, so the mediator can
+aggregate on it. **The set is closed and therefore it is written down here.** Four literals
+exist today at `pipeline.rs:159-182`, and 3d adds nine.
+
+| Code | Raised by | New |
+|---|---|---|
+| `view_hash` | §9 check 1 | yes |
+| `contract_id` | §9 check 2 | yes |
+| `conformance` | §9 check 3 | yes |
+| `consistency` | §9 check 4 | no |
+| `root_authorization` | §9 check 5 | no |
+| `grounding` | §9 check 6 | yes |
+| `informees` | §9 check 7 | yes |
+| `conflict` | §9 check 8 | yes |
+| `payload` | an undecodable envelope | no |
+| `duplicate_contract` | the apply path | no |
+| `malformed_tree` | §10's shape check | yes |
+| `unanswerable_view` | §10's answerability check | yes |
+| `timeout` | §10's deadline | yes |
+| `verdict_evidence` | §11's verdict audit | yes |
+| `duplicate_request` | §11's pending-key collision | yes |
+
+**A code is added by editing this table and nowhere else.** A reason code that reaches the wire
+without a row here is a bug, because §11's warnings and the mediator's aggregation both key on
+it. **The free
+text is never parsed.** It is attacker-influenced, and treating it as data would repeat the
+fault that logging's twelfth review round found on the submission path.
+
+### 7.3 The submission response
+
+`SubmitCommandsResponse` reports the verdict rather than a local outcome. It gains the root
+hash and the verdict's sequence, and it keeps the request's sequence. Nothing outside this
+repository consumes the interface, so the change is an ordinary edit.
+
+---
+
+## 8. The protocol, step by step
+
+1. A client calls `SubmitCommands` on its participant, unchanged from 3c.
+2. The participant interprets the commands against its own store and produces a transaction,
+   unchanged from 3c.
+3. The participant decomposes that transaction into a view tree, per §6.
+4. The participant builds a confirmation request: an informee tree for the mediator, plus one
+   envelope per recipient participant.
+5. The participant submits the request to the sequencer.
+6. The sequencer assigns one sequence and delivers it to every subscriber, carrying only that
+   subscriber's envelopes. A subscriber addressed nothing receives an empty envelope list, per
+   §19's first point. The mediator receives the informee tree.
+7. Each recipient validates every view it received, per §9. It then locks the contracts
+   consumed by the views it would apply, and that it holds.
+8. Each recipient that hosts a confirming party sends one batched response to the mediator,
+   through the sequencer, with an entry per view it confirms. A recipient that confirms nothing
+   sends nothing. Routing responses through the sequencer gives the mediator a total order and
+   needs no second transport.
+9. The mediator aggregates per view, per §10.
+10. The verdict goes through the sequencer, which delivers it like any other sequence.
+11. Each participant checks the verdict against its counted responses, per §11. On approve it
+    applies the views that passed its own checks, discards the rest, and releases its locks. On
+    reject it releases the locks and writes nothing.
+12. The submitting participant returns the verdict from `SubmitCommands`.
+
+---
+
+## 9. What a recipient validates
+
+**A recipient sees a subtree, never a fragment**, by §6.5. So it can always compare a view's
+core against everything that core produced.
+
+Per view, it runs eight checks.
+
+1. **Hash.** Recompute the view hash from the received content, per §6.6. Then walk the spine:
+   at each ancestor, check this view's hash appears among that ancestor's subview hashes, and
+   recompute the ancestor's own hash from the five fields the step carries. The last recomputed
+   hash must equal the envelope's `root_hash`. **This is an inclusion proof**, so it establishes
+   where the view sits and not only what the transaction is called.
+2. **Contract ids and node seeds.** Re-derive every create in the core from that action's node
+   seed, per §6.4, and compare against the ids the view claims. **Also re-derive each node seed
+   from its parent's seed and its position**, wherever this participant holds that parent —
+   §6.3's eighth item gives the parent inside a core, and §6.5's subtree gives it across views.
+   **The topmost seed of the received subtree cannot be checked**, because its parent sits in a
+   view this participant does not hold and the spine carries hashes rather than seeds. That one
+   seed is taken as given, bound only by the view hash it sits inside.
+3. **Conformance.** Re-interpret the core and compare the result against the subtree.
+4. **Consistency.** Check against this participant's own store, with
+   `check_consistency_tolerant`.
+5. **Authorization at a root view.** A root action's required authorizers must be submitters,
+   which `check_root_authorization` (`partial.rs:14`) already checks. This is the base case,
+   and check 6 is the inductive one.
+6. **Grounding.** For each action `v` in this view's core, and each required authorizer `q` of
+   `v`, check that `q` is a submitter, or that `q` confirms some **strict action-ancestor** of
+   `v`. An ancestor folded into `v`'s own core counts. A required authorizer with neither is
+   ungrounded, and the participant rejects the view.
+7. **Informees.** Recompute the view's informee set, and each informee's role, from the core
+   and the view's input contracts. Compare the result against the set the view declares. §6.6
+   puts the declared set inside the view hash, so a submitter cannot tell two recipients
+   different stories about it.
+8. **Conflict.** Reject a view consuming a contract this participant has already locked for
+   another request in flight, under its own reason code. §11 owns the lock, and this is the
+   check that reads it.
+
+**Checks 7 and 8 were implicit until now.** §18's third accept rests on the informee
+recomputation, and §18.1 lists informee-set correctness among the properties the theorem claims.
+§11 rejects a second request touching a locked contract. Neither appeared in this list, so
+neither had a home, an order, or a reason code. **Check 7 is what makes accept 3's condition
+mean anything**, because a condition on a check nobody runs is not a condition.
+
+**Check 8 reads in-flight state and check 4 reads committed state.** They stay apart because
+their reason codes must, and because `check_consistency_tolerant` knows nothing about locks.
+
+**Check 4 is vacuous for a recipient that holds none of the core's contracts.**
+`check_consistency_tolerant` (`consistency.rs:23`) passes a contract the store does not hold,
+so a non-stakeholder actor's consistency check always succeeds. §6.2 says why: such an actor
+confirms without being a stakeholder, and §18.1 shows that only a contract's signatories make
+the check decisive. **The eight checks are not eight equal checks for every recipient.** A passing
+check 4 does not mean this recipient covered consistency.
+
+**Conformance decomposes and authorization does not.** Running a choice on a target, with
+given actors and a given argument, is a pure function of those three. So a nested core needs
+no ancestor. Authority accrues down the ancestor chain, which 3b §6 established, so a
+participant seeing a pruned root cannot judge that root. Check 6 covers the difference, and
+§18 proves that it does.
+
+**Check 6 rests on one identity, and §18.6 proves it.** An exercise grows the authorization
+scope by the target's signatories and the actors (`authorization.rs:50`). §6.2 gives that
+exercise's view the same parties as its confirming parties. The two sets are equal, so a party's
+authority always comes from a view that party is an informee of. §6.5 has already delivered that
+view to the participant that needs it.
+
+**Check 6 quantifies over required authorizers, and not over confirming parties.** The two
+differ by the target's signatories, which §6.2 makes confirming parties and which the model
+never requires to be in scope. **An exercise adds them to the child scope precisely because
+they are not in the parent's**, so a check over confirming parties would reject almost every
+nested exercise. §16 carries the positive test that pins this.
+
+**The ancestor relation runs on actions, not on views.** A parent action folded into `v`'s own
+core is a strict action-ancestor of `v`, and it is not an ancestor view. **Self-grounding must
+stay forbidden**, because `R(v) ⊆ C(view(v))` holds for all three action kinds, so grounding a
+view against itself would make check 6 vacuous.
+
+**Both halves of the ancestor relation are now on the wire.** §6.5's spine carries each ancestor
+view root-down, so the cross-view half is a walk over the steps a recipient already holds.
+§6.3's eighth item carries each core action's parent anchor, so the intra-core half is a lookup
+inside the core the recipient is checking.
+
+**A recipient resolves a target's stakeholders from the view's inputs first, then its own
+store.** `informees` (`projection.rs:19`) reads target signatories through a `LedgerStore`, and
+a recipient recomputing a view's informee set is often not a stakeholder of that target. The
+view's input contracts are what make the recomputation possible, and §18's third accept
+depends on it succeeding.
+
+**A recipient re-interprets every view it receives**, including views it only witnesses
+through divulgence and confirms nothing about. So a participant never writes to its own store
+anything it has not itself checked. The pilot chose this on 2026-08-24 over the cheaper rule
+of checking only what it confirms. **§11 makes the sentence exact**, by discarding a view this
+participant rejected rather than writing it.
+
+**One new interface in `altcanton-execution`.** `Interpreter::reinterpret` (`interp.rs:292`)
+runs a whole transaction's roots as commands, and a view core is not a transaction's roots.
+Views need an entry point that runs one core, with the core's node seeds and its input
+contracts. That is new code rather than a rename, and `check_conformance` gains a sibling
+that takes a view.
+
+---
+
+## 10. The mediator
+
+**The mediator runs inside the synchronizer binary, as a second service.** 3a §3 left the
+choice to 3d. Separate processes would buy isolation that 3d cannot use without keys, and
+they would add a process to the demo.
+
+**It learns a transaction when the sequencer delivers the informee tree.** From each view's
+confirming parties it builds the set of participants it expects to hear from, through
+`hosts(party, seq)`. **The `seq` is the request's own sequence, and never a later one.** §5's
+first rule takes the argument for this reason, and Canton judges a request against topology as
+of its sequencing time. A mediator that read topology as of the response would let a submitter
+move the expected set by waiting.
+
+**It recomputes every view hash it is given.** §7.2 hands it each view's opaque `core_hash`,
+`inputs_hash` and `anchors_hash` beside the informee data in the clear, which §6.6 makes the
+whole preimage. A tree whose informee data does not produce the `view_hash` beside it is
+rejected. **This is what stops a submitter declaring one confirming set to the mediator and
+another to the recipients**, and §18.2's unanimity rests on it.
+
+**It checks the tree's shape next.** Every parent hash must commit to its children's hashes,
+and the `root_hash` the tree declares must equal the one those hashes compute to. A malformed
+tree is rejected at once, so no participant spends interpretation work on it. **A declared root
+that does not match its own tree would otherwise pass**, and every response would then name a
+view the mediator does not know.
+
+**It then checks that every view can be answered.** The mediator rejects a view with no
+confirming party. It also rejects a view whose threshold is not the count of its confirming
+parties, because §6.2 gives 3d no weights and no lower threshold.
+
+**That check runs against declared data, and that is why it exists.** §6.2 guarantees a
+confirming party from a view's true content, and §4 keeps the mediator away from content. So
+the mediator sees only what a submitter declares. A view that nobody must answer for is a view
+that nobody checks, and §18's theorem loses its coverage at exactly that view.
+
+**A view approves when every confirming party has approved.** The transaction approves when
+every view approves.
+
+**One rejection settles the verdict.** The mediator emits a reject immediately and stops
+waiting, which releases every participant's locks sooner. The verdict then names one reason
+from one participant, even where several would have rejected.
+
+**The deadline comes from the synchronizer's configuration**, as a sequence offset and a
+wall-clock backstop. Canton keeps it as a domain parameter. A submitter that named its own
+deadline could hold locks across the network for as long as it liked.
+
+**The sequence rule is deterministic and the timer covers the quiet network.** A
+sequence-based deadline fires when the sequencer has assigned N further sequences, which a
+test drives exactly. On a network with no further traffic it would never fire, so the timer
+exists for that case alone.
+
+**A timeout is a reject**, carrying its own reason code.
+
+**A silent mediator stalls every participant, and nothing here prevents it.** §15's seventh
+criterion covers a silent *participant*, whom the mediator times out. Nobody times out the
+mediator. A participant holds its locks and its pending state until a verdict arrives, so a
+mediator that stops answering blocks every contract it locked.
+
+**3d accepts that, because the mediator is trusted for liveness.** Canton makes the same
+assumption and says mediators are assumed highly available. **The blast radius is bounded by
+memory**, since §11 keeps pending state and locks in memory and a restart clears both. So the
+recovery is operational rather than protocol-level: restart the participant. §17 records that
+durable catch-up, which would make this worse, stays out of scope.
+
+**Three response entries it ignores, each with a warning event.** A duplicate. One naming a
+view it does not know. One from a participant hosting none of that view's confirming parties.
+Each is a fault worth reporting, and none may change a verdict.
+
+**The rule applies per entry, not per batch.** §7.2 batches a participant's answers, so one
+bad entry must not discard the good ones beside it. A batch that a participant sends twice is
+a duplicate of every entry it holds.
+
+---
+
+## 11. The participant's apply path
+
+**The loop becomes two-phase.** On a delivered confirmation request it decodes its envelope and
+runs §9's eight checks over every view it received. It then takes its locks, and answers the
+mediator. On a delivered verdict it either writes the views that passed and releases the locks,
+or releases them and writes nothing.
+
+**It answers only for views where it hosts a confirming party.** A view it witnesses as a plain
+informee alone gets no response entry. §10 ignores a response from a participant hosting none of
+that view's confirming parties, and warns on it, so answering for such a view would make the
+mediator warn on every well-behaved participant.
+
+**It locks for the views it would apply, and not for the ones it rejected.** The checks run
+before the locks, so the participant already knows which views failed. Locking a contract
+consumed only by a view it will discard would block a second request for nothing.
+
+**Pending state and locks live in memory**, keyed by root hash. Delivery is live-only, so a
+restart already loses everything in flight. Persisting pending state buys nothing until
+durable catch-up exists, and §17 keeps that out of scope.
+
+**Two in-flight requests can share a root hash, and the key then collides.** §6.6 makes the root
+hash the transaction's identity, and it is content-addressed. A submitter that reuses its
+submission seed on the same commands produces the same hash twice. **The apply loop rejects the
+second request rather than overwriting the first**, under the duplicate reason code. Issue #54
+holds the command id and the deduplication story that would give a submitter a better answer
+than a rejection.
+
+**A lock covers each contract the transaction consumes and this participant holds.** A second
+request that would consume a locked contract is rejected at confirmation time, under its own
+reason code. Locking is what makes the verdict mean something. Without it two conflicting
+requests both confirm, and the conflict appears only after the mediator has approved one.
+
+**The `Transaction` node in Neo4j gains the root hash.** `commit.rs:92` writes that node
+today with an offset and a seed.
+
+**`ApplyOutcome` loses one case and gains another.** A non-informee receives no envelope, so
+`Skipped`'s "did not witness it" cause disappears. The undecodable-payload cause stays, and
+`record_skipped`'s watermark bookkeeping stays with it. A transaction this participant applied
+in part is neither applied whole nor skipped, so the outcome names that case and its event
+reports how many views the participant discarded.
+
+**`check_watermark` keeps its meaning, because §7.1 keeps delivering every sequence.** The
+guard at `pipeline.rs:208` treats `seq > applied + 1` as a fatal gap. It is right to do so,
+because delivery is live-only and a hole means this node missed a message it can never recover.
+**Addressed envelopes would have ended that** if the sequencer had stopped delivering the
+sequences a participant is not party to. A participant would then see sequence 10 and then
+sequence 14, and the guard would stop the node on the first transaction it did not witness.
+
+**So an empty delivery calls `record_skipped`.** The apply loop advances its watermark and
+writes nothing, which is the bookkeeping `record_skipped` already does. §19's first point
+records the decision and the metadata it costs.
+
+**A participant that rejects a view discards it and applies the rest.** It writes one warning
+per discarded view, naming that view's failed gate, then applies the views that passed. One
+warning per transaction would hide how much of it went. This is Canton's rule: an approved
+request may carry bogus views, and each participant filters out the bogus views it can see. So
+a participant never writes what its own checks rejected, which is what §9 already claims.
+
+**A discarded view does not take its subviews with it.** Canton descends into a failed view's
+subviews and keeps the ones that pass. Its `ModelConformanceChecker.findValidSubtransactions`
+does this, and it calls the result the valid subtransaction. So a participant keeps the maximal
+set of views that passed its own checks, and a bogus parent costs it no valid child. **This was
+read in Canton's source on 2026-08-29**, not inferred from the prose.
+
+**A confirming participant holding no valid view rejects instead.** Canton gives the reason in
+one line: no participant will commit a subtransaction, so a rejection violates no transparency.
+3d follows it, and the rejection is the ordinary confirmation rejection of §10.
+
+**A participant that confirms nothing has nothing to reject with.** It discards what failed, it
+applies what passed, and it warns. That is the whole of its recourse, and §18's first accept is
+where it is named.
+
+**A kept view can consume a contract a discarded view created.** 3d follows Canton and treats
+that contract as an input this participant does not hold, so `check_consistency_tolerant`
+(`consistency.rs:23`) passes it. **The apply path names every contract it tolerated this way, in
+a warning of its own.** Silence here would hide the one case where that tolerance stops being a
+partial-view convenience. §19's fifth point records the decision and the two candidates it
+rejected.
+
+**A rejection still costs the transaction its commit, wherever the rejecting party confirms.**
+Filtering is what a plain informee does, and a plain informee casts no vote. A confirming party
+rejects instead, and §10 turns one rejection into a reject verdict for everybody. **The two are
+not alternatives.** A participant hosting both a confirming and a plain informee of one
+transaction rejects for the first and filters for the second.
+
+**A participant checks the verdict's arithmetic before acting on it.** §7.2 puts the counted
+responses inside the verdict, so the participant recomputes §10's rule over them and compares
+the answer against the verdict it received. **A verdict that disagrees with its own evidence is
+a reject**, under its own reason code, and the participant writes nothing.
+
+**It also checks that its own answers are among the counted ones, and unchanged.** A response
+that never reached the mediator, or reached it altered, shows up as a counted set that disagrees
+with what this participant sent. **That detects a dropped or altered response**, which is more
+than the arithmetic check alone gives, and §18.4 records the assumption it partially covers.
+
+**A failed write after an approve stops the apply loop.** The node is behind a transaction
+the network committed, and live-only delivery gives it no way to catch up. Stopping matches
+how the loop already treats a store error, and it shows a supervisor a dead node rather than
+a quietly wrong one.
+
+---
+
+## 12. Where the interpreter lives
+
+**3d puts re-interpretation on the apply path**, so a participant builds an interpreter per
+delivered confirmation request. One interpreter serves every view in that request.
+
+**Measured at `703c1ee`**, on the six committed fixtures, in the dev profile that `cargo run`
+and `cargo test` both use:
+
+| | compile all six |
+|---|---|
+| no cache | 1346 ms |
+| wasmtime's compilation cache, cold | 1440 ms |
+| wasmtime's compilation cache, warm, in a new process | 55 ms |
+| the same, a third process | 55 ms |
+
+The release profile compiles all six in 114 ms and 152 ms across two runs. The dev column is
+the one that decides, because the demo runs `cargo run`.
+
+**So 3d enables wasmtime's compilation cache and keeps 3c's ownership.**
+`submission.rs:247` builds the interpreter inside `block_in_place` and drops it with no await
+in between. That shape keeps the surrounding future `Send` while `InterpCtx` stays
+`Rc`-based. The apply loop does the same. The cost falls from 1346 ms to 55 ms per delivered
+request, and the submission service gets the same cut.
+
+**This retires the interpreter thread the 2026-08-22 draft chose**, which 3c §6.1 asked 3d to
+price against caching. The measurement answers it.
+
+**It also avoids falsifying a written safety argument.** Sharing one interpreter across tasks
+would need `Arc` in `InterpCtx`. The `unsafe impl Send for HostState` at `host.rs:37` rests
+on the words "never moved to, shared with, or cloned across another OS thread". 3d does not
+touch that argument.
+
+**Two caveats the plan must handle.** The cache directory is shared across concurrently
+running tests. Wasmtime builds its cache for concurrent access, and the plan verifies that
+rather than assuming it. And the first run after a fixture rebuild pays the cold cost.
+
+---
+
+## 13. Configuration
+
+**The synchronizer gains four settings.** The party-to-participant map, the deadline's
+sequence offset, the deadline's wall-clock backstop, and the mediator's recipient identifier.
+
+**The mediator's identifier is configuration and not a constant.** A submitter addresses the
+informee tree to it and the mediator subscribes under it, so one misspelling between the two
+sends every informee tree nowhere and every transaction to a timeout. §7.1 says why the
+identifier cannot be derived from the party map.
+
+**The map is one source of truth, expressed once.** Each participant also takes `--parties`,
+so a test fixture and the demo both derive the two from one declaration rather than writing
+it twice. A mismatch between them is a misconfiguration the synchronizer reports at startup,
+because §5's stopgap cannot detect it later.
+
+---
+
+## 14. The demo
+
+**The demo stays at two participants and one synchronizer.** Addressed delivery is already
+visible with alice and bob. A third participant would add a Neo4j container to a suite where
+`altcanton-participant` already runs at one thread.
+
+**Its narration gains a verdict per transaction**, so the byte-identical comparison that the
+logging branch relied on ends here. That comparison was a property of an observability-only
+change, and 3d changes behaviour.
+
+**Its recorded contract-id hashes change**, because §6.4 changes id derivation.
+
+---
+
+## 15. Success criteria
+
+1. The demo runs end to end, with a mediator verdict for each of its transactions.
+2. A conflicting pair of transactions produces one commit and one reject, and **both
+   participants agree on which**. That is the limitation 3b §6 recorded.
+3. A participant receives no view it is not an informee of, proved on the delivered
+   envelopes.
+4. A tampered view fails its recipient's hash check.
+5. A tampered core fails conformance.
+6. A contract id that does not re-derive from its node seed is rejected.
+7. A participant that never answers causes a timeout reject rather than a stall.
+8. A nested action that no ancestor authorizes is rejected, and the participant that rejects
+   it holds authority over that action. §1 item 4 promised this, and §18 gives the theorem
+   behind it.
+9. A participant that rejects a view does not write it, writes the views that passed, and
+   warns. That is Canton's local filter, and §18's first accept names it.
+10. Every group of the six-group suite is green, with counts stated at the commit measured.
+
+---
+
+## 16. Testing
+
+**Decomposition and hashing.** The merge predicate over the informee-role map, including two
+actions with equal informees and different confirmers. The core-and-subview split with its
+anchors. A view hash that changes when the informee set changes, which pins §18's third
+accept. A wrong subview anchor that a recipient detects. **A wrong core parent anchor that a
+recipient detects**, which §6.3's eighth item adds and which checks 2, 3 and 6 all read.
+
+**Domain separation between the field hashes.** A view whose core and input list serialize to
+the same bytes, asserted to produce different field hashes, because §6.6 gives each field its
+own separator. Without the separators a submitter could move bytes between fields and keep the
+view hash, and this is the only test that would notice.
+
+**Seeds and ids.** A node seed that does not derive from its parent's seed and position,
+asserted rejected by check 2 where the participant holds the parent. The topmost seed of a
+received subtree, asserted **not** to be rejected, because nothing can check it — the test that
+would otherwise pass by rejecting everything. A contract id re-derived inside a view matches the
+submitter's. A create
+moved to a different position derives a different id.
+
+**The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
+subscribe under, asserted to reach a timeout reject rather than a stall, which is the failure
+§13's fourth setting exists to make impossible in configuration. One sequence per batch. A recipient receives only its own envelopes. A
+subscriber that is party to nothing in a sequence still receives that sequence, with an empty
+envelope list. An empty recipient list reaches every subscriber.
+
+**The watermark against addressed delivery.** A participant that receives empty deliveries for
+a run of sequences keeps applying, and does not stop. Its watermark advances across them, so a
+later real delivery is not read as a gap. This is the test that would have caught the defect
+§11 records, and §19's first point is what makes it the right test.
+
+**Informees, and the conflict check.** A view whose declared informee set omits a party the
+core implies, asserted rejected by check 7 at a confirming participant. A view whose declared
+roles differ from the recomputed ones, asserted rejected the same way. **These are what §18's
+third accept assumes somebody runs.** A second request consuming a contract locked by a first,
+asserted rejected by check 8 under its own reason code, and not by check 4.
+
+**Consistency at a recipient.** A view consuming a contract this participant holds and knows
+archived, asserted rejected by check 4. A view consuming a contract this participant does not
+hold, asserted to pass by tolerance, which is the vacuous case §9 names.
+
+**Conformance.** A nested core re-interprets with no ancestor available. A core whose input
+contract is absent from the recipient's store still re-interprets, because the view carries
+it. A tampered core fails.
+
+**Authorization and grounding.** The set identity of §18.3, asserted on its own: over a tree
+with nested exercises, each exercise's scope increment equals its own view's confirming
+parties. A party ungrounded at the view it is asked to confirm, which check 6 rejects and
+which §15 criterion 8 names. **The identity test asserts the two sets rather than an
+outcome**, because it must turn red when somebody edits §6.2 or `authorization.rs:50`. An
+outcome test would stay green while the theorem's load-bearing step drifted.
+
+**A positive case, and it is the one that catches a check 6 that is too strict.** A valid nested
+exercise whose target signatory is not in the scope at that exercise, asserted to be **accepted**.
+An ungrounded-party test alone cannot see the defect §18.6 found, because a check that rejects
+everything passes it. A grounding test needs both polarities, and only the positive one pins
+§9's quantifier.
+
+**A view that is not an ancestor must not ground a party.** The participant holds two
+disjoint top views, and the party confirms only the first. Check 6 rejects the second,
+because the first view's hash is absent from the second's spine. **That is the attack of
+reusing authority from a sibling branch**, and the spine is the only thing that detects it.
+A recipient holds sibling subtrees routinely, by §6.5, so the case is ordinary rather than
+contrived.
+
+**Identity and collision.** A tree whose declared `root_hash` does not match the hashes below
+it, asserted rejected by §10's shape check. A second in-flight request carrying a root hash
+already pending on this participant, asserted rejected and asserted not to disturb the first
+request's pending state.
+
+**The informee tree against the envelopes.** An informee tree declaring a smaller confirming
+set than the matching view declares, asserted rejected by the mediator when it recomputes the
+view hash. **This is the test for §18.2's unanimity**, and it fails without §6.6's field-wise
+hash, so it is the one that proves the redesign did something.
+
+**The spine as an inclusion proof.** A view whose hash is absent from its parent step's subview
+hashes, asserted rejected by check 1. An ancestor step whose field hashes do not recompute to
+the hash the step below expects, asserted rejected. An envelope holding two maximal views on
+different branches, asserted to carry a spine each and to verify both.
+
+**The verdict's evidence.** A verdict whose counted responses omit this participant's own
+rejection, asserted detected and rejected, which is the dropped-response case §18.4 names. A
+verdict whose counted responses do not satisfy §10's rule,
+asserted to be rejected by the recipient with nothing written. A verdict that agrees with its
+evidence, asserted to apply. This is what §18's second accept claims the `counted` field buys,
+and nothing else pins it.
+
+**The mediator.** A tree whose parent hash does not commit to its children's hashes, asserted
+rejected before the mediator waits for any response. That is §10's first check and it gates
+every later one. A rejection whose free text carries a reason code from the closed set, asserted
+not to change how the mediator aggregates, because §7.2 says the free text is never parsed and
+it is attacker-influenced. Approve when every confirming party approves. Reject on the first
+rejection. A sequence timeout. A clock timeout. Each of the three responses it must ignore,
+each asserted to leave the verdict unchanged and to write its warning. A declared view with
+no confirming party, rejected before any participant interprets it. A declared view whose
+threshold is not the count of its confirming parties, rejected the same way. A batch carrying
+one ignorable entry beside valid ones, asserted to keep the valid ones and to warn once.
+
+**The participant.** A second request touching a locked contract is rejected. A plain informee
+that rejects a view discards it, applies the views that passed, and warns once per discarded
+view. A rejected view whose subviews pass, asserted to keep those subviews, which is Canton's
+valid subtransaction. A confirming participant holding no valid view at all, asserted to reject.
+**A participant that confirms nothing and holds no valid view, asserted to warn and not to
+reject**, because it has no vote to reject with. A participant that witnesses a view as a plain
+informee alone, asserted to send no response entry for it, so the mediator writes no warning. A
+contract locked only by a view this participant rejected, asserted to be free for a second
+request. A failed write after an approve stops the loop, and the filter does not trigger it. A
+kept view consuming a contract a discarded view created, asserted to apply and to name that
+contract in a warning, which is §19's fifth point.
+
+**Privacy, on the wire.** A test captures what the sequencer delivers to each participant and
+asserts that a party's data appears in no envelope addressed elsewhere. **That is the
+evidence that closes issue #56**, because the issue is about the wire and not the store. It
+needs an observation seam on delivery, which the sequencer does not expose today.
+
+**Every assertion is proved able to fail before it is trusted**, and each must turn its own
+assertion red rather than a neighbouring one. That discipline found the tenth review round's
+bug on the logging branch, where a test had been arranged so the defect could not show.
+
+**Every reason code in §7.2's table has a test above, and one relies on an older one.**
+`root_authorization` is raised by §9's check 5, which calls `check_root_authorization`
+(`partial.rs:14`) unchanged, and Layer 1 already tests that function. **`payload` and
+`duplicate_contract` are likewise older gates** the logging work pinned. The other twelve are
+new here and each is named above. A code with no test is a code nothing proves reachable.
+
+**`just sabotage` is regenerated**, and no cell is edited by hand.
+
+---
+
+## 17. Non-goals
+
+- **Encryption, signatures and keys.** §4 keeps them addable.
+- **The topology ledger.** §5 keeps it addable.
+- **Multiple synchronizers, reassignment and vector clocks.** A later layer, as 3b §11
+  recorded. **§5A carries the rules that keep the Solana-ordered form of it addable.**
+- **Durable catch-up.** Delivery stays live-only, so persisted pending state and lock
+  recovery stay out with it.
+- **Weighted confirmation thresholds.** Canton supports them and no configuration here
+  supplies a weight.
+- **A command id, deduplication or a retry story.** Issue #54 holds them.
+- **The `leaf` and `path` rename.** Issue #50 holds it, still behind issue #30.
+- **Validity proofs in place of votes.** A succinct proof of conformance would let a recipient
+  verify rather than re-interpret, and the confirmation round would shrink to one verification
+  per recipient. §9's `check_conformance` sibling is the seam it would use. Nobody has measured
+  the proving cost here, and that cost decides.
+- **The single-participant fast path.** A transaction whose confirming parties all sit on one
+  participant needs no aggregation for safety, because no other participant can consume its
+  contracts. It still needs ordering and conflict detection. 3d runs the full protocol for it.
+- **The signed dissent message.** §11 discards a view a participant rejected, and the discard
+  reaches a local warning event and nothing else. So **reporting is not built**: nothing tells
+  the network that a submitter sent a view an honest participant threw away. A dissent that
+  reached the network would, and §18's first accept says why safety does not wait for it.
+
+**Issue #62 gets worse, and 3d does not fix it.** The mediator adds events inside the
+synchronizer process, on the same path that already writes to stderr synchronously from
+inside the ordering actor. The fix is a non-blocking writer, which trades dropped events for
+the block and deserves its own decision.
+
+---
+
+## 18. Three accepts, and the theorem 3d owes
+
+**A conceded gap needs a disposition.** These three get a named accept rather than silence.
+
+**1. An honest participant's store can hold less than the approved transaction.** §11 discards
+a view this participant rejected. So an approved transaction can be applied in part, and two
+participants can hold different parts of one transaction. The accept is the pilot's, on
+2026-08-29.
+
+**The ledger is the valid views, not everything the mediator approved.** Canton states it that
+way: an approved request may carry bogus views, and each participant filters out the bogus views
+it can see. A discarded view was never part of the ledger, so discarding it is not divergence
+from the ledger.
+
+**This replaces the accept of 2026-08-24**, which let a plain informee write what its own checks
+rejected. §9 already claimed that a participant writes nothing it has not checked, and the old
+accept contradicted that claim. The old reason was right about the vote and wrong about the
+write: a party with no authority has no vote, and it still has a store to protect.
+
+**Nothing tells the network that a participant discarded a view.** The discard reaches a local
+warning event and nothing else, so a misbehaving submitter is visible only to whoever reads that
+node's log. §17 defers the signed dissent message and records that reporting is not built. **The
+accept no longer depends on that reporting**, because the participant has already protected its
+own store.
+
+**2. Nothing authenticates a confirmation.** Any participant can confirm for any party,
+because 3d ships no signatures and no topology ledger. §4 and §5 close this together, and
+neither belongs to 3d. **The theorem below assumes what this accept concedes**, and §18.4
+says so again.
+
+**The verdict is auditable even so.** §7.2 puts the counted responses inside the verdict, so a
+participant checks the mediator's arithmetic against §10's rule. That detects a mediator that
+miscounts. It does not detect a participant answering for a party it does not host, which is
+what this accept concedes.
+
+**3. A dishonest submitter can omit an informee, and detection has a condition.** Any
+confirming participant recomputes a view's informees from its core and compares them against
+the declared set, which §6.6 puts inside the view hash. So the omission is caught **if at
+least one confirming participant of that view is honest.**
+
+---
+
+### 18.1 The theorem
+
+3b §6 deferred global authorization soundness to here. Canton's local filter splits the claim
+in two, and the first half needs no assumption at all.
+
+> **Local soundness.** An honest participant's store holds only views that passed that
+> participant's own §9 checks. §11's filter gives this directly, and it assumes nothing about
+> any other participant.
+
+> **Global agreement.** Let the mediator approve a transaction T, and assume every view of T
+> has at least one confirming party whose participant follows the protocol. Then every view of
+> T satisfies the four properties 3d validates: conformance, contract-id derivation,
+> informee-set correctness, and authorization. So no honest participant discards any view of T,
+> and every honest participant applies T whole.
+
+**The second claim's contrapositive is the useful one.** A participant that discards a view has
+evidence that the condition failed. Every confirming participant of that view answered
+dishonestly, or the submitter reached none of them. **A discard is therefore an alarm rather
+than routine**, which is why §11 warns on it.
+
+**Two terms need pinning.** A participant *follows the protocol* when it runs §9's eight checks
+and rejects on a failure. It need not hold correct data and it need not stay online, because a
+silent participant produces a timeout reject. The mediator *approves* when every confirming
+party of every view has approved.
+
+**Consistency runs on a different mechanism, and it deserves its own paragraph.** Conformance
+and authorization are properties of one transaction. Consistency is a property of the ledger
+over time, because a contract's activeness depends on every earlier commit. No participant
+holds the ledger, so the confirmation round cannot establish consistency the way it establishes
+the other two.
+
+**Consistency decomposes per contract rather than per view.** A contract's signatories witness
+every action on it, which is the projection rule `walk_indexed` implements. So for each
+contract some participant holds that contract's whole history, and global consistency is the
+conjunction of the per-contract checks those participants run.
+
+**Signatories, and not stakeholders.** §3 records the informee rule: a fetch names the target's
+signatories and actors, and a non-consuming exercise names the signatories, the actors and the
+choice observers. Neither names the target's observers. So an observer misses a fetch and a
+non-consuming exercise on its own contract, and only the signatories see the complete history.
+
+**The signatories are what make those checks decisive**, and §6.2 says why. A signatory holds
+the contract and confirms, so its rejection ends the transaction. An observer holds the
+contract and only filters, by §11, so it protects its own store and nobody else's. A
+non-stakeholder actor confirms and holds nothing, so its consistency check passes by tolerance
+and settles nothing. **Each contract's conjunct therefore rests on that contract's
+signatories.** §6.2 puts every signatory among the confirming parties of every action on the
+contract: a create names them, and an exercise or fetch names the target's.
+
+**That is why `check_consistency_tolerant` is sound.** Tolerating a contract this participant
+does not hold is safe, because the contract's signatories do hold it and confirm the same
+action. For every other role the tolerance is a partial-view convenience, and §19's fifth point
+covers the one case where it would otherwise hide something.
+
+**Two further ingredients finish it.** The sequencer's total order makes every signatory
+resolve a conflict the same way. §11's locks cover the window between a request and its verdict,
+where the order alone does not decide. Live-only delivery adds the assumption that a signatory's
+store is current, and §11's stop-on-gap rule preserves it.
+
+### 18.2 The three properties the argument stands on
+
+**The rest of §18 argues the global claim.** Local soundness needs no argument beyond §11's
+filter, so the three properties below carry the second claim alone.
+
+1. **Coverage.** Every view has at least one confirming party. §6.2 gives it, because every
+   create has signatories and every exercise and fetch has a target with signatories. §10
+   rejects a declared tree that breaks this.
+2. **Binding.** A view hash covers the core, the inputs, the informees, the threshold, the
+   anchors and the subview hashes, by §6.6. The tree is therefore a Merkle tree over content.
+   A submitter cannot show two participants different content under one root hash, and it
+   cannot graft a subview onto a different parent.
+3. **Unanimity.** A view approves only when every confirming party approves, by §6.2 and §10.
+   One honest rejection is therefore fatal. **The confirming set the mediator aggregates over
+   is the one the recipients see**, because §6.6 hashes the informee data as its own field and
+   §10 recomputes each view hash from it. Without that, unanimity would be a property of the
+   submitter's declaration rather than of the transaction.
+
+**Coverage says a participant checks every view. Binding says those views belong to one
+transaction. Unanimity says one honest check decides.**
+
+### 18.3 Conformance, and then authorization
+
+**Conformance follows at once.** Re-interpreting a core is a pure function of the target, the
+actors and the argument, per §9. Each view's confirmers re-interpret their own core, and
+coverage leaves no view unchecked. Contract-id derivation and the informee recomputation
+follow the same way, because §9 gives each of them to the same participants.
+
+**Authorization needs one further step, and it is the step 3b could not take.** `authorize`
+(`authorization.rs:38`) carries a scope down the tree and grows it at each exercise
+(`authorization.rs:50`). A participant holding a pruned subtree knows none of the ancestors
+that built that scope.
+
+**The step is an identity between two sets.** An exercise grows the scope by the target's
+signatories and the actors. §6.2 gives that exercise's view exactly those parties as its
+confirming parties. So the scope in force at any action equals the submitters, plus the
+confirming parties of every ancestor exercise view.
+
+**That identity turns a global rule into a local one.** Take a party p that must authorize an
+action. Either p is a submitter, or p confirms some ancestor view a. In the second case p is
+an informee of a, so §6.5 already delivered a and its whole subtree to p's participant. **The
+evidence for p's authority always reaches the participant that needs it**, and §9's check 6 is
+where that participant uses it.
+
+**The union then closes.** Every required authorizer of an action is a confirming party of that
+action's view, by §6.2. Each one is therefore asked to answer, and each checks its own
+grounding. One honest ungrounded party rejects, and unanimity ends the transaction.
+
+### 18.4 Five things a reviewer should know before attacking it
+
+1. **The global claim's condition is sufficient and it is not tight.** A root view's confirming parties
+   receive the whole transaction, by §6.5, so one honest root confirmer covers every view
+   below it. The per-view form is the right one to state, because a transaction may carry
+   several roots and an attacker chooses which participants to corrupt.
+2. **Different participants discharge different properties.** A view's conformance, contract
+   ids and informee set fall to that view's own confirmers. An action's authorization falls to
+   the parties the action requires, each checking its own grounding. **A view's own confirmers
+   are not its only checker.** An ancestor view's confirmers receive that subview as well, by
+   §6.5, so they recompute its declared informee and confirming sets too. That second checker
+   is what saves accept 3 when a nested view's declared confirmers are all dishonest.
+3. **Accepts 2 and 3 join here.** The global claim assumes a confirming party's own participant
+   answers for it, and accept 2 concedes that nothing checks that assumption. So 3d holds the
+   structural half of that claim and not the authentication half. §4 and §5 carry the rest.
+   **Local soundness is untouched by this**, because it assumes nothing about who answers.
+4. **The sequencer is trusted, and 3a is where that was decided.** The theorem assumes every
+   response reaches the mediator in order. A sequencer that dropped one honest rejection would
+   break unanimity without breaking coverage. **§11's own-response check catches exactly that
+   case**, because the dropping is visible to the participant whose response went missing. It
+   catches it after the verdict rather than before, so it bounds the damage to what that
+   participant writes and does not prevent a wrong global verdict.
+5. **Three parts deserve the attack first.** They are the set identity in §18.3, check 6's use
+   of the spine in §9, and §10's rejection of a view that nobody must answer for. Each one
+   removes the global claim's coverage if it is wrong.
+
+### 18.5 The same argument in graph terms, as eight obligations and one hypothesis
+
+**§18.1 to §18.4 argue in prose. This subsection states the same argument as obligations about
+graphs**, so a reviewer attacks one numbered item rather than a paragraph.
+
+**An obligation here is a proof obligation, in the sense program verification uses.** It is a
+claim that the theorem needs, that nobody has proved yet, and that somebody can prove or refute
+on its own. Proving one discharges it, and the theorem holds once every one is discharged.
+Different obligations discharge in different currencies: a proof, a test, a citation, or a
+construction.
+
+**Item 5 below is not an obligation, and it is marked.** It is the theorem's hypothesis, and no
+proof can reach it. §18's second accept says why.
+
+**Two graphs carry the three criteria, and they are not the same graph.** The transaction is a
+forest `T = (V, E)`, where a node is an action and an edge is a consequence. Conformance and
+authorization live on `T`. The ledger is a directed acyclic graph `G`, where a vertex is a
+transaction and an edge is causal order. **Consistency lives on `G` alone.** Canton calls `G` a
+causality graph.
+
+**The view tree is a quotient of the transaction tree.** §6.1 folds a child into its parent's
+core, so a core is a connected block of `T`. The blocks partition `V` into connected subtrees,
+and contracting them gives the view tree `W = T / ~`. A quotient of a tree by connected blocks
+is again a tree, which is why `W` is one.
+
+**A participant holds complete subtrees, never an arbitrary set of views.** For a participant
+`p`, write `Vis(p)` for the views it receives. §6.5 makes `Vis(p)` descendant-closed: if `p`
+sees a view, it sees every view below that one. Everything below depends on this.
+
+**All three criteria share one proof shape.** Let `φ` be the property, `W` the structure, and
+`Vis(p)` the substructures.
+
+- **Coverage.** Every element `φ` quantifies over lies in some `Vis(p)` with `p` honest.
+- **Locality.** `φ` restricted to `Vis(p)` is decidable from `Vis(p)` alone.
+- **Binding.** Every `Vis(p)` is a substructure of one `W`.
+- **Veto.** The aggregation accepts only when every checker accepts.
+
+Together these give `⋀ φ|Vis(p) ⟹ φ|W`. §18.2 names coverage, binding and unanimity. **It does
+not name locality, and locality is the premise that fails.** It fails differently for each
+criterion, and each needs its own repair.
+
+**Conformance gets locality for free.** `conf(w)` is decidable from `w` alone, so the obligation
+reduces to covering `W`'s vertices with the honest participants' visibility sets.
+
+**Authorization is a predicate accumulated along root-to-node paths.** `authorize`
+(`authorization.rs:38`) computes `scope(root) = submitters` and grows the scope at each
+exercise. So `scope(v)` depends on the whole ancestor path of `v`, and no participant holds a
+whole path. That is exactly where locality fails.
+
+**The set identity restores it.** §6.2 gives an exercise's view the confirming parties
+`C(w) = sigs(target) ∪ actors`, and `authorization.rs:50` grows the scope by the same set. So
+
+```
+scope(v) = submitters ∪ ⋃ { C(view(e)) : e an exercise ancestor of v }
+```
+
+and `R(v) ⊆ scope(v)` becomes a search for a witness. For each required party `q` outside the
+submitters, some exercise ancestor `e` of `v` must have `q ∈ C(view(e))`.
+
+**The witness always sits inside the checking participant's own subforest.** If
+`q ∈ C(view(e))` then `q` is an informee of `view(e)`, so `q`'s participant receives `view(e)`.
+`Vis` is descendant-closed, so that participant receives `view(v)` too. §9's check 6 is then a
+reachability query inside one participant's own views.
+
+**Consistency runs on `G`, and it decomposes per contract.** For a contract `c`, let `A(c)` be
+the actions touching `c`. Consistency demands that `G` order `A(c)` linearly, and that the
+order match `create`, then any number of fetches and non-consuming exercises, then at most one
+consuming exercise. Global consistency is a conjunction indexed by contracts rather than by
+views.
+
+**Its covering obligation is about signatories, and it fails for observers.** For each `c`,
+`A(c)` must lie inside `proj_P(G)` for some signatory `P` of `c`. §18.1 records why an observer
+does not qualify. A second obligation makes the local orders compatible: they must extend to one
+linear order, which the sequencer supplies.
+
+**Binding is a statement about an authenticated tree.** `W` carries the labelling
+`λ(w) = H(content(w), λ(children(w)))` of §6.6. A participant holds a subtree and the spine,
+which is the root-to-subtree path of labels. The obligation is that `λ` separates distinct
+subtrees, so the spine certifies where a subtree sits in `W`. **This is the one part with
+existing machine-checked work**, in the Isabelle/HOL formalization of authenticated data
+structures that §20 cites.
+
+**Coverage's premise is not a graph fact.** "`p` is an honest checker of view `w`" assumes `p`
+answers only for parties it hosts, and §18's second accept concedes that nothing enforces that.
+So an adversary attacks coverage from outside the graph, by making a dishonest participant count
+as a checker. No argument in this subsection reaches that, and §4 and §5 are what would.
+
+**The eight obligations, and the hypothesis they rest on.** The numbering runs to nine, because
+the hypothesis keeps its place in the argument rather than moving out of it.
+
+1. `W = T / ~` is a tree, because each core is a connected block of `T`.
+2. `Vis(p)` is descendant-closed.
+3. `C(view(e))` equals the scope increment at `e`, for every exercise `e`.
+4. A required party's authorization witness lies in `Vis` of that party's own participant.
+   Follows from 2 and 3. **The ancestor relation here is on `T` and not on `W`**, so a parent
+   folded into the same core is a witness like any other. §9's check 6 says the same.
+5. **Hypothesis, not an obligation.** The visibility sets of the honest participants cover `W`'s
+   vertices. No proof reaches this, because "honest" is not a graph property, and §18's second
+   accept concedes that nothing enforces which participant answers for which party. A reader
+   who goes looking for a proof of item 5 is looking for something that cannot exist.
+6. Consistency on `G` decomposes into the per-contract conditions on each `A(c)`.
+7. `A(c)` lies inside `proj_P(G)` for some signatory `P` of `c`.
+8. The local orders extend to one linear order.
+9. `λ` separates distinct subtrees, and each ancestor's preimage reaches the party that must
+   recompute it. §6.6's field-wise form is what gives the second half; a single opaque hash per
+   view would give only the first.
+
+**Items 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests item 3 directly, and it
+is the weakest of the eight: a two-line set equality that changes meaning if anybody edits §6.2
+or `authorization.rs:50`.
+
+### 18.6 Obligation 3, discharged
+
+**Obligation 3 is the only one of the eight with a proof.** It is also the one check 6 consumes,
+so it is written out here.
+
+**Claim.** For every exercise `e`, `C(view(e))` equals the scope increment at `e`.
+
+**The definitions.** `authorization.rs:50-52` gives `increment(e) = sigs(target(e)) ∪ actors(e)`.
+§6.2 gives `conf(a)` per action — a create's signatories, and for an exercise or a fetch the
+target's signatories together with the actors — and defines a view's confirming parties as
+`C(w) = ⋃ { conf(a) : a ∈ core(w) }`.
+
+**The union is what needs an argument.** §6.1 folds children into a parent's core, so `core(w)`
+is not `{e}` in general. Without a further hypothesis `C(view(e))` is only a superset of
+`increment(e)`, and the claim fails.
+
+**Lemma A. A fold preserves the confirming set.** §6.1's predicate compares a map from party to
+role, where a role is confirming or plain. For one action `a` that map sends `conf(a)` to
+confirming and the rest of `a`'s informees to plain. It is well formed because `conf(a) ⊆ I(a)`,
+which §3's informee rule gives for all three action kinds. If `a` folds into the core holding
+`b` then their maps are equal, so the preimages of "confirming" are equal, so `conf(a) =
+conf(b)`.
+
+**§6.1 states this as the predicate's purpose.** Folding actions with different confirmers
+"would give one core two answers about its confirmers." **The predicate exists to make Lemma A
+true**, which is why the claim holds at all.
+
+**Lemma B. Every action in a core shares one confirming set.** The fold is transitive, by §6.1.
+Induct along the fold chain from Lemma A.
+
+**Proof of the claim.** `C(view(e))` is the union of `conf(a)` over `core(view(e))`, by §6.2.
+Lemma B collapses that union to `conf(e)`. §6.2's table gives `conf(e) = sigs(target(e)) ∪
+actors(e)`, which is `increment(e)`.
+
+**One side condition, and §6.6 discharges it.** The identity is definitional, so at runtime both
+sides must resolve `sigs(target(e))` from the same data. A submitter reads its store and a
+recipient reads the view's input contracts, per §9. §6.6 puts those inputs inside the view hash,
+which is what forces the two readings to agree. Without that the identity still holds and the
+two computed sets still differ.
+
+**What proving it found.** Check 6 was stated over confirming parties rather than required
+authorizers, and its ancestor relation ran on `W` rather than on `T`. §9 now carries both
+corrections. **The lemma was true and its consumer was wrong**, which is a distinction the
+obligation's name is what made expressible.
+
+---
+
+**The spec states the argument; the plan must defend it.** Writing it down is not the same as
+proving it, and a reviewer should attack it rather than accept it.
+
+---
+
+## 19. Decisions
+
+**Every point here was open on 2026-08-24 and the pilot closed all five on 2026-08-29.** Each
+one records the option taken, the options refused, and what the choice costs. Nothing in this
+section still blocks implementation.
+
+1. **The watermark takes option (a): the sequencer delivers every sequence to every
+   subscriber**, carrying an empty envelope list where nothing is addressed to that subscriber.
+   §7.1 states the fan-out and §11 states the guard.
+
+   **Refused: a per-subscriber consecutive counter beside the global sequence.** That is
+   Canton's design, and read on its own it is the better one. It protects the global
+   transaction count, which option (a) publishes.
+
+   **§5A is what reversed it.** A chain-ordered phase publishes that count regardless, because
+   a public chain publishes what it orders. A per-member counter would also need per-member
+   state in the on-chain program, which puts recipient metadata on the chain. So the privacy
+   the counter buys does not survive the phase the pilot intends, and its cost does.
+
+   **The cost is a metadata leak, and §7.1 names it.** Every subscriber learns how many
+   transactions the network carries. No party's data travels in an empty delivery, so §16's
+   privacy test still closes issue #56.
+
+2. **The seed tree ships ahead of 3d, in its own pull request.** It changes `altcanton-model`
+   and `altcanton-execution`, which are Layer 1 and Layer 2 surfaces, and it moves every derived
+   contract id with the demo's recorded hashes behind them.
+
+   **The reason is that id churn must not look like protocol churn.** Inside a Layer 3 protocol
+   branch, every moved hash would have to be read twice: once to see that it moved, and again to
+   see that nothing else did. On its own the change is independently reviewable and it gives 3d
+   a stable base, which §6.4 already observed.
+
+3. **3d then ships as three branches, not one.** The order is the one §19 named on 2026-08-24:
+   conformance and the new one-core entry point; then the mediator and the verdict; then views
+   on the wire.
+
+   **The reason is that this repository has no CI, so every quality claim rests on a local run
+   somebody reads.** A single branch carrying the view tree, the mediator, addressed delivery
+   and a Layer 1 id change would be unreviewable at that standard. The logging work took twelve
+   review rounds and PR #43 took nine, both on far smaller diffs.
+
+   **Issue #56 closes on the third branch and not before**, because privacy on the wire is what
+   the third branch builds.
+
+4. **3d precedes issue #30 and issue #50.** The queue that put #50 behind #30 and 3d behind
+   both was `HANDOVER.md`'s, and that file is rewritten per piece of work. 3d touches no fixture, so nothing in that queue is a real dependency. The seed tree
+   changes `derive_contract_id` rather than `altcanton-contract`, so no guest recompiles and no
+   fixture moves.
+
+5. **A kept view consuming a contract a discarded view created takes option (c): follow Canton,
+   and warn.** The participant treats the contract as an input it does not hold, so
+   `check_consistency_tolerant` (`consistency.rs:23`) passes it. The apply path then names every
+   contract it tolerated that way, in a warning of its own. §11 states the behaviour.
+
+   **Refused (a), follow Canton silently.** It matches Canton's behaviour and hides the one case
+   where tolerance stops being a partial-view convenience and starts covering a real hole.
+
+   **Refused (b), close the filter over dependencies.** It keeps a participant's store
+   self-contained, and it discards more than Canton does. §11's filter was wrong in exactly this
+   direction once already, and a second divergence from Canton needs a stronger reason than
+   tidiness.
+
+   **What the accepted option costs.** A participant's store can hold an exercise without its
+   create, and the same absence strands every later transaction touching that contract. The
+   warning makes that visible and does not repair it. **Durable catch-up is what would repair
+   it**, and §17 keeps that out of scope.
+
+   **The reason for (c) over (a) is this repository's own rule.** A conceded gap needs a
+   disposition, and a silent tolerance is a gap with none.
+
+---
+
+## 20. What is still not decided
+
+**Nothing blocks implementation. Two questions stay open by design, and one large piece of the
+design is newly written and unbuilt.**
+
+- **§18's theorem is stated and not proved.** §18.4 names the three parts a reviewer should
+  attack first, and §18.5 states the same argument as eight obligations and one hypothesis
+  about graphs.
+
+  **Canton does not publish a proof of the equivalent claim either.** Its architecture pages
+  state the guarantee in prose and cite nothing, which §2's policy is the reason to record
+  rather than to copy. Read on 2026-08-29 at
+  `docs.daml.com/2.2.0/canton/architecture/overview.html` and at
+  `docs.canton.network/overview/reference/ledger-causality`. The second page states the
+  equivalence between ledger consistency and consistency of a causality graph, and marks it
+  with the word "fortunately" rather than with a proof.
+
+  **One obligation has machine-checked work behind it.** §18.5's ninth, that the hash labelling
+  separates distinct subtrees, is the subject of Lochbihler, *Authenticated Data Structures as
+  Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
+  the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
+  hypothesis that no proof reaches.
+- **The §6.6 redesign of 2026-08-29 closed four gaps and is not yet built.** The field-wise view
+  hash, the per-view inclusion spine, and the core's parent anchors were added to the design
+  after nine review rounds found that one hash design caused four separate defects. **No code
+  exists for any of it**, and it changes §6.3, §6.5, §6.6, §7.2, §9 and §10. It is the largest
+  single piece the view-tree branch carries.
+
+- **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
+  decision whose reason is absent from the code, so 3d does not carry the parameter. If the
+  reason turns out to bear on point 5 above, that decision reopens.

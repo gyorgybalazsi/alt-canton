@@ -1,0 +1,14 @@
+alt-canton
+Copyright 2026 Gyorgy Balazsi
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This product does not bundle any Canton source code. Parts of it reimplement
+logic derived from Canton (https://github.com/digital-asset/canton), Copyright
+Digital Asset (Switzerland) GmbH and/or its affiliates, licensed under the
+Apache License, Version 2.0.
+
+Each derivation is reimplemented in Rust rather than copied, and each one is
+named in the design document that adopts it, together with the Canton file, the
+symbol, and the date its source was read. See docs/superpowers/specs/ and the
+policy in section 2 of the 3d design document.

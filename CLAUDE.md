@@ -110,6 +110,11 @@ count looks exactly like tests that were lost.
   why `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each hold one test.
   `altcanton-view`'s gate test uses the thread-local `set_default` instead, so it can live beside
   the other pipeline tests.
+- **The repository is Apache-2.0, and `NOTICE` names Canton.** Parts of this project
+  reimplement logic derived from Canton, which is Apache-2.0 itself. **The rule is reimplement,
+  never port**, and every derivation names the Canton file, the symbol, and the date its source
+  was read. **A decision whose reason is absent from Canton's code is not adopted here at all.**
+  §2 of the 3d design carries the policy in full.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
 
@@ -130,6 +135,15 @@ count looks exactly like tests that were lost.
 - **A comparison needs a control.** The forced-rebuild A/B counted `Creating component` lines
   precisely so "identical" could mean something.
 - **Never append a command after the one being measured.**
+- **Proving a claim can show that its consumer is wrong.** On 3d, obligation 3 proved that a
+  view's confirming parties equal the authorization scope increment. The proof succeeded and
+  then showed the check consuming it quantified over the wrong set. **Name a claim before you
+  argue it**, because "the lemma holds and its caller does not" is only sayable about a claim
+  with a name.
+- **A gap-finding pass converges when the finds change character, not when they stop.** Fifteen
+  rounds on the 3d design ran contradictions, then gaps, then refinements. Past that point a
+  reader cannot tell a real finding from a plausible one, and the next real defect comes from a
+  compiler.
 - **State a measured number with the commit it was measured at.**
 - **Stage new files by name.** `git status --short | grep -v '^??'` drops untracked files, so a
   new test file goes missing while every edited file is staged. It happened on PR #49: a commit
