@@ -67,6 +67,24 @@ pub fn derive_contract_id(
     ContractId(hex(digest.as_slice()))
 }
 
+const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
+
+/// A node's seed, from its parent's seed and its position among that parent's
+/// consequences (§6.4): `SHA-256(DS ‖ parent ‖ position)`. The transaction's own
+/// seed stands as the parent of every root action, so a create's id depends on the
+/// whole path down to it and on no transaction-wide counter.
+///
+/// Its own domain separator keeps a node seed from colliding with a contract id
+/// computed over the same bytes, the way `CID_DS` does for ids.
+pub fn derive_node_seed(parent: &Seed, position: u32) -> Seed {
+    let mut h = Sha256::new();
+    h.update(SEED_DS);
+    h.update(parent.0);
+    h.update(position.to_be_bytes());
+    let out: [u8; 32] = h.finalize().into();
+    Seed(out)
+}
+
 fn put_lp(h: &mut Sha256, b: &[u8]) { h.update((b.len() as u32).to_be_bytes()); h.update(b); }
 
 fn put_parties(h: &mut Sha256, parties: &[PartyId]) {
@@ -203,5 +221,34 @@ mod tests {
         let seed = Seed([9u8; 32]);
         let j = serde_json::to_string(&seed).unwrap();
         assert_eq!(serde_json::from_str::<Seed>(&j).unwrap(), seed);
+    }
+
+    #[test]
+    fn node_seed_is_deterministic() {
+        let parent = Seed([7u8; 32]);
+        assert_eq!(derive_node_seed(&parent, 3), derive_node_seed(&parent, 3));
+    }
+
+    #[test]
+    fn node_seed_changes_with_position() {
+        let parent = Seed([7u8; 32]);
+        assert_ne!(derive_node_seed(&parent, 0), derive_node_seed(&parent, 1));
+    }
+
+    #[test]
+    fn node_seed_changes_with_parent() {
+        assert_ne!(derive_node_seed(&Seed([1u8; 32]), 0), derive_node_seed(&Seed([2u8; 32]), 0));
+    }
+
+    /// Pins the byte format, the way `derive_contract_id_byte_format_is_pinned` does.
+    /// The literals cannot prove the field order is right, only that no later edit
+    /// changes it.
+    #[test]
+    fn node_seed_byte_format_is_pinned() {
+        let parent = Seed([7u8; 32]);
+        assert_eq!(hex(&derive_node_seed(&parent, 0).0),
+            "ca6ef55be9de326ef13f9fbd7cea750d2f96999e166f0bcc042a0866573ff0f8");
+        assert_eq!(hex(&derive_node_seed(&parent, 1).0),
+            "bae1b9f2cab5bf036e5c01b3eacd6e11116b5b7e697f256480e01e881bd074c9");
     }
 }
