@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the transaction seed and a `create_index`. A participant holding one subtree can now
   re-derive every contract id inside it, which sub-project 3d needs and the counter could not give.
   **Every derived contract id changes**, and the pinned byte-format test in `ids.rs` records the new one.
+  `PartialTx::pop_frame` returns the popped frame's position beside its consequences, and
+  `record_exercise` takes that position. The exercise is then checked against the number its own
+  body derived from, rather than against a reservation held on the parent frame. A reservation
+  held there went stale whenever a guest swallowed a rejected nested exercise. It could also read
+  the position of a later frame rather than the recorded one.
 
 ### Removed
 

@@ -318,6 +318,10 @@ inside the same core.
 
 ### 6.4 The node seed tree, and why Layer 1 changes
 
+**This section shipped ahead of the rest of 3d, as PR #65.** It is written from before that, so
+"today" below means the tree before PR #65. `crates/altcanton-model/src/ids.rs` and
+`crates/altcanton-execution/src/builder.rs` are the authority on what landed.
+
 **A contract id is not re-derivable inside a view today.** `derive_contract_id`
 (`ids.rs:54`) hashes the transaction seed together with a `create_index`, and
 `PartialTx::record_create` (`builder.rs:35`) assigns that index from a counter running over
@@ -334,9 +338,17 @@ Layer 1 and Layer 2 surfaces, and 3d reaches into them deliberately. **§19's se
 ships this change ahead of 3d, in its own pull request**, so the moved ids land where a reviewer
 can see nothing else moved with them.
 
-**Existing ids change.** Every derived contract id moves, so the demo's recorded hashes move
-with them. That is expected and the demo's assertions are updated in one commit, not
-suppressed.
+**A node's seed is `SHA-256(DS ‖ parent ‖ position)`**, with `DS` the byte string
+`altcanton-node-seed-v1`, `parent` the parent's 32-byte seed, and `position` a big-endian `u32`.
+The transaction's own seed stands as the parent of every root action. The pilot chose this on
+2026-08-29 over two alternatives. A keyed construction was refused, because §2 forbids adopting a
+decision whose reason is absent from Canton's code and nobody has read one there. Hashing the
+whole path at once was refused too. It would stop a recipient holding only a parent seed from
+deriving a child, and §9's check 2 needs exactly that.
+
+**Existing ids change.** Every derived contract id moves. **The demo records no hash**, so it
+needs no edit. PR #65 measured that. One literal in the tree recorded an id, in `ids.rs`'s
+byte-format test, and that pin is updated rather than suppressed.
 
 ### 6.5 Who receives what
 
@@ -930,7 +942,10 @@ visible with alice and bob. A third participant would add a Neo4j container to a
 logging branch relied on ends here. That comparison was a property of an observability-only
 change, and 3d changes behaviour.
 
-**Its recorded contract-id hashes change**, because §6.4 changes id derivation.
+**Its contract ids change**, because §6.4 changes id derivation. The demo records none of them,
+so nothing in it needs editing. It does read a Neo4j database that outlives a run, and
+`bootstrap()` never clears one. Run `just neo4j-layer3-stop` before the first demo run after that
+change.
 
 ---
 

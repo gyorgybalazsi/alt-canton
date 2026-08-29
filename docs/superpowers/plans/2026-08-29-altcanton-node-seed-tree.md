@@ -82,12 +82,26 @@ What that run measured, and where each number appears below:
 | Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 256 (Task 3) |
 | All six groups, after | 345 passed, 0 failed |
 | Clippy over the workspace | 7 warnings before and after, none in a changed file |
-| Sabotages proving the new tests can fail | 7, each with its measured red set (Task 3 step 4) |
+| Sabotages proving the new tests can fail | 8, each with its measured red set (Task 3 step 4) |
 | Compiler errors at each fail-first step | measured, quoted in Task 1 step 3 and Task 2 step 2 |
 
 **Two claims the run corrected.** A sabotage written as `derive_node_seed(&self.seed, ...)` does
 not compile, and the walk test was first written over a one-chain transaction that could not
 detect a position error at all. Both fixes are in the plan.
+
+**A third correction, from PR #65's review on 2026-08-30.** The reservation lived on the parent
+frame, and `push_frame` overwrote it. Two faults followed. A rejected nested exercise left the
+parent a stale reservation. `host.rs:104` makes that reachable, because it hands a rejection back
+to the guest as an ordinary error, and a guest can swallow one. The guard could also read a later
+frame's reservation rather than the recorded exercise's own, and pass on the wrong number. The
+position now rides on the child frame and leaves through `pop_frame`, so an abandoned frame
+carries it away. `record_exercise` takes it as a `derived_at: Option<u32>` parameter. Two tests
+arrive with the change, and Task 3 gains row S8.
+
+**Task 2's code blocks below therefore no longer match the shipped code.** They record what was
+planned and run at `d24f26f`. `crates/altcanton-execution/src/builder.rs` is the authority on the
+shape that shipped. The review replaced Task 2's `Frame`, `push_frame`, `pop_frame` and
+`record_exercise` blocks.
 
 **This does not make the plan right.** A worktree run proves the code compiles and the assertions
 hold. It says nothing about whether the design is the one 3d needs, which is what a reviewer
@@ -101,7 +115,7 @@ reads §6.4 for.
 |---|---|
 | `crates/altcanton-model/src/ids.rs` | Adds `derive_node_seed`. `derive_contract_id` takes a node seed and loses `create_index`. Both pinned by a byte-format test. |
 | `crates/altcanton-model/src/lib.rs` | Re-exports `derive_node_seed` beside `derive_contract_id`. |
-| `crates/altcanton-execution/src/builder.rs` | `PartialTx` frames carry a seed and a reserved child position. `record_create` derives its node seed from the frame it is in. |
+| `crates/altcanton-execution/src/builder.rs` | `PartialTx` frames carry a seed and their own position among their parent's consequences. `record_create` derives its node seed from the frame it is in. |
 | `crates/altcanton-model/src/transaction.rs:59-62` | `preorder_nodes`'s doc comment stops calling the preorder index the basis for contract ids. |
 | `crates/altcanton-execution/tests/conformance.rs` | One test renamed: it no longer names `create_index`. |
 | `crates/altcanton-execution/tests/seed_tree.rs` | **New.** Two interpreter-level proofs: one hardcoded path, and one walk over `preorder_nodes` that re-derives every id from the transaction alone. |
@@ -110,8 +124,10 @@ reads §6.4 for.
 | `CHANGELOG.md` | One `### Changed` entry under `[Unreleased]`. |
 | `HANDOVER.md` | Rewritten for this piece of work, with a freshly generated sabotage table. |
 
-`crates/altcanton-execution/src/interp.rs` **does not change.** `push_frame` and `pop_frame`
-keep their signatures, and the interpreter's frame discipline already brackets each choice body.
+`crates/altcanton-execution/src/interp.rs` **changes in one line**, which PR #65's review added.
+`pop_frame` now returns a position beside the consequences, and `record_exercise` takes it. The
+plan expected no change here at all. The interpreter's frame discipline already brackets each
+choice body, and that part held.
 
 ---
 
@@ -277,7 +293,9 @@ git commit -m "Derive a node seed from a parent and a position"
 - Produces: `derive_contract_id(node_seed: &Seed, code_ref: &CodeRef, args_canonical: &[u8],
   signatories: &[PartyId], observers: &[PartyId]) -> ContractId` — five parameters, one fewer
   than today. `PartialTx::new`, `push_frame`, `pop_frame`, `record_create`, `record_fetch`,
-  `record_exercise`, `local` and `finish` all keep their current signatures.
+  `record_exercise`, `local` and `finish` all keep their current signatures. PR #65's review then
+  changed two of them. `pop_frame` returns a position beside its consequences, and
+  `record_exercise` takes that position.
 
 **Why one task.** Removing `create_index` breaks `builder.rs` in the same edit. Splitting the
 two leaves a commit where an id derives from a seed that is not the node's. No reviewer should
@@ -849,18 +867,27 @@ reads a row is:
 cargo test -p altcanton-model -p altcanton-execution --no-fail-fast 2>&1 | grep -E '^test .* FAILED'
 ```
 
-**Every row below is measured, not predicted.** They were run on 2026-08-29 against a worktree at
-`d24f26f` carrying Tasks 1 to 3.
+**Every row below is measured, not predicted.** They were first run on 2026-08-29 against a
+worktree at `d24f26f` carrying Tasks 1 to 3. **Every one was re-measured on 2026-08-30**, against
+the shipped code, after PR #65's review moved the guard's position onto the child frame. Rows S2,
+S4 and S6 gained a test in between, and row S8 is new.
 
 | Sabotage | The edit | Tests that go red |
 |---|---|---|
 | S1: the seed ignores its position | delete `h.update(position.to_be_bytes());` from `derive_node_seed` | 7: `node_seed_changes_with_position`, `node_seed_byte_format_is_pinned`, `derive_contract_id_byte_format_is_pinned`, `identical_creates_differ_by_node_seed`, `record_create_mints_content_addressed_id_and_is_referenceable`, `identical_creates_under_different_exercises_differ`, `run_commands_multi_root_gives_each_create_its_own_node_seed` |
-| S2: a create derives from the transaction seed | in `record_create`, take `let tx_seed = self.seed;` before `self.top()` and pass `&tx_seed` | 4: `a_nested_creates_id_walks_the_seed_tree`, `every_id_re_derives_from_the_transaction_alone`, `a_nested_creates_seed_walks_through_its_exercise`, `identical_creates_under_different_exercises_differ` |
+| S2: a create derives from the transaction seed | in `record_create`, take `let tx_seed = self.seed;` before `self.top()` and pass `&tx_seed` | 5: `a_nested_creates_id_walks_the_seed_tree`, `a_nested_creates_position_counts_inside_its_body_too`, `a_nested_creates_seed_walks_through_its_exercise`, `every_id_re_derives_from_the_transaction_alone`, `identical_creates_under_different_exercises_differ` |
 | S3: a child frame derives at position 0 | in `push_frame`, `derive_node_seed(&parent.seed, 0)` | 2: `identical_creates_under_different_exercises_differ`, `every_id_re_derives_from_the_transaction_alone` |
-| S4: a position counts only the creates | in `record_create`, count `Action::Create` in `frame.actions` instead of taking its length | 2: `a_creates_position_counts_every_sibling`, `every_id_re_derives_from_the_transaction_alone` |
+| S4: a position counts only the creates | in `record_create`, count `Action::Create` in `frame.actions` instead of taking its length | 3: `a_creates_position_counts_every_sibling`, `a_nested_creates_position_counts_inside_its_body_too`, `every_id_re_derives_from_the_transaction_alone` |
 | S5: the seed ignores its parent | delete `h.update(parent.0);` from `derive_node_seed` | 4: `node_seed_changes_with_parent`, `node_seed_byte_format_is_pinned`, `derive_contract_id_byte_format_is_pinned`, `identical_creates_under_different_exercises_differ` |
-| S6: the reservation is never checked | in `record_exercise`, replace the `assert_eq!` with `let _ = reserved;` | 1: `an_exercise_that_moves_after_its_body_ran_panics` |
+| S6: the guard never checks | in `record_exercise`, replace the `assert_eq!` with `let _ = derived_at; let _ = position;` | 2: `an_exercise_that_moves_after_its_body_ran_panics`, `an_exercise_recorded_after_a_later_frame_opened_panics` |
 | S7: a position is ignored below the root | in `record_create`, derive at 0 whenever the frame is not the root | 1: `a_nested_creates_position_counts_inside_its_body_too` |
+| S8: the guard's position is held on the parent frame | restore `builder.rs` to its shape at `80a92a7`, and write `an_exercise_recorded_after_a_later_frame_opened_panics` against the old `pop_frame` | 1: `an_exercise_recorded_after_a_later_frame_opened_panics` |
+
+**S8 is the row PR #65's review added.** The guard reserved the exercise's position on the parent
+frame, and `push_frame` overwrote that reservation. A later frame's number could therefore stand
+where the recorded exercise's own belonged, and the guard passed on it. Measured on 2026-08-30:
+under the old shape `an_exercise_recorded_after_a_later_frame_opened_panics` does not panic, so
+the test fails. The position now leaves on the popped frame instead.
 
 **Every other row breaks one mechanism on its own.** S7 breaks the composition of two mechanisms
 — depth and position — that every other test held at zero. Every nested create in the suite sits

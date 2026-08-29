@@ -7,36 +7,52 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where things stand — 2026-08-29
+## Where things stand — 2026-08-30
 
 **The node seed tree is built and open as PR #65. §19 decision 2 is done.**
 
 The 3d design merged first, as PR #64. This branch was rebased onto `main` after it landed, so
-PR #65 holds the seed tree alone: 14 commits, 11 files. §19 decision 2 asked for exactly that,
-so a reviewer sees that only ids moved.
+PR #65 holds the seed tree alone, across 13 files. §19 decision 2 asked for exactly that, so a
+reviewer sees that only ids moved.
 
 A node's seed now derives from its parent's seed and its position among that parent's
 consequences. `derive_node_seed` computes it, in `crates/altcanton-model/src/ids.rs`.
 `derive_contract_id` now takes that seed, dropping the transaction seed and a `create_index`.
 A participant holding one subtree can now re-derive every contract id inside it.
 
+**The review moved the builder's guard onto the child frame.** `push_frame` used to reserve the
+exercise's position on the parent, and it overwrote that reservation. Two faults followed. A
+rejected nested exercise left a stale reservation behind, which `host.rs:104` makes reachable: it
+hands a rejection back to the guest as an ordinary error. And a later frame's number could stand
+where the recorded exercise's own belonged. `pop_frame` now returns the position beside the
+consequences, and `record_exercise` takes it. An abandoned frame carries its position away. No
+contract id moves, because the derivation itself is untouched.
+
 Every derived contract id changes. The demo records no hash. This branch changed no demo
 literal. Only one pinned literal in the tree recorded an id: `ids.rs`'s byte-format test. Task 2
-updated it. §6.4 of the 3d design claims the demo's recorded hashes move too. This work corrects
-that claim.
+updated it. §6.4 and §14 of the 3d design both claimed the demo's recorded hashes move. This
+branch corrects both sentences in the design itself, and §6.4 now carries the seed formula it
+never gave.
 
-Three sabotage readings confirm the mechanism, grouping the seven edits Task 3 measured. Deleting
-position or parent from the seed formula reddens eight tests, including both byte-format pins.
+Five sabotage readings confirm the mechanism, grouping the eight edits Task 3 measured. Deleting
+position or parent from the seed formula reddens 8 tests, including both byte-format pins.
 Routing a create through the transaction seed, a fixed child position, or a sibling-blind counter
-reddens five wiring tests, `every_id_re_derives_from_the_transaction_alone` among them. Ignoring
-position below the root reddens one more, `a_nested_creates_position_counts_inside_its_body_too`,
-for six wiring tests in total. Disabling the reservation guard the derivation depends on reddens
-its one dedicated test, `an_exercise_that_moves_after_its_body_ran_panics`.
+reddens 6 wiring tests, `every_id_re_derives_from_the_transaction_alone` among them. Ignoring
+position below the root reddens exactly one, `a_nested_creates_position_counts_inside_its_body_too`,
+which is the only test in the suite that composes depth with a non-zero position. Removing the
+guard the derivation depends on reddens 2 tests, both of them dedicated to it. Putting the
+guard's position back on the parent frame reddens one of those two,
+`an_exercise_recorded_after_a_later_frame_opened_panics`, which is the reading that moved it to
+the child.
 
-The six-group suite totals 345 passed. The workspace group holds 256 of them and was re-measured
-on the rebased head; the other five carry forward, because nothing this branch changed reaches
-them. The rebase moved every commit's hash and changed no file: the branch diff is byte-identical
-either side, at 11 files and +1439/-125.
+The six-group suite totals 347 passed, all six groups measured at `ef557ad`. The workspace group
+holds 258 of them. The rebase onto `main` moved every commit's hash and changed no file, so the
+branch diff is byte-identical either side.
+
+**Run `just neo4j-layer3-stop` before the first demo run after this change.** `just neo4j-layer3`
+starts two containers that outlive a run, and `bootstrap()` never clears them. A database written
+before this change holds ids under the old scheme. The suite needs none of this, because every
+test in it starts a fresh container.
 
 ## What is next
 
