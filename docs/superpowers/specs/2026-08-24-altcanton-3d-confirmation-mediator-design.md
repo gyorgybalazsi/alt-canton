@@ -618,10 +618,19 @@ a duplicate of every entry it holds.
 
 ## 11. The participant's apply path
 
-**The loop becomes two-phase.** On a delivered confirmation request it decodes its envelope,
-runs §9's six checks, takes its locks, and answers the mediator. On a delivered verdict it
-either writes the views to its store and releases the locks, or releases them and writes
-nothing.
+**The loop becomes two-phase.** On a delivered confirmation request it decodes its envelope and
+runs §9's six checks over every view it received. It then takes its locks, and answers the
+mediator. On a delivered verdict it either writes the views that passed and releases the locks,
+or releases them and writes nothing.
+
+**It answers only for views where it hosts a confirming party.** A view it witnesses as a plain
+informee alone gets no response entry. §10 ignores a response from a participant hosting none of
+that view's confirming parties, and warns on it, so answering for such a view would make the
+mediator warn on every well-behaved participant.
+
+**It locks for the views it would apply, and not for the ones it rejected.** The checks run
+before the locks, so the participant already knows which views failed. Locking a contract
+consumed only by a view it will discard would block a second request for nothing.
 
 **Pending state and locks live in memory**, keyed by root hash. Delivery is live-only, so a
 restart already loses everything in flight. Persisting pending state buys nothing until
@@ -652,8 +661,9 @@ sequence 14, and the guard would stop the node on the first transaction it did n
 writes nothing, which is the bookkeeping `record_skipped` already does. §19's first point
 records the decision and the metadata it costs.
 
-**A participant that rejects a view discards it and applies the rest.** It writes a warning
-naming the failed gate, then applies the views that passed. This is Canton's rule: an approved
+**A participant that rejects a view discards it and applies the rest.** It writes one warning
+per discarded view, naming that view's failed gate, then applies the views that passed. One
+warning per transaction would hide how much of it went. This is Canton's rule: an approved
 request may carry bogus views, and each participant filters out the bogus views it can see. So
 a participant never writes what its own checks rejected, which is what §9 already claims.
 
@@ -663,9 +673,13 @@ does this, and it calls the result the valid subtransaction. So a participant ke
 set of views that passed its own checks, and a bogus parent costs it no valid child. **This was
 read in Canton's source on 2026-08-29**, not inferred from the prose.
 
-**A participant holding no valid view rejects instead.** Canton gives the reason in one line:
-no participant will commit a subtransaction, so a rejection violates no transparency. 3d
-follows it, and the rejection is the ordinary confirmation rejection of §10.
+**A confirming participant holding no valid view rejects instead.** Canton gives the reason in
+one line: no participant will commit a subtransaction, so a rejection violates no transparency.
+3d follows it, and the rejection is the ordinary confirmation rejection of §10.
+
+**A participant that confirms nothing has nothing to reject with.** It discards what failed, it
+applies what passed, and it warns. That is the whole of its recourse, and §18's first accept is
+where it is named.
 
 **A kept view can consume a contract a discarded view created.** 3d follows Canton and treats
 that contract as an input this participant does not hold, so `check_consistency_tolerant`
@@ -679,6 +693,12 @@ Filtering is what a plain informee does, and a plain informee casts no vote. A c
 rejects instead, and §10 turns one rejection into a reject verdict for everybody. **The two are
 not alternatives.** A participant hosting both a confirming and a plain informee of one
 transaction rejects for the first and filters for the second.
+
+**A participant checks the verdict's arithmetic before acting on it.** §7.2 puts the counted
+responses inside the verdict, so the participant recomputes §10's rule over them and compares
+the answer against the verdict it received. **A verdict that disagrees with its own evidence is
+a reject**, under its own reason code, and the participant writes nothing. §18's second accept
+says what this detects and what it does not.
 
 **A failed write after an approve stops the apply loop.** The node is behind a transaction
 the network committed, and live-only delivery gives it no way to catch up. Stopping matches
@@ -814,6 +834,11 @@ reusing authority from a sibling branch**, and the spine is the only thing that 
 A recipient holds sibling subtrees routinely, by §6.5, so the case is ordinary rather than
 contrived.
 
+**The verdict's evidence.** A verdict whose counted responses do not satisfy §10's rule,
+asserted to be rejected by the recipient with nothing written. A verdict that agrees with its
+evidence, asserted to apply. This is what §18's second accept claims the `counted` field buys,
+and nothing else pins it.
+
 **The mediator.** Approve when every confirming party approves. Reject on the first
 rejection. A sequence timeout. A clock timeout. Each of the three responses it must ignore,
 each asserted to leave the verdict unchanged and to write its warning. A declared view with
@@ -822,12 +847,16 @@ threshold is not the count of its confirming parties, rejected the same way. A b
 one ignorable entry beside valid ones, asserted to keep the valid ones and to warn once.
 
 **The participant.** A second request touching a locked contract is rejected. A plain informee
-that rejects a view discards it, applies the views that passed, and warns. A rejected view
-whose subviews pass, asserted to keep those subviews, which is Canton's valid subtransaction. A
-participant holding no valid view at all, asserted to reject rather than to apply nothing. A
-failed write after an approve stops the loop, and the filter does not trigger it. A kept view
-consuming a contract a discarded view created, asserted to apply and to name that contract in a
-warning, which is §19's fifth point.
+that rejects a view discards it, applies the views that passed, and warns once per discarded
+view. A rejected view whose subviews pass, asserted to keep those subviews, which is Canton's
+valid subtransaction. A confirming participant holding no valid view at all, asserted to reject.
+**A participant that confirms nothing and holds no valid view, asserted to warn and not to
+reject**, because it has no vote to reject with. A participant that witnesses a view as a plain
+informee alone, asserted to send no response entry for it, so the mediator writes no warning. A
+contract locked only by a view this participant rejected, asserted to be free for a second
+request. A failed write after an approve stops the loop, and the filter does not trigger it. A
+kept view consuming a contract a discarded view created, asserted to apply and to name that
+contract in a warning, which is §19's fifth point.
 
 **Privacy, on the wire.** A test captures what the sequencer delivers to each participant and
 asserts that a party's data appears in no envelope addressed elsewhere. **That is the
