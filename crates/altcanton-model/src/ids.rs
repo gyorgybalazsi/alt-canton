@@ -46,18 +46,22 @@ impl Seed { pub const ZERO: Seed = Seed([0u8; 32]); }
 const CID_DS: &[u8] = b"altcanton-cid-v1";
 
 /// Authenticated, content-addressed contract id (§4.1):
-/// `SHA-256(DS ‖ seed ‖ create_index ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
+/// `SHA-256(DS ‖ node_seed ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
 /// hex-rendered. Party sets are sorted (they are sets). All variable-length
 /// fields are length-prefixed, so the module/name split is committed to: the pair
 /// `("a", "b#c")` and the pair `("a#b", "c")` give different ids.
+///
+/// The node seed carries the create's position in the transaction tree, which a
+/// transaction-wide index used to carry (§6.4). A participant holding one subtree
+/// can re-derive every id inside it, because the seed of that subtree's top is all
+/// it needs.
 pub fn derive_contract_id(
-    seed: &Seed, create_index: u32, code_ref: &CodeRef, args_canonical: &[u8],
+    node_seed: &Seed, code_ref: &CodeRef, args_canonical: &[u8],
     signatories: &[PartyId], observers: &[PartyId],
 ) -> ContractId {
     let mut h = Sha256::new();
     h.update(CID_DS);
-    h.update(seed.0);
-    h.update(create_index.to_be_bytes());
+    h.update(node_seed.0);
     put_lp(&mut h, code_ref.module.as_bytes());
     put_lp(&mut h, code_ref.name.as_bytes());
     put_lp(&mut h, args_canonical);
@@ -65,6 +69,24 @@ pub fn derive_contract_id(
     put_parties(&mut h, observers);
     let digest = h.finalize();
     ContractId(hex(digest.as_slice()))
+}
+
+const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
+
+/// A node's seed, from its parent's seed and its position among that parent's
+/// consequences (§6.4): `SHA-256(DS ‖ parent ‖ position)`. The transaction's own
+/// seed stands as the parent of every root action, so a create's id depends on the
+/// whole path down to it and on no transaction-wide counter.
+///
+/// Its own domain separator keeps a node seed from colliding with a contract id
+/// computed over the same bytes, the way `CID_DS` does for ids.
+pub fn derive_node_seed(parent: &Seed, position: u32) -> Seed {
+    let mut h = Sha256::new();
+    h.update(SEED_DS);
+    h.update(parent.0);
+    h.update(position.to_be_bytes());
+    let out: [u8; 32] = h.finalize().into();
+    Seed(out)
 }
 
 fn put_lp(h: &mut Sha256, b: &[u8]) { h.update((b.len() as u32).to_be_bytes()); h.update(b); }
@@ -110,18 +132,18 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let id1 = derive_contract_id(&seed, 0, &cr, &a, &[PartyId("alice".into())], &[]);
-        let id2 = derive_contract_id(&seed, 0, &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&seed, &cr, &a, &[PartyId("alice".into())], &[]);
+        let id2 = derive_contract_id(&seed, &cr, &a, &[PartyId("alice".into())], &[]);
         assert_eq!(id1, id2);
     }
 
     #[test]
-    fn identical_creates_differ_by_index() {
-        let seed = Seed([7u8; 32]);
+    fn identical_creates_differ_by_node_seed() {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let id0 = derive_contract_id(&seed, 0, &cr, &a, &[PartyId("alice".into())], &[]);
-        let id1 = derive_contract_id(&seed, 1, &cr, &a, &[PartyId("alice".into())], &[]);
+        let tx = Seed([7u8; 32]);
+        let id0 = derive_contract_id(&derive_node_seed(&tx, 0), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&derive_node_seed(&tx, 1), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_ne!(id0, id1);
     }
 
@@ -129,10 +151,10 @@ mod tests {
     fn differ_by_seed_and_by_contents_and_by_parties() {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let base = derive_contract_id(&Seed([1u8;32]), 0, &cr, &a, &[PartyId("alice".into())], &[]);
-        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), 0, &cr, &a, &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), 0, &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), 0, &cr, &a, &[PartyId("bob".into())], &[]));
+        let base = derive_contract_id(&Seed([1u8;32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), &cr, &a, &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &cr, &a, &[PartyId("bob".into())], &[]));
     }
 
     #[test]
@@ -142,8 +164,8 @@ mod tests {
         let s1 = vec![PartyId("alice".into()), PartyId("bob".into())];
         let s2 = vec![PartyId("bob".into()), PartyId("alice".into())];
         assert_eq!(
-            derive_contract_id(&Seed([1u8;32]), 0, &cr, &a, &s1, &[]),
-            derive_contract_id(&Seed([1u8;32]), 0, &cr, &a, &s2, &[]),
+            derive_contract_id(&Seed([1u8;32]), &cr, &a, &s1, &[]),
+            derive_contract_id(&Seed([1u8;32]), &cr, &a, &s2, &[]),
         );
     }
 
@@ -171,8 +193,8 @@ mod tests {
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         assert_ne!(
-            derive_contract_id(&seed, 0, &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
-            derive_contract_id(&seed, 0, &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
+            derive_contract_id(&seed, &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
+            derive_contract_id(&seed, &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
         );
     }
 
@@ -181,21 +203,22 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
-        let base = derive_contract_id(&seed, 0, &CodeRef::new("m", "T"), &a, &sigs, &[]);
-        assert_ne!(base, derive_contract_id(&seed, 0, &CodeRef::new("n", "T"), &a, &sigs, &[]));
-        assert_ne!(base, derive_contract_id(&seed, 0, &CodeRef::new("m", "U"), &a, &sigs, &[]));
+        let base = derive_contract_id(&seed, &CodeRef::new("m", "T"), &a, &sigs, &[]);
+        assert_ne!(base, derive_contract_id(&seed, &CodeRef::new("n", "T"), &a, &sigs, &[]));
+        assert_ne!(base, derive_contract_id(&seed, &CodeRef::new("m", "U"), &a, &sigs, &[]));
     }
 
     /// Pins the byte format for sub-project 3d. The literal is captured from a
     /// green run: it cannot prove the field order is right, only that no later
-    /// edit changes it.
+    /// edit changes it. The seed here is a node seed, so this pins the two
+    /// functions together.
     #[test]
     fn derive_contract_id_byte_format_is_pinned() {
         let id = derive_contract_id(
-            &Seed([7u8; 32]), 0, &CodeRef::new("m", "Iou"),
+            &derive_node_seed(&Seed([7u8; 32]), 0), &CodeRef::new("m", "Iou"),
             &canon(fm!{"amount" => 5i64}), &[PartyId("alice".into())], &[],
         );
-        assert_eq!(id.0, "70189aa00648902c5e71382d6a9c21abab7babbcf01d0e5c711b392eea870bfd");
+        assert_eq!(id.0, "656aa78c8ec88c59de62139d41192c67b633f7f6868be98527093c5b15c04d15");
     }
 
     #[test]
@@ -203,5 +226,34 @@ mod tests {
         let seed = Seed([9u8; 32]);
         let j = serde_json::to_string(&seed).unwrap();
         assert_eq!(serde_json::from_str::<Seed>(&j).unwrap(), seed);
+    }
+
+    #[test]
+    fn node_seed_is_deterministic() {
+        let parent = Seed([7u8; 32]);
+        assert_eq!(derive_node_seed(&parent, 3), derive_node_seed(&parent, 3));
+    }
+
+    #[test]
+    fn node_seed_changes_with_position() {
+        let parent = Seed([7u8; 32]);
+        assert_ne!(derive_node_seed(&parent, 0), derive_node_seed(&parent, 1));
+    }
+
+    #[test]
+    fn node_seed_changes_with_parent() {
+        assert_ne!(derive_node_seed(&Seed([1u8; 32]), 0), derive_node_seed(&Seed([2u8; 32]), 0));
+    }
+
+    /// Pins the byte format, the way `derive_contract_id_byte_format_is_pinned` does.
+    /// The literals cannot prove the field order is right, only that no later edit
+    /// changes it.
+    #[test]
+    fn node_seed_byte_format_is_pinned() {
+        let parent = Seed([7u8; 32]);
+        assert_eq!(hex(&derive_node_seed(&parent, 0).0),
+            "ca6ef55be9de326ef13f9fbd7cea750d2f96999e166f0bcc042a0866573ff0f8");
+        assert_eq!(hex(&derive_node_seed(&parent, 1).0),
+            "bae1b9f2cab5bf036e5c01b3eacd6e11116b5b7e697f256480e01e881bd074c9");
     }
 }

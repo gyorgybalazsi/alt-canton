@@ -752,11 +752,15 @@ graph schema and query examples.
 A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
 string. It's derived from a fixed domain-separation tag (`altcanton-cid-v1`, hashed first, so contract ids
-can never collide with a hash computed for another purpose), the transaction's `seed`, the create's index
-within the transaction, the code ref's `module` and `name` as two length-prefixed fields, the canonical
-byte encoding of the field map (`canonical_bytes`),
+can never collide with a hash computed for another purpose), the create's **node seed**, the code ref's `module`
+and `name` as two length-prefixed fields, the canonical byte encoding of the field map (`canonical_bytes`),
 and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
-(different `create_index`), and the id can't be forged without reproducing all of its inputs.
+(different node seeds), and the id can't be forged without reproducing all of its inputs.
+
+A node seed derives from its parent's seed and the node's position among that parent's consequences
+(`derive_node_seed`), and the transaction's seed stands as the parent of every root action. A create's id
+therefore depends on the whole path down to it, and on no transaction-wide counter. That is what lets a
+participant holding one subtree re-derive every id inside it.
 
 ## Current limitations (host/tooling gaps, not language gaps)
 
