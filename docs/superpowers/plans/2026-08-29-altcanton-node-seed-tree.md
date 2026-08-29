@@ -73,7 +73,8 @@ What that run measured, and where each number appears below:
 | Reading | Value |
 |---|---|
 | Workspace test group, before | 245 passed |
-| Workspace test group, after | 254 passed, 0 failed |
+| Workspace test group, after all three tasks | 254 passed, 0 failed |
+| Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 254 (Task 3) |
 | All six groups, after | 343 passed, 0 failed |
 | Clippy over the workspace | 7 warnings before and after, none in a changed file |
 | Sabotages proving the new tests can fail | 5, each with its measured red set (Task 3 step 3) |
@@ -616,7 +617,9 @@ this change applied, they sit at `altcanton-ledger/examples/demo.rs:5` and `:7`,
 `altcanton-execution/tests/conformance.rs:110`. **None is in a file this change touches.** The
 justfile says seven stand on purpose and credits the README; the README says nothing about them,
 so this list is the reading to compare against.
-Expected: the workspace test group green, `254 passed`, up from 245.
+Expected: the workspace test group green, **`252 passed`**, up from 245. That is +4 from Task 1
+and +3 from this task. **It is not 254**: the last two arrive with `seed_tree.rs` in Task 3, and
+254 is the number Task 4 checks.
 
 - [ ] **Step 10: Commit**
 
