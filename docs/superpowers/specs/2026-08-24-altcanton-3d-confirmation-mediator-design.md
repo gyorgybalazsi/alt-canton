@@ -601,8 +601,13 @@ Per view, it runs eight checks.
    recompute the ancestor's own hash from the five fields the step carries. The last recomputed
    hash must equal the envelope's `root_hash`. **This is an inclusion proof**, so it establishes
    where the view sits and not only what the transaction is called.
-2. **Contract ids.** Re-derive every create in the core from that action's node seed, per
-   §6.4, and compare against the ids the view claims.
+2. **Contract ids and node seeds.** Re-derive every create in the core from that action's node
+   seed, per §6.4, and compare against the ids the view claims. **Also re-derive each node seed
+   from its parent's seed and its position**, wherever this participant holds that parent —
+   §6.3's eighth item gives the parent inside a core, and §6.5's subtree gives it across views.
+   **The topmost seed of the received subtree cannot be checked**, because its parent sits in a
+   view this participant does not hold and the spine carries hashes rather than seeds. That one
+   seed is taken as given, bound only by the view hash it sits inside.
 3. **Conformance.** Re-interpret the core and compare the result against the subtree.
 4. **Consistency.** Check against this participant's own store, with
    `check_consistency_tolerant`.
@@ -736,6 +741,17 @@ test drives exactly. On a network with no further traffic it would never fire, s
 exists for that case alone.
 
 **A timeout is a reject**, carrying its own reason code.
+
+**A silent mediator stalls every participant, and nothing here prevents it.** §15's seventh
+criterion covers a silent *participant*, whom the mediator times out. Nobody times out the
+mediator. A participant holds its locks and its pending state until a verdict arrives, so a
+mediator that stops answering blocks every contract it locked.
+
+**3d accepts that, because the mediator is trusted for liveness.** Canton makes the same
+assumption and says mediators are assumed highly available. **The blast radius is bounded by
+memory**, since §11 keeps pending state and locks in memory and a restart clears both. So the
+recovery is operational rather than protocol-level: restart the participant. §17 records that
+durable catch-up, which would make this worse, stays out of scope.
 
 **Three response entries it ignores, each with a warning event.** A duplicate. One naming a
 view it does not know. One from a participant hosting none of that view's confirming parties.
@@ -947,7 +963,11 @@ the same bytes, asserted to produce different field hashes, because §6.6 gives 
 own separator. Without the separators a submitter could move bytes between fields and keep the
 view hash, and this is the only test that would notice.
 
-**Seeds and ids.** A contract id re-derived inside a view matches the submitter's. A create
+**Seeds and ids.** A node seed that does not derive from its parent's seed and position,
+asserted rejected by check 2 where the participant holds the parent. The topmost seed of a
+received subtree, asserted **not** to be rejected, because nothing can check it — the test that
+would otherwise pass by rejecting everything. A contract id re-derived inside a view matches the
+submitter's. A create
 moved to a different position derives a different id.
 
 **The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
