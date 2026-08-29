@@ -349,7 +349,7 @@ The subviews travel inside them, so no view is sent twice.
 
 **Each top view carries its own blinded spine, and the spine is an inclusion path.** For every
 ancestor above that view, up to the root, the recipient receives that ancestor's four field
-hashes, its threshold, and its full list of subview hashes. §6.6 makes those exactly what
+hashes and its full list of subview hashes. §6.6 makes those exactly what
 recomputing an ancestor's view hash needs. So the recipient walks from its own view hash to the
 root, recomputing each step.
 
@@ -385,7 +385,7 @@ another**, and §10 would aggregate over the smaller one and discard an honest v
 unanimity rests on this.
 
 **A recipient recomputes each ancestor's view hash.** §6.5's spine hands it every ancestor's
-four field hashes, threshold and subview-hash list, which is the whole preimage. So §9's check 1
+four field hashes and subview-hash list, which is the whole preimage. So §9's check 1
 is a real inclusion proof rather than a walk over opaque values.
 
 **§4's fourth rule survives unchanged.** The mediator still reads no view content. It reads
@@ -474,12 +474,12 @@ message Informee     { string party = 1; bool confirming = 2; }
 message ViewEnvelope { bytes root_hash = 1; repeated TopView tops = 2; }
 message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 
-// One ancestor, root-first. These six fields are the whole preimage of that
+// One ancestor, root-first. These five fields are the whole preimage of that
 // ancestor's view hash, so a recipient recomputes it. Its own child's hash
-// appears in subview_hashes.
+// appears in subview_hashes. There is no threshold field: §6.6 folds the
+// threshold into informee_hash, and a recipient needs only the hash.
 message AncestorStep { bytes core_hash = 1; bytes inputs_hash = 2; bytes informee_hash = 3;
-                       bytes anchors_hash = 4; uint32 threshold = 5;
-                       repeated bytes subview_hashes = 6; }
+                       bytes anchors_hash = 4; repeated bytes subview_hashes = 5; }
 
 message FullView     { bytes view_hash = 1;
                        repeated CoreAction core = 2; repeated InputContract inputs = 3;
@@ -598,7 +598,7 @@ Per view, it runs eight checks.
 
 1. **Hash.** Recompute the view hash from the received content, per §6.6. Then walk the spine:
    at each ancestor, check this view's hash appears among that ancestor's subview hashes, and
-   recompute the ancestor's own hash from the six fields the step carries. The last recomputed
+   recompute the ancestor's own hash from the five fields the step carries. The last recomputed
    hash must equal the envelope's `root_hash`. **This is an inclusion proof**, so it establishes
    where the view sits and not only what the transaction is called.
 2. **Contract ids.** Re-derive every create in the core from that action's node seed, per
