@@ -1413,8 +1413,10 @@ section still blocks implementation.
   still holds**, because the mediator reads no content, only hashes and the informee data it
   already needs.
 
-  **This changes §6.6 and §7.2, and it is the gap most likely to matter.** It is the only one
-  found so far that breaks a property §18 claims.
+  **This changes §6.6, §7.2 and §10, and it is the gap most likely to matter.** §6.6 gains the
+  field-wise form, §7.2 carries the opaque field hashes to the mediator, and §10 gains a check:
+  recompute each view hash from the informee tree and reject a tree that does not match. It is
+  the only gap found so far that breaks a property §18 claims.
 - **The wire carries no structure inside a core, and three checks need it.** §6.1 makes a core a
   set of action indices, and §6.3 lists what a view holds. Neither records which core action is
   the parent of which. §7.2's `CoreAction` carries a node seed and a kind, and no parent link.
@@ -1431,8 +1433,10 @@ section still blocks implementation.
   topmost action carrying none. §6.3's reason applies unchanged — an explicit anchor makes a
   wrong one detectable, where a positional one does not.
 
-  **This is a gap and not a decision.** It changes §6.3, §7.2 and §9, so the pilot should see it
-  before the first branch starts.
+  **This is a gap and not a decision.** It changes §6.3, §6.6, §7.2 and §9. §6.6 is in the list
+  because a core action's parent anchor joins what `canonical(core, ...)` hashes, so leaving it
+  out of the hash would make a wrong anchor undetectable — which is the fault §6.3 already
+  refuses for subview anchors. The pilot should see this before the first branch starts.
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
