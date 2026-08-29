@@ -9,7 +9,11 @@ this file is short.
 
 ## Where things stand — 2026-08-29
 
-**The node seed tree is built and merged into this branch. §19 decision 2 is done.**
+**The node seed tree is built and open as PR #65. §19 decision 2 is done.**
+
+The 3d design merged first, as PR #64. This branch was rebased onto `main` after it landed, so
+PR #65 holds the seed tree alone: 14 commits, 11 files. §19 decision 2 asked for exactly that,
+so a reviewer sees that only ids moved.
 
 A node's seed now derives from its parent's seed and its position among that parent's
 consequences. `derive_node_seed` computes it, in `crates/altcanton-model/src/ids.rs`.
@@ -29,7 +33,10 @@ position below the root reddens one more, `a_nested_creates_position_counts_insi
 for six wiring tests in total. Disabling the reservation guard the derivation depends on reddens
 its one dedicated test, `an_exercise_that_moves_after_its_body_ran_panics`.
 
-The six-group suite totals 345 passed, measured at `e3aa3a9` plus the final-review fix commit.
+The six-group suite totals 345 passed. The workspace group holds 256 of them and was re-measured
+on the rebased head; the other five carry forward, because nothing this branch changed reaches
+them. The rebase moved every commit's hash and changed no file: the branch diff is byte-identical
+either side, at 11 files and +1439/-125.
 
 ## What is next
 
