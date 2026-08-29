@@ -851,8 +851,12 @@ transaction rejects for the first and filters for the second.
 **A participant checks the verdict's arithmetic before acting on it.** §7.2 puts the counted
 responses inside the verdict, so the participant recomputes §10's rule over them and compares
 the answer against the verdict it received. **A verdict that disagrees with its own evidence is
-a reject**, under its own reason code, and the participant writes nothing. §18's second accept
-says what this detects and what it does not.
+a reject**, under its own reason code, and the participant writes nothing.
+
+**It also checks that its own answers are among the counted ones, and unchanged.** A response
+that never reached the mediator, or reached it altered, shows up as a counted set that disagrees
+with what this participant sent. **That detects a dropped or altered response**, which is more
+than the arithmetic check alone gives, and §18.4 records the assumption it partially covers.
 
 **A failed write after an approve stops the apply loop.** The node is behind a transaction
 the network committed, and live-only delivery gives it no way to catch up. Stopping matches
@@ -1030,7 +1034,9 @@ hashes, asserted rejected by check 1. An ancestor step whose field hashes do not
 the hash the step below expects, asserted rejected. An envelope holding two maximal views on
 different branches, asserted to carry a spine each and to verify both.
 
-**The verdict's evidence.** A verdict whose counted responses do not satisfy §10's rule,
+**The verdict's evidence.** A verdict whose counted responses omit this participant's own
+rejection, asserted detected and rejected, which is the dropped-response case §18.4 names. A
+verdict whose counted responses do not satisfy §10's rule,
 asserted to be rejected by the recipient with nothing written. A verdict that agrees with its
 evidence, asserted to apply. This is what §18's second accept claims the `counted` field buys,
 and nothing else pins it.
@@ -1251,7 +1257,7 @@ where that participant uses it.
 action's view, by §6.2. Each one is therefore asked to answer, and each checks its own
 grounding. One honest ungrounded party rejects, and unanimity ends the transaction.
 
-### 18.4 Four things a reviewer should know before attacking it
+### 18.4 Five things a reviewer should know before attacking it
 
 1. **The global claim's condition is sufficient and it is not tight.** A root view's confirming parties
    receive the whole transaction, by §6.5, so one honest root confirmer covers every view
@@ -1267,7 +1273,13 @@ grounding. One honest ungrounded party rejects, and unanimity ends the transacti
    answers for it, and accept 2 concedes that nothing checks that assumption. So 3d holds the
    structural half of that claim and not the authentication half. §4 and §5 carry the rest.
    **Local soundness is untouched by this**, because it assumes nothing about who answers.
-4. **Three parts deserve the attack first.** They are the set identity in §18.3, check 6's use
+4. **The sequencer is trusted, and 3a is where that was decided.** The theorem assumes every
+   response reaches the mediator in order. A sequencer that dropped one honest rejection would
+   break unanimity without breaking coverage. **§11's own-response check catches exactly that
+   case**, because the dropping is visible to the participant whose response went missing. It
+   catches it after the verdict rather than before, so it bounds the damage to what that
+   participant writes and does not prevent a wrong global verdict.
+5. **Three parts deserve the attack first.** They are the set identity in §18.3, check 6's use
    of the spine in §9, and §10's rejection of a view that nobody must answer for. Each one
    removes the global claim's coverage if it is wrong.
 
