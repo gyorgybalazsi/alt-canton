@@ -597,10 +597,16 @@ they would add a process to the demo.
 
 **It learns a transaction when the sequencer delivers the informee tree.** From each view's
 confirming parties it builds the set of participants it expects to hear from, through
-`hosts(party, seq)`.
+`hosts(party, seq)`. **The `seq` is the request's own sequence, and never a later one.** §5's
+first rule takes the argument for this reason, and Canton judges a request against topology as
+of its sequencing time. A mediator that read topology as of the response would let a submitter
+move the expected set by waiting.
 
-**It checks the tree's shape first.** Every parent hash must commit to its children's hashes.
-A malformed tree is rejected at once, so no participant spends interpretation work on it.
+**It checks the tree's shape first.** Every parent hash must commit to its children's hashes,
+and the `root_hash` the tree declares must equal the one those hashes compute to. A malformed
+tree is rejected at once, so no participant spends interpretation work on it. **A declared root
+that does not match its own tree would otherwise pass**, and every response would then name a
+view the mediator does not know.
 
 **It then checks that every view can be answered.** The mediator rejects a view with no
 confirming party. It also rejects a view whose threshold is not the count of its confirming
@@ -658,6 +664,13 @@ consumed only by a view it will discard would block a second request for nothing
 **Pending state and locks live in memory**, keyed by root hash. Delivery is live-only, so a
 restart already loses everything in flight. Persisting pending state buys nothing until
 durable catch-up exists, and §17 keeps that out of scope.
+
+**Two in-flight requests can share a root hash, and the key then collides.** §6.6 makes the root
+hash the transaction's identity, and it is content-addressed. A submitter that reuses its
+submission seed on the same commands produces the same hash twice. **The apply loop rejects the
+second request rather than overwriting the first**, under the duplicate reason code. Issue #54
+holds the command id and the deduplication story that would give a submitter a better answer
+than a rejection.
 
 **A lock covers each contract the transaction consumes and this participant holds.** A second
 request that would consume a locked contract is rejected at confirmation time, under its own
@@ -866,6 +879,11 @@ because the first view's hash is absent from the second's spine. **That is the a
 reusing authority from a sibling branch**, and the spine is the only thing that detects it.
 A recipient holds sibling subtrees routinely, by §6.5, so the case is ordinary rather than
 contrived.
+
+**Identity and collision.** A tree whose declared `root_hash` does not match the hashes below
+it, asserted rejected by §10's shape check. A second in-flight request carrying a root hash
+already pending on this participant, asserted rejected and asserted not to disturb the first
+request's pending state.
 
 **The informee tree against the envelopes.** An informee tree declaring a smaller confirming
 set than the matching view declares, asserted rejected by the mediator when it recomputes the
