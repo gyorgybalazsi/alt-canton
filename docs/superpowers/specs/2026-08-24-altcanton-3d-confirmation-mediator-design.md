@@ -288,7 +288,7 @@ what it does when it disagrees.
 
 ### 6.3 What a view holds
 
-A view carries seven things.
+A view carries eight things.
 
 1. **One node seed per core action**, per §6.4. A merged core holds several original tree
    nodes, and each keeps its own seed. A single seed per view would be wrong the moment
