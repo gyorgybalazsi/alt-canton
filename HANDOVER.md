@@ -21,14 +21,15 @@ literal. Only one pinned literal in the tree recorded an id: `ids.rs`'s byte-for
 updated it. §6.4 of the 3d design claims the demo's recorded hashes move too. This work corrects
 that claim.
 
-Three sabotage readings confirm the mechanism, grouping the six edits Task 3 measured. Deleting
+Three sabotage readings confirm the mechanism, grouping the seven edits Task 3 measured. Deleting
 position or parent from the seed formula reddens eight tests, including both byte-format pins.
 Routing a create through the transaction seed, a fixed child position, or a sibling-blind counter
-reddens five wiring tests, `every_id_re_derives_from_the_transaction_alone` among them. Disabling
-the reservation guard the derivation depends on reddens its one dedicated test,
-`an_exercise_that_moves_after_its_body_ran_panics`.
+reddens five wiring tests, `every_id_re_derives_from_the_transaction_alone` among them. Ignoring
+position below the root reddens one more, `a_nested_creates_position_counts_inside_its_body_too`,
+for six wiring tests in total. Disabling the reservation guard the derivation depends on reddens
+its one dedicated test, `an_exercise_that_moves_after_its_body_ran_panics`.
 
-The six-group suite totals 344 passed, measured at `c70e9d2`.
+The six-group suite totals 345 passed, measured at `e3aa3a9` plus the final-review fix commit.
 
 ## What is next
 

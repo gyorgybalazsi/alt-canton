@@ -70,6 +70,12 @@ impl PartialTx {
     pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
         self.top().actions.push(Action::Fetch(Fetch { target, actors }));
     }
+    /// Call this only right after the matching `pop_frame`, with nothing else
+    /// recorded on this frame in between. `push_frame` reserves this exercise's
+    /// position before its body runs. Every id inside `consequences` already
+    /// derives from a seed keyed to that reserved position. An action recorded on
+    /// this frame first shifts the exercise off that position. The assertion below
+    /// panics then, instead of minting the exercise under the wrong path.
     // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.
     #[allow(clippy::too_many_arguments)]
     pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: NonEmpty<PartyId>,
@@ -215,5 +221,28 @@ mod tests {
         b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences);
+    }
+
+    /// Depth and position together. Every other test puts its nested create at
+    /// position 0, so a builder that ignored position below the root passed the
+    /// whole suite. Measured on 2026-08-29: with `record_create` pinned to 0 for
+    /// any frame under the root, nothing went red.
+    #[test]
+    fn a_nested_creates_position_counts_inside_its_body_too() {
+        let tx = altcanton_model::Seed([3u8; 32]);
+        let mut b = PartialTx::new(vec![p("alice")], tx);
+        b.push_frame();                       // root
+        b.push_frame();                       // the exercise's body
+        b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let consequences = b.pop_frame();
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences);
+        // The exercise sits at root position 0; the create sits at position 1 of
+        // its body, behind the fetch.
+        let exercise_seed = derive_node_seed(&tx, 0);
+        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 1), &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
     }
 }

@@ -73,9 +73,9 @@ What that run measured, and where each number appears below:
 | Reading | Value |
 |---|---|
 | Workspace test group, before | 245 passed |
-| Workspace test group, after all three tasks | 255 passed, 0 failed |
-| Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 255 (Task 3) |
-| All six groups, after | 343 passed, 0 failed |
+| Workspace test group, after all three tasks | 256 passed, 0 failed |
+| Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 256 (Task 3) |
+| All six groups, after | 345 passed, 0 failed |
 | Clippy over the workspace | 7 warnings before and after, none in a changed file |
 | Sabotages proving the new tests can fail | 5, each with its measured red set (Task 3 step 3) |
 | Compiler errors at each fail-first step | measured, quoted in Task 1 step 3 and Task 2 step 2 |
@@ -625,7 +625,7 @@ justfile says seven stand on purpose and credits the README; the README says not
 so this list is the reading to compare against.
 Expected: the workspace test group green, **`252 passed`**, up from 245. That is +4 from Task 1
 and +3 from this task. **It is not 254**: the last two arrive with `seed_tree.rs` in Task 3, and
-255 is the number Task 4 checks.
+256 is the number Task 4 checks, after Task 3 step 4 adds the S7 sabotage's test.
 
 - [ ] **Step 10: Commit**
 
@@ -795,7 +795,40 @@ Expected: `test result: ok. 2 passed`. **Measured**: this file was applied to a 
 All three tests are written after the mechanism rather than before it, because they name the new
 signature and could not compile earlier. Step 4 is what makes them worth having.
 
-- [ ] **Step 4: Prove the tests can fail, six ways**
+- [ ] **Step 4: Prove the tests can fail, seven ways**
+
+**Added during final review, 2026-08-29: no test above composes depth with a non-zero
+position.** Every nested create above sits at position 0 of its own frame. A `record_create` that
+ignored position below the root would still pass all thirteen tests from steps 1 to 3. Add this
+test to `mod tests`, after `an_exercise_that_moves_after_its_body_ran_panics`:
+
+```rust
+    /// Depth and position together. Every other test puts its nested create at
+    /// position 0, so a builder that ignored position below the root passed the
+    /// whole suite. Measured on 2026-08-29: with `record_create` pinned to 0 for
+    /// any frame under the root, nothing went red.
+    #[test]
+    fn a_nested_creates_position_counts_inside_its_body_too() {
+        let tx = altcanton_model::Seed([3u8; 32]);
+        let mut b = PartialTx::new(vec![p("alice")], tx);
+        b.push_frame();                       // root
+        b.push_frame();                       // the exercise's body
+        b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let consequences = b.pop_frame();
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences);
+        // The exercise sits at root position 0; the create sits at position 1 of
+        // its body, behind the fetch.
+        let exercise_seed = derive_node_seed(&tx, 0);
+        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 1), &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
+    }
+```
+
+Run: `cargo test -p altcanton-execution --lib`
+Expected: `test result: ok. 14 passed`, up from 13. **Measured.**
 
 Run each sabotage, record which tests go red, then restore the file and re-run to green.
 
@@ -822,6 +855,16 @@ cargo test -p altcanton-model -p altcanton-execution --no-fail-fast 2>&1 | grep 
 | S4: a position counts only the creates | in `record_create`, count `Action::Create` in `frame.actions` instead of taking its length | 2: `a_creates_position_counts_every_sibling`, `every_id_re_derives_from_the_transaction_alone` |
 | S5: the seed ignores its parent | delete `h.update(parent.0);` from `derive_node_seed` | 4: `node_seed_changes_with_parent`, `node_seed_byte_format_is_pinned`, `derive_contract_id_byte_format_is_pinned`, `identical_creates_under_different_exercises_differ` |
 | S6: the reservation is never checked | in `record_exercise`, replace the `assert_eq!` with `let _ = reserved;` | 1: `an_exercise_that_moves_after_its_body_ran_panics` |
+| S7: a position is ignored below the root | in `record_create`, derive at 0 whenever the frame is not the root | 1: `a_nested_creates_position_counts_inside_its_body_too` |
+
+**Every other row breaks one mechanism on its own.** S7 breaks the composition of two mechanisms
+— depth and position — that every other test held at zero. Every nested create in the suite sits
+at position 0 of its own frame. A builder can therefore ignore position below the root and still
+pass every test above. Measured on 2026-08-29: only `a_nested_creates_position_counts_inside_its_body_too`
+goes red under S7. The other three position-sensitive tests —
+`a_creates_position_counts_every_sibling`, `a_nested_creates_seed_walks_through_its_exercise`, and
+`identical_creates_under_different_exercises_differ` — stay green. None of them nests a create
+behind a sibling at a non-root depth.
 
 **S2 does not compile if you write it the obvious way.** `derive_node_seed(&self.seed, ...)`
 while `frame` holds a mutable borrow is an E0502. Copy the seed out first, as the table says.
@@ -855,7 +898,7 @@ git commit -m "Prove the interpreter walks the seed tree"
 - Modify: `HANDOVER.md`
 
 **Interfaces:**
-- Consumes: the counts from Task 1 step 1 and the six sabotage readings from Task 3 step 4.
+- Consumes: the counts from Task 1 step 1 and the seven sabotage readings from Task 3 step 4.
 - Produces: the pull request.
 
 - [ ] **Step 1: Run all six groups, and sum them**
@@ -879,16 +922,17 @@ were green, and none reported a failure.
 
 | Group | Before | After |
 |---|---|---|
-| workspace | 245 | 255 |
+| workspace | 245 | 256 |
 | `altcanton-participant` | not measured | 34 |
 | `altcanton-store` | not measured | 18 |
 | `altcanton-view` | not measured | 23 |
 | `altcanton-ledger` | not measured | 6 |
 | `just test-contracts` | not measured | 8 |
-| **total** | | **344** |
+| **total** | | **345** |
 
-**Only the workspace group moves**, and the ten it gains are four in Task 1, three in Task 2 and
-three in Task 3. Each part is measured; the sum is arithmetic. The other five hold no test this change adds. Their "before" column says *not
+**Only the workspace group moves.** It gains eleven tests: four in Task 1, three in Task 2, and
+four in Task 3. The fourth in Task 3 is the S7 sabotage's own test, added during final review on
+2026-08-29. Each part is measured; the sum is arithmetic. The other five hold no test this change adds. Their "before" column says *not
 measured* rather than a number, because only their after-state was read; each one being green is
 the claim, not that it held still.
 
@@ -941,11 +985,12 @@ table. Replace the "Where things stand" and "What is next" sections. State:
 
 - The seed tree is built and merged into this branch. §19 decision 2 is done.
 - Ids move, and only one pinned literal in the tree recorded an id. Say where the demo does not.
-- The six sabotage readings from Task 3, grouped by the mechanism each one breaks: S1 and S5
-  say the formula needs both its position and its parent; S2, S3 and S4 say the builder threads
-  each node's own seed rather than the transaction's, a fixed position, or a count blind to
-  non-create siblings; S6 says the reservation guard is checked. Name the tests each group turns
-  red.
+- The seven sabotage readings from Task 3, grouped by the mechanism each one breaks. S1 and S5
+  say the formula needs both its position and its parent. S2 says the builder must thread each
+  node's own seed rather than the transaction's. S3 says a child frame must not derive at a fixed
+  position. S4 says a position must count every sibling, not only creates. S7 says a position
+  must be tracked below the root too. S6 says the reservation guard is checked. Name the tests
+  each group turns red.
 - The six-group total, with the commit it was measured at.
 - What is next: 3d's three branches in §19 decision 3's order — conformance and the one-core
   entry point, then the mediator and the verdict, then views on the wire.
@@ -977,7 +1022,7 @@ The pull request body needs five things, and a reviewer with no context must fol
 2. **What happens now.** A node's seed derives from its parent's seed and its position. An id
    derives from that node seed. A subtree carries everything its own ids depend on.
 3. **How it was verified.** The six-group counts, the commit they were measured at, and the
-   six sabotage readings, grouped by mechanism.
+   seven sabotage readings, grouped by mechanism.
 4. **What enables it.** §6.4 of the 3d design, shipped ahead of 3d by §19 decision 2, so id
    churn does not look like protocol churn.
 5. **What it costs.** Every derived contract id changes. A Neo4j database written before this
@@ -1003,8 +1048,10 @@ to 3d's third branch. This plan does not claim them.
 
 **What this plan deliberately leaves out.** No action stores its node seed, per the pilot's
 decision of 2026-08-29. §6.3's first item and §7.2's `CoreAction.node_seed` put seeds on the
-wire, and that is the third branch's work. Nothing here blocks it: the derivation this plan
-builds is what that branch will call.
+wire, and that is the third branch's work. The derivation this plan builds is what that branch
+will call. The builder surface is not yet sufficient: no method sets a frame's seed to a received
+subtree's own top-level seed directly. It needs a seeded constructor or a `push_frame_with_seed`,
+a small additive change that nothing here forecloses.
 
 **One correction to the design, found by measurement.** §6.4 says "the demo's recorded hashes
 move with them". The demo records no hash. One literal in the tree records an id, at
