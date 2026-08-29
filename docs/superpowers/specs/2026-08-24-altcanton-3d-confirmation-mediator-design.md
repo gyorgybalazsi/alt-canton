@@ -1496,8 +1496,8 @@ section still blocks implementation.
    **Issue #56 closes on the third branch and not before**, because privacy on the wire is what
    the third branch builds.
 
-4. **3d precedes issue #30 and issue #50.** `CLAUDE.md` queues #50 behind #30 and 3d behind
-   both. 3d touches no fixture, so nothing in that queue is a real dependency. The seed tree
+4. **3d precedes issue #30 and issue #50.** The queue that put #50 behind #30 and 3d behind
+   both was `HANDOVER.md`'s, and that file is rewritten per piece of work. 3d touches no fixture, so nothing in that queue is a real dependency. The seed tree
    changes `derive_contract_id` rather than `altcanton-contract`, so no guest recompiles and no
    fixture moves.
 
