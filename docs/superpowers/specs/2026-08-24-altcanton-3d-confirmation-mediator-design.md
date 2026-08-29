@@ -501,7 +501,7 @@ repository consumes the interface, so the change is an ordinary edit.
 **A recipient sees a subtree, never a fragment**, by §6.5. So it can always compare a view's
 core against everything that core produced.
 
-Per view, it runs six checks.
+Per view, it runs eight checks.
 
 1. **Hash.** Recompute the view hash from the received content. Match it against the parent's
    subview hash, then follow the blinded spine to the root hash.
@@ -517,12 +517,28 @@ Per view, it runs six checks.
    `v`, check that `q` is a submitter, or that `q` confirms some **strict action-ancestor** of
    `v`. An ancestor folded into `v`'s own core counts. A required authorizer with neither is
    ungrounded, and the participant rejects the view.
+7. **Informees.** Recompute the view's informee set, and each informee's role, from the core
+   and the view's input contracts. Compare the result against the set the view declares. §6.6
+   puts the declared set inside the view hash, so a submitter cannot tell two recipients
+   different stories about it.
+8. **Conflict.** Reject a view consuming a contract this participant has already locked for
+   another request in flight, under its own reason code. §11 owns the lock, and this is the
+   check that reads it.
+
+**Checks 7 and 8 were implicit until now.** §18's third accept rests on the informee
+recomputation, and §18.1 lists informee-set correctness among the properties the theorem claims.
+§11 rejects a second request touching a locked contract. Neither appeared in this list, so
+neither had a home, an order, or a reason code. **Check 7 is what makes accept 3's condition
+mean anything**, because a condition on a check nobody runs is not a condition.
+
+**Check 8 reads in-flight state and check 4 reads committed state.** They stay apart because
+their reason codes must, and because `check_consistency_tolerant` knows nothing about locks.
 
 **Check 4 is vacuous for a recipient that holds none of the core's contracts.**
 `check_consistency_tolerant` (`consistency.rs:23`) passes a contract the store does not hold,
 so a non-stakeholder actor's consistency check always succeeds. §6.2 says why: such an actor
 confirms without being a stakeholder, and §18.1 shows that only a contract's signatories make
-the check decisive. **The six checks are not six equal checks for every recipient.** A passing
+the check decisive. **The eight checks are not eight equal checks for every recipient.** A passing
 check 4 does not mean this recipient covered consistency.
 
 **Conformance decomposes and authorization does not.** Running a choice on a target, with
@@ -626,7 +642,7 @@ a duplicate of every entry it holds.
 ## 11. The participant's apply path
 
 **The loop becomes two-phase.** On a delivered confirmation request it decodes its envelope and
-runs §9's six checks over every view it received. It then takes its locks, and answers the
+runs §9's eight checks over every view it received. It then takes its locks, and answers the
 mediator. On a delivered verdict it either writes the views that passed and releases the locks,
 or releases them and writes nothing.
 
@@ -817,6 +833,12 @@ a run of sequences keeps applying, and does not stop. Its watermark advances acr
 later real delivery is not read as a gap. This is the test that would have caught the defect
 §11 records, and §19's first point is what makes it the right test.
 
+**Informees, and the conflict check.** A view whose declared informee set omits a party the
+core implies, asserted rejected by check 7 at a confirming participant. A view whose declared
+roles differ from the recomputed ones, asserted rejected the same way. **These are what §18's
+third accept assumes somebody runs.** A second request consuming a contract locked by a first,
+asserted rejected by check 8 under its own reason code, and not by check 4.
+
 **Consistency at a recipient.** A view consuming a contract this participant holds and knows
 archived, asserted rejected by check 4. A view consuming a contract this participant does not
 hold, asserted to pass by tolerance, which is the vacuous case §9 names.
@@ -979,7 +1001,7 @@ evidence that the condition failed. Every confirming participant of that view an
 dishonestly, or the submitter reached none of them. **A discard is therefore an alarm rather
 than routine**, which is why §11 warns on it.
 
-**Two terms need pinning.** A participant *follows the protocol* when it runs §9's six checks
+**Two terms need pinning.** A participant *follows the protocol* when it runs §9's eight checks
 and rejects on a failure. It need not hold correct data and it need not stay online, because a
 silent participant produces a timeout reject. The mediator *approves* when every confirming
 party of every view has approved.
