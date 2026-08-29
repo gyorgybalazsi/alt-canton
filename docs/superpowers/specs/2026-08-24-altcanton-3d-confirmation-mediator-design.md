@@ -1073,6 +1073,12 @@ needs an observation seam on delivery, which the sequencer does not expose today
 assertion red rather than a neighbouring one. That discipline found the tenth review round's
 bug on the logging branch, where a test had been arranged so the defect could not show.
 
+**Every reason code in §7.2's table has a test above, and one relies on an older one.**
+`root_authorization` is raised by §9's check 5, which calls `check_root_authorization`
+(`partial.rs:14`) unchanged, and Layer 1 already tests that function. **`payload` and
+`duplicate_contract` are likewise older gates** the logging work pinned. The other twelve are
+new here and each is named above. A code with no test is a code nothing proves reachable.
+
 **`just sabotage` is regenerated**, and no cell is edited by hand.
 
 ---
