@@ -404,6 +404,13 @@ keeps `check_watermark` meaning what it means today, and §11 says why that matt
 **An empty recipient list reaches every subscriber.** 3a's messages are broadcasts, and its
 tests keep their meaning. The fan-out carries one documented special case.
 
+**The mediator needs a recipient identifier, and it is not a party.** §8's fourth step addresses
+the informee tree to the mediator, and §10 has the mediator subscribe like any other member.
+`hosts(party, seq)` maps parties to participants and never names the mediator, so the identifier
+is reserved rather than derived. §13 carries it as configuration, so a test fixture and the demo
+agree on one spelling. **§5A's ninth rule applies to it unchanged**: no code parses it, so it
+can become a public key later.
+
 **Every subscriber therefore learns how many transactions the network carries.** That is a
 metadata leak, and it is the price of the decision in §19's first point. No party's data
 travels in it, which is why §16's privacy test still closes issue #56.
@@ -816,8 +823,13 @@ rather than assuming it. And the first run after a fixture rebuild pays the cold
 
 ## 13. Configuration
 
-**The synchronizer gains three settings.** The party-to-participant map, the deadline's
-sequence offset, and the deadline's wall-clock backstop.
+**The synchronizer gains four settings.** The party-to-participant map, the deadline's
+sequence offset, the deadline's wall-clock backstop, and the mediator's recipient identifier.
+
+**The mediator's identifier is configuration and not a constant.** A submitter addresses the
+informee tree to it and the mediator subscribes under it, so one misspelling between the two
+sends every informee tree nowhere and every transaction to a timeout. §7.1 says why the
+identifier cannot be derived from the party map.
 
 **The map is one source of truth, expressed once.** Each participant also takes `--parties`,
 so a test fixture and the demo both derive the two from one declaration rather than writing
@@ -870,7 +882,9 @@ accept. A wrong anchor that a recipient detects.
 **Seeds and ids.** A contract id re-derived inside a view matches the submitter's. A create
 moved to a different position derives a different id.
 
-**The sequencer.** One sequence per batch. A recipient receives only its own envelopes. A
+**The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
+subscribe under, asserted to reach a timeout reject rather than a stall, which is the failure
+§13's fourth setting exists to make impossible in configuration. One sequence per batch. A recipient receives only its own envelopes. A
 subscriber that is party to nothing in a sequence still receives that sequence, with an empty
 envelope list. An empty recipient list reaches every subscriber.
 
