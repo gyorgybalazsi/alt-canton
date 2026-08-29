@@ -198,4 +198,22 @@ mod tests {
         }
         assert_ne!(ids[0], ids[1]);
     }
+
+    /// The guard the positional derivation depends on. `push_frame` derives the
+    /// child's seed from the position it reserves, before the body runs. If
+    /// anything reaches the parent frame in between, the whole subtree already
+    /// derived from a number the exercise no longer sits at.
+    #[test]
+    #[should_panic(expected = "the exercise lands at")]
+    fn an_exercise_that_moves_after_its_body_ran_panics() {
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed([3u8; 32]));
+        b.push_frame();                       // root
+        b.push_frame();                       // the exercise's body, reserving root position 0
+        let consequences = b.pop_frame();
+        // A create lands in the root frame while the exercise is still unrecorded,
+        // so the exercise now falls at position 1 rather than the reserved 0.
+        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences);
+    }
 }
