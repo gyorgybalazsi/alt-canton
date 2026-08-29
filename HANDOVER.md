@@ -36,6 +36,12 @@ The six-group suite totals 345 passed, measured at `e3aa3a9` plus the final-revi
 3d ships as three branches, in §19 decision 3's order. Conformance and the new one-core entry
 point come first. The mediator and the verdict come second. Views on the wire come last.
 
+**The transaction seed is now the master key to the whole seed tree.** Anyone holding it derives
+every node seed, then confirms a create's contents by guessing them and checking the id. That was
+equally true of the old counter, so this is not a regression. It becomes load-bearing in 3d:
+`Transaction.seed` (`crates/altcanton-proto/proto/transaction.proto:5`) travels on the wire today,
+and §6.3's list of what a view carries must never include it.
+
 ## Evidence the tests can fail
 
 **`just sabotage` produces the table below. Re-run it whenever you add a test; do not edit a
