@@ -77,7 +77,7 @@ What that run measured, and where each number appears below:
 | Its per-task steps | 245 → 249 (Task 1) → 252 (Task 2) → 256 (Task 3) |
 | All six groups, after | 345 passed, 0 failed |
 | Clippy over the workspace | 7 warnings before and after, none in a changed file |
-| Sabotages proving the new tests can fail | 5, each with its measured red set (Task 3 step 3) |
+| Sabotages proving the new tests can fail | 7, each with its measured red set (Task 3 step 4) |
 | Compiler errors at each fail-first step | measured, quoted in Task 1 step 3 and Task 2 step 2 |
 
 **Two claims the run corrected.** A sabotage written as `derive_node_seed(&self.seed, ...)` does
