@@ -179,9 +179,9 @@ pub fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &str, arg
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder.borrow_mut().push_frame();
         let body = run_choice_body(ctx, &code_ref, &contract_args, choice, &arg, actors.to_vec());
-        let consequences = ctx.builder.borrow_mut().pop_frame();
+        let (consequences, derived_at) = ctx.builder.borrow_mut().pop_frame();
         let result = body?;
-        ctx.builder.borrow_mut().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences);
+        ctx.builder.borrow_mut().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
         Ok(result)
     })();
     ctx.depth.set(d);

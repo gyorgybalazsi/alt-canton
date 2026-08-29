@@ -17,10 +17,12 @@ pub struct LocalContract {
 struct Frame {
     seed: altcanton_model::Seed,
     actions: Vec<Action>,
-    /// The position `push_frame` promised the child exercise. `record_exercise`
-    /// checks that the exercise really lands there, because the child's whole
-    /// subtree already derived from that number.
-    reserved: Option<u32>,
+    /// The position among the parent's consequences that this frame's seed derived
+    /// from, and `None` on the root frame. It travels out through `pop_frame` into
+    /// `record_exercise`, which checks the exercise lands there. Holding it on the
+    /// child rather than the parent means an abandoned frame takes it away: a
+    /// rejected nested exercise leaves the parent no stale reservation to trip over.
+    position: Option<u32>,
 }
 
 pub struct PartialTx {
@@ -35,18 +37,20 @@ impl PartialTx {
         Self { submitters, seed, frames: Vec::new(), locals: HashMap::new() }
     }
     pub fn push_frame(&mut self) {
-        let seed = match self.frames.last_mut() {
-            None => self.seed,
+        let (seed, position) = match self.frames.last() {
+            None => (self.seed, None),
             Some(parent) => {
                 let position = parent.actions.len() as u32;
-                parent.reserved = Some(position);
-                derive_node_seed(&parent.seed, position)
+                (derive_node_seed(&parent.seed, position), Some(position))
             }
         };
-        self.frames.push(Frame { seed, actions: Vec::new(), reserved: None });
+        self.frames.push(Frame { seed, actions: Vec::new(), position });
     }
-    pub fn pop_frame(&mut self) -> Vec<Action> {
-        self.frames.pop().expect("frame underflow").actions
+    /// The consequences, and the position their seeds derived from. `record_exercise`
+    /// needs the second: every id inside the first already committed to it.
+    pub fn pop_frame(&mut self) -> (Vec<Action>, Option<u32>) {
+        let frame = self.frames.pop().expect("frame underflow");
+        (frame.actions, frame.position)
     }
     fn top(&mut self) -> &mut Frame { self.frames.last_mut().expect("no active frame") }
 
@@ -70,21 +74,19 @@ impl PartialTx {
     pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
         self.top().actions.push(Action::Fetch(Fetch { target, actors }));
     }
-    /// Call this only right after the matching `pop_frame`, with nothing else
-    /// recorded on this frame in between. `push_frame` reserves this exercise's
-    /// position before its body runs. Every id inside `consequences` already
-    /// derives from a seed keyed to that reserved position. An action recorded on
-    /// this frame first shifts the exercise off that position. The assertion below
-    /// panics then, instead of minting the exercise under the wrong path.
+    /// `derived_at` is the position `pop_frame` returned beside `consequences`.
+    /// `push_frame` fixed it before the body ran, so every id inside `consequences`
+    /// already derives from a seed keyed to it. An action recorded on this frame
+    /// first shifts the exercise off that position. The assertion below panics
+    /// then, instead of minting the exercise under the wrong path.
     // Args mirror the `Exercise` action fields 1:1; grouping them into a struct isn't worth it.
     #[allow(clippy::too_many_arguments)]
     pub fn record_exercise(&mut self, target: ContractId, choice: String, actors: NonEmpty<PartyId>,
-        choice_observers: Vec<PartyId>, argument: FieldMap, consuming: bool, consequences: Vec<Action>) {
-        let frame = self.top();
-        let reserved = frame.reserved.take();
-        let position = frame.actions.len() as u32;
-        assert_eq!(reserved, Some(position),
-            "the exercise lands at {position}, and its body derived from {reserved:?}");
+        choice_observers: Vec<PartyId>, argument: FieldMap, consuming: bool, consequences: Vec<Action>,
+        derived_at: Option<u32>) {
+        let position = self.top().actions.len() as u32;
+        assert_eq!(derived_at, Some(position),
+            "the exercise lands at {position}, and its body derived from {derived_at:?}");
         self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
     }
     pub fn local(&self, id: &ContractId) -> Option<&LocalContract> { self.locals.get(&id.0) }
@@ -118,9 +120,9 @@ mod tests {
         b.push_frame();                       // root
         b.push_frame();                       // exercise body
         b.record_create(CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let consequences = b.pop_frame();     // pull the body out
+        let (consequences, at) = b.pop_frame(); // pull the body out
         b.record_exercise(altcanton_model::ContractId("0#0".into()),
-            "Increment".into(), NonEmpty::one(p("alice")), vec![], fm!{}, true, consequences);
+            "Increment".into(), NonEmpty::one(p("alice")), vec![], fm!{}, true, consequences, at);
         let tx = b.finish();
         assert_eq!(tx.roots.len(), 1);
         match &tx.roots[0] {
@@ -178,9 +180,9 @@ mod tests {
         b.push_frame();                       // root
         b.push_frame();                       // the exercise's body
         let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let consequences = b.pop_frame();
+        let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
-            vec![], fm!{}, true, consequences);
+            vec![], fm!{}, true, consequences, at);
         let exercise_seed = derive_node_seed(&tx, 0);
         let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 0), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
@@ -198,29 +200,73 @@ mod tests {
             b.push_frame();
             ids.push(b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64},
                 NonEmpty::one(p("alice")), vec![]));
-            let consequences = b.pop_frame();
+            let (consequences, at) = b.pop_frame();
             b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
-                vec![], fm!{}, true, consequences);
+                vec![], fm!{}, true, consequences, at);
         }
         assert_ne!(ids[0], ids[1]);
     }
 
     /// The guard the positional derivation depends on. `push_frame` derives the
-    /// child's seed from the position it reserves, before the body runs. If
-    /// anything reaches the parent frame in between, the whole subtree already
-    /// derived from a number the exercise no longer sits at.
+    /// child's seed from its position before the body runs. If anything reaches the
+    /// parent frame in between, the whole subtree already derived from a number the
+    /// exercise no longer sits at.
     #[test]
     #[should_panic(expected = "the exercise lands at")]
     fn an_exercise_that_moves_after_its_body_ran_panics() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed([3u8; 32]));
         b.push_frame();                       // root
         b.push_frame();                       // the exercise's body, reserving root position 0
-        let consequences = b.pop_frame();
+        let (consequences, at) = b.pop_frame();
         // A create lands in the root frame while the exercise is still unrecorded,
-        // so the exercise now falls at position 1 rather than the reserved 0.
+        // so the exercise now falls at position 1 rather than the 0 its body used.
         b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
-            vec![], fm!{}, true, consequences);
+            vec![], fm!{}, true, consequences, at);
+    }
+
+    /// The interleaving the parent-side reservation could not see. The first
+    /// exercise's body derived from root position 0. A create then takes 0, and a
+    /// second exercise's frame opens and closes before the first is recorded. A
+    /// reservation held on the parent would by now read 1, and 1 is where the first
+    /// exercise lands, so the guard would pass while the subtree derived from 0.
+    /// Carrying the position out on the popped frame is what makes this red.
+    #[test]
+    #[should_panic(expected = "the exercise lands at")]
+    fn an_exercise_recorded_after_a_later_frame_opened_panics() {
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed([3u8; 32]));
+        b.push_frame();                       // root
+        b.push_frame();                       // the first exercise's body, at root position 0
+        let (first, first_at) = b.pop_frame();
+        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.push_frame();                       // a second body, at root position 1
+        let (_second, _) = b.pop_frame();
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, first, first_at);
+    }
+
+    /// An abandoned frame is legal, and reachable: `host.rs` hands a rejected nested
+    /// exercise back to the guest as an ordinary error, so a guest can swallow one
+    /// and carry on. The abandoned body recorded nothing, so the next action takes
+    /// the position it had, and the frame leaves no trace behind for the exercise
+    /// that follows to trip over.
+    #[test]
+    fn a_frame_abandoned_by_a_rejected_exercise_leaves_the_parent_clean() {
+        let tx = altcanton_model::Seed([3u8; 32]);
+        let mut b = PartialTx::new(vec![p("alice")], tx);
+        b.push_frame();                       // root
+        b.push_frame();                       // a body whose exercise is then rejected
+        let (_abandoned, _) = b.pop_frame();
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.push_frame();                       // the exercise that does get recorded
+        let (consequences, at) = b.pop_frame();
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences, at);
+        // The create took root position 0, which the abandoned body left free.
+        let expected = derive_contract_id(&derive_node_seed(&tx, 0), &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
+        assert_eq!(at, Some(1), "the recorded exercise sits behind the create");
     }
 
     /// Depth and position together. Every other test puts its nested create at
@@ -235,9 +281,9 @@ mod tests {
         b.push_frame();                       // the exercise's body
         b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
         let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let consequences = b.pop_frame();
+        let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
-            vec![], fm!{}, true, consequences);
+            vec![], fm!{}, true, consequences, at);
         // The exercise sits at root position 0; the create sits at position 1 of
         // its body, behind the fetch.
         let exercise_seed = derive_node_seed(&tx, 0);
