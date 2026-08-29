@@ -1022,10 +1022,19 @@ grounding. One honest ungrounded party rejects, and unanimity ends the transacti
    of the spine in §9, and §10's rejection of a view that nobody must answer for. Each one
    removes the global claim's coverage if it is wrong.
 
-### 18.5 The same argument in graph terms, and the nine obligations
+### 18.5 The same argument in graph terms, as eight obligations and one hypothesis
 
 **§18.1 to §18.4 argue in prose. This subsection states the same argument as obligations about
 graphs**, so a reviewer attacks one numbered item rather than a paragraph.
+
+**An obligation here is a proof obligation, in the sense program verification uses.** It is a
+claim that the theorem needs, that nobody has proved yet, and that somebody can prove or refute
+on its own. Proving one discharges it, and the theorem holds once every one is discharged.
+Different obligations discharge in different currencies: a proof, a test, a citation, or a
+construction.
+
+**Item 5 below is not an obligation, and it is marked.** It is the theorem's hypothesis, and no
+proof can reach it. §18's second accept says why.
 
 **Two graphs carry the three criteria, and they are not the same graph.** The transaction is a
 forest `T = (V, E)`, where a node is an action and an edge is a consequence. Conformance and
@@ -1100,22 +1109,26 @@ answers only for parties it hosts, and §18's second accept concedes that nothin
 So an adversary attacks coverage from outside the graph, by making a dishonest participant count
 as a checker. No argument in this subsection reaches that, and §4 and §5 are what would.
 
-**The nine obligations.**
+**The eight obligations, and the hypothesis they rest on.** The numbering runs to nine, because
+the hypothesis keeps its place in the argument rather than moving out of it.
 
 1. `W = T / ~` is a tree, because each core is a connected block of `T`.
 2. `Vis(p)` is descendant-closed.
 3. `C(view(e))` equals the scope increment at `e`, for every exercise `e`.
 4. A required party's authorization witness lies in `Vis` of that party's own participant.
    Follows from 2 and 3.
-5. The visibility sets of the honest participants cover `W`'s vertices.
+5. **Hypothesis, not an obligation.** The visibility sets of the honest participants cover `W`'s
+   vertices. No proof reaches this, because "honest" is not a graph property, and §18's second
+   accept concedes that nothing enforces which participant answers for which party. A reader
+   who goes looking for a proof of item 5 is looking for something that cannot exist.
 6. Consistency on `G` decomposes into the per-contract conditions on each `A(c)`.
 7. `A(c)` lies inside `proj_P(G)` for some signatory `P` of `c`.
 8. The local orders extend to one linear order.
 9. `λ` separates distinct subtrees.
 
-**Obligations 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests obligation 3
-directly, and it is the weakest of the nine: a two-line set equality that changes meaning if
-anybody edits §6.2 or `authorization.rs:50`.
+**Items 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests item 3 directly, and it
+is the weakest of the eight: a two-line set equality that changes meaning if anybody edits §6.2
+or `authorization.rs:50`.
 
 ---
 
@@ -1201,7 +1214,8 @@ section still blocks implementation.
 **Nothing blocks implementation, and two questions stay open by design.**
 
 - **§18's theorem is stated and not proved.** §18.4 names the three parts a reviewer should
-  attack first, and §18.5 states the same argument as nine obligations about graphs.
+  attack first, and §18.5 states the same argument as eight obligations and one hypothesis
+  about graphs.
 
   **Canton does not publish a proof of the equivalent claim either.** Its architecture pages
   state the guarantee in prose and cite nothing, which §2's policy is the reason to record
@@ -1214,7 +1228,8 @@ section still blocks implementation.
   **One obligation has machine-checked work behind it.** §18.5's ninth, that the hash labelling
   separates distinct subtrees, is the subject of Lochbihler, *Authenticated Data Structures as
   Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
-  the Canton protocol. The other eight have none.
+  the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
+  hypothesis that no proof reaches.
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
