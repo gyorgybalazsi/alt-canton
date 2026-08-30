@@ -6,6 +6,7 @@ pub mod hash;
 pub mod partial;
 pub mod projection;
 pub mod seeds;
+pub mod spine;
 pub mod store;
 pub mod view;
 
@@ -16,6 +17,7 @@ pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, sub
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
 pub use partial::check_root_authorization;
 pub use seeds::{check_seeds_and_ids, SeedError};
+pub use spine::{check_inclusion, envelope_for, AncestorStep, InclusionError, TopView, ViewEnvelope};
 pub use store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 pub use view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind, Informee,
     InputContract, ReassemblyError, Role, Subview, View};
