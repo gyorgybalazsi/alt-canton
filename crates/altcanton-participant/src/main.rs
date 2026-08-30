@@ -147,7 +147,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .into_inner();
     if let Some(payload) = cfg.submit.clone() {
-        let seq = client::submit(&mut c, cfg.id.clone(), payload.into_bytes()).await?;
+        let seq = client::submit(
+            &mut c,
+            cfg.id.clone(),
+            vec![altcanton_proto::Envelope::broadcast(payload.into_bytes())],
+        )
+        .await?;
         tracing::info!(node = %cfg.id, seq, "submitted payload");
     }
     while let Some(m) = stream.message().await? {
@@ -157,7 +162,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             node = %cfg.id,
             seq = m.sequence,
             sender = %m.sender,
-            bytes = m.payload.len(),
+            envelopes = m.envelopes.len(),
+            bytes = m.envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),
             "delivered"
         );
     }

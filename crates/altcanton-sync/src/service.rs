@@ -31,7 +31,7 @@ impl Sequencer for SequencerService {
         request: Request<SubmitRequest>,
     ) -> Result<Response<SubmitResponse>, Status> {
         let req = request.into_inner();
-        let sequence = self.handle.submit(req.sender, req.payload).await;
+        let sequence = self.handle.submit(req.sender, req.envelopes).await;
         Ok(Response::new(SubmitResponse { sequence }))
     }
 
