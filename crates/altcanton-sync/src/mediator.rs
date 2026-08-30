@@ -251,7 +251,16 @@ impl Aggregator {
             }
             if !entry.approve {
                 // One rejection settles the verdict. The mediator stops waiting,
-                // which releases every participant's locks sooner.
+                // which releases every participant's locks sooner. The
+                // rejecting entry is already in `self.counted` (pushed above,
+                // before this check), but any entry after it in this same
+                // batch is not: the aggregation never used it, and `counted`
+                // names what was used. A batch of [reject v1, approve v0] is
+                // therefore counted as v1 alone. §11's verdict audit — that a
+                // participant's own answers are among the counted ones and
+                // unchanged — must expect a participant's later entries in a
+                // rejected batch to be legitimately absent, not treat their
+                // absence as a dropped or altered response.
                 self.settle(false, entry.reason.clone());
                 return ignored;
             }

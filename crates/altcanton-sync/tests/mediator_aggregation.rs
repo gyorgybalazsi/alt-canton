@@ -111,6 +111,42 @@ fn one_rejection_settles_the_verdict_at_once() {
     assert_eq!(v.reason.as_ref().unwrap().code, ReasonCode::Conformance);
 }
 
+/// Ruling 23: `on_response` returns as soon as a rejecting entry settles the
+/// verdict, so a *later* entry in the same batch is never counted — the
+/// aggregation never used it. The rejecting entry itself **is** counted (it is
+/// pushed to `counted` before the approve check runs). This is deliberate, not
+/// a bug: `counted` names what the aggregation actually used, and §11's later
+/// verdict audit must expect a participant's own later entries in a rejected
+/// batch to be legitimately absent, not read their absence as a dropped or
+/// altered response (see the comment on the early return in `on_response`).
+#[test]
+fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
+    let t = tree();
+    let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
+    // One participant hosting both confirming parties, so a single sender's
+    // batch can legitimately carry both views.
+    let one_host = Topology::from_pairs([
+        (p("alice"), "participant-a".to_string()),
+        (p("bob"), "participant-a".to_string()),
+    ]);
+    let mut a = agg(&t);
+    let batch = ConfirmationResponse {
+        sender: "participant-a".into(), root_hash: root,
+        views: vec![
+            ViewResponse { view_hash: v1, parties: vec![p("bob")], approve: false,
+                reason: Some(ViewRejection::new(ReasonCode::Conformance, "tampered core")) },
+            ViewResponse { view_hash: v0, parties: vec![p("alice")], approve: true, reason: None },
+        ],
+    };
+    a.on_response(&batch, &one_host);
+    let v = a.verdict().expect("the rejecting entry settled it");
+    assert!(!v.approve);
+    assert_eq!(v.counted.len(), 1, "the approving entry after the rejection was never used");
+    assert_eq!(v.counted[0].view_hash, v1);
+    assert_eq!(v.counted[0].party, p("bob"));
+    assert!(!v.counted[0].approve);
+}
+
 /// A settled verdict does not move. Without this the mediator could reverse
 /// itself on a late response, and two participants would read two verdicts.
 #[test]
