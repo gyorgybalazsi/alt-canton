@@ -1825,11 +1825,23 @@ fn a_verdict_round_trips_with_its_evidence() {
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
-        counted: vec![CountedResponse {
-            view_hash: Hash([2; 32]),
-            party: PartyId("bob".into()),
-            approve: false,
-        }],
+        counted: vec![
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("bob".into()),
+                approve: false,
+            },
+            // Both states, deliberately. With one `false` entry the round trip
+            // cannot tell a dropped `approve` from a preserved one, because a
+            // decode that always reads `false` reproduces it exactly. An earlier
+            // revision carried only the `false` entry, and the sabotage below
+            // reddened nothing.
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("carol".into()),
+                approve: true,
+            },
+        ],
     };
     let back = decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap();
     assert_eq!(back, v);
@@ -1898,7 +1910,7 @@ Expected: 11 passed.
 |---|---|
 | `informee_view_of` reads `threshold` as 0 | `an_informee_tree_round_trips_whole` alone |
 | `decode_confirmation_response` ignores its `sender` argument and writes `""` | `a_response_takes_its_sender_from_the_sequenced_message` alone |
-| `counted_response_of` drops `approve`, reading `false` | `a_verdict_round_trips_with_its_evidence` alone |
+| `counted_response_of` drops `approve`, reading `false` | `a_verdict_round_trips_with_its_evidence` alone — **and it must also redden when forced to read `true`**, which is why the fixture carries one entry of each |
 | `reject_reason_of` falls back to `ReasonCode::Payload` for an unknown code | `a_reject_reason_outside_the_closed_set_is_rejected` alone |
 | `encode_verdict` writes `Some(RejectReason::default())` when `reason` is `None` | `an_approving_verdict_carries_no_reason` alone |
 
