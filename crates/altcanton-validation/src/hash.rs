@@ -457,7 +457,11 @@ mod tests {
     fn the_root_hash_covers_the_order_of_the_root_views() {
         let a = view_hash(&two_children());
         let mut other = two_children();
-        other.threshold = 2;
+        // Varies the seed, not the threshold: the threshold is what
+        // `changing_the_threshold_moves_the_view_hash` owns, and discriminating
+        // the two root views through it here would couple this test to that
+        // one's property instead of to root-view ordering.
+        other.core[0].node_seed = seed(9);
         let b = view_hash(&other);
         assert_ne!(root_hash(&[a, b], &[p("alice")]), root_hash(&[b, a], &[p("alice")]));
     }
