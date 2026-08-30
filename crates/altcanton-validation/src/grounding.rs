@@ -102,6 +102,13 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
         let mut from_core: BTreeSet<PartyId> = BTreeSet::new();
         let mut at = action.parent;
         while let Some(anchor) = at {
+            // Unreachable today: `v.subtree()` above already rejected any
+            // parent anchor with `core_index >= v.core.len()`, so `.get` here
+            // cannot miss. It stays a `ViewRejection` rather than an
+            // `.expect()` because this function reads attacker-influenced
+            // data, and a graceful rejection is worth more than a panic. It
+            // becomes live the day a caller reaches this loop without having
+            // reassembled the view first.
             let parent = v.core.get(anchor.core_index).ok_or_else(|| ViewRejection::new(
                 ReasonCode::Conformance,
                 format!("core action {i} anchors to {} which this view does not hold",

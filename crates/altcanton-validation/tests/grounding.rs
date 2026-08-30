@@ -1,11 +1,11 @@
 //! §9's check 6, both polarities, and §18.3's set identity.
 
-use altcanton_model::transaction::{Action, Create, Exercise};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch};
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_testkit::FakeStore;
 use altcanton_validation::grounding::{check_envelope_grounding, required_authorizers,
     scope_increment};
-use altcanton_validation::projection::index_local_stakeholders;
+use altcanton_validation::projection::{index_local_stakeholders, LocalIndex};
 use altcanton_validation::reason::ReasonCode;
 use altcanton_validation::spine::{check_inclusion, envelope_for};
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee,
@@ -213,4 +213,45 @@ fn required_authorizers_are_the_actors_and_not_the_target_signatories() {
         actors: NonEmpty::one(p("bob")), choice_observers: vec![], argument: fm!{},
         consuming: false, consequences: vec![] });
     assert_eq!(required_authorizers(&ex), vec![p("bob")]);
+}
+
+/// The third of `required_authorizers`' three arms. A create's authority comes
+/// from its own signatories — the only field it has to ask from.
+#[test]
+fn required_authorizers_of_a_create_are_its_signatories() {
+    let create = Action::Create(Create {
+        contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+        signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} });
+    assert_eq!(required_authorizers(&create), vec![p("alice")]);
+}
+
+/// The last of `required_authorizers`' three arms, alongside the exercise case
+/// above: a fetch's authority is its actors, and (like an exercise) never the
+/// target's signatories — a check over confirming parties would ask for
+/// authority the model never requires here either.
+#[test]
+fn required_authorizers_of_a_fetch_are_its_actors() {
+    let fetch = Action::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("bob")) });
+    assert_eq!(required_authorizers(&fetch), vec![p("bob")]);
+}
+
+/// `scope_increment`'s non-exercise arms. Neither a create nor a fetch
+/// descends into consequences — a fetch has none, and a create's own act of
+/// creation is not itself entered by descending into anything — so neither
+/// widens the authorization scope the way an exercise's target signatories
+/// do, and the increment is the empty vector §18.3 gives both.
+#[test]
+fn a_creates_scope_increment_is_empty() {
+    let create = Action::Create(Create {
+        contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+        signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} });
+    let locals: LocalIndex = LocalIndex::new();
+    assert_eq!(scope_increment(&create, &FakeStore::new(), &locals).unwrap(), Vec::<PartyId>::new());
+}
+
+#[test]
+fn a_fetchs_scope_increment_is_empty() {
+    let fetch = Action::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("alice")) });
+    let locals: LocalIndex = LocalIndex::new();
+    assert_eq!(scope_increment(&fetch, &FakeStore::new(), &locals).unwrap(), Vec::<PartyId>::new());
 }
