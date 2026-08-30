@@ -7,6 +7,7 @@ pub mod sequencer;
 pub mod service;
 
 pub use config::SyncConfig;
-pub use mediator::check_tree;
+pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse, Ignored,
+    Verdict, ViewResponse};
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;

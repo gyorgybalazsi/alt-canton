@@ -1,0 +1,142 @@
+//! §10's aggregation events, read back as the JSON a real subscriber writes.
+//!
+//! One test in this file on purpose: `set_global_default` takes effect once per
+//! process, and an integration-test file compiles to its own binary. A second
+//! test here would write into the same buffer and break these counts.
+
+use altcanton_model::transaction::Create;
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
+use altcanton_sync::mediator::{Aggregator, ConfirmationResponse, ViewResponse};
+use altcanton_validation::hash::Hash;
+use altcanton_validation::informee::{informee_tree, InformeeTree};
+use altcanton_validation::reason::{ReasonCode, ViewRejection};
+use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
+    Subview, View};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+/// A writer the test can read back. `tracing_subscriber` accepts any
+/// `Fn() -> impl Write` as its writer factory, so a clone per event is enough.
+#[derive(Clone)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn events(buffer: &Buffer) -> Vec<serde_json::Value> {
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    captured
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
+        .collect()
+}
+
+fn with_message<'a>(events: &'a [serde_json::Value], message: &str) -> Vec<&'a serde_json::Value> {
+    events.iter().filter(|e| e["fields"]["message"] == message).collect()
+}
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+fn create(id: &str) -> CoreKind {
+    CoreKind::Create(Create {
+        contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
+        signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{"n" => 1i64},
+    })
+}
+
+fn exercise(target: &str) -> CoreKind {
+    CoreKind::Exercise(CoreExercise {
+        target: ContractId(target.into()), choice: "Do".into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+        consuming: false,
+    })
+}
+
+/// One root view alice confirms, with one subview bob confirms. Two views and
+/// two participants, which is the smallest shape where "every view approves"
+/// differs from "one view approves".
+fn views() -> Vec<View> {
+    vec![View {
+        core: vec![CoreAction { node_seed: seed(1), parent: None, kind: exercise("t") }],
+        inputs: vec![],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 0, position: 0 },
+            view: View {
+                core: vec![CoreAction { node_seed: seed(2), parent: None, kind: create("c0") }],
+                inputs: vec![],
+                informees: vec![Informee { party: p("bob"), role: Role::Confirming }],
+                threshold: 1,
+                subviews: vec![],
+            },
+        }],
+    }]
+}
+
+fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")]) }
+
+fn topo() -> Topology {
+    Topology::from_pairs([
+        (p("alice"), "participant-a".to_string()),
+        (p("bob"), "participant-b".to_string()),
+    ])
+}
+
+fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
+    -> ConfirmationResponse
+{
+    ConfirmationResponse {
+        sender: sender.to_string(), root_hash: root,
+        views: vec![ViewResponse {
+            view_hash: view, parties: vec![p(party)], approve,
+            reason: if approve { None } else {
+                Some(ViewRejection::new(ReasonCode::Conformance, "tampered core")) },
+        }],
+    }
+}
+
+/// §10: each of the three entries the mediator ignores is a fault worth
+/// reporting. Each writes a warning, and none may change a verdict.
+///
+/// The assertion is on `node` as a field of its own. A span is a convenience and
+/// the field is the guarantee: a filter that names targets disables every target
+/// it does not name, and an event relying on span context arrives anonymous.
+#[test]
+fn every_ignored_entry_writes_a_warning_naming_the_mediator() {
+    let buffer = Buffer(Arc::new(Mutex::new(Vec::new())));
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_env_filter(tracing_subscriber::EnvFilter::new("altcanton_sync=debug"))
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let t = tree();
+    let (root, v0) = (t.root_hash, t.views[0].view_hash);
+    let mut a = Aggregator::start("mediator", &t, 10, 5, 0, 500);
+    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
+    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
+    a.on_response(&answer("participant-a", root, Hash([9u8; 32]), "alice", true), &topo());
+    a.on_response(&answer("participant-b", root, v0, "alice", true), &topo());
+
+    let captured = events(&buffer);
+    for message in ["duplicate response entry",
+                    "response names a view this mediator does not know",
+                    "response from a participant hosting none of this view's confirming parties"] {
+        let hits = with_message(&captured, message);
+        assert_eq!(hits.len(), 1, "expected exactly one {message:?}");
+        assert_eq!(hits[0]["fields"]["node"], "mediator");
+    }
+    assert!(a.verdict().is_none(), "no ignored entry changed the verdict");
+}

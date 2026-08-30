@@ -92,3 +92,217 @@ fn recompute(v: &InformeeView) -> Hash {
         anchors: v.anchors_hash,
     }, &v.subview_hashes)
 }
+
+use altcanton_model::{PartyId, Topology};
+
+/// One participant's answer about one view. §7.2 batches a participant's
+/// answers, so a response carries one of these per view it judged.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ViewResponse {
+    pub view_hash: Hash,
+    pub parties: Vec<PartyId>,
+    pub approve: bool,
+    pub reason: Option<ViewRejection>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConfirmationResponse {
+    pub sender: String,
+    pub root_hash: Hash,
+    pub views: Vec<ViewResponse>,
+}
+
+/// One answer the aggregation used. A participant recomputes §10's rule over
+/// these and compares the answer against the verdict it received, which is what
+/// §18's second accept claims the field buys.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CountedResponse {
+    pub view_hash: Hash,
+    pub party: PartyId,
+    pub approve: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Verdict {
+    pub root_hash: Hash,
+    pub approve: bool,
+    pub reason: Option<ViewRejection>,
+    pub counted: Vec<CountedResponse>,
+}
+
+/// Why one response entry changed nothing. §10 names three, and a response for
+/// another transaction is the fourth a real inbox produces.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Ignored {
+    WrongRoot { sender: String, root_hash: Hash },
+    UnknownView { sender: String, view_hash: Hash },
+    NotHosted { sender: String, view_hash: Hash },
+    Duplicate { sender: String, view_hash: Hash, party: PartyId },
+}
+
+/// §10's aggregation for one transaction.
+///
+/// **The expected set is built at the request's own sequence, and never a later
+/// one.** A mediator that read topology as of the response would let a submitter
+/// move the expected set by waiting.
+pub struct Aggregator {
+    node: String,
+    root_hash: Hash,
+    seq: u64,
+    deadline_seq: u64,
+    deadline_at: u64,
+    /// Per view, the confirming parties named in the tree. Fixed at `start`,
+    /// and never shrunk: it is the permission check a sender's entries pass
+    /// through, and a party that already answered still legitimately owns its
+    /// view, which `awaited` (below) no longer does once it counts them.
+    confirming: BTreeMap<Hash, BTreeSet<PartyId>>,
+    /// Per view, the confirming parties not yet counted. Shrinks as responses
+    /// are counted; empty across every view is what settles an approval.
+    awaited: BTreeMap<Hash, BTreeSet<PartyId>>,
+    answered: BTreeSet<(Hash, PartyId)>,
+    counted: Vec<CountedResponse>,
+    verdict: Option<Verdict>,
+}
+
+impl Aggregator {
+    /// `now` and `seq` come from the caller. `offset` is §13's deadline in
+    /// sequences and `backstop` is its wall-clock milliseconds.
+    ///
+    /// The caller runs `check_tree` first. A malformed tree never reaches an
+    /// aggregation, because §10 rejects it before any participant spends
+    /// interpretation work on it.
+    pub fn start(node: impl Into<String>, tree: &InformeeTree, seq: u64, offset: u64,
+        now: u64, backstop: u64) -> Aggregator
+    {
+        let mut confirming = BTreeMap::new();
+        for v in &tree.views {
+            let parties: BTreeSet<PartyId> = v.informees.iter()
+                .filter(|i| i.role == Role::Confirming).map(|i| i.party.clone()).collect();
+            confirming.insert(v.view_hash, parties);
+        }
+        let awaited = confirming.clone();
+        Aggregator {
+            node: node.into(),
+            root_hash: tree.root_hash,
+            seq,
+            deadline_seq: seq.saturating_add(offset),
+            deadline_at: now.saturating_add(backstop),
+            confirming,
+            awaited,
+            answered: BTreeSet::new(),
+            counted: Vec::new(),
+            verdict: None,
+        }
+    }
+
+    /// The sequence this request was assigned. §10 reads topology as of this
+    /// one, and `hosts` takes it on every call.
+    pub fn request_sequence(&self) -> u64 { self.seq }
+
+    pub fn verdict(&self) -> Option<&Verdict> { self.verdict.as_ref() }
+
+    /// One participant's batch. Returns what it ignored, and writes a warning
+    /// event for each. **The rule applies per entry, not per batch**: one bad
+    /// entry must not discard the good ones beside it.
+    pub fn on_response(&mut self, r: &ConfirmationResponse, topo: &Topology) -> Vec<Ignored> {
+        let mut ignored = Vec::new();
+        if self.verdict.is_some() { return ignored; }
+        if r.root_hash != self.root_hash {
+            ignored.push(Ignored::WrongRoot { sender: r.sender.clone(), root_hash: r.root_hash });
+            self.warn(&ignored[0]);
+            return ignored;
+        }
+        for entry in &r.views {
+            let Some(confirming) = self.confirming.get(&entry.view_hash).cloned() else {
+                let i = Ignored::UnknownView {
+                    sender: r.sender.clone(), view_hash: entry.view_hash };
+                self.warn(&i);
+                ignored.push(i);
+                continue;
+            };
+            // The parties this sender legitimately answers for: confirming
+            // parties of this view that topology says it hosts.
+            let mine: Vec<PartyId> = entry.parties.iter()
+                .filter(|p| confirming.contains(p))
+                .filter(|p| topo.hosts(p, self.seq) == Some(r.sender.as_str()))
+                .cloned().collect();
+            if mine.is_empty() {
+                let i = Ignored::NotHosted {
+                    sender: r.sender.clone(), view_hash: entry.view_hash };
+                self.warn(&i);
+                ignored.push(i);
+                continue;
+            }
+            let mut fresh = Vec::new();
+            for p in mine {
+                if !self.answered.insert((entry.view_hash, p.clone())) {
+                    let i = Ignored::Duplicate {
+                        sender: r.sender.clone(), view_hash: entry.view_hash, party: p };
+                    self.warn(&i);
+                    ignored.push(i);
+                    continue;
+                }
+                fresh.push(p);
+            }
+            if fresh.is_empty() { continue; }
+            for p in &fresh {
+                self.counted.push(CountedResponse {
+                    view_hash: entry.view_hash, party: p.clone(), approve: entry.approve });
+            }
+            if !entry.approve {
+                // One rejection settles the verdict. The mediator stops waiting,
+                // which releases every participant's locks sooner.
+                self.settle(false, entry.reason.clone());
+                return ignored;
+            }
+            if let Some(set) = self.awaited.get_mut(&entry.view_hash) {
+                for p in &fresh { set.remove(p); }
+            }
+        }
+        if self.awaited.values().all(|s| s.is_empty()) {
+            self.settle(true, None);
+        }
+        ignored
+    }
+
+    /// §13's deadline in sequences. Deterministic, and a test drives it exactly.
+    pub fn on_sequence(&mut self, seq: u64) {
+        if self.verdict.is_none() && seq >= self.deadline_seq {
+            self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
+                format!("no verdict by sequence {}", self.deadline_seq))));
+        }
+    }
+
+    /// §13's wall-clock backstop. A sequence deadline never fires on a network
+    /// with no further traffic, so the timer exists for that case alone.
+    pub fn on_clock(&mut self, now: u64) {
+        if self.verdict.is_none() && now >= self.deadline_at {
+            self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
+                format!("no verdict by time {}", self.deadline_at))));
+        }
+    }
+
+    fn settle(&mut self, approve: bool, reason: Option<ViewRejection>) {
+        self.verdict = Some(Verdict {
+            root_hash: self.root_hash, approve, reason, counted: self.counted.clone() });
+    }
+
+    /// Every event carries `node` as a field of its own, at every level. A span
+    /// is a convenience and the field is the guarantee.
+    fn warn(&self, i: &Ignored) {
+        match i {
+            Ignored::WrongRoot { sender, root_hash } => tracing::warn!(
+                node = %self.node, sender = %sender, root_hash = %root_hash,
+                "response names another transaction"),
+            Ignored::UnknownView { sender, view_hash } => tracing::warn!(
+                node = %self.node, sender = %sender, view_hash = %view_hash,
+                "response names a view this mediator does not know"),
+            Ignored::NotHosted { sender, view_hash } => tracing::warn!(
+                node = %self.node, sender = %sender, view_hash = %view_hash,
+                "response from a participant hosting none of this view's confirming parties"),
+            Ignored::Duplicate { sender, view_hash, party } => tracing::warn!(
+                node = %self.node, sender = %sender, view_hash = %view_hash, party = %party.0,
+                "duplicate response entry"),
+        }
+    }
+}
