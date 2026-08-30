@@ -108,7 +108,8 @@ mod tests {
     use super::*;
     use crate::store::ContractInfo;
     use crate::view::{Anchor, CoreAction, CoreExercise, Informee, Role, Subview};
-    use altcanton_model::{fm, ContractId, NonEmpty, PartyId, Seed};
+    use altcanton_model::transaction::Create;
+    use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
     use std::collections::HashMap;
 
     fn p(s: &str) -> PartyId { PartyId(s.into()) }
@@ -134,6 +135,15 @@ mod tests {
         fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
             let status = self.0.get(&id.0).cloned().unwrap_or(ContractStatus::Unknown);
             Ok(ContractInfo { status, signatories: vec![], observers: vec![] })
+        }
+    }
+
+    /// Ruling 17's third test needs a store that fails outright. Same shape as
+    /// `tests/view_checks.rs`'s own `FailingStore`.
+    struct FailingStore;
+    impl LedgerStore for FailingStore {
+        fn contract_info(&self, _id: &ContractId) -> Result<ContractInfo, StoreError> {
+            Err(StoreError::Backend("the back was consulted".into()))
         }
     }
 
@@ -280,5 +290,51 @@ mod tests {
         let mut held = consumed_and_held(&v, &store).unwrap();
         held.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(held, vec![cid("t"), cid("u")]);
+    }
+
+    /// Ruling 17: `release` on a root that was never taken (or already
+    /// released) is a no-op — no panic, and no other root's state moves.
+    #[test]
+    fn releasing_a_root_that_was_never_taken_does_nothing() {
+        let mut locks = LockRegistry::new();
+        locks.take(h(1), vec![cid("t")]).unwrap();
+        locks.release(h(2));
+        assert_eq!(locks.holder(&cid("t")), Some(h(1)));
+        assert!(locks.is_pending(h(1)));
+        assert!(!locks.is_pending(h(2)));
+    }
+
+    /// Ruling 17: a create consumes nothing, so `collect_consumed`'s
+    /// non-`Exercise` arm locks nothing. No fixture above ever built one.
+    #[test]
+    fn a_create_locks_nothing() {
+        let store = store_with(&["t"]);
+        let v = View {
+            core: vec![CoreAction { node_seed: Seed::ZERO, parent: None, kind: CoreKind::Create(Create {
+                contract_id: cid("t"), code_ref: CodeRef::new("m", "T"),
+                signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} }) }],
+            inputs: vec![],
+            informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+            threshold: 1,
+            subviews: vec![],
+        };
+        assert_eq!(consumed_and_held(&v, &store).unwrap(), Vec::new());
+    }
+
+    /// Ruling 17: a failing store's error reaches the caller through check 8,
+    /// rather than being swallowed into a false "no conflict".
+    ///
+    /// §7.2's closed set has no row for "the store failed" — `Conflict` is the
+    /// nearest one the plan gives this path, and it is imprecise: an operator
+    /// reading `conflict` here is told the request conflicted with another,
+    /// when what actually happened is that the store broke. Known and accepted
+    /// for this task (a new code is a §7.2 table edit, out of scope here);
+    /// recorded for the branch's final review.
+    #[test]
+    fn a_store_failure_reaches_the_caller_through_check_eight() {
+        let err = check_view_conflict(&view_consuming("t"), &LockRegistry::new(), h(1), &FailingStore)
+            .unwrap_err();
+        assert_eq!(err.code, ReasonCode::Conflict);
+        assert!(err.detail.contains("the back was consulted"));
     }
 }
