@@ -37,6 +37,23 @@ impl InMemoryContracts {
             active: true,
         });
     }
+    /// The contracts a view carries for its core (§6.3 item 3). They are
+    /// `active`: a view carries a contract its core consumes or reads, and
+    /// §9's check 4 is what judges activeness, against the participant's own
+    /// store rather than against this.
+    pub fn from_inputs(inputs: &[altcanton_validation::view::InputContract]) -> Self {
+        let mut map = HashMap::new();
+        for c in inputs {
+            map.insert(c.contract_id.0.clone(), ResolvedContract {
+                code_ref: c.code_ref.clone(),
+                arguments: c.arguments.clone(),
+                signatories: c.signatories.clone(),
+                observers: c.observers.clone(),
+                active: true,
+            });
+        }
+        Self { map }
+    }
 }
 
 impl ContractReader for InMemoryContracts {
@@ -55,6 +72,28 @@ impl LedgerStore for InMemoryContracts {
             },
             None => ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![] },
         })
+    }
+}
+
+/// Resolves through `front` first, then `back`. A view's input contracts stand
+/// in front of the participant's own store, because a recipient is often an
+/// informee through `actors` alone and has never stored the target (§6.3
+/// item 3).
+///
+/// Only `NotFound` falls through. A backend error means the front reader failed
+/// to answer a question it could answer, and hiding that behind the back reader
+/// would turn a fault into a wrong answer.
+pub struct Layered {
+    pub front: std::rc::Rc<dyn ContractReader>,
+    pub back: std::rc::Rc<dyn ContractReader>,
+}
+
+impl ContractReader for Layered {
+    fn resolve(&self, id: &ContractId) -> Result<ResolvedContract, ReadError> {
+        match self.front.resolve(id) {
+            Err(ReadError::NotFound) => self.back.resolve(id),
+            other => other,
+        }
     }
 }
 
