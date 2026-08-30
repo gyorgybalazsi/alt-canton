@@ -1,5 +1,6 @@
 pub mod ids;
 pub mod transaction;
+pub mod canon;
 pub mod fieldmap;
 pub mod nonempty;
 
