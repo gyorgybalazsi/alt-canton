@@ -1079,10 +1079,9 @@ everything passes it. A grounding test needs both polarities, and only the posit
 disjoint top views, and the party confirms only the first. Check 6 rejects the second,
 because the first view is not among the second's ancestors at all — the ancestor chain
 §6.5 delivers with the second view never includes it, so the first view is not a candidate
-to check against. **That is the attack of reusing authority from a sibling branch**, and the
-ancestor chain forecloses it structurally, before any hash is even compared.
-A recipient holds sibling subtrees routinely, by §6.5, so the case is ordinary rather than
-contrived.
+to check against. **That is the attack of reusing authority from a sibling branch, and the
+ancestor chain is what forecloses it.** A recipient holds sibling subtrees routinely, by §6.5,
+so the case is ordinary rather than contrived.
 
 **Identity and collision.** A tree whose declared `root_hash` does not match the hashes below
 it, asserted rejected by §10's shape check. A second in-flight request carrying a root hash
@@ -1321,8 +1320,8 @@ confirming parties of every ancestor exercise view.
 **That identity turns a global rule into a local one.** Take a party p that must authorize an
 action. Either p is a submitter, or p confirms some ancestor view a. In the second case p is
 an informee of a, so §6.5 already delivered a and its whole subtree to p's participant. **The
-evidence for p's authority always reaches the participant that needs it**, and §9's check 6 is
-where that participant uses it.
+evidence for p's authority always reaches p's own participant**, and §9's check 6 is where that
+participant uses it.
 
 **The union then closes.** Every required authorizer of an action is a confirming party of that
 action's view, by §6.2. Each one is therefore asked to answer, and each checks its own
