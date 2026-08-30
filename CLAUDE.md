@@ -67,6 +67,11 @@ count looks exactly like tests that were lost.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. Adding `From<&str> for PartyId` moved all six.
 - **Keep `rust-src` out of the components list.** Issue #30 carries the measurement.
+- **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
+  build-contracts` as its second-to-last step. That rebuild changes all six `.wasm` fixtures'
+  bytes on a machine with `rust-src` installed. The symptom is six modified `.wasm` files in
+  `git status` after a demo run. Restore them with `git checkout --
+  crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
@@ -119,9 +124,11 @@ count looks exactly like tests that were lost.
   line in the style of the file it joins.
 - **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
   `ComponentRegistry::new` (`altcanton-execution::host`) compiles every guest through one cache,
-  shared across the process behind a `OnceLock`. A cold run costs 1346 ms over the six fixtures
-  and a warm one 55 ms, measured at `703c1ee`. `just build-contracts` rewrites every fixture's
-  bytes, so it makes the next run cold again.
+  shared across the process behind a `OnceLock`. The design measured a cold run at 1346 ms over
+  the six fixtures and a warm one at 55 ms, at `703c1ee`. This branch reproduced the same shape
+  at its own commit. It measured 1.476 s cold and 57.0 ms warm, over the six fixtures, at
+  `adc4e9a` on Darwin 25.5.0 arm64. `just build-contracts` rewrites every fixture's bytes, so it
+  makes the next run cold again.
 - **`altcanton-validation` now carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
