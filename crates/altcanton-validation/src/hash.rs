@@ -199,6 +199,10 @@ pub fn submitters_hash(submitters: &[PartyId]) -> Hash {
 pub fn root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash) -> Hash {
     let mut out = Vec::new();
     put_bytes(&mut out, &submitters_hash.0);
+    // Accept: each entry is fixed-width (a length-prefixed 32-byte hash), so
+    // the list already self-delimits without this count. Kept anyway as
+    // defence against that ever ceasing to be so — the same disposition
+    // `put_field_map` gives its own outer prefix.
     put_u32(&mut out, root_view_hashes.len() as u32);
     for h in root_view_hashes { put_bytes(&mut out, &h.0); }
     hash_with(ROOT_DS, &out)
@@ -453,17 +457,16 @@ mod tests {
         assert_ne!(root_hash(&tops, &[p("alice")]), root_hash(&tops, &[p("bob")]));
     }
 
+    /// `root_hash` takes `&[Hash]`, so nothing about a view is relevant to what
+    /// it does. Deriving the two hashes from views would borrow whichever field
+    /// made them differ, coupling this test to that field's own test — this
+    /// test does not care how a view hashes, only that `root_hash` orders.
     #[test]
     fn the_root_hash_covers_the_order_of_the_root_views() {
-        let a = view_hash(&two_children());
-        let mut other = two_children();
-        // Varies the seed, not the threshold: the threshold is what
-        // `changing_the_threshold_moves_the_view_hash` owns, and discriminating
-        // the two root views through it here would couple this test to that
-        // one's property instead of to root-view ordering.
-        other.core[0].node_seed = seed(9);
-        let b = view_hash(&other);
-        assert_ne!(root_hash(&[a, b], &[p("alice")]), root_hash(&[b, a], &[p("alice")]));
+        let a = Hash([1u8; 32]);
+        let b = Hash([2u8; 32]);
+        let subs = [p("alice")];
+        assert_ne!(root_hash(&[a, b], &subs), root_hash(&[b, a], &subs));
     }
 
     #[test]
