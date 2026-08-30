@@ -88,6 +88,29 @@ Each is a choice the design left to the plan. A reviewer should read these first
 
 ---
 
+## Corrections after execution
+
+**This plan was written before the code and shipped with it.** Where execution proved a
+prescription wrong, the original text stays visible and carries an inline
+`CORRECTED AFTER EXECUTION` marker pointing here, so the reasoning stays readable and the
+next reader is not sent somewhere the code does not go. Read a marked block as history.
+
+**Correction 1 — `ReassemblyError::SubviewUnreachable` does not exist.** The plan defined the
+variant and a `seen_sub` vector to raise it. Task 1's review proved the variant unreachable:
+for it to be returned, `build` must return `Ok`, every core action must be seen, and some
+subview must be unseen — but a subview's anchor names a core action, so an unseen subview
+hangs from a core action `build` never reached, and the `seen_core` scan immediately above
+reports that core action first. `Unreachable { core_index }` is also the better diagnostic,
+naming the cause where the deleted variant named a symptom. The variant, the `seen_sub`
+vector, its check, and `build`'s `seen_sub` parameter are all absent from the code. The
+argument moved into a comment on the surviving `seen_core` check.
+
+Two tests the plan's Step-3 list omitted were added in the same fix round, for
+`SubviewAnchorOutOfRange` and `InSubview`. Task 1 therefore has 11 view tests, not the 9 its
+Step 8 states.
+
+---
+
 ## File structure
 
 **Created:**
@@ -456,7 +479,7 @@ pub enum ReassemblyError {
     DuplicatePosition { core_index: usize, position: u32 },
     PositionGap { core_index: usize, missing: u32 },
     Unreachable { core_index: usize },
-    SubviewUnreachable { subview: usize },
+    SubviewUnreachable { subview: usize },   // CORRECTED AFTER EXECUTION — see Correction 1
     InSubview { subview: usize, source: Box<ReassemblyError> },
 }
 
@@ -517,6 +540,9 @@ impl View {
             }
             place(&mut children, s.anchor, Child::Sub(i))?;
         }
+        // CORRECTED AFTER EXECUTION — see Correction 1. Everything below that
+        // mentions `seen_sub` was removed: the tracking, the check, and the
+        // parameter `build` took for it.
         let mut seen_core = vec![false; self.core.len()];
         let mut seen_sub = vec![false; self.subviews.len()];
         seen_core[top] = true;
@@ -600,7 +626,7 @@ pub use view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind, Inform
 - [ ] **Step 8: Run the tests to verify they pass**
 
 Run: `cargo test -p altcanton-validation --lib view`
-Expected: PASS, 9 tests.
+Expected: PASS, 9 tests. (CORRECTED AFTER EXECUTION — 11, see Correction 1.)
 
 - [ ] **Step 9: Prove one assertion can fail**
 
