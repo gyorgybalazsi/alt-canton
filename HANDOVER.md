@@ -103,7 +103,11 @@ branch. First: check 3 (`check_view_conformance`, reassembly) must run before ch
 them equal to the recomputed ones, and it reads the reassembled subtree on the assumption check 3
 already proved it reassembles. Second: `check_tree` must run before any `Aggregator::start` —
 `Aggregator::start` assumes the tree it is given already passed every one of `check_tree`'s shape
-and answerability guards, including the branch's own new empty-tree guard (see the sabotage table).
+and answerability guards, including the branch's own new empty-tree guard — both new guards were
+sabotaged during this fix wave, and each reddened only its own test:
+`a_tree_with_no_views_is_rejected` (`mediator_tree.rs`) alone for `check_tree`'s guard, and
+`an_aggregator_with_no_views_never_approves_and_times_out` (`mediator_aggregation.rs`) alone for
+`Aggregator`'s.
 Nothing in the library enforces either ordering; the binary that wires checks 1 through 8 and the
 mediator together on branch three is what has to run them in this order.
 
