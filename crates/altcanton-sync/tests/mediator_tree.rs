@@ -3,7 +3,8 @@
 use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_sync::mediator::check_tree;
-use altcanton_validation::hash::Hash;
+use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
+    FieldHashes, Hash};
 use altcanton_validation::informee::informee_tree;
 use altcanton_validation::reason::ReasonCode;
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
@@ -72,8 +73,22 @@ fn a_tree_declaring_a_smaller_confirming_set_than_its_view_is_rejected() {
 fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
     tree.views[0].subview_hashes = vec![Hash([9u8; 32])];
+    // Rebuild this view's own hash from its six fields, the bogus
+    // subview_hashes included. Without this, check 1's per-view recomputation
+    // catches the inconsistency first, and check 2's subview-membership guard
+    // — the one this test names — is never reached.
+    tree.views[0].view_hash = view_hash_from_parts(
+        &FieldHashes {
+            core: tree.views[0].core_hash,
+            inputs: tree.views[0].inputs_hash,
+            informees: informee_hash(&tree.views[0].informees, tree.views[0].threshold),
+            anchors: tree.views[0].anchors_hash,
+        },
+        &tree.views[0].subview_hashes,
+    );
     let err = check_tree(&tree).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
+    assert!(err.detail.contains("names subview"), "got: {}", err.detail);
 }
 
 /// §16: a tree whose declared `root_hash` does not match the hashes below it.
@@ -93,8 +108,14 @@ fn a_declared_root_that_a_parent_claims_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
     let child = tree.views[1].view_hash;
     tree.root_view_hashes.push(child);
+    // Recompute the declared root hash from the amended list. Without this,
+    // check 3b's root-hash comparison catches the tampering first, and check
+    // 3a's set-equality guard — the one this test names — is never reached.
+    tree.root_hash = root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash);
     let err = check_tree(&tree).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
+    assert!(err.detail.contains("the declared root views are not the views nobody claims"),
+        "got: {}", err.detail);
 }
 
 /// Two parents claiming one child. Reaching this guard needs care, and the
