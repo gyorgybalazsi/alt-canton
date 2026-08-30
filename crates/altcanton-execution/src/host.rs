@@ -4,7 +4,7 @@ use anyhow::anyhow;
 use altcanton_model::PartyId;
 use std::collections::HashMap;
 use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 bindgen!({ path: "wit", world: "contract", imports: { default: trappable } });
@@ -119,9 +119,44 @@ pub struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
+    /// One cache per process, and one worker thread with it. `Cache::new`
+    /// spawns that thread, and `Interpreter::new` runs once per submitted
+    /// request and once per delivered request, so a cache per registry would
+    /// spawn a thread per request. Cloning a `Cache` shares the thread.
+    ///
+    /// A cache that cannot be opened is not fatal. It is an optimization, and a
+    /// participant that refuses to start because its cache directory is
+    /// unwritable is worse than one that recompiles. The warning carries no
+    /// `node` field because this crate has no node identity; the caller's
+    /// `participant` span supplies it when there is one.
+    fn shared_cache() -> Option<Cache> {
+        static CACHE: std::sync::OnceLock<Option<Cache>> = std::sync::OnceLock::new();
+        CACHE.get_or_init(|| match Cache::new(CacheConfig::new()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"),
+                    "no wasm compilation cache; every run recompiles its components");
+                None
+            }
+        }).clone()
+    }
+
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
+        Self::new_with_cache(components, Self::shared_cache())
+    }
+
+    /// `new`, with the cache chosen by the caller. Tests use it to point at a
+    /// directory of their own; nothing else should.
+    pub fn new_with_cache(components: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
+        -> anyhow::Result<Self>
+    {
         let mut config = Config::new();
         config.consume_fuel(true);
+        // §12 measured this over the six committed fixtures at `703c1ee`, in the
+        // dev profile: 1346 ms to compile them cold, 55 ms warm in a new
+        // process. The first run after `just build-contracts` pays the cold cost
+        // again, because the components' bytes changed.
+        config.cache(cache);
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
         // Sync host -> sync WASI linker, matching the Task 1 toolchain test.
