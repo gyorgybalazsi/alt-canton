@@ -1797,12 +1797,25 @@ fn a_response_takes_its_sender_from_the_sequenced_message() {
     let r = ConfirmationResponse {
         sender: "participant-a".into(),
         root_hash: Hash([7; 32]),
-        views: vec![ViewResponse {
-            view_hash: Hash([8; 32]),
-            parties: vec![PartyId("alice".into())],
-            approve: true,
-            reason: None,
-        }],
+        views: vec![
+            ViewResponse {
+                view_hash: Hash([8; 32]),
+                parties: vec![PartyId("alice".into())],
+                approve: true,
+                reason: None,
+            },
+            // Both states of `reason`, deliberately, for the same reason the
+            // verdict's `counted` carries both `approve` states: a fixture whose
+            // only `reason` is `None` cannot tell a dropped reason from a
+            // preserved one. An earlier revision carried only the `None` entry,
+            // and `view_response` could drop the field with nothing going red.
+            ViewResponse {
+                view_hash: Hash([9; 32]),
+                parties: vec![PartyId("bob".into())],
+                approve: false,
+                reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
+            },
+        ],
     };
     let back = decode_confirmation_response_bytes(
         &encode_confirmation_response_bytes(&r),
