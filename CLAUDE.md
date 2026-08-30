@@ -56,6 +56,15 @@ which is the startup-timeout failure above.
 An `awk` field split undercounts, because a crate runs several targets, and a quietly low
 count looks exactly like tests that were lost.
 
+**A test that spawns a child test binary inflates that sum, and nothing warns you.** A child
+runs libtest too, so it prints its own `test result: ok. 1 passed` line, and with inherited
+stdio that line joins the log the recipe above reads.
+`compile_cache.rs`'s two-process cache test hit this and read 325 where the truth was 323.
+Pipe a child's streams rather than inheriting them, and keep the output for the failure
+message with `wait_with_output()`. To check a run for the fault, look for a result line whose
+filtered count is not zero: `grep 'test result' <log> | grep -v '0 filtered out'` must come
+back empty.
+
 ## Working in this repo
 
 - **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests

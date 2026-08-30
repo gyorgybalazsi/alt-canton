@@ -181,6 +181,49 @@ into place, which is atomic on POSIX, at `wasmtime-internal-cache-45.0.3/src/lib
 A torn entry would surface as a cache miss, not as a wrong compilation. **Branch two should
 close this properly** by spawning two cold processes against one temporary directory.
 
+**SUPERSEDED — the accept above no longer stands, and this branch closed it. See Correction 6.**
+The pilot asked for the gap closed here rather than deferred. The test spawns two cold
+processes against a temporary directory, exactly as the sentence above proposed, so no
+developer cache is touched and nothing is accepted.
+
+**Correction 6 — this branch closed its own accept, cleared eight deferred minors, and found a
+defect in the test that closed the accept.**
+
+`crates/altcanton-execution/tests/compile_cache.rs` gains
+`two_processes_sharing_one_cache_directory_produce_usable_entries`. It creates an empty
+directory, spawns two child processes into it before waiting on either, and then proves a fresh
+`Cache` over that directory finds hits. The children are two real OS processes sharing no
+`Cache` handle, which is what §12's caveat is about. The thread test stays beside it: it proves
+a different property, that one handle survives concurrent use.
+
+**Two traps came out of writing it, and both are worth more than the test.**
+
+The first is a sabotage that does not discriminate. Redirecting **one** child away from the
+shared directory leaves the test green, because a single writer fully populates whatever
+directory it is given and the parent still sees hits. Both children must be redirected. Anyone
+who later "simplifies" that sabotage to one child stops proving anything.
+
+The second is worse, because it was silent. A child is itself a libtest binary, so it prints
+its own `test result: ok. 1 passed` line. With inherited stdio that line lands in the crate's
+test log, and `CLAUDE.md`'s suite-total recipe sums every line matching that pattern. The
+workspace group read 325 where the truth was 323. **A test can corrupt the measurement that
+judges the whole suite**, and this repository has no CI, so that measurement is the only gate.
+The children's streams are piped now, and `wait_with_output()` keeps their output for a failure
+message. The comment above the spawn says why, so nobody restores `--nocapture` for debugging
+and quietly re-breaks the count.
+
+**The eight minors** are cleared: `Role`'s unused `Ord`, a `debug_assert` that could not fail,
+`SeedError::AnchorOutOfRange` split into two variants naming their site, `finish()` taking
+rather than cloning its submitters, a depth-2 subview recursion test, and two tests reaching
+`ExErr::Reject` and `ExErr::Trap` through the view path.
+
+**One was deliberately not removed.** `DecomposeError::Store` cannot fire, because `decompose`
+takes a concrete `&ContractIndex` whose lookup is infallible. It stays, with a doc comment
+saying so, because the `map_err` is what the type system requires where `action_informees` is
+generic over `LedgerStore`. Deleting it would force an `.expect()` that becomes a live panic the
+day `decompose` accepts a real store. An unreachable arm that a signature change makes reachable
+is not the same as dead code.
+
 ---
 
 ## File structure
