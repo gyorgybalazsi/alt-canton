@@ -44,6 +44,9 @@ pub fn put_parties(out: &mut Vec<u8>, parties: &[PartyId]) {
     for n in names { put_str(out, n); }
 }
 
+/// Length-prefixed even though `canonical_bytes` is already self-delimiting: defence
+/// against `canonical_bytes` ever ceasing to be so.
+/// `a_field_map_canonicalises_through_canonical_bytes` pins the delegation.
 pub fn put_field_map(out: &mut Vec<u8>, fm: &FieldMap) { put_bytes(out, &canonical_bytes(fm)); }
 
 #[cfg(test)]
@@ -84,15 +87,43 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    /// A single list is self-delimiting once each name is length-prefixed, so no
+    /// single-list fixture can show the count prefix matters. `derive_contract_id`
+    /// puts two lists in one buffer — signatories, then observers — and that is
+    /// where the count prefix earns its place: without it, `["a"]` then `["b"]`
+    /// and `["a","b"]` then `[]` both write `[len]"a"[len]"b"`.
+    #[test]
+    fn two_party_lists_in_sequence_do_not_bleed_into_each_other() {
+        let mut a = Vec::new();
+        put_parties(&mut a, &[p("a")]);
+        put_parties(&mut a, &[p("b")]);
+        let mut b = Vec::new();
+        put_parties(&mut b, &[p("a"), p("b")]);
+        put_parties(&mut b, &[]);
+        assert_ne!(a, b);
+    }
+
     /// A code ref's two halves are committed to separately, which is the
     /// property `derive_contract_id` documents at `ids.rs:52`.
     #[test]
     fn a_code_refs_module_and_name_do_not_run_together() {
+        // This pair is the one that pins the framing: "ab"+"c" and "a"+"bc"
+        // both concatenate to "abc" with no length prefix at all, so this
+        // reddens the moment `put_bytes` loses its prefix.
         let mut a = Vec::new();
-        put_code_ref(&mut a, &CodeRef::new("a", "b#c"));
+        put_code_ref(&mut a, &CodeRef::new("ab", "c"));
         let mut b = Vec::new();
-        put_code_ref(&mut b, &CodeRef::new("a#b", "c"));
+        put_code_ref(&mut b, &CodeRef::new("a", "bc"));
         assert_ne!(a, b);
+
+        // `ids.rs:52` names this pair specifically, so it stays as a second
+        // assertion even though the '#' already separates the two without
+        // any framing at all.
+        let mut c = Vec::new();
+        put_code_ref(&mut c, &CodeRef::new("a", "b#c"));
+        let mut d = Vec::new();
+        put_code_ref(&mut d, &CodeRef::new("a#b", "c"));
+        assert_ne!(c, d);
     }
 
     #[test]
@@ -105,22 +136,21 @@ mod tests {
         assert_eq!(out, expected);
     }
 
-    /// A field map is length-prefixed as a whole, so a map cannot borrow bytes
-    /// from the field written after it.
-    #[test]
-    fn a_field_map_is_length_prefixed_as_one_field() {
-        let mut a = Vec::new();
-        put_field_map(&mut a, &fm!{"n" => 1i64});
-        put_str(&mut a, "x");
-        let mut b = Vec::new();
-        put_field_map(&mut b, &fm!{"n" => 1i64, "x" => 2i64});
-        assert_ne!(a, b);
-    }
-
     #[test]
     fn a_seed_is_written_whole_and_at_fixed_width() {
         let mut out = Vec::new();
         put_seed(&mut out, &Seed([7u8; 32]));
         assert_eq!(out, vec![7u8; 32]);
+    }
+
+    #[test]
+    fn a_bool_is_one_byte_and_true_differs_from_false() {
+        let mut t = Vec::new();
+        put_bool(&mut t, true);
+        let mut f = Vec::new();
+        put_bool(&mut f, false);
+        assert_eq!(t.len(), 1);
+        assert_eq!(f.len(), 1);
+        assert_ne!(t, f);
     }
 }
