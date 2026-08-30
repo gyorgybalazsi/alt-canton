@@ -59,6 +59,7 @@ dependencies = [
  "testcontainers-modules",
  "token-lib",
  "tokio",
+ "tracing",
  "wasmtime",
  "wasmtime-wasi",
 ]

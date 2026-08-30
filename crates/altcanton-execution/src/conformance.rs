@@ -1,7 +1,8 @@
-use crate::interp::{ExErr, Interpreter};
+use crate::interp::{Command, ExErr, Interpreter};
 use altcanton_ledger::{validate_and_commit, LedgerError};
-use altcanton_model::transaction::Transaction;
+use altcanton_model::transaction::{Action, Transaction};
 use altcanton_store::{Committed, Neo4jStore};
+use altcanton_validation::view::{CoreKind, ReassemblyError, View};
 
 #[derive(Debug)]
 pub enum ConformanceError {
@@ -20,6 +21,24 @@ pub enum ConformanceError {
     Rejected(altcanton_validation::Rejection),
     /// Backend/commit error (produced only by `conformance_and_commit`).
     Store(altcanton_validation::StoreError),
+    /// A view re-interpreted to a subtree other than the one it and its
+    /// subviews reassemble into.
+    ViewNonconformant { recorded: Box<Action>, produced: Box<Action> },
+    /// The view's anchors do not describe a subtree, so there is nothing to
+    /// compare re-interpretation against.
+    Reassembly(ReassemblyError),
+}
+
+/// One mapping for both conformance entry points. `check_conformance` runs a
+/// whole transaction and `check_view_conformance` runs one core, but an
+/// interpreter fault means the same thing to each, and two copies would drift.
+fn error_of(e: ExErr) -> ConformanceError {
+    match e {
+        ExErr::MissingModule(m) => ConformanceError::MissingCode(m),
+        ExErr::NotFound(m) => ConformanceError::Interp(m),
+        ExErr::Reject(m) => ConformanceError::NonconformantReject(m),
+        ExErr::Trap(e) => ConformanceError::Interp(format!("{e:#}")),
+    }
 }
 
 /// Conformance verdict (spec §4/§5): re-run `tx`'s roots and require the produced
@@ -36,10 +55,7 @@ pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), C
                 })
             }
         }
-        Err(ExErr::MissingModule(m)) => Err(ConformanceError::MissingCode(m)),
-        Err(ExErr::NotFound(m)) => Err(ConformanceError::Interp(m)),
-        Err(ExErr::Reject(m)) => Err(ConformanceError::NonconformantReject(m)),
-        Err(ExErr::Trap(e)) => Err(ConformanceError::Interp(format!("{e:#}"))),
+        Err(e) => Err(error_of(e)),
     }
 }
 
@@ -61,4 +77,36 @@ pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx
         LedgerError::Rejected(r) => ConformanceError::Rejected(r),
         LedgerError::Store(s) => ConformanceError::Store(s),
     })
+}
+
+/// §9's check 3, for one view: re-interpret the core and compare the result
+/// against the subtree the view and its subviews reassemble into.
+///
+/// Running a core runs the whole subtree below it, so the comparison covers
+/// every subview as well. `inputs_deep` supplies what that needs.
+///
+/// **What this does not decide.** Re-interpretation starts from the topmost
+/// action's own command inputs — a create's code ref and arguments, an
+/// exercise's target, choice and argument — exactly as `check_conformance`
+/// does. A changed command input produces a subtree that agrees with the
+/// change. §6.6's view hash is what binds those, and §9 runs check 1 before
+/// this one for that reason.
+pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), ConformanceError> {
+    let top = view.topmost().map_err(ConformanceError::Reassembly)?;
+    let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
+    let action = &view.core[top];
+    let command = match &action.kind {
+        CoreKind::Create(c) => Command::Create { code_ref: c.code_ref.clone(), args: c.arguments.clone() },
+        // No code ref: an exercise records no template, so replay has no
+        // independent source to claim one from. `reinterpret` says the same.
+        CoreKind::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(),
+            code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
+        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
+    };
+    match interp.run_core(action.node_seed, &command, &view.inputs_deep()) {
+        Ok(produced) if produced == expected => Ok(()),
+        Ok(produced) => Err(ConformanceError::ViewNonconformant {
+            recorded: Box::new(expected), produced: Box::new(produced) }),
+        Err(e) => Err(error_of(e)),
+    }
 }

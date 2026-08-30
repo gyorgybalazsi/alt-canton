@@ -56,6 +56,15 @@ which is the startup-timeout failure above.
 An `awk` field split undercounts, because a crate runs several targets, and a quietly low
 count looks exactly like tests that were lost.
 
+**A test that spawns a child test binary inflates that sum, and nothing warns you.** A child
+runs libtest too, so it prints its own `test result: ok. 1 passed` line, and with inherited
+stdio that line joins the log the recipe above reads.
+`compile_cache.rs`'s two-process cache test hit this and read 325 where the truth was 323.
+Pipe a child's streams rather than inheriting them, and keep the output for the failure
+message with `wait_with_output()`. To check a run for the fault, look for a result line whose
+filtered count is not zero: `grep 'test result' <log> | grep -v '0 filtered out'` must come
+back empty.
+
 ## Working in this repo
 
 - **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
@@ -67,6 +76,11 @@ count looks exactly like tests that were lost.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. Adding `From<&str> for PartyId` moved all six.
 - **Keep `rust-src` out of the components list.** Issue #30 carries the measurement.
+- **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
+  build-contracts` as its second-to-last step. That rebuild changes all six `.wasm` fixtures'
+  bytes on a machine with `rust-src` installed. The symptom is six modified `.wasm` files in
+  `git status` after a demo run. Restore them with `git checkout --
+  crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
@@ -117,6 +131,20 @@ count looks exactly like tests that were lost.
   §2 of the 3d design carries the policy in full.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
+- **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
+  `ComponentRegistry::new` (`altcanton-execution::host`) compiles every guest through one cache,
+  shared across the process behind a `OnceLock`. The design measured a cold run at 1346 ms over
+  the six fixtures and a warm one at 55 ms, at `703c1ee`. This branch reproduced the same shape
+  at its own commit. It measured 1.476 s cold and 57.0 ms warm, over the six fixtures, at
+  `1af24a1` on Darwin 25.5.0 arm64. `just build-contracts` rewrites every fixture's bytes, so it
+  makes the next run cold again.
+- **`altcanton-validation` now carries the view tree.** A `View`'s `inputs` are the core's own.
+  Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
+  contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
+  `inputs_deep`, not `inputs`.
+- **A commit subject in this repository runs to about 70 characters, not the 50 a generic guide
+  gives.** Measured across 180 recent subjects: they span 21–75 characters, clustered at 50–70.
+  Recent subjects also drop the `fix:`/`docs:` conventional-commit prefixes older ones carry.
 
 ## The measurement discipline that keeps paying
 
@@ -156,7 +184,7 @@ count looks exactly like tests that were lost.
 | Crate | Owns |
 |---|---|
 | `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation. No I/O. |
-| `altcanton-validation` | Layer 1: consistency, authorization, projection. Reads no payload. |
+| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |

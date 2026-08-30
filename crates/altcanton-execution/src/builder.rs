@@ -11,11 +11,18 @@ pub struct LocalContract {
     pub observers: Vec<PartyId>,
 }
 
-/// The consequences of one node, and the seed that node was given. The root frame's
-/// seed is the transaction's own, so a root action derives from it exactly as a
-/// nested action derives from its exercise.
+/// Where a frame's actions get their node seeds. `Derived` is a transaction's
+/// root frame and every exercise body: the action at position `p` takes
+/// `derive_node_seed(seed, p)`. `Given` is a view core's root frame, which
+/// holds exactly one action whose seed the view carries — a recipient cannot
+/// derive it, because the parent it came from sits in a view the recipient does
+/// not hold (§6.3 item 1).
+#[derive(Clone, Copy)]
+enum FrameSeed { Derived(altcanton_model::Seed), Given(altcanton_model::Seed) }
+
+/// The consequences of one node, and where that node's children get their seeds.
 struct Frame {
-    seed: altcanton_model::Seed,
+    seed: FrameSeed,
     actions: Vec<Action>,
     /// The position among the parent's consequences that this frame's seed derived
     /// from, and `None` on the root frame. It travels out through `pop_frame` into
@@ -25,23 +32,43 @@ struct Frame {
     position: Option<u32>,
 }
 
+impl Frame {
+    /// The node seed for the action at `position` in this frame.
+    fn seed_for(&self, position: u32) -> altcanton_model::Seed {
+        match self.seed {
+            FrameSeed::Derived(parent) => derive_node_seed(&parent, position),
+            FrameSeed::Given(seed) => {
+                assert_eq!(position, 0,
+                    "a core's root frame holds one action; a second landed at {position}");
+                seed
+            }
+        }
+    }
+}
+
 pub struct PartialTx {
     submitters: Vec<PartyId>,
-    seed: altcanton_model::Seed,
+    root: FrameSeed,
     frames: Vec<Frame>,
     locals: HashMap<String, LocalContract>,
 }
 
 impl PartialTx {
     pub fn new(submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> Self {
-        Self { submitters, seed, frames: Vec::new(), locals: HashMap::new() }
+        Self { submitters, root: FrameSeed::Derived(seed), frames: Vec::new(), locals: HashMap::new() }
+    }
+    /// A view core's builder. Its topmost action's node seed is the given one,
+    /// and submitters reach only `finish`, which a core run never calls.
+    pub fn for_core(node_seed: altcanton_model::Seed) -> Self {
+        Self { submitters: Vec::new(), root: FrameSeed::Given(node_seed),
+            frames: Vec::new(), locals: HashMap::new() }
     }
     pub fn push_frame(&mut self) {
         let (seed, position) = match self.frames.last() {
-            None => (self.seed, None),
+            None => (self.root, None),
             Some(parent) => {
                 let position = parent.actions.len() as u32;
-                (derive_node_seed(&parent.seed, position), Some(position))
+                (FrameSeed::Derived(parent.seed_for(position)), Some(position))
             }
         };
         self.frames.push(Frame { seed, actions: Vec::new(), position });
@@ -59,8 +86,8 @@ impl PartialTx {
     /// time.
     pub fn record_create(&mut self, code_ref: CodeRef, arguments: FieldMap,
         signatories: NonEmpty<PartyId>, observers: Vec<PartyId>) -> ContractId {
-        let frame = self.top();
-        let node_seed = derive_node_seed(&frame.seed, frame.actions.len() as u32);
+        let position = self.top().actions.len() as u32;
+        let node_seed = self.top().seed_for(position);
         let canon = canonical_bytes(&arguments);
         let cid = derive_contract_id(&node_seed, &code_ref, &canon, &signatories, &observers);
         self.locals.insert(cid.0.clone(), LocalContract {
@@ -90,9 +117,18 @@ impl PartialTx {
         self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
     }
     pub fn local(&self, id: &ContractId) -> Option<&LocalContract> { self.locals.get(&id.0) }
-    pub fn finish(mut self) -> Transaction {
+    /// The root frame's actions. A view core's run ends here: it has no
+    /// transaction seed and no submitters to record.
+    pub fn finish_actions(mut self) -> Vec<Action> {
         assert_eq!(self.frames.len(), 1, "finish requires exactly the root frame");
-        Transaction { seed: self.seed, submitters: self.submitters, roots: self.frames.pop().unwrap().actions }
+        self.frames.pop().unwrap().actions
+    }
+    pub fn finish(mut self) -> Transaction {
+        let FrameSeed::Derived(seed) = self.root else {
+            panic!("finish is for a transaction; a core run uses finish_actions")
+        };
+        let submitters = std::mem::take(&mut self.submitters);
+        Transaction { seed, submitters, roots: self.finish_actions() }
     }
 }
 
@@ -290,5 +326,58 @@ mod tests {
         let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 1), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
+    }
+
+    /// A view's topmost action sits at a position under a parent the recipient
+    /// may not hold, so its seed arrives as a given rather than deriving from
+    /// anything the builder knows. A create at the top of a core takes that
+    /// seed verbatim.
+    #[test]
+    fn a_cores_topmost_create_takes_the_given_seed() {
+        let given = altcanton_model::Seed([9u8; 32]);
+        let mut b = PartialTx::for_core(given);
+        b.push_frame();
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let expected = derive_contract_id(&given, &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
+    }
+
+    /// The exercise at the top of a core takes the given seed too, so a create
+    /// inside its body derives from that seed and its own position.
+    #[test]
+    fn a_cores_topmost_exercise_hands_the_given_seed_to_its_body() {
+        let given = altcanton_model::Seed([9u8; 32]);
+        let mut b = PartialTx::for_core(given);
+        b.push_frame();
+        b.push_frame();
+        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let (consequences, at) = b.pop_frame();
+        b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
+            vec![], fm!{}, true, consequences, at);
+        let expected = derive_contract_id(&derive_node_seed(&given, 0), &CodeRef::new("m", "T"),
+            &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
+        assert_eq!(id, expected);
+    }
+
+    /// A core holds one topmost action. A second one has no seed to take, and
+    /// minting it under the first's would give two nodes one identity.
+    #[test]
+    #[should_panic(expected = "a core's root frame holds one action")]
+    fn a_second_action_at_the_top_of_a_core_panics() {
+        let mut b = PartialTx::for_core(altcanton_model::Seed([9u8; 32]));
+        b.push_frame();
+        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 2i64}, NonEmpty::one(p("alice")), vec![]);
+    }
+
+    /// A core run has no transaction seed and no submitters, so it has no
+    /// transaction to finish.
+    #[test]
+    #[should_panic(expected = "a core run uses finish_actions")]
+    fn finishing_a_core_builder_as_a_transaction_panics() {
+        let mut b = PartialTx::for_core(altcanton_model::Seed([9u8; 32]));
+        b.push_frame();
+        let _ = b.finish();
     }
 }

@@ -1,10 +1,11 @@
 use crate::builder::PartialTx;
 use crate::host::{fresh_store, ComponentRegistry, Contract, Mode};
-use crate::reader::{ContractReader, ReadError};
+use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
-use altcanton_model::transaction::Transaction;
+use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
+use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -205,6 +206,32 @@ fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap,
     }
 }
 
+/// One command against an open root frame. `run_commands` loops it; `run_core`
+/// calls it once. Sharing it is what gives a view core the same leaf-name rules
+/// a submitted command gets — and on the wire a core's arguments come from a
+/// submitter this participant does not trust.
+fn run_one(ctx: &InterpCtx, cmd: &Command) -> Result<(), ExErr> {
+    // A command's arguments never become leaves, so they miss the leaf path's
+    // rules entirely. Without this a client submitting a field named `offset`
+    // or `_lock` builds a transaction that only fails at commit, which is the
+    // store error those rules exist to prevent.
+    match cmd {
+        Command::Create { args, .. } | Command::Exercise { arg: args, .. } => {
+            crate::wire::check_field_map(args).map_err(ExErr::Reject)?;
+        }
+        Command::Fetch { .. } => {}
+    }
+    match cmd {
+        Command::Create { code_ref, args } => { do_create(ctx, code_ref, args.clone())?; }
+        Command::Exercise { target, code_ref, choice, arg } => {
+            let claim = Claim { code_ref: code_ref.clone(), choice: None };
+            run_exercise(ctx, target, &claim, choice, arg.clone())?;
+        }
+        Command::Fetch { target, actors } => { do_fetch(ctx, target, actors.clone())?; }
+    }
+    Ok(())
+}
+
 struct EmptyReader;
 impl ContractReader for EmptyReader {
     fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
@@ -235,37 +262,19 @@ impl Interpreter {
             builder: builder.clone(), depth: Rc::new(Cell::new(0)) };
         (ctx, builder)
     }
-    fn finish(ctx: InterpCtx, builder: Rc<RefCell<PartialTx>>) -> Result<Transaction, ExErr> {
+    fn unwrap_builder(ctx: InterpCtx, builder: Rc<RefCell<PartialTx>>) -> Result<PartialTx, ExErr> {
         drop(ctx);
         Rc::try_unwrap(builder).map_err(|_| ExErr::Trap(anyhow!("builder still shared")))
-            .map(|c| c.into_inner().finish())
+            .map(|c| c.into_inner())
+    }
+    fn finish(ctx: InterpCtx, builder: Rc<RefCell<PartialTx>>) -> Result<Transaction, ExErr> {
+        Self::unwrap_builder(ctx, builder).map(|b| b.finish())
     }
 
     pub fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
         let (ctx, builder) = self.start(submitters, seed);
         for cmd in commands {
-            // A command's arguments never become leaves, so they miss the leaf path's
-            // rules entirely. Without this a client submitting a field named `offset`
-            // or `_lock` builds a transaction that only fails at commit, which is the
-            // store error those rules exist to prevent.
-            match cmd {
-                Command::Create { args, .. } | Command::Exercise { arg: args, .. } => {
-                    crate::wire::check_field_map(args).map_err(ExErr::Reject)?;
-                }
-                Command::Fetch { .. } => {}
-            }
-            match cmd {
-                Command::Create { code_ref, args } => {
-                    do_create(&ctx, code_ref, args.clone())?;
-                }
-                Command::Exercise { target, code_ref, choice, arg } => {
-                    let claim = Claim { code_ref: code_ref.clone(), choice: None };
-                    run_exercise(&ctx, target, &claim, choice, arg.clone())?;
-                }
-                Command::Fetch { target, actors } => {
-                    do_fetch(&ctx, target, actors.clone())?;
-                }
-            }
+            run_one(&ctx, cmd)?;
         }
         Self::finish(ctx, builder)
     }
@@ -290,7 +299,6 @@ impl Interpreter {
     /// to `seed` just produces a legitimately different (re-derived) transaction, and `seed` is
     /// otherwise bound into the result via the content-addressed ids it feeds.
     pub fn reinterpret(&self, tx: &Transaction) -> Result<Transaction, ExErr> {
-        use altcanton_model::transaction::Action;
         let cmds: Vec<Command> = tx.roots.iter().map(|a| match a {
             Action::Create(c) => Command::Create { code_ref: c.code_ref.clone(), args: c.arguments.clone() },
             // No code ref: an `Exercise` action does not record the target's template,
@@ -300,5 +308,37 @@ impl Interpreter {
             Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds)
+    }
+
+    /// Runs one view core: its topmost action as a command, under the node seed
+    /// the view carries for that action, against the contracts the view carries.
+    ///
+    /// `reinterpret` cannot serve this. It runs a transaction's roots, and it
+    /// derives every node seed from the transaction seed. A view carries no
+    /// transaction seed (§6.3), and its topmost action sits at a position under
+    /// a parent the recipient may not hold, so that action's seed arrives as a
+    /// given. Everything below it derives from that seed exactly as it did when
+    /// the submitter built the transaction.
+    ///
+    /// `inputs` stand in front of the interpreter's own reader, and they are the
+    /// whole subtree's inputs rather than one core's: running a core runs every
+    /// subview below it.
+    pub fn run_core(&self, node_seed: altcanton_model::Seed, command: &Command,
+        inputs: &[InputContract]) -> Result<Action, ExErr>
+    {
+        let builder = Rc::new(RefCell::new(PartialTx::for_core(node_seed)));
+        builder.borrow_mut().push_frame();
+        let reader: Rc<dyn ContractReader> = Rc::new(Layered {
+            front: Rc::new(InMemoryContracts::from_inputs(inputs)),
+            back: self.reader.clone(),
+        });
+        let ctx = InterpCtx { registry: self.registry.clone(), reader,
+            builder: builder.clone(), depth: Rc::new(Cell::new(0)) };
+        run_one(&ctx, command)?;
+        let mut actions = Self::unwrap_builder(ctx, builder)?.finish_actions();
+        match actions.len() {
+            1 => Ok(actions.pop().expect("length checked")),
+            n => Err(ExErr::Trap(anyhow!("a core run produced {n} root actions"))),
+        }
     }
 }

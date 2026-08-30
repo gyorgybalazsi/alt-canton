@@ -37,6 +37,23 @@ impl InMemoryContracts {
             active: true,
         });
     }
+    /// The contracts a view carries for its core (§6.3 item 3). They are
+    /// `active`: a view carries a contract its core consumes or reads, and
+    /// §9's check 4 is what judges activeness, against the participant's own
+    /// store rather than against this.
+    pub fn from_inputs(inputs: &[altcanton_validation::view::InputContract]) -> Self {
+        let mut map = HashMap::new();
+        for c in inputs {
+            map.insert(c.contract_id.0.clone(), ResolvedContract {
+                code_ref: c.code_ref.clone(),
+                arguments: c.arguments.clone(),
+                signatories: c.signatories.clone(),
+                observers: c.observers.clone(),
+                active: true,
+            });
+        }
+        Self { map }
+    }
 }
 
 impl ContractReader for InMemoryContracts {
@@ -58,6 +75,28 @@ impl LedgerStore for InMemoryContracts {
     }
 }
 
+/// Resolves through `front` first, then `back`. A view's input contracts stand
+/// in front of the participant's own store, because a recipient is often an
+/// informee through `actors` alone and has never stored the target (§6.3
+/// item 3).
+///
+/// Only `NotFound` falls through. A backend error means the front reader failed
+/// to answer a question it could answer, and hiding that behind the back reader
+/// would turn a fault into a wrong answer.
+pub struct Layered {
+    pub front: std::rc::Rc<dyn ContractReader>,
+    pub back: std::rc::Rc<dyn ContractReader>,
+}
+
+impl ContractReader for Layered {
+    fn resolve(&self, id: &ContractId) -> Result<ResolvedContract, ReadError> {
+        match self.front.resolve(id) {
+            Err(ReadError::NotFound) => self.back.resolve(id),
+            other => other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +111,30 @@ mod tests {
         let info = c.contract_info(&ContractId("0#0".into())).unwrap();
         assert_eq!(info.status, ContractStatus::Active);
         assert!(matches!(c.resolve(&ContractId("nope".into())), Err(ReadError::NotFound)));
+    }
+
+    struct FailingReader;
+    impl ContractReader for FailingReader {
+        fn resolve(&self, _: &ContractId) -> Result<ResolvedContract, ReadError> {
+            Err(ReadError::Backend("boom".into()))
+        }
+    }
+
+    /// A fault in the front reader must not be answered by the back one. Falling
+    /// back here would turn "I could not tell you" into "no such contract", which
+    /// is a wrong answer rather than a reported failure.
+    #[test]
+    fn layered_propagates_a_backend_error_without_falling_back() {
+        let mut back = InMemoryContracts::new();
+        back.insert("0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, &["alice"], &[]);
+        let layered = Layered {
+            front: std::rc::Rc::new(FailingReader),
+            back: std::rc::Rc::new(back),
+        };
+        match layered.resolve(&ContractId("0#0".into())) {
+            Err(ReadError::Backend(msg)) => assert_eq!(msg, "boom"),
+            Ok(_) => panic!("expected the backend error to propagate, got Ok"),
+            Err(ReadError::NotFound) => panic!("expected the backend error to propagate, got NotFound"),
+        }
     }
 }

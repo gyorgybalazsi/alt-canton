@@ -1,0 +1,100 @@
+//! `Interpreter::run_core`: one view core, under a seed the caller gives.
+
+use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::fieldmap::canonical_bytes;
+use altcanton_model::transaction::Action;
+use altcanton_model::{derive_contract_id, derive_node_seed, fm, CodeRef, ContractId, PartyId, Seed};
+use altcanton_validation::view::InputContract;
+use std::rc::Rc;
+
+fn counter_args(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
+
+fn interp() -> Interpreter {
+    Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
+}
+
+fn input(id: &str, count: i64) -> InputContract {
+    InputContract {
+        contract_id: ContractId(id.into()),
+        code_ref: CodeRef::new("counter", "Counter"),
+        signatories: vec![PartyId("alice".into())],
+        observers: vec![],
+        arguments: counter_args(count),
+    }
+}
+
+/// The core's input contract is the only place the target exists: the
+/// interpreter's own reader holds nothing. §16 names this case.
+#[test]
+fn a_core_resolves_its_target_from_the_views_inputs() {
+    let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
+        choice: "Increment".into(), arg: fm!{} };
+    let action = interp().run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 7)]).unwrap();
+    let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
+    assert_eq!(ex.target, ContractId("5#0".into()));
+    match &ex.consequences[0] {
+        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(8)),
+        _ => panic!("expected the incremented counter"),
+    }
+}
+
+/// Every id below the topmost derives from the seed the caller gave, and from
+/// nothing else. This is the property a recipient holding one subtree needs.
+#[test]
+fn a_cores_nested_create_derives_from_the_given_seed() {
+    let given = Seed([4u8; 32]);
+    let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
+        choice: "Increment".into(), arg: fm!{} };
+    let action = interp().run_core(given, &cmd, &[input("5#0", 7)]).unwrap();
+    let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
+    let created = match &ex.consequences[0] { Action::Create(c) => c, _ => panic!() };
+    let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.code_ref,
+        &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
+    assert_eq!(created.contract_id, expected);
+}
+
+/// The interpreter's own reader still answers for a contract the view does not
+/// carry. A recipient re-interpreting a core reads its own store for anything
+/// the core reaches beyond its inputs.
+#[test]
+fn the_participants_reader_answers_what_the_view_does_not_carry() {
+    let mut own = InMemoryContracts::new();
+    own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args(40), &["alice"], &[]);
+    let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
+        choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} };
+    let action = interp().with_reader(Rc::new(own))
+        .run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 0)]).unwrap();
+    let outer = match &action { Action::Exercise(e) => e, _ => panic!() };
+    let inner = match &outer.consequences[0] { Action::Exercise(e) => e, _ => panic!() };
+    assert_eq!(inner.target, ContractId("6#0".into()));
+}
+
+/// A view's input wins over the participant's own store, so a recipient
+/// re-interprets against what the submitter sent rather than against a stale
+/// copy of its own.
+#[test]
+fn a_views_input_stands_in_front_of_the_participants_reader() {
+    let mut own = InMemoryContracts::new();
+    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args(100), &["alice"], &[]);
+    let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
+        choice: "Increment".into(), arg: fm!{} };
+    let action = interp().with_reader(Rc::new(own))
+        .run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 7)]).unwrap();
+    let ex = match &action { Action::Exercise(e) => e, _ => panic!() };
+    match &ex.consequences[0] {
+        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(8)),
+        _ => panic!(),
+    }
+}
+
+/// A core's command arguments pass the same leaf rules a submitted command
+/// does. On the wire these arrive from a submitter this participant does not
+/// trust, and a field named `offset` reaching the store stops the node.
+#[test]
+fn a_core_command_with_a_reserved_field_name_is_rejected() {
+    let cmd = Command::Create { code_ref: CodeRef::new("counter", "Counter"),
+        args: fm!{"owner" => "alice", "count" => 1i64, "offset" => 2i64} };
+    let err = interp().run_core(Seed([4u8; 32]), &cmd, &[]).unwrap_err();
+    assert!(matches!(err, altcanton_execution::interp::ExErr::Reject(_)), "got {err:?}");
+}
