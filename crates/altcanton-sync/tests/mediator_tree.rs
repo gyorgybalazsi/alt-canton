@@ -1,0 +1,170 @@
+//! §10's shape and answerability checks, which run before the mediator waits.
+
+use altcanton_model::transaction::Create;
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_sync::mediator::check_tree;
+use altcanton_validation::hash::Hash;
+use altcanton_validation::informee::informee_tree;
+use altcanton_validation::reason::ReasonCode;
+use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
+    Subview, View};
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+fn create(id: &str) -> CoreKind {
+    CoreKind::Create(Create {
+        contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
+        signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{"n" => 1i64},
+    })
+}
+
+fn exercise(target: &str) -> CoreKind {
+    CoreKind::Exercise(CoreExercise {
+        target: ContractId(target.into()), choice: "Do".into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+        consuming: false,
+    })
+}
+
+/// One root view for alice, with one subview for bob.
+fn tree_views() -> Vec<View> {
+    vec![View {
+        core: vec![CoreAction { node_seed: seed(1), parent: None, kind: exercise("t") }],
+        inputs: vec![],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 0, position: 0 },
+            view: View {
+                core: vec![CoreAction { node_seed: seed(2), parent: None, kind: create("c0") }],
+                inputs: vec![],
+                informees: vec![Informee { party: p("bob"), role: Role::Confirming }],
+                threshold: 1,
+                subviews: vec![],
+            },
+        }],
+    }]
+}
+
+#[test]
+fn a_well_formed_tree_passes_every_check() {
+    assert_eq!(check_tree(&informee_tree(&tree_views(), &[p("alice")])), Ok(()));
+}
+
+/// §16's test for §18.2's unanimity. The tree declares a smaller confirming set
+/// than the matching view declares, so the informee hash the mediator computes
+/// no longer produces the view hash beside it.
+///
+/// **This test fails without §6.6's field-wise hash**, so it is the one that
+/// proves the redesign did something.
+#[test]
+fn a_tree_declaring_a_smaller_confirming_set_than_its_view_is_rejected() {
+    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    tree.views[0].informees[0].role = Role::Plain;
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+}
+
+/// §16: a tree whose parent hash does not commit to its children's hashes.
+/// §10's first check, and it gates every later one.
+#[test]
+fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
+    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    tree.views[0].subview_hashes = vec![Hash([9u8; 32])];
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+}
+
+/// §16: a tree whose declared `root_hash` does not match the hashes below it.
+#[test]
+fn a_declared_root_hash_that_does_not_match_its_tree_is_rejected() {
+    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    tree.root_hash = Hash([9u8; 32]);
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+}
+
+/// A declared root that some parent already claims is not a root. Without this
+/// the tree could name a subview as a root and every response about it would
+/// name a view the mediator placed twice.
+#[test]
+fn a_declared_root_that_a_parent_claims_is_rejected() {
+    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let child = tree.views[1].view_hash;
+    tree.root_view_hashes.push(child);
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+}
+
+/// Two parents claiming one child. Reaching this guard needs care, and the
+/// care is the point: the tree must list the child **once** while two views
+/// name its hash.
+#[test]
+fn a_view_claimed_by_two_parents_is_rejected() {
+    let mut views = tree_views();
+    // A second root view differing from the first only in its core, so the two
+    // hash differently, holding the same subview.
+    let mut second = views[0].clone();
+    second.core[0].node_seed = seed(7);
+    views.push(second);
+    let mut tree = informee_tree(&views, &[p("alice")]);
+    // The builder walks each parent and so emits the shared child twice. Remove
+    // the later entry: a repeated entry is a different fault with its own guard,
+    // and it fires first.
+    let child = tree.views[1].view_hash;
+    let dup = tree.views.iter().rposition(|v| v.view_hash == child).unwrap();
+    tree.views.remove(dup);
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+    // Both faults raise MalformedTree, so the code alone does not say which
+    // guard fired. Without this line the test goes green on the wrong one.
+    assert!(err.detail.contains("two parents"), "got: {}", err.detail);
+}
+
+/// The guard the test above has to step around. Nothing else reaches it, and a
+/// `return Err` no test reaches is the defect branch one met five times.
+#[test]
+fn a_tree_listing_one_view_twice_is_rejected() {
+    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let child = tree.views[1].clone();
+    tree.views.push(child);
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+    assert!(err.detail.contains("repeats"), "got: {}", err.detail);
+}
+
+/// §16: a declared view with no confirming party, rejected before any
+/// participant interprets it.
+#[test]
+fn a_view_with_no_confirming_party_is_rejected() {
+    let mut views = tree_views();
+    views[0].informees[0].role = Role::Plain;
+    views[0].threshold = 0;
+    let err = check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err();
+    assert_eq!(err.code, ReasonCode::UnanswerableView);
+}
+
+/// §16: a declared view whose threshold is not the count of its confirming
+/// parties, rejected the same way. §6.2 gives 3d no weights and no lower
+/// threshold.
+#[test]
+fn a_threshold_that_is_not_the_confirmer_count_is_rejected() {
+    let mut views = tree_views();
+    views[0].threshold = 2;
+    let err = check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err();
+    assert_eq!(err.code, ReasonCode::UnanswerableView);
+}
+
+/// The two codes must stay apart. §7.2 keys the mediator's aggregation on them,
+/// and a shape fault and an unanswerable view call for different operator
+/// responses.
+#[test]
+fn a_malformed_tree_and_an_unanswerable_view_report_different_codes() {
+    let mut shape = informee_tree(&tree_views(), &[p("alice")]);
+    shape.root_hash = Hash([9u8; 32]);
+    let mut views = tree_views();
+    views[0].threshold = 2;
+    assert_ne!(check_tree(&shape).unwrap_err().code,
+               check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err().code);
+}

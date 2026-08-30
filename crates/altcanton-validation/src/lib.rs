@@ -5,6 +5,7 @@ pub mod decompose;
 pub mod error;
 pub mod grounding;
 pub mod hash;
+pub mod informee;
 pub mod locks;
 pub mod partial;
 pub mod projection;
@@ -22,6 +23,7 @@ pub use error::{Rejection, RejectionReason};
 pub use grounding::{check_envelope_grounding, required_authorizers, scope_increment};
 pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, submitters_hash,
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
+pub use informee::{informee_tree, InformeeTree, InformeeView};
 pub use locks::{check_view_conflict, consumed_and_held, LockRegistry};
 pub use partial::check_root_authorization;
 pub use reason::{ReasonCode, ViewRejection};
