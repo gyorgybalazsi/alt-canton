@@ -112,6 +112,26 @@ impl ledger::Host for HostState {
     fn log(&mut self, msg: String) -> wasmtime::Result<()> { eprintln!("[guest] {msg}"); Ok(()) }
 }
 
+/// A cache from `config`, or none with a warning. A cache that cannot be
+/// opened is not fatal: it is an optimization, and a participant that refuses
+/// to start because its cache directory is unwritable is worse than one that
+/// recompiles. The warning carries no `node` field because this crate has no
+/// node identity; the caller's `participant` span supplies it when there is
+/// one. Split out from `ComponentRegistry::shared_cache` so a test can hand it
+/// a configuration that cannot open — the failure this arm exists for is
+/// otherwise reachable only by breaking the process's environment, which
+/// would bleed into every test beside it.
+fn cache_or_warn(config: CacheConfig) -> Option<Cache> {
+    match Cache::new(config) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"),
+                "no wasm compilation cache; every run recompiles its components");
+            None
+        }
+    }
+}
+
 pub struct ComponentRegistry {
     engine: Engine,
     linker: Linker<HostState>,
@@ -123,22 +143,9 @@ impl ComponentRegistry {
     /// spawns that thread, and `Interpreter::new` runs once per submitted
     /// request and once per delivered request, so a cache per registry would
     /// spawn a thread per request. Cloning a `Cache` shares the thread.
-    ///
-    /// A cache that cannot be opened is not fatal. It is an optimization, and a
-    /// participant that refuses to start because its cache directory is
-    /// unwritable is worse than one that recompiles. The warning carries no
-    /// `node` field because this crate has no node identity; the caller's
-    /// `participant` span supplies it when there is one.
     fn shared_cache() -> Option<Cache> {
         static CACHE: std::sync::OnceLock<Option<Cache>> = std::sync::OnceLock::new();
-        CACHE.get_or_init(|| match Cache::new(CacheConfig::new()) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"),
-                    "no wasm compilation cache; every run recompiles its components");
-                None
-            }
-        }).clone()
+        CACHE.get_or_init(|| cache_or_warn(CacheConfig::new())).clone()
     }
 
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
@@ -200,4 +207,20 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>) ->
     store.limiter(|s| &mut s.limits);
     store.set_fuel(FUEL_PER_CALL).expect("fuel enabled on engine");
     store
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cache that cannot open must leave the process running, slowly, rather
+    /// than stop it. The directory here is relative, which wasmtime rejects
+    /// before it touches the filesystem, so this reaches the arm without
+    /// disturbing the environment the other tests share.
+    #[test]
+    fn a_cache_that_cannot_open_yields_none_rather_than_failing() {
+        let mut config = CacheConfig::new();
+        config.with_directory("this-path-is-relative");
+        assert!(cache_or_warn(config).is_none());
+    }
 }
