@@ -65,7 +65,7 @@ fn walk_indexed(
     Ok(())
 }
 
-fn action_informees(
+pub(crate) fn action_informees(
     action: &Action,
     store: &dyn LedgerStore,
     local_sigs: &LocalIndex,
@@ -85,17 +85,36 @@ fn action_informees(
     })
 }
 
+/// The parties with authority over an action (§6.2 of the 3d design): a
+/// create's signatories, and an exercise's or fetch's target signatories
+/// together with its actors. `action_informees` says who *sees* an action and
+/// this says who *confirms* it; §6.1's fold predicate compares both at once,
+/// which is why they sit together.
+pub(crate) fn action_confirmers(
+    action: &Action,
+    store: &dyn LedgerStore,
+    local_sigs: &LocalIndex,
+) -> Result<Vec<PartyId>, StoreError> {
+    Ok(match action {
+        Action::Create(c) => dedup(c.signatories.to_vec()),
+        Action::Exercise(ex) =>
+            dedup([target_signatories(&ex.target, store, local_sigs)?, ex.actors.to_vec()].concat()),
+        Action::Fetch(f) =>
+            dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.to_vec()].concat()),
+    })
+}
+
 /// Stakeholders of a contract, as recorded on its create.
-struct LocalStakeholders {
-    signatories: Vec<PartyId>,
-    observers: Vec<PartyId>,
+pub(crate) struct LocalStakeholders {
+    pub(crate) signatories: Vec<PartyId>,
+    pub(crate) observers: Vec<PartyId>,
 }
 
 /// Contracts this transaction creates, so an action targeting one resolves its
 /// stakeholders without asking the store — the store has never heard of it.
-type LocalIndex = HashMap<String, LocalStakeholders>;
+pub(crate) type LocalIndex = HashMap<String, LocalStakeholders>;
 
-fn index_local_stakeholders(tx: &Transaction) -> LocalIndex {
+pub(crate) fn index_local_stakeholders(tx: &Transaction) -> LocalIndex {
     fn rec(actions: &[Action], out: &mut LocalIndex) {
         for a in actions {
             match a {
