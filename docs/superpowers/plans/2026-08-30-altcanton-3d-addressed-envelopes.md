@@ -111,6 +111,37 @@ test will stand on.
 
 ---
 
+## Tasks 1 to 5 are one compile unit, and the measurement waits for its end
+
+**Task 1 changes `SubmitRequest`, and three files in `altcanton-participant`'s
+library read it**: `client.rs:20`, `run.rs:85` and `submission.rs:263`. Task 5 is
+where the last of the three compiles again.
+
+**`altcanton-sync`'s dev-dependencies name `altcanton-participant`**
+(`crates/altcanton-sync/Cargo.toml`), so every `cargo test -p altcanton-sync`
+command builds that library — including one that names a single target.
+**Measured at `e401a6d`**: a `compile_error!` planted in `client.rs` makes
+`cargo test -p altcanton-sync --test sequencer_core` fail with
+`could not compile altcanton-participant (lib)`, having built `altcanton-sync`
+first.
+
+**So no `cargo test -p altcanton-sync` and no `cargo test -p altcanton-participant`
+command succeeds between Task 1 and Task 5.** `cargo test -p altcanton-proto` is
+the exception: that crate's only dev-dependency is `prost`.
+
+**What this changes.** Tasks 2, 3 and 4 keep their own commits, so a reviewer
+still reads one concern at a time. What moves is the measurement, not the work:
+**Task 5's Step 6 is the first green gate for all four tasks, and Task 5's Step 7
+is where their sabotages are measured.** Each of those steps says so where it
+stands.
+
+**This plan already accepted a broken intermediate tree** — Task 1's own step 5
+says the rest of the workspace does not compile yet. This section states how far
+that reaches, which the earlier revision had wrong: it claimed a per-target run
+inside `altcanton-sync` would work.
+
+---
+
 ## File structure
 
 **Created:**
@@ -132,7 +163,8 @@ test will stand on.
 | `crates/altcanton-proto/Cargo.toml` | Depend on `altcanton-validation`. |
 | `crates/altcanton-sync/src/sequencer.rs` | `submit` takes envelopes; the fan-out filters per subscriber; the `sequenced` event counts envelopes. |
 | `crates/altcanton-sync/src/service.rs` | Pass `req.envelopes` through. |
-| `crates/altcanton-sync/src/mediator.rs` | Import the four moved types instead of defining them. |
+| `crates/altcanton-sync/src/mediator.rs` | Re-export the four moved types instead of defining them. |
+| `crates/altcanton-proto/src/codec.rs` | Two new `CodecError` variants; `ps`, `sp` and `sp_required` widened to `pub(crate)` so a sibling module can call them. |
 | `crates/altcanton-validation/src/lib.rs` | Declare and re-export `confirmation`. |
 | `crates/altcanton-validation/src/reason.rs` | `ReasonCode::from_wire`. |
 | `crates/altcanton-participant/src/client.rs` | `submit` takes envelopes. |
@@ -341,6 +373,12 @@ async fn a_subscriber_receives_only_the_envelopes_addressed_to_it() {
 // `check_watermark` meaning what it means. A subscriber addressed nothing must
 // still see the sequence, or its next real delivery reads as an unrecoverable
 // gap.
+//
+// Bounded, because the failure mode is a hang. An actor that skips a subscriber
+// with nothing addressed to it sends `b` no message at all, and a bare
+// `b.recv().await` would then wait for ever and block the suite instead of
+// reporting. `sequencer_events.rs:98-100` records the same rule for the same
+// reason.
 #[tokio::test]
 async fn a_subscriber_addressed_nothing_still_receives_the_sequence() {
     let h = SequencerHandle::spawn(64);
@@ -350,7 +388,10 @@ async fn a_subscriber_addressed_nothing_still_receives_the_sequence() {
         .submit("s".into(), vec![Envelope::to(vec!["a".into()], vec![0xaa])])
         .await;
 
-    let m = b.recv().await.unwrap();
+    let m = tokio::time::timeout(std::time::Duration::from_secs(5), b.recv())
+        .await
+        .expect("a subscriber addressed nothing must still be delivered the sequence")
+        .unwrap();
     assert_eq!(m.sequence, seq);
     assert!(m.envelopes.is_empty(), "delivered, carrying nothing");
 }
@@ -386,7 +427,10 @@ Adapt the three existing tests in this file to the new signature. Each submitted
 - [ ] **Step 2: Run the tests and watch them fail**
 
 Run: `cargo test -p altcanton-sync --test sequencer_core`
-Expected: FAIL to compile — `submit` still takes `Vec<u8>`.
+Expected: FAIL to compile, for two reasons at once. `submit` still takes
+`Vec<u8>`, and `altcanton-participant`'s library — a dev-dependency of this
+crate — no longer compiles against Task 1's `SubmitRequest`. Read the
+compile-unit section above.
 
 - [ ] **Step 3: Change the actor**
 
@@ -462,26 +506,50 @@ The `sequenced` event moved above the fan-out and changed its fields. That is
 Task 3's assertion; write it here because the fields no longer exist to read off
 a shared `msg`.
 
-- [ ] **Step 4: Run the tests and watch them pass**
+- [ ] **Step 4: The green run waits for Task 5**
 
-Run: `cargo test -p altcanton-sync --test sequencer_core`
-Expected: 7 passed (3 existing, 4 new). Other targets in this crate do not
-compile yet; Task 4 fixes them.
+Nothing in `altcanton-sync` builds until `altcanton-participant`'s library does,
+and Task 5 is where that happens. **Task 5's Step 6 is this task's green gate**,
+and it expects 7 passed here — 3 existing and 4 new.
 
-- [ ] **Step 5: Prove each new test can fail**
+Do not run `cargo test -p altcanton-sync` now. It fails on
+`altcanton-participant`, which says nothing about this task's code.
+
+- [ ] **Step 5: Prove each new test can fail — measured at Task 5's Step 7**
 
 Four sabotages, one at a time, each reverted before the next. Record the red set
-for each in the pull request.
+for each in the pull request. **They run after Task 5's gate is green**, because
+a sabotage needs a green baseline to move away from, and there is none until
+then. The table is here, beside the code it sabotages.
 
-| Sabotage | Expected red |
+Measure each with `cargo test -p altcanton-sync --test sequencer_core`, and
+report the red set for that target. **A workspace run reddens far more and
+measures nothing**: every 3a path submits a broadcast, so rows 1, 2 and 4 reach
+`sequencing_grpc`, `wire_smoke`, `apply_loop`, `apply_events` and
+`e2e_multi_participant` as well.
+
+| Sabotage | Expected red, in `sequencer_core` |
 |---|---|
-| `addressed_to` returns `envelopes.to_vec()` unfiltered | `a_subscriber_receives_only_the_envelopes_addressed_to_it` alone |
-| `addressed_to` drops the `e.recipients.is_empty()` disjunct | `an_empty_recipient_list_reaches_every_subscriber`, plus the three adapted 3a tests |
-| `subs.retain` skips a subscriber whose filtered list is empty | `a_subscriber_addressed_nothing_still_receives_the_sequence` alone |
-| The actor assigns `next += 1` per envelope rather than per batch | `one_sequence_covers_a_whole_batch` alone |
+| `addressed_to` returns `envelopes.to_vec()` unfiltered | `a_subscriber_receives_only_the_envelopes_addressed_to_it` **and** `a_subscriber_addressed_nothing_still_receives_the_sequence` |
+| `addressed_to` drops the `e.recipients.is_empty()` disjunct | `an_empty_recipient_list_reaches_every_subscriber` **and** `monotonic_gap_free_and_delivered_equals_assigned` |
+| `subs.retain` keeps a subscriber whose filtered list is empty but try-sends it nothing | `a_subscriber_addressed_nothing_still_receives_the_sequence` alone |
+| The actor emits one `SequencedMessage` per envelope, each with its own sequence | `one_sequence_covers_a_whole_batch` **and** `a_subscriber_receives_only_the_envelopes_addressed_to_it` |
 
-Each must redden only the tests named. A sabotage that reddens more means the
-tests are not isolating their own claim.
+Each must redden exactly the tests named — no more, and no fewer.
+
+**Three rows name two tests, and the second name is the correction.** An earlier
+revision claimed each row isolated one test, and three of the four claims were
+false. Row 1: an unfiltered fan-out hands `b` an envelope addressed to `a`, so
+`assert!(m.envelopes.is_empty())` fails too. Row 2: with the broadcast disjunct
+gone, `two_subscribers_agree_on_total_order` stays **green** — both subscribers
+receive empty lists, so their keys still agree — and
+`slow_subscriber_dropped_others_proceed` never reads a payload, so it stays green
+as well; the one adapted 3a test that moves is
+`monotonic_gap_free_and_delivered_equals_assigned`, which indexes
+`envelopes[0]`. Row 4: read as `next += envelopes.len()`, every assertion still
+holds and **nothing** reddens, which is why the row now names the per-envelope
+message split instead; that split leaves `b`'s first message empty, so the
+addressing test moves with it.
 
 - [ ] **Step 6: Commit**
 
@@ -509,26 +577,34 @@ off a moved `msg`. This task pins it.
 In `crates/altcanton-sync/tests/sequencer_events.rs`, change both `h.submit`
 calls to pass `vec![Envelope::broadcast(vec![i])]` and
 `vec![Envelope::broadcast(vec![99])]`, importing `altcanton_proto::Envelope`.
-Inside the single test, beside the existing `sequenced` assertions, add:
+
+The file already binds `sequenced` at line 77, from `first_pass`, and already
+asserts `bytes` at line 81. Add one line directly below that assertion, reusing
+that binding:
 
 ```rust
     // A reader of a 3d trace has to see how wide a batch was, not only how many
     // bytes it carried. One confirmation request is one sequence and many
     // envelopes, so the count is what says the request was addressed at all.
-    let sequenced = with_message(&events, "sequenced");
     assert_eq!(sequenced[0]["fields"]["envelopes"], 1);
-    assert_eq!(sequenced[0]["fields"]["bytes"], 1);
 ```
 
-- [ ] **Step 2: Run the test**
+**Do not re-bind `sequenced` and do not repeat the `bytes` assertion.** `events`
+is a function in this file (`sequencer_events.rs:30`), not a variable, so
+`with_message(&events, ...)` does not compile, and a second `bytes` assertion
+duplicates line 81.
 
-Run: `cargo test -p altcanton-sync --test sequencer_events`
-Expected: PASS.
+- [ ] **Step 2: The run waits for Task 5**
 
-- [ ] **Step 3: Prove it can fail**
+`cargo test -p altcanton-sync --test sequencer_events` does not build yet, for
+the reason the compile-unit section gives. **Task 5's Step 6 runs it**, and
+expects this file's single test to pass.
+
+- [ ] **Step 3: Prove it can fail — measured at Task 5's Step 7**
 
 Delete the `envelopes = envelopes.len(),` line from the `sequenced` event in
-`sequencer.rs`. Expected red: this test alone. Restore it.
+`sequencer.rs`. Expected red: this test alone, across the whole
+`altcanton-sync` group. Restore it.
 
 - [ ] **Step 4: Commit**
 
@@ -554,9 +630,26 @@ git commit -m "Report how wide a sequenced batch was, not only its bytes"
 - [ ] **Step 1: Adapt the two test files**
 
 In `crates/altcanton-sync/tests/sequencing_grpc.rs`: import `Envelope`, change
-the `SubmitRequest { sender: "S".into(), payload: vec![i] }` literal to
-`envelopes: vec![Envelope::broadcast(vec![i])]`, and change the `key` closure to
-map over `m.envelopes` exactly as Task 2's did.
+the `SubmitRequest { sender: "S".into(), payload: vec![i] }` literal at line 52
+to `envelopes: vec![Envelope::broadcast(vec![i])]`, and change the `key` closure
+at line 70 to map over `m.envelopes` exactly as Task 2's did.
+
+**This file holds a second test, and it also stops compiling.**
+`participant_client_submit_delivered_over_grpc` calls the helper whose signature
+Step 3 changes. Line 98 becomes:
+
+```rust
+    let seq = participant::submit(&mut pc, "P".into(), vec![Envelope::broadcast(vec![42])])
+        .await
+        .unwrap();
+```
+
+and line 104's `assert_eq!(m.payload, vec![42])` becomes:
+
+```rust
+    assert_eq!(m.envelopes.len(), 1);
+    assert_eq!(m.envelopes[0].payload, vec![42]);
+```
 
 In `crates/altcanton-sync/tests/wire_smoke.rs`: the same for the one
 `SubmitRequest`, and `assert_eq!(msg.payload, vec![9])` becomes:
@@ -569,7 +662,8 @@ In `crates/altcanton-sync/tests/wire_smoke.rs`: the same for the one
 - [ ] **Step 2: Run them and watch them fail**
 
 Run: `cargo test -p altcanton-sync --test sequencing_grpc --test wire_smoke`
-Expected: FAIL to compile — `SubmitRequest` has no `payload`.
+Expected: FAIL to compile. `SubmitRequest` has no `payload`, and
+`altcanton-participant`'s library does not build either.
 
 - [ ] **Step 3: Change the service and the client**
 
@@ -618,10 +712,11 @@ broadcast envelope, which is what 3a's payload always was:
             bytes = m.envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),
 ```
 
-- [ ] **Step 4: Run them and watch them pass**
+- [ ] **Step 4: The green run waits for Task 5**
 
-Run: `cargo test -p altcanton-sync --test sequencing_grpc --test wire_smoke`
-Expected: PASS. `altcanton-participant` still does not compile; Task 5 fixes it.
+`altcanton-participant`'s library still does not compile, and Task 5 fixes it.
+**Task 5's Step 6 is this task's green gate**, and it expects both targets to
+pass there.
 
 - [ ] **Step 5: Commit**
 
@@ -647,7 +742,19 @@ The submission service keeps broadcasting one envelope holding an encoded
 `Transaction`. Addressing real views is PR B's work. What lands here is the
 empty-delivery rule §11 needs, and the test that proves the watermark survives it.
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Give `a_create` a contract id**
+
+`a_create()` hardcodes `c0` (`apply_loop.rs:43`), and this task's test needs two
+creates in one store. A second `c0` is refused by the duplicate-contract gate
+(`altcanton-view/src/pipeline.rs:176-186`), which publishes
+`ApplyOutcome::Rejected` rather than `Applied`.
+
+Change the signature to `fn a_create(cid: &str) -> Transaction`, use `cid` for
+`contract_id`, and update the two existing callers — `apply_loop.rs:89` and
+`apply_loop.rs:119` — to `a_create("c0")`. `apply_events.rs` already carries this
+exact shape, so the two files match afterwards.
+
+- [ ] **Step 2: Write the failing test**
 
 Add to `crates/altcanton-participant/tests/apply_loop.rs`. It follows
 `every_applied_sequence_is_published_to_subscribers` exactly: `start_sequencer`,
@@ -659,10 +766,18 @@ Add to `crates/altcanton-participant/tests/apply_loop.rs`. It follows
 /// of sequences keeps applying: its watermark advances across them, so a later
 /// real delivery is not read as a gap.
 ///
-/// Without the empty arm in `apply_stream`, this node's watermark stays at 0
-/// while the sequencer assigns 0, 1 and 2 to envelopes addressed elsewhere.
-/// Sequence 3 then reads as a hole and `check_watermark` stops the node, which
-/// is the defect §11 records and §19 point 1 is the decision behind.
+/// **Sequence 0 is what arms this test, and without it the test cannot fail.**
+/// `check_watermark` exempts a fresh store from its gap check: `applied_seq`
+/// reads -1 until something is applied, and the gap branch is guarded by
+/// `applied >= 0` (`altcanton-view/src/pipeline.rs:208-243`,
+/// `altcanton-view/src/store.rs:76-92`). A test that sent only the three empty
+/// deliveries would meet that exemption on its next real delivery, apply it, and
+/// stay green with the empty arm deleted.
+///
+/// With sequence 0 applied first, the watermark is 0. Delete the empty arm's
+/// `skip` and sequence 4 arrives against a watermark of 0, which is the hole
+/// `check_watermark` refuses. The node stops, the apply loop drops the broadcast
+/// sender, and `rx.recv()` returns a closed-channel error rather than an outcome.
 #[tokio::test(flavor = "multi_thread")]
 async fn empty_deliveries_do_not_read_as_a_gap() {
     let addr = start_sequencer().await;
@@ -679,6 +794,23 @@ async fn empty_deliveries_do_not_read_as_a_gap() {
         outcomes,
     ));
 
+    // Sequence 0 applies, which moves the watermark off -1 and arms the gap
+    // check for everything below.
+    client::submit(
+        &mut c,
+        "p1".into(),
+        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
+    )
+    .await
+    .unwrap();
+    let (first, outcome) =
+        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("the first delivery must apply")
+            .unwrap();
+    assert_eq!(first, 0);
+    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
+
     // Three sequences addressed to a subscriber that is not this one. Each
     // reaches p1 as a delivery with an empty envelope list.
     for _ in 0..3 {
@@ -689,29 +821,29 @@ async fn empty_deliveries_do_not_read_as_a_gap() {
     let seq = client::submit(
         &mut c,
         "p1".into(),
-        vec![Envelope::broadcast(codec::encode_bytes(&a_create()))],
+        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c1")))],
     )
     .await
     .unwrap();
-    assert_eq!(seq, 3, "the three empty deliveries were sequenced 0, 1 and 2");
+    assert_eq!(seq, 4, "the three empty deliveries were sequenced 1, 2 and 3");
 
     let (got_seq, outcome) =
         tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
             .await
-            .expect("the fourth delivery must apply, not stop the node")
+            .expect("the fifth delivery must apply, not stop the node")
             .unwrap();
     assert_eq!(got_seq, seq);
     assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
 }
 ```
 
-- [ ] **Step 2: Run it and watch it fail**
+- [ ] **Step 3: Run it and watch it fail**
 
 Run: `cargo test -p altcanton-participant --test apply_loop empty_deliveries -- --test-threads=1`
 Expected: FAIL to compile — `submit` takes envelopes and `run.rs` still reads
 `msg.payload`.
 
-- [ ] **Step 3: Change the apply loop**
+- [ ] **Step 4: Change the apply loop**
 
 In `crates/altcanton-participant/src/run.rs`, add a helper above `apply_stream`.
 Three arms now need the same bookkeeping, and the store-error handling was
@@ -791,34 +923,83 @@ In `crates/altcanton-participant/src/submission.rs:263`:
             .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
 ```
 
-- [ ] **Step 4: Adapt the other three test files**
+- [ ] **Step 5: Adapt the other three test files**
 
 `crates/altcanton-participant/tests/apply_events.rs` — three `client::submit`
-calls; wrap each payload in `vec![Envelope::broadcast(...)]`.
+calls, at lines 123, 132 and 139; wrap each payload in
+`vec![Envelope::broadcast(...)]`. Add `Envelope` to its
+`use altcanton_proto::{codec, SequencerServer};` line.
 
 `crates/altcanton-participant/tests/apply_loop.rs:87` — the raw `SubmitRequest`
 literal gains `envelopes: vec![Envelope::broadcast(...)]`; line 119's
-`client::submit` wraps the same way.
+`client::submit` wraps the same way. Both already read `a_create("c0")` after
+Step 1.
 
 `crates/altcanton-view/tests/e2e_multi_participant.rs:155` — the `SubmitRequest`
 literal, the same way. Line 56's `codec::decode_bytes(&msg.payload)` becomes
-`codec::decode_bytes(&msg.envelopes[0].payload)`.
+`codec::decode_bytes(&msg.envelopes[0].payload)`. Add `Envelope` to its
+`use altcanton_proto::{...}` line at line 12.
 
-- [ ] **Step 5: Run the groups and watch them pass**
+- [ ] **Step 6: The green gate for Tasks 2 through 5**
+
+The workspace compiles again from here, so this is the first run that measures
+anything. It gates four tasks, not one.
 
 ```sh
+cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant
 cargo test -p altcanton-participant -- --test-threads=1
 cargo test -p altcanton-view -- --test-threads=3
 ```
-Expected: participant 35 passed (34 plus the new one), view 23 passed.
 
-- [ ] **Step 6: Prove the new test can fail**
+Expected:
 
-Replace the `[]` arm's `skip(...)` call with `continue;` alone. Expected red:
-`empty_deliveries_do_not_read_as_a_gap` alone, with a sequence-gap error naming
-sequences 0 through 2. Restore it.
+| Target | Expected | Whose |
+|---|---|---|
+| `altcanton-proto --test generated_types` | 2 passed | Task 1 |
+| `altcanton-sync --test sequencer_core` | 7 passed (3 existing, 4 new) | Task 2 |
+| `altcanton-sync --test sequencer_events` | 1 passed | Task 3 |
+| `altcanton-sync --test sequencing_grpc`, `--test wire_smoke` | 2 and 1 passed | Task 4 |
+| `altcanton-participant` group | 35 passed (34 plus the new one) | Task 5 |
+| `altcanton-view` group | 23 passed, unchanged | Task 5 |
 
-- [ ] **Step 7: Commit**
+The workspace group reads 448 + 5 = **453** here: Task 1's one new test and Task
+2's four. Tasks 6 to 9 take it the rest of the way to 466.
+
+`apply_loop.rs` now starts seven Neo4j containers rather than six, one per test,
+which is why the participant group runs at one thread.
+
+**A target that does not reach its number is a finding for the task that owns
+it.** Say which, before running any sabotage.
+
+- [ ] **Step 7: Prove every new test can fail — Tasks 2, 3 and 5**
+
+Nine sabotages, one at a time, each reverted before the next. They wait until
+here because a sabotage needs a green baseline, and Step 6 is the first one.
+
+**Task 2's four**, from its Step 5 table, measured with
+`cargo test -p altcanton-sync --test sequencer_core`.
+
+**Task 3's one**, from its Step 3, measured with
+`cargo test -p altcanton-sync` — expected red is
+`the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropped`
+alone, across the whole group.
+
+**Task 5's own.** Delete the `skip(&store, &id, msg.sequence).await?;` line from
+the `[]` arm, leaving its `continue;`. Expected red:
+`empty_deliveries_do_not_read_as_a_gap` alone. The failure is the closed
+broadcast channel, and `check_watermark` writes the reason: a `sequence gap`
+error naming sequences 1 through 3. Restore it. Run it with
+`cargo test -p altcanton-participant --test apply_loop -- --test-threads=1`.
+
+**Confirm each red's message, not only its colour.** Task 5's red must say
+`sequence gap`; anything else means the test failed for another reason and the
+arm it guards is still unproven.
+
+Record all nine red sets in the pull request. Tasks 4, 6, 7, 8 and 9 keep their
+own sabotage steps where they stand, because each of those runs after the tree
+compiles.
+
+- [ ] **Step 8: Commit**
 
 ```bash
 git add crates/altcanton-participant/src/run.rs crates/altcanton-participant/src/submission.rs crates/altcanton-participant/tests/apply_loop.rs crates/altcanton-participant/tests/apply_events.rs crates/altcanton-view/tests/e2e_multi_participant.rs
@@ -916,15 +1097,34 @@ alphabetical position and a re-export beside the others:
 pub use confirmation::{ConfirmationResponse, CountedResponse, Verdict, ViewResponse};
 ```
 
-In `crates/altcanton-sync/src/mediator.rs`, delete the four definitions and add
-them to the crate's existing `use altcanton_validation::{...}` line.
+In `crates/altcanton-sync/src/mediator.rs`, delete the four definitions and
+re-export them from their new home:
+
+```rust
+pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse, Verdict,
+    ViewResponse};
+```
+
+**It must be `pub use`, not `use`.** Three readers depend on the old path.
+`crates/altcanton-sync/src/lib.rs:14` re-exports all four through
+`pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse, Ignored, Verdict, ViewResponse}`,
+and both `tests/mediator_events.rs:9` and `tests/mediator_aggregation.rs:5`
+import them from `altcanton_sync::mediator`. A private `use` is invisible outside
+the module, so it would break the crate's own public API and both test files. The
+`pub use` keeps every one of those paths resolving, which is what makes the claim
+below true.
+
+There is no single `use altcanton_validation::{...}` line to extend.
+`mediator.rs` imports four separate module paths, at lines 8, 10, 11 and 12. This
+is a fifth line beside them.
 
 - [ ] **Step 5: Run the groups and watch them pass**
 
 Run: `cargo test -p altcanton-validation && cargo test -p altcanton-sync`
 Expected: both green, with the same counts as before plus the two new
-`reason.rs` tests. Nothing in `altcanton-sync`'s mediator tests changes: the
-types are the same types at a new path.
+`reason.rs` tests. Nothing in `altcanton-sync`'s mediator tests changes, because
+Step 4's `pub use` keeps `altcanton_sync::mediator::ViewResponse` and its three
+siblings resolving: the types are the same types at a path that still answers.
 
 - [ ] **Step 6: Prove the new tests can fail**
 
@@ -1119,6 +1319,11 @@ compiles once:
 altcanton-validation = { path = "../altcanton-validation" }
 ```
 
+**This edits `Cargo.lock`**, which this repository commits, so the commit below
+stages it. `altcanton-validation` depends only on `altcanton-model`, `serde`,
+`sha2` and `thiserror`, so nothing here closes a cycle back onto
+`altcanton-proto`.
+
 - [ ] **Step 5: Run the test and watch it pass**
 
 Run: `cargo test -p altcanton-proto --test confirmation_wire`
@@ -1127,7 +1332,7 @@ Expected: 1 passed.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add crates/altcanton-proto/proto/confirmation.proto crates/altcanton-proto/build.rs crates/altcanton-proto/src/lib.rs crates/altcanton-proto/Cargo.toml crates/altcanton-proto/tests/confirmation_wire.rs
+git add crates/altcanton-proto/proto/confirmation.proto crates/altcanton-proto/build.rs crates/altcanton-proto/src/lib.rs crates/altcanton-proto/Cargo.toml Cargo.lock crates/altcanton-proto/tests/confirmation_wire.rs
 git commit -m "Define the confirmation protocol's messages"
 ```
 
@@ -1138,7 +1343,7 @@ git commit -m "Define the confirmation protocol's messages"
 **Files:**
 - Create: `crates/altcanton-proto/src/confirmation.rs`
 - Modify: `crates/altcanton-proto/src/lib.rs`
-- Modify: `crates/altcanton-proto/src/codec.rs` (two new `CodecError` variants)
+- Modify: `crates/altcanton-proto/src/codec.rs` (two new `CodecError` variants; `ps`, `sp` and `sp_required` widened to `pub(crate)`)
 - Test: `crates/altcanton-proto/tests/confirmation_wire.rs`
 
 **Interfaces:**
@@ -1349,10 +1554,39 @@ one concept.
             CodecError::UnknownReasonCode(c) => write!(f, "reason code `{c}` is not in the closed set"),
 ```
 
+**Widen three helpers in the same file, from private to `pub(crate)`.** `ps`,
+`sp` and `sp_required` sit at `codec.rs:54-56` and are private today.
+`confirmation.rs` is a sibling module, not a child, so a private `fn` in `codec`
+is out of its reach and Step 4 cannot call any of the three. `args_to_proto` and
+`proto_to_args` are already `pub` and need no change.
+
+```rust
+pub(crate) fn ps(v: &[PartyId]) -> Vec<String> { ... }
+pub(crate) fn sp(v: &[String]) -> Vec<PartyId> { ... }
+pub(crate) fn sp_required(v: &[String], path: &'static str) -> Result<NonEmpty<PartyId>, CodecError> { ... }
+```
+
+`pub(crate)` rather than `pub`: nothing outside this crate converts a party list,
+and the three are helpers rather than interface.
+
 - [ ] **Step 4: Write the codec**
 
 Create `crates/altcanton-proto/src/confirmation.rs`. The module maps
-`altcanton-validation`'s types to `confirmation.proto` and back. Its header:
+`altcanton-validation`'s types to `confirmation.proto` and back.
+
+**Ten names appear on both sides**: `ViewEnvelope`, `TopView`, `AncestorStep`,
+`Informee`, `InputContract`, `Subview`, `ConfirmationResponse`, `ViewResponse`,
+`Verdict` and `CountedResponse`. Import the model's names bare and reach the
+wire's through one alias, exactly as the test file already does:
+
+```rust
+use crate::confirmation_proto as conf;
+```
+
+Then `ViewEnvelope` is always the model's and `conf::ViewEnvelope` is always the
+wire's, which is what the signatures below assume. Never import a wire type bare.
+
+Its header:
 
 ```rust
 //! Model <-> proto conversion for the confirmation protocol (§7.2).
@@ -1376,13 +1610,22 @@ maps, reused from `crate::codec`:
 - `fn seed_of(b: &[u8]) -> Result<Seed, CodecError>`, reusing `codec.rs`'s
   32-byte rule and `BadSeedLength`.
 - `informee` and `informee_of`: `Role::Confirming` maps to `confirming: true`.
-- `input_contract` and `input_contract_of`, reusing `codec.rs`'s `CodeRef`
-  helpers.
+- `input_contract` and `input_contract_of`. **`codec.rs` has no `CodeRef`
+  helper.** It inlines the conversion twice, at `codec.rs:129-132` and
+  `codec.rs:159-162`. Write a local `code_ref`/`code_ref_of` pair here, because
+  this module converts one in each direction and a name beats a third and fourth
+  inline copy. `code_ref_of` reports `MissingField("InputContract.code_ref")`,
+  which is what `codec.rs:159` already does for `Create.code_ref`.
 - `core_exercise` and `core_exercise_of`, the latter using
   `sp_required(&p.actors, "CoreExercise.actors")`.
 - `core_action` and `core_action_of`. `parent: Option<Anchor>` maps to
   `has_parent` plus the two `uint32` fields, per §7.2. On decode, `has_parent ==
-  false` yields `None` whatever the two numbers hold.
+  false` yields `None` whatever the two numbers hold. A missing `kind` reports
+  `MissingField("CoreAction.kind")`, which is the string the test names.
+- **Three model fields are `usize` against a `uint32` on the wire**, so both
+  directions cast: `Anchor.core_index` (`view.rs:65`), `View.threshold`
+  (`view.rs:96`) and `InformeeView.threshold` in Task 9. `Anchor.position` is
+  already a `u32`.
 - `full_view` and `full_view_of`, recursing through `Subview`.
 - `ancestor_step` and `ancestor_step_of`, mapping `FieldHashes`'s four fields.
 - `encode_view_envelope`, `decode_view_envelope`, and the two `_bytes` wrappers
@@ -1650,9 +1893,25 @@ grep 'test result' /tmp/g*.log | grep -v '0 filtered out'
 Expected: empty. A non-empty line means a test spawned a child test binary whose
 own result line joined the log.
 
-Expected counts: workspace 448 plus the new proto, sync and validation tests;
-participant 35; store 18; view 23; ledger 6; contracts 8. State the exact total
-at the commit measured.
+Expected counts, computed from the tasks above:
+
+| Group | Baseline | Delta | Expected |
+|---|---|---|---|
+| workspace | 448 | +18 | **466** |
+| participant | 34 | +1 | **35** |
+| store | 18 | 0 | 18 |
+| view | 23 | 0 | 23 |
+| ledger | 6 | 0 | 6 |
+| contracts | 8 | 0 | 8 |
+| **total** | **537** | **+19** | **556** |
+
+The workspace delta is proto +12, sync +4 and validation +2. Proto's twelve are
+one new test in `generated_types.rs`, which goes from one to two, and eleven in
+the new `confirmation_wire.rs` — one from Task 7, five from Task 8 and five from
+Task 9. Sync's four are `sequencer_core.rs`'s. Validation's two are `reason.rs`'s.
+
+**A number other than 556 is a finding, not a rounding.** Say which group moved
+and why before going further.
 
 - [ ] **Step 3: Lint**
 
@@ -1677,7 +1936,9 @@ just sabotage
 git diff --stat HANDOVER.md
 ```
 No test this branch adds calls `create_args` or `exercise_args`, so no cell
-should move. If one does, say which and why; do not edit a cell by hand.
+should move. If one does, say which and why; do not edit a cell by hand. The
+recipe refuses to start when `crates/altcanton-contract/src/lib.rs` has
+uncommitted changes; nothing on this branch touches that file.
 
 ```sh
 just neo4j-layer3-stop
@@ -1691,8 +1952,9 @@ and outcomes must match a run before this branch.
 
 - [ ] **Step 5: Update the two documents**
 
-`CLAUDE.md` — under Architecture Notes, add one line to the `altcanton-proto`
-row's description: the crate now depends on `altcanton-validation`, because the
+`CLAUDE.md` — under Architecture Notes, extend the `altcanton-proto` row at line
+220. It reads `The protobuf wire and its codec. Decoding is the untrusted path.`
+Add that the crate now depends on `altcanton-validation`, because the
 confirmation codec maps that crate's types.
 
 `HANDOVER.md` — rewrite "Where things stand" and "What is next" for this branch.
@@ -1705,6 +1967,88 @@ sabotage result, and the statement that **issue #56 does not close here**.
 git add HANDOVER.md CLAUDE.md
 git commit -m "Hand off the wire, with the counts it was measured at"
 ```
+
+---
+
+## Corrections after verification
+
+**This plan was checked against the tree at `e401a6d` before any task ran.**
+Thirteen defects came out of that pass. Six of them would have stopped a build or
+a run. They are fixed above; they are listed here so a reviewer can see what the
+prose alone did not catch.
+
+**Three of the thirteen are the ones worth reading.** Each was a sentence that
+read as true and was not, and each was settled by opening the thing the sentence
+named.
+
+1. **`empty_deliveries_do_not_read_as_a_gap` could not fail** (Task 5). The
+   original test sent three empty deliveries to a fresh store and then a real one
+   at sequence 3. `check_watermark` exempts a fresh store from its gap check:
+   `applied_seq` reads -1 until something is applied, and the gap branch is
+   guarded by `applied >= 0`
+   (`altcanton-view/src/pipeline.rs:208-243`, `altcanton-view/src/store.rs:76-92`).
+   Deleting the arm the test exists to guard would have left it green. The test now
+   applies sequence 0 first, which moves the watermark to 0 and arms the check.
+   A second create needs a second contract id, so `a_create` gains one.
+
+2. **Moving the four response types breaks `altcanton-sync`'s public API**
+   (Task 6). The plan said "nothing in `altcanton-sync`'s mediator tests changes".
+   `lib.rs:14` re-exports all four through `pub use mediator::{...}`, and two test
+   files import them from `altcanton_sync::mediator`. A plain `use` is private, so
+   the claim held only if the import was a `pub use`. It says `pub use` now.
+
+3. **No `cargo test -p altcanton-sync` command runs between Task 1 and Task 5**,
+   so Tasks 2, 3 and 4 each named a green run that could not happen.
+   `altcanton-sync`'s dev-dependencies name `altcanton-participant`, whose
+   library reads the `SubmitRequest` Task 1 changes. **Measured**: a
+   `compile_error!` planted in `client.rs` makes
+   `cargo test -p altcanton-sync --test sequencer_core` fail with
+   `could not compile altcanton-participant (lib)`, after building
+   `altcanton-sync` itself. The green gate and the sabotages for all four tasks
+   now sit at Task 5's Steps 6 and 7, and a new section above states how far the
+   broken tree reaches.
+
+**The other ten.**
+
+4. **Task 3's snippet did not compile.** It bound `let sequenced = with_message(&events, ...)`,
+   but `events` is a function in that file (`sequencer_events.rs:30`) and
+   `sequenced` is already bound at line 77. It also repeated the `bytes`
+   assertion line 81 already makes.
+5. **Task 4 missed a second test.** `participant_client_submit_delivered_over_grpc`
+   (`sequencing_grpc.rs:84`) calls the helper whose signature Task 4 changes, at
+   lines 98 and 104.
+6. **`ps`, `sp` and `sp_required` are private** (`codec.rs:54-56`). Task 8 said to
+   reuse them from a sibling module, which Rust does not allow. They are
+   `pub(crate)` now.
+7. **`codec.rs` has no `CodeRef` helper.** Task 8 said to reuse one. The
+   conversion is inlined at `codec.rs:129-132` and `codec.rs:159-162`.
+8. **Three of Task 2's four sabotage rows named the wrong red set**, and one of
+   them reddened nothing at all. Each row now names every test it moves, and the
+   row that measured nothing is replaced.
+9. **`a_subscriber_addressed_nothing_still_receives_the_sequence` hung rather
+   than failed** under its own sabotage. It carries a bounded timeout now, which
+   is the rule `sequencer_events.rs:98-100` already states.
+10. **Task 10 gave no expected total.** It gives 556, with the per-group deltas.
+11. **Task 7's commit omitted `Cargo.lock`.** Adding `altcanton-validation` to
+    `altcanton-proto` rewrites that file, and this repository commits it.
+12. **Ten type names appear on both sides of the codec** — `ViewEnvelope`,
+    `TopView`, `AncestorStep`, `Informee`, `InputContract`, `Subview`,
+    `ConfirmationResponse`, `ViewResponse`, `Verdict` and `CountedResponse`. Task
+    8 now fixes one convention: the model's name bare, the wire's behind `conf::`.
+13. **Three model fields are `usize` against a `uint32` on the wire** —
+    `Anchor.core_index`, `View.threshold` and `InformeeView.threshold`. Task 8
+    names the casts rather than leaving them to be found by a compiler.
+
+**What the pass confirmed rather than corrected.** The baseline is real: a run of
+the workspace group at `e401a6d` reads 448 passed with no inflated result line,
+and `cargo clippy --workspace --all-targets` carries exactly seven warning
+locations, in `altcanton-ledger`, `altcanton-view` and `altcanton-execution`. No
+dependency cycle follows from `altcanton-proto` depending on
+`altcanton-validation`: that crate depends only on `altcanton-model`, `serde`,
+`sha2` and `thiserror`. Cross-package proto references resolve, because prost
+emits `super::transaction::Create` and `pub mod transaction` sits at the crate
+root — `participant.proto` already does this. Every type, field and function the
+tasks name exists with the shape claimed.
 
 ---
 
