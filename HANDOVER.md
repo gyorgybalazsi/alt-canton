@@ -9,11 +9,23 @@ this file is short.
 
 ## Where things stand — 2026-08-30
 
-**3d's second branch is built, at `d816910` on `feature/3d-mediator-and-verdict`.** Ten tasks
-built it. Execution found corrections in nine of them. The plan's "Corrections after execution"
+**3d's second branch is open as PR #70, at `205a917` on `feature/3d-mediator-and-verdict`.** Ten
+tasks built it. Execution found corrections in nine of them. The plan's "Corrections after execution"
 section, in `docs/superpowers/plans/2026-08-30-altcanton-3d-mediator-and-verdict.md`, carries all
 eleven. Every task adds library code. **Nothing in a process calls any of it yet.** Branch three
 wires it to the sequencer and the participants.
+
+**A whole-branch review ran after the ten tasks, and it earned its seat.** Each task review reads
+one task, so none of them could see a seam. The whole-branch review found one correctness defect
+and three lesser ones. **`check_tree` accepted an informee tree with zero views**, because the
+declared and unclaimed root sets were then both empty and equal, and the root hash over an empty
+list verified. `Aggregator` treated an empty wait-set as satisfied. The two together settled an
+approve with no confirmations at all. That is the hole §10's answerability check exists to close,
+one level up. It is closed now in both places, because nothing enforces the ordering between them.
+
+The other three were a check raising another check's reason code, two unraised codes the documents
+had miscounted, and the two unenforced orderings named under "What is next". One fix wave closed
+all four.
 
 Module by module: `altcanton-model::canon` is the length-prefixed canonical byte writer `ids.rs`
 set the convention for, now the one copy every hash in the project goes through.
@@ -125,7 +137,8 @@ mediator together on branch three is what has to run them in this order.
   sent `[reject, approve]` in one batch would otherwise misread the outcome. It would see its
   missing approve as a dropped response, not as a batch the aggregator stopped reading early.
 
-**Four deferred findings, left for the final whole-branch review to triage.**
+**Four deferred findings the whole-branch review triaged, and cleared to ship.** Each was raised
+by a task review and held back for a reviewer who could see the branch whole. None blocks a merge.
 
 - `canon.rs` writes `put_bytes` and `put_code_ref` as three-line blocks where `fieldmap.rs` keeps
   two-statement bodies on one line — inherited from the plan's own template code.
