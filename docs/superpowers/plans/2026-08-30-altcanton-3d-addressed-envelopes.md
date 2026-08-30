@@ -1394,8 +1394,18 @@ git commit -m "Define the confirmation protocol's messages"
 
 Add to `crates/altcanton-proto/tests/confirmation_wire.rs`. The fixture mirrors
 `crates/altcanton-validation/tests/spine.rs`'s helpers, and it is built to reach
-every arm the codec has: a core with two actions, one anchored to the other, an
-exercise and a create, a non-empty input list, and a spine of length one.
+every arm the codec has: a core with three actions, one anchored to another, an
+exercise, a create and a fetch, a non-empty input list, and a spine of length one.
+
+**The fetch is the third `CoreKind`, and an earlier revision of this fixture left
+it out.** That revision claimed to reach "every arm" while naming only two of the
+three variants, so `core_fetch`, `core_fetch_of` and both `Fetch` match arms in
+`core_action`/`core_action_of` had no coverage at all. A round trip that silently
+dropped a fetch's `target` or `actors` would have passed. Decoding is the
+untrusted path, so an unexercised arm there is a gap rather than a nicety.
+
+**Append the fetch as `core[2]`.** `an_exercise_with_no_actors_is_rejected` indexes
+`core[0]` and matches on `Kind::Exercise`; appending keeps that test unchanged.
 
 ```rust
 use altcanton_model::transaction::Create;
