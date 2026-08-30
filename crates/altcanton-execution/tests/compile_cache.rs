@@ -131,6 +131,14 @@ fn two_processes_sharing_one_cache_directory_produce_usable_entries() {
     };
     // Spawned before either is waited on, so both run at once rather than in
     // sequence — sequential children never contend for the directory at all.
+    //
+    // What the hit assertion below can and cannot see. One successful child
+    // compiles all six fixtures and fully populates the directory, so the
+    // assertion passes even if the other child did nothing. That is why both
+    // children's exit statuses are asserted here, and why the sabotage that
+    // proves this test can fail has to redirect BOTH children: redirecting one
+    // leaves it green. The contention itself comes from the spawn-before-wait
+    // shape above, which no assertion can check — read it, do not simplify it.
     let a = spawn_child(&dir);
     let b = spawn_child(&dir);
     let a = a.wait_with_output().expect("the first child ran to completion");
