@@ -90,7 +90,10 @@ fn folded_view() -> View {
                     contract_id: ContractId("c0".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(p("bob")),
-                    observers: vec![],
+                    // Non-empty deliberately: carol is already this view's
+                    // plain informee, and an empty list here is what a
+                    // dropped `observers` field would decode back to as well.
+                    observers: vec![p("carol")],
                     arguments: fm!{"n" => 4i64},
                 }),
             },
