@@ -5,6 +5,7 @@
 //! folding those together would give one core two answers about its confirmers.
 
 use crate::projection::{action_confirmers, action_informees, index_local_stakeholders, LocalIndex};
+use crate::store::StoreError;
 use crate::view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind, Informee,
     InputContract, Role, Subview, View};
 use altcanton_model::transaction::{Action, PreorderNode, Transaction};
@@ -17,12 +18,21 @@ pub enum DecomposeError {
     /// contracts (§6.3 item 3), so a decomposition cannot fill one without the
     /// contract's content, and it must not guess an empty informee set.
     MissingInput(ContractId),
+    /// A store lookup failed. `decompose`'s only store today is `&ContractIndex`
+    /// (see `roles_of`'s two `map_err(DecomposeError::Store)` calls), and its
+    /// `contract_info` always returns `Ok` — so nothing reaches this variant
+    /// yet. It exists because `action_informees`/`action_confirmers` are typed
+    /// against `LedgerStore` and so can fail for a real store, and `map_err`
+    /// needs somewhere to put that failure. A caller that passes a live
+    /// `LedgerStore` (a real Neo4j-backed one, say) is what would reach it.
+    Store(StoreError),
 }
 
 impl std::fmt::Display for DecomposeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DecomposeError::MissingInput(id) => write!(f, "no input contract for {}", id.0),
+            DecomposeError::Store(e) => write!(f, "{e}"),
         }
     }
 }
@@ -71,7 +81,7 @@ pub fn decompose(tx: &Transaction, index: &ContractIndex) -> Result<Vec<View>, D
             None => derive_node_seed(&tx.seed, n.child_pos as u32),
             Some(parent) => derive_node_seed(&seeds[parent], n.child_pos as u32),
         };
-        roles.push(roles_of(n.action, index, &locals));
+        roles.push(roles_of(n.action, index, &locals)?);
     }
 
     let mut creates_below: Vec<BTreeSet<ContractId>> = vec![BTreeSet::new(); nodes.len()];
@@ -119,23 +129,17 @@ fn require_inputs(nodes: &[PreorderNode<'_>], locals: &LocalIndex, index: &Contr
     Ok(())
 }
 
-fn roles_of(action: &Action, index: &ContractIndex, locals: &LocalIndex) -> Roles {
-    // `ContractIndex::contract_info` returns `Ok` for every id, so neither call
-    // can fail while `decompose` takes a concrete `&ContractIndex`. Both helpers
-    // are typed against `LedgerStore`, and return a `Result` for callers that
-    // pass a real store.
-    //
-    // Widening `decompose` to take a `&dyn LedgerStore` turns both of these into
-    // live panics. Restore a fallible variant on `DecomposeError` before doing
-    // that.
-    let informees = action_informees(action, index, locals).expect("ContractIndex never fails");
-    let confirmers = action_confirmers(action, index, locals).expect("ContractIndex never fails");
+fn roles_of(action: &Action, index: &ContractIndex, locals: &LocalIndex)
+    -> Result<Roles, DecomposeError>
+{
+    let informees = action_informees(action, index, locals).map_err(DecomposeError::Store)?;
+    let confirmers = action_confirmers(action, index, locals).map_err(DecomposeError::Store)?;
     let mut roles: Roles = informees.into_iter().map(|p| (p, Role::Plain)).collect();
     // Every confirmer is an informee by construction, for all three kinds. The
     // insert covers it either way rather than asserting a fact this function
     // does not own.
     for p in confirmers { roles.insert(p, Role::Confirming); }
-    roles
+    Ok(roles)
 }
 
 fn build_view(top: usize, w: &Walk<'_>) -> View {
