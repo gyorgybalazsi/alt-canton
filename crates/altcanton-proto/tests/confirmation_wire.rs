@@ -257,11 +257,21 @@ fn a_verdict_round_trips_with_its_evidence() {
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
-        counted: vec![CountedResponse {
-            view_hash: Hash([2; 32]),
-            party: PartyId("bob".into()),
-            approve: false,
-        }],
+        counted: vec![
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("bob".into()),
+                approve: false,
+            },
+            // Both states, deliberately. With one entry the round trip cannot
+            // tell a dropped `approve` from a preserved one, because a decode
+            // that always reads `false` reproduces a `false` entry exactly.
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("carol".into()),
+                approve: true,
+            },
+        ],
     };
     let back = decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap();
     assert_eq!(back, v);
