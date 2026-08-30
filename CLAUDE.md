@@ -117,6 +117,18 @@ count looks exactly like tests that were lost.
   §2 of the 3d design carries the policy in full.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
+- **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
+  `ComponentRegistry::new` (`altcanton-execution::host`) compiles every guest through one cache,
+  shared across the process behind a `OnceLock`. A cold run costs 1346 ms over the six fixtures
+  and a warm one 55 ms, measured at `703c1ee`. `just build-contracts` rewrites every fixture's
+  bytes, so it makes the next run cold again.
+- **`altcanton-validation` now carries the view tree.** A `View`'s `inputs` are the core's own.
+  Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
+  contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
+  `inputs_deep`, not `inputs`.
+- **A commit subject in this repository runs to about 70 characters, not the 50 a generic guide
+  gives.** Measured across 180 recent subjects: they span 21–75 characters, clustered at 50–70.
+  Recent subjects also drop the `fix:`/`docs:` conventional-commit prefixes older ones carry.
 
 ## The measurement discipline that keeps paying
 

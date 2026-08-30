@@ -9,75 +9,54 @@ this file is short.
 
 ## Where things stand — 2026-08-30
 
-**The node seed tree is merged, and 3d's design with it.** PR #65 squashed onto `main` as
-`3493b72`. PR #64 merged before it, as `f51819e`. §19 decision 2 is done, and nothing now blocks
-3d's first branch.
+**3d's first branch is built and reviewed, at `adc4e9a` on `feature/3d-view-conformance`.** Six
+tasks built it. Every task adds library code. Nothing in production calls any of it yet.
+`altcanton-validation::view` holds the view tree and `View::subtree`, the reassembly that inverts
+the split. `decompose` (`altcanton-validation::decompose`) is §6.1's split itself. It merges a
+child into its parent's core when their informee roles match exactly. `check_seeds_and_ids`
+(`altcanton-validation::seeds`) is §9's check 2. `Interpreter::run_core`
+(`altcanton-execution::interp`) runs one view core under a node seed the caller supplies.
+`check_view_conformance` (`altcanton-execution::conformance`) is §9's check 3. Wasmtime's
+compilation cache (`altcanton-execution::host`) is on, process-wide.
 
-A node's seed derives from its parent's seed and its position among that parent's consequences.
-`derive_node_seed` computes it, in `crates/altcanton-model/src/ids.rs`. `derive_contract_id` takes
-that seed in place of the transaction seed and a `create_index`. A participant holding one subtree
-can re-derive every contract id inside it. §9's check 2 is what will call that.
+**The six-group suite reads 405 passed, at `adc4e9a`.** The workspace group holds 316, up from 258
+at `3493b72`. The four Docker groups and `just test-contracts` sum to 89, unchanged from `main`.
+`just lint` exits 0, with the same 7 clippy warnings `main` carried. `just sabotage` reproduced the
+table below byte-identical. This branch's tests call neither `create_args` nor `exercise_args`, so
+no cell moved.
 
-**PR #65's review moved the builder's guard onto the child frame.** `push_frame` used to reserve
-the exercise's position on the parent, and it overwrote that reservation. Two faults followed. A
-rejected nested exercise left a stale reservation behind, which `host.rs:104` makes reachable: it
-hands a rejection back to the guest as an ordinary error. And a later frame's number could stand
-where the recorded exercise's own belonged. `pop_frame` now returns the position beside the
-consequences, and `record_exercise` takes it. An abandoned frame carries its position away.
-
-**The review also corrected the 3d design in two places.** §6.4 and §14 both said the demo's
-recorded hashes move. The demo records no hash. §6.4 also stated the rule for a node's seed and
-never gave the function. It now gives `SHA-256(DS ‖ parent ‖ position)`, with the two refusals
-behind it.
-
-**The six-group suite reads 347 passed.** The workspace group holds 258. `just lint` exits 0 with
-7 clippy warnings, the same 7 `main` carried before. Every run below happened on PR #65's branch
-before the squash, at a tree whose code `3493b72` reproduces exactly.
-
-**Run `just neo4j-layer3-stop` before the first demo run.** `just neo4j-layer3` starts two
-containers that outlive a run, and `bootstrap()` never clears them. Any database written before
-`3493b72` holds ids under the old scheme. The suite needs none of this, because every test in it
-starts a fresh container.
+**The demo ran end to end, unchanged apart from the first cold compile.** Nothing on this branch
+touches a binary. The narration and the verdict-free outcome match a run before it. The wasm
+compilation cache adds one new cost: `just build-contracts` rebuilds every fixture, and the first
+run after it pays the cold compile cost again.
 
 ## What is next
 
-**3d's first branch: conformance, and the entry point that runs one view core.** §19 decision 3
-fixed the order and the reason. This repository has no CI, so every quality claim rests on a local
-run somebody reads. One branch carrying the view tree, the mediator and addressed delivery would
-not be reviewable at that standard.
+**3d's second branch: the mediator and the verdict.** The second branch puts views on the wire,
+per §19 decision 3. It adds §6.6's view hash and its inclusion spine. It adds the mediator and the
+verdict. It closes §9's checks 4 through 8. This branch supplied the library those checks call.
 
-What the branch builds:
-
-- **An `altcanton-execution` entry point that runs one core.** `Interpreter::reinterpret`
-  (`interp.rs`) runs a whole transaction's roots as commands, and a view core is not a
-  transaction's roots. The new entry point takes the core, its node seeds and its input contracts.
-  §9's closing paragraph states it.
-- **A `check_conformance` sibling that takes a view.** §9's check 3 is what consumes it.
-- **The interpreter's placement, and wasmtime's compilation cache.** §12 decided both and priced
-  the cache: 1346 ms cold against 55 ms warm, over the six fixtures at `703c1ee`. §12 also names
-  two caveats a plan must handle. The cache directory is shared across concurrently running tests,
-  and the first run after a fixture rebuild pays the cold cost.
-
-What the branch does not build: the view tree on the wire, the mediator, the verdict, and
-addressed delivery. Those are branches two and three. **Issue #56 closes on the third branch and
-not before**, because privacy on the wire is what that branch builds.
-
-**Read before planning it**, in
-`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`: §9 for the eight
-checks, §12 for the interpreter, §16 for the tests 3d owes, §17 for the non-goals, and §19
-decision 3 for the split.
-
-**Two things the branch inherits.**
+**Three things the branch inherits, still true and still unclosed.**
 
 - **The transaction seed is the master key to the whole seed tree.** Anyone holding it derives
-  every node seed, then confirms a create's contents by guessing them and checking the id. The old
-  counter had the same property, so this is not a regression. `Transaction.seed`
-  (`crates/altcanton-proto/proto/transaction.proto:5`) travels on the wire today, and §6.3's list
-  of what a view carries must never include it. **Issue #54 is the same property from the
-  submitter's side**, and the seed tree sharpened it rather than creating it.
-- **§9's check 2 concedes one gap, and it stays open until branch three.** A received subtree's
-  topmost seed cannot be checked, because its parent sits in a view this participant does not
-  hold. Nothing in the tree receives a subtree yet, so the gap is not reachable today.
+  every node seed. They then confirm a create's contents by guessing them and checking the id.
+  `Transaction.seed` (`crates/altcanton-proto/proto/transaction.proto:5`) still travels on the
+  wire. §6.3's list of what a view carries must never include it.
+- **§9's check 2 concedes the outermost view's topmost seed.** Its parent sits in a view this
+  participant does not hold, so nothing here can check it.
+  `the_topmost_seed_of_a_view_is_taken_as_given` is now the test that pins the concession. The
+  test proves the check does not simply reject every view.
+- **Issue #56 closes on the third branch and not before.** Privacy on the wire is what that branch
+  builds.
+
+**One thing new on this branch.**
+
+- **Conformance does not bind a view's command inputs.** §9's check 3 re-interprets the topmost
+  action from its own recorded code ref, target, choice, and arguments. The whole-transaction check
+  already works the same way. A changed argument on that one action produces a subtree that agrees
+  with the change. §6.6's view hash is what closes this gap, on the next branch.
+  `conformance_does_not_catch_a_changed_argument_on_the_topmost_action` is the test that says so. A
+  reviewer who reads check 3 as covering more than it does should read that test.
 
 **Open issues carry the rest:** #63, #62, #61, #59, #58, #56, #55, #54, #50, #47, #41, #39, #38,
 #37, #30, #16. §19 decision 4 puts 3d ahead of #30 and #50.
