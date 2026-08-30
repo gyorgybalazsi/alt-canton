@@ -176,6 +176,10 @@ fn a_declared_informee_set_missing_a_party_is_rejected_by_check_seven() {
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    // The recomputed set still names carol (as `Plain`, from her choice-observer
+    // role); the declared set this test built no longer names her at all. Only
+    // the `declared != computed` guard produces this shape.
+    assert!(err.detail.contains(r#"PartyId("carol"): Plain"#), "got: {}", err.detail);
 }
 
 /// §16: a view whose declared roles differ from the recomputed ones. Declaring
@@ -190,6 +194,12 @@ fn a_declared_role_that_differs_from_the_recomputed_one_is_rejected_by_check_sev
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    // Carol appears on both sides of the message, with two different roles —
+    // unlike the missing-party test above, where she is absent from the
+    // declared side entirely. That distinguishes this test's fault from that
+    // one, even though both fire the same `declared != computed` guard.
+    assert!(err.detail.contains(r#"PartyId("carol"): Confirming"#), "got: {}", err.detail);
+    assert!(err.detail.contains(r#"PartyId("carol"): Plain"#), "got: {}", err.detail);
 }
 
 /// The threshold is the confirmer count, per §6.2. §10 rejects a tree that says
@@ -201,6 +211,7 @@ fn a_threshold_that_is_not_the_confirmer_count_is_rejected_by_check_seven() {
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    assert!(err.detail.contains("threshold 1 is not the confirmer count 2"), "got: {}", err.detail);
 }
 
 /// §6.1 folds a child into its parent's core only when the role maps are equal.
@@ -216,6 +227,8 @@ fn a_core_whose_actions_disagree_about_their_roles_is_rejected_by_check_seven() 
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    assert!(err.detail.contains("core action 1 has a different informee role map from the core's first"),
+        "got: {}", err.detail);
 }
 
 /// A store failure while recomputing roles must surface as `Informees`, not
@@ -238,6 +251,7 @@ fn a_store_error_while_recomputing_roles_is_rejected_by_check_seven() {
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FailingStore).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    assert!(err.detail.contains("the back was consulted"), "got: {}", err.detail);
 }
 
 /// §16: a view whose core is empty has no informee set to recompute, and is
@@ -250,6 +264,7 @@ fn a_view_with_an_empty_core_is_rejected_by_check_seven() {
     let subtree = exercise_action("t", "alice");
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    assert!(err.detail.contains("a view with an empty core has no informee set"), "got: {}", err.detail);
 }
 
 /// §16: a view that declares the same party twice. Without this guard, the
@@ -263,4 +278,6 @@ fn a_declared_informee_list_naming_one_party_twice_is_rejected_by_check_seven() 
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
+    assert!(err.detail.contains("the declared informee list names one party twice"),
+        "got: {}", err.detail);
 }

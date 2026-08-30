@@ -17,8 +17,8 @@ use crate::reason::{ReasonCode, ViewRejection};
 use crate::store::{LedgerStore, StoreError};
 use crate::spine::{TopView, ViewEnvelope};
 use crate::view::{ContractIndex, View};
-use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{PartyId, Seed};
+use altcanton_model::transaction::Action;
+use altcanton_model::PartyId;
 use std::collections::BTreeSet;
 
 /// The parties an action needs authority from: a create's signatories, an
@@ -57,6 +57,14 @@ pub fn scope_increment(action: &Action, store: &dyn LedgerStore, locals: &LocalI
 /// envelope is the argument because a caller holds one, and because narrowing
 /// it would hide that the spine is deliberately unused here. `check_inclusion`
 /// is what makes the nesting trustworthy, and this walks the nesting.
+///
+/// # Preconditions
+/// Check 7 (`check_view_informees`, in `checks.rs`) must already have passed
+/// for every view in `env`. This check reads a held ancestor's *declared*
+/// informees (`v.informees`) as if they already equal that view's recomputed
+/// informee set — it never recomputes them itself. Running this before check
+/// 7 lets a mis-declared informee list ground a party that the view's own
+/// content never actually confirmed. Nothing here enforces the ordering.
 pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
     store: &dyn LedgerStore) -> Result<(), ViewRejection>
 {
@@ -77,13 +85,21 @@ fn check_top(top: &TopView, submitters: &[PartyId], hosted: &BTreeSet<PartyId>,
 fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
     hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<(), ViewRejection>
 {
+    // Unreachable today when §9's eight checks run in order: check 3 already
+    // reassembles this view and rejects one that does not reassemble, before
+    // check 6 ever runs. `Conformance` is deliberate here rather than a new
+    // code of check 6's own — a view that fails to reassemble is check 3's
+    // fault whoever notices it, and §7.2 has no other row for a structural
+    // fault. The arm stays a `ViewRejection` rather than an `.expect()`
+    // because this function reads attacker-influenced data, and a graceful
+    // rejection is worth more than a panic if a caller ever reaches check 6
+    // before check 3.
     let subtree = v.subtree().map_err(|e| ViewRejection::new(
         ReasonCode::Conformance, format!("{e:?}")))?;
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
     let layered = crate::checks::LayeredStore { inputs: &index, store };
-    let locals = index_local_stakeholders(&Transaction {
-        seed: Seed::ZERO, submitters: Vec::new(), roots: vec![subtree] });
+    let locals = index_local_stakeholders(&crate::checks::shell(&subtree, submitters));
 
     let submitter_set: BTreeSet<&PartyId> = submitters.iter().collect();
     // Every party that confirms some held ancestor view. Check 7 has already

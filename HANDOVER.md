@@ -70,11 +70,17 @@ participant never had a way to ground that authorizer in the first place.
 `an_ungrounded_party_this_participant_does_not_host_is_conceded` is the test that pins it, and it is
 the concession's only guard.
 
-**Two reason codes nothing raises yet: `payload` and `verdict_evidence`.** Both are declared in
-`altcanton-validation::reason` and enumerated in its closed-set test. Neither is constructed
-anywhere in this branch. Both belong to §11's apply path, which branch three builds. §7.2 calls a
-reason code no test proves reachable a bug, so this branch names the two rather than leaving them
-silent.
+**Four reason codes nothing raises yet: `payload`, `verdict_evidence`, `view_hash` and
+`contract_id`.** All four are declared in `altcanton-validation::reason` and enumerated in its
+closed-set test. None is constructed anywhere in this branch. `payload` and `verdict_evidence`
+belong to §11's apply path, which branch three builds. `view_hash` and `contract_id` are different:
+check 1 (`spine.rs`'s `check_inclusion`) already exists and already fails, but it returns its own
+`InclusionError`, which nothing maps into §7.2's set; check 2 (`seeds.rs`'s `check_seeds_and_ids`,
+from the previous branch) likewise returns its own `SeedError`, unmapped. **Branch three owes the
+mapping**, at the point where a recipient turns a check's failure into a wire rejection: an
+`InclusionError` becomes `ReasonCode::ViewHash`, a `SeedError` becomes `ReasonCode::ContractId`.
+§7.2 calls a reason code no test proves reachable a bug, so this branch names all four rather than
+leaving any silent.
 
 **`Topology::hosts` ignores its sequence argument**, so §10's "as of the request's own sequence"
 rule has no behavioural test yet. A real topology ledger, keyed by sequence, arrives with branch
@@ -88,6 +94,18 @@ topology correctly as of it.
 delivery per §6.5 and §7.1. It builds the two-phase apply loop §12 describes: interpret, wait on a
 verdict, then apply or reject. It builds the verdict audit §11 requires. It adds the demo's verdict
 narration. It closes issue #56. Privacy on the wire is that branch's to build, not before it.
+
+**Two cross-task orderings are unenforced today, and branch three's pipeline must respect both.**
+Neither is a type or a runtime guard; each is only a doc-comment `# Preconditions` note on this
+branch. First: check 3 (`check_view_conformance`, reassembly) must run before check 6
+(`check_envelope_grounding`), and check 7 (`check_view_informees`) must run before check 6 as well
+— check 6 reads a held ancestor's *declared* informees on the assumption check 7 already proved
+them equal to the recomputed ones, and it reads the reassembled subtree on the assumption check 3
+already proved it reassembles. Second: `check_tree` must run before any `Aggregator::start` —
+`Aggregator::start` assumes the tree it is given already passed every one of `check_tree`'s shape
+and answerability guards, including the branch's own new empty-tree guard (see the sabotage table).
+Nothing in the library enforces either ordering; the binary that wires checks 1 through 8 and the
+mediator together on branch three is what has to run them in this order.
 
 **Two open items this branch found and did not close.**
 

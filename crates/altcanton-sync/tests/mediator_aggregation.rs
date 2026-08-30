@@ -327,3 +327,27 @@ fn the_aggregator_keeps_the_requests_own_sequence() {
     a.on_sequence(12);
     assert_eq!(a.request_sequence(), 10);
 }
+
+// ---- the zero-views hole ----
+
+/// `check_tree` rejects a tree with no views before an aggregation is ever
+/// started from it (`mediator_tree.rs` pins that). This test builds one
+/// anyway, bypassing `check_tree`, to prove `Aggregator` does not also depend
+/// on the caller having run it: an empty `awaited` map satisfies
+/// `.values().all(|s| s.is_empty())` vacuously, and without its own guard the
+/// aggregator would settle an approve on the first response naming the right
+/// root hash, with zero confirmations behind it.
+#[test]
+fn an_aggregator_with_no_views_never_approves_and_times_out() {
+    let t = informee_tree(&[], &[p("alice")]);
+    let mut a = agg(&t);
+    let ignored = a.on_response(&ConfirmationResponse {
+        sender: "participant-a".into(), root_hash: t.root_hash, views: vec![],
+    }, &topo());
+    assert!(ignored.is_empty());
+    assert!(a.verdict().is_none(),
+        "an aggregator with no views must not settle an approve");
+    a.on_sequence(15);
+    assert_eq!(a.verdict().unwrap().reason.as_ref().unwrap().code, ReasonCode::Timeout,
+        "the safe failure for a tree with nothing to await is a timeout reject");
+}

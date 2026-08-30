@@ -18,6 +18,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// that nobody must answer for is a view that nobody checks, and §18's theorem
 /// loses its coverage at exactly that view.
 pub fn check_tree(tree: &InformeeTree) -> Result<(), ViewRejection> {
+    // 0. A tree with no views has nothing to confirm. Without this guard,
+    //    `declared` and `unclaimed` are both empty below, the empty root hash
+    //    verifies, and `Aggregator::start` would build an empty `awaited` map
+    //    that the first response settles as an approve with zero
+    //    confirmations. This is the guard's own copy of that defense; the
+    //    other is `Aggregator`'s end-of-loop check, and nothing enforces that
+    //    this one runs first.
+    if tree.views.is_empty() {
+        return Err(ViewRejection::new(ReasonCode::MalformedTree,
+            "a tree with no views has nothing to confirm".to_string()));
+    }
+
     // 1. Every view's own hash must come out of the six fields beside it. This
     //    is what stops a submitter declaring one confirming set to the mediator
     //    and another to the recipients. §18.2's unanimity rests on it.
@@ -171,6 +183,14 @@ impl Aggregator {
     /// The caller runs `check_tree` first. A malformed tree never reaches an
     /// aggregation, because §10 rejects it before any participant spends
     /// interpretation work on it.
+    ///
+    /// # Preconditions
+    /// `check_tree(tree)` must already have returned `Ok`. Nothing here
+    /// enforces that: a tree with no views builds an `awaited` map that is
+    /// empty rather than merely satisfied, and while `on_response`'s own
+    /// end-of-loop check refuses to read that as a settled approve, skipping
+    /// `check_tree` still means every other shape guard it runs — parent
+    /// commitments, root membership, answerability — never ran either.
     pub fn start(node: impl Into<String>, tree: &InformeeTree, seq: u64, offset: u64,
         now: u64, backstop: u64) -> Aggregator
     {
@@ -268,7 +288,10 @@ impl Aggregator {
                 for p in &fresh { set.remove(p); }
             }
         }
-        if self.awaited.values().all(|s| s.is_empty()) {
+        // An empty map satisfies `all` vacuously, so an aggregator that never
+        // awaited anything (a tree with no views, which `check_tree` should
+        // have already rejected) must not settle an approve here too.
+        if !self.awaited.is_empty() && self.awaited.values().all(|s| s.is_empty()) {
             self.settle(true, None);
         }
         ignored

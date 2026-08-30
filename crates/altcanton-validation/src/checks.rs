@@ -38,14 +38,15 @@ impl LedgerStore for LayeredStore<'_> {
 }
 
 /// A transaction shell around one subtree, for the two Layer 1 checks that take
-/// a `Transaction`.
+/// a `Transaction`. `pub(crate)` because `grounding.rs`'s check 6 needs the
+/// same shell and must not keep its own diverging copy.
 ///
 /// **The seed is `ZERO` and the submitters are what the caller passes.** Neither
 /// `check_consistency_tolerant` nor `check_root_authorization` reads `tx.seed`
 /// today, and `tests/view_checks.rs` pins that with a test each. The transaction
 /// seed must never travel to a recipient — §6.4 makes it the master key to the
 /// whole seed tree — so there is nothing truthful to put here.
-fn shell(subtree: &Action, submitters: &[PartyId]) -> Transaction {
+pub(crate) fn shell(subtree: &Action, submitters: &[PartyId]) -> Transaction {
     Transaction { seed: Seed::ZERO, submitters: submitters.to_vec(), roots: vec![subtree.clone()] }
 }
 

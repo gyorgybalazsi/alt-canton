@@ -189,3 +189,17 @@ fn a_malformed_tree_and_an_unanswerable_view_report_different_codes() {
     assert_ne!(check_tree(&shape).unwrap_err().code,
                check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err().code);
 }
+
+/// A tree with no views has nothing to confirm. Without this guard, `declared`
+/// and `unclaimed` are both empty and equal, the empty root hash verifies, and
+/// `Aggregator::start` would build an `awaited` map that is empty rather than
+/// merely satisfied — the first response naming the right root hash would then
+/// settle an approve with zero confirmations. `mediator_aggregation.rs` pins
+/// `Aggregator`'s own copy of this defense; this pins `check_tree`'s.
+#[test]
+fn a_tree_with_no_views_is_rejected() {
+    let tree = informee_tree(&[], &[p("alice")]);
+    let err = check_tree(&tree).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree);
+    assert!(err.detail.contains("nothing to confirm"), "got: {}", err.detail);
+}
