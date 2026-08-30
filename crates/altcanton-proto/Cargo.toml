@@ -9,6 +9,7 @@ tonic = { workspace = true }
 prost = { workspace = true }
 tonic-prost = { workspace = true }
 altcanton-model = { path = "../altcanton-model" }
+altcanton-validation = { path = "../altcanton-validation" }
 serde_json = { workspace = true }
 
 [dev-dependencies]

@@ -14,6 +14,10 @@ pub mod participant {
     tonic::include_proto!("altcanton.participant");
 }
 
+pub mod confirmation_proto {
+    tonic::include_proto!("altcanton.confirmation");
+}
+
 pub mod codec;
 
 pub use sequencer::{

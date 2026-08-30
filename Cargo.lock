@@ -119,6 +119,7 @@ name = "altcanton-proto"
 version = "0.1.0"
 dependencies = [
  "altcanton-model",
+ "altcanton-validation",
  "prost",
  "protoc-bin-vendored",
  "serde_json",
