@@ -522,10 +522,13 @@ message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 message AncestorStep { bytes core_hash = 1; bytes inputs_hash = 2; bytes informee_hash = 3;
                        bytes anchors_hash = 4; repeated bytes subview_hashes = 5; }
 
-message FullView     { bytes view_hash = 1;
-                       repeated CoreAction core = 2; repeated InputContract inputs = 3;
-                       repeated Informee informees = 4; uint32 threshold = 5;
-                       repeated Subview subviews = 6; }
+// A view carries no hash of its own. §6.6 computes a view hash from content, and
+// §9's check 1 recomputes every one of them, so a declared hash would be a field
+// nothing reads. Contrast InformeeView above, whose view_hash the mediator does
+// recompute and compare: that one is load-bearing.
+message FullView     { repeated CoreAction core = 1; repeated InputContract inputs = 2;
+                       repeated Informee informees = 3; uint32 threshold = 4;
+                       repeated Subview subviews = 5; }
 message Subview      { uint32 anchor_core_index = 1; uint32 anchor_position = 2; FullView view = 3; }
 
 // An action without its consequences. A transaction.Action nests them, and a view's
@@ -1539,8 +1542,9 @@ proving it, and a reviewer should attack it rather than accept it.
 
 ## 19. Decisions
 
-**Every point here was open on 2026-08-24 and the pilot closed all five on 2026-08-29.** Each
-one records the option taken, the options refused, and what the choice costs. Nothing in this
+**Five points here were open on 2026-08-24 and the pilot closed all five on 2026-08-29. The
+sixth was found while planning branch three, and the pilot closed it on 2026-08-30.** Each one
+records the option taken, the options refused, and what the choice costs. Nothing in this
 section still blocks implementation.
 
 1. **The watermark takes option (a): the sequencer delivers every sequence to every
@@ -1606,6 +1610,28 @@ section still blocks implementation.
 
    **The reason for (c) over (a) is this repository's own rule.** A conceded gap needs a
    disposition, and a silent tolerance is a gap with none.
+
+6. **`FullView` carries no `view_hash`.** §7.2 gave it one until 2026-08-30. The model's `View`
+   has no such field, because §6.6 computes a view hash from content, and §9's check 1 recomputes
+   every view hash it receives. So a decode had nowhere to put the declared value and no reader
+   ever compared it.
+
+   **Refused: keep the field and ignore it on decode.** It matches the message shape §7.2 carried
+   through fifteen review rounds, and it costs one edit less.
+
+   **A field nothing reads is a field that can lie.** A later reader finds `view_hash` on the wire
+   and reasonably assumes something checks it. That assumption is how a check gets skipped: the
+   next person to add a fast path reaches for the declared hash rather than recomputing. The
+   design's own policy says a conceded gap needs a disposition, and "the field travels and nobody
+   looks at it" is a gap with none.
+
+   **The contrast is `InformeeView.view_hash`, and it stays.** The mediator recomputes that one
+   from the six fields beside it and rejects a tree where the two disagree. §10 names the check
+   and §18.2's unanimity rests on it. The two fields have the same name and opposite standing,
+   which is why the removal names both.
+
+   **What it costs.** `FullView`'s five remaining fields renumber, from 2..6 down to 1..5. No code
+   exists for the message yet, so nothing on the wire moves.
 
 ---
 
