@@ -4,11 +4,14 @@ pub mod error;
 pub mod partial;
 pub mod projection;
 pub mod store;
+pub mod view;
 
 pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use error::{Rejection, RejectionReason};
 pub use partial::check_root_authorization;
 pub use store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
+pub use view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind, Informee,
+    InputContract, ReassemblyError, Role, Subview, View};
 
 use altcanton_model::transaction::Transaction;
 

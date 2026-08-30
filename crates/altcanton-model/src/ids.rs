@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 
 macro_rules! string_id {
     ($name:ident) => {
-        #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
     };
