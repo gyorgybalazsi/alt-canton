@@ -132,13 +132,16 @@ fn a_front_miss_propagates_the_backs_error() {
 // ---- check 7 ----
 
 /// One consuming exercise on `t`, whose signatory is alice and whose actor is
-/// bob. So alice and bob both confirm, and neither is a plain informee.
+/// bob, with carol as a choice observer. So alice and bob both confirm, and
+/// carol is a plain informee — a third party whose *declared role* (not just
+/// presence) can be perturbed independently of the confirmer count, which the
+/// threshold check reads from the *computed* side alone.
 fn one_exercise_view() -> View {
     View {
         core: vec![CoreAction { node_seed: seed(1), parent: None,
             kind: CoreKind::Exercise(CoreExercise {
                 target: ContractId("t".into()), choice: "Do".into(),
-                actors: NonEmpty::one(p("bob")), choice_observers: vec![], argument: fm!{},
+                actors: NonEmpty::one(p("bob")), choice_observers: vec![p("carol")], argument: fm!{},
                 consuming: true }) }],
         inputs: vec![InputContract {
             contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
@@ -146,6 +149,7 @@ fn one_exercise_view() -> View {
         informees: vec![
             Informee { party: p("alice"), role: Role::Confirming },
             Informee { party: p("bob"), role: Role::Confirming },
+            Informee { party: p("carol"), role: Role::Plain },
         ],
         threshold: 2,
         subviews: vec![],
@@ -162,22 +166,27 @@ fn check_seven_resolves_a_target_from_the_views_inputs() {
 }
 
 /// §16: a view whose declared informee set omits a party the core implies.
+/// Dropping the *plain* informee carol, rather than a confirmer, leaves the
+/// confirmer count at 2 either way — so the threshold check cannot mask this,
+/// and only the `declared != computed` comparison can fire.
 #[test]
 fn a_declared_informee_set_missing_a_party_is_rejected_by_check_seven() {
     let mut v = one_exercise_view();
-    v.informees.retain(|i| i.party != p("alice"));
-    v.threshold = 1;
+    v.informees.retain(|i| i.party != p("carol"));
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
 }
 
-/// §16: a view whose declared roles differ from the recomputed ones.
+/// §16: a view whose declared roles differ from the recomputed ones. Declaring
+/// carol as confirming (recomputed: plain) does not move the *computed*
+/// confirmer count, which is what the threshold check reads — it stays 2, still
+/// matching the unchanged `threshold`. So the threshold check independently
+/// passes, and only the `declared != computed` comparison can fire.
 #[test]
 fn a_declared_role_that_differs_from_the_recomputed_one_is_rejected_by_check_seven() {
     let mut v = one_exercise_view();
-    v.informees[0].role = Role::Plain;
-    v.threshold = 1;
+    v.informees[2].role = Role::Confirming;
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
@@ -204,6 +213,53 @@ fn a_core_whose_actions_disagree_about_their_roles_is_rejected_by_check_seven() 
         node_seed: seed(2), parent: Some(Anchor { core_index: 0, position: 0 }),
         kind: match create_action("c0", "carol") {
             Action::Create(c) => CoreKind::Create(c), _ => unreachable!() } });
+    let subtree = v.subtree().unwrap();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    assert_eq!(err.code, ReasonCode::Informees);
+}
+
+/// A store failure while recomputing roles must surface as `Informees`, not
+/// panic or pass silently. The core targets `u`, which this view's own
+/// `inputs` do not carry, so the layered store misses at the front and the
+/// back — here a `FailingStore` — is consulted and errors.
+#[test]
+fn a_store_error_while_recomputing_roles_is_rejected_by_check_seven() {
+    let v = View {
+        core: vec![CoreAction { node_seed: seed(1), parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("u".into()), choice: "Do".into(),
+                actors: NonEmpty::one(p("bob")), choice_observers: vec![], argument: fm!{},
+                consuming: true }) }],
+        inputs: vec![],
+        informees: vec![],
+        threshold: 0,
+        subviews: vec![],
+    };
+    let subtree = v.subtree().unwrap();
+    let err = check_view_informees(&v, &subtree, &FailingStore).unwrap_err();
+    assert_eq!(err.code, ReasonCode::Informees);
+}
+
+/// §16: a view whose core is empty has no informee set to recompute, and is
+/// rejected rather than treated as vacuously agreeing with anything declared.
+/// `check_view_informees` takes the subtree as its own argument, so this is
+/// constructible without going through `View::subtree`'s reassembly.
+#[test]
+fn a_view_with_an_empty_core_is_rejected_by_check_seven() {
+    let v = View { core: vec![], inputs: vec![], informees: vec![], threshold: 0, subviews: vec![] };
+    let subtree = exercise_action("t", "alice");
+    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    assert_eq!(err.code, ReasonCode::Informees);
+}
+
+/// §16: a view that declares the same party twice. Without this guard, the
+/// `BTreeMap` conversion of `v.informees` would silently collapse the
+/// duplicate, and the comparison against the recomputed map could pass by
+/// accident rather than by an honest match.
+#[test]
+fn a_declared_informee_list_naming_one_party_twice_is_rejected_by_check_seven() {
+    let mut v = one_exercise_view();
+    v.informees.push(Informee { party: p("alice"), role: Role::Confirming });
     let subtree = v.subtree().unwrap();
     let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
