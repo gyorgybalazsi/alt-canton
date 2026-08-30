@@ -12,7 +12,7 @@ use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_participant::{client, run};
-use altcanton_proto::{codec, SequencerServer};
+use altcanton_proto::{codec, Envelope, SequencerServer};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use std::io::Write;
@@ -120,7 +120,13 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     ));
 
     // seq 0 applies: alice signs it and alice submits it.
-    client::submit(&mut c, "p1".into(), codec::encode_bytes(&a_create("c0"))).await.unwrap();
+    client::submit(
+        &mut c,
+        "p1".into(),
+        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
+    )
+    .await
+    .unwrap();
 
     // seq 1 does not decode. The sequencer hands every subscriber the same bytes, so
     // this is a sender's fault rather than this node's, and the loop must carry on —
@@ -129,14 +135,22 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     // It goes here rather than last on purpose. A watermark that does not account
     // for this sequence leaves the next one looking like a missed delivery, and the
     // node stops for good. Submitted last, this test could not see that.
-    client::submit(&mut c, "p1".into(), vec![0xff, 0xff, 0xff]).await.unwrap();
+    client::submit(&mut c, "p1".into(), vec![Envelope::broadcast(vec![0xff, 0xff, 0xff])])
+        .await
+        .unwrap();
 
     // seq 2 is rejected at the root-authorization gate: alice signs it, bob submits
     // it, and alice witnesses it as a signatory. It arrives after the undecodable
     // one, so it only reaches the gate if the loop survived that.
     let mut unauthorized = a_create("c1");
     unauthorized.submitters = vec![PartyId("bob".into())];
-    client::submit(&mut c, "p1".into(), codec::encode_bytes(&unauthorized)).await.unwrap();
+    client::submit(
+        &mut c,
+        "p1".into(),
+        vec![Envelope::broadcast(codec::encode_bytes(&unauthorized))],
+    )
+    .await
+    .unwrap();
 
     // Read both verdicts off the broadcast before reading the buffer, so the events
     // are written by the time this asserts on them.

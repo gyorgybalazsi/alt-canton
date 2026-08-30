@@ -9,7 +9,8 @@ use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::{
-    codec, SequencedMessage, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest,
+    codec, Envelope, SequencedMessage, SequencerClient, SequencerServer, SubmitRequest,
+    SubscribeRequest,
 };
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
@@ -53,7 +54,7 @@ async fn drain_and_apply(
 ) {
     for _ in 0..n {
         let msg = stream.message().await.unwrap().expect("stream ended early");
-        let tx = codec::decode_bytes(&msg.payload).unwrap();
+        let tx = codec::decode_bytes(&msg.envelopes[0].payload).unwrap();
         let outcome = apply_sequenced(store, msg.sequence, &tx, parties).await.unwrap();
         assert!(
             matches!(outcome, ApplyOutcome::Applied | ApplyOutcome::Skipped),
@@ -154,7 +155,7 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
     ] {
         let resp = submitter.submit(SubmitRequest {
             sender: "submitter".into(),
-            payload: codec::encode_bytes(&tx),
+            envelopes: vec![Envelope::broadcast(codec::encode_bytes(&tx))],
         }).await.unwrap().into_inner();
         assert_eq!(resp.sequence, expected);
     }

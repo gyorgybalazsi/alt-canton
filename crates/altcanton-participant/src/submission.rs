@@ -259,10 +259,13 @@ impl Submission for SubmissionService {
             // `Sender::subscribe` does, so this request sees no earlier outcome.
             let mut rx = self.outcomes.resubscribe();
             let mut client = self.sequencer.clone();
-            let sequence =
-                crate::client::submit(&mut client, self.id.clone(), codec::encode_bytes(&txn))
-                    .await
-                    .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+            let sequence = crate::client::submit(
+                &mut client,
+                self.id.clone(),
+                vec![altcanton_proto::Envelope::broadcast(codec::encode_bytes(&txn))],
+            )
+            .await
+            .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
             tracing::Span::current().record("seq", sequence);
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
             tracing::info!(node = %self.id, seq = sequence, "submitted");
