@@ -213,7 +213,9 @@ message. The comment above the spawn says why, so nobody restores `--nocapture` 
 and quietly re-breaks the count.
 
 **The eight minors** are cleared: `Role`'s unused `Ord`, a `debug_assert` that could not fail,
-`SeedError::AnchorOutOfRange` split into two variants naming their site, `finish()` taking
+`SeedError::AnchorOutOfRange` split into `ParentAnchorOutOfRange { core_index, names }` and
+`SubviewAnchorOutOfRange { subview, names }`, so a caller can tell which anchor was wrong —
+Task 3's text still shows the single variant, under inline markers. `finish()` taking
 rather than cloning its submitters, a depth-2 subview recursion test, and two tests reaching
 `ExErr::Reject` and `ExErr::Trap` through the view path.
 
@@ -1289,6 +1291,9 @@ git commit -m "Split a transaction into views by informee role"
   `altcanton_model::fieldmap::canonical_bytes`.
 - Produces: `check_seeds_and_ids(view: &View) -> Result<(), SeedError>`, and
   `SeedError::{NodeSeed, SubviewSeed, ContractId, AnchorOutOfRange, Structure}`.
+  CORRECTED AFTER EXECUTION — see Correction 6. `AnchorOutOfRange` is two variants in the
+  code, `ParentAnchorOutOfRange` and `SubviewAnchorOutOfRange`. Every mention of the single
+  variant below is history.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1430,6 +1435,7 @@ fn a_create_moved_to_a_different_position_no_longer_matches_its_id() {
 fn an_anchor_out_of_range_is_reported() {
     let mut v = views().remove(0);
     v.subviews[0].anchor.core_index = 9;
+    // CORRECTED AFTER EXECUTION — the code asserts SubviewAnchorOutOfRange here.
     assert_eq!(check_seeds_and_ids(&v), Err(SeedError::AnchorOutOfRange { names: 9 }));
 }
 ```
@@ -1472,6 +1478,9 @@ pub enum SeedError {
     ContractId { core_index: usize, declared: ContractId, derived: ContractId },
     /// An anchor names a core action this view does not hold, so nothing says
     /// which seed the child should derive from.
+    // CORRECTED AFTER EXECUTION — split into ParentAnchorOutOfRange { core_index, names }
+    // and SubviewAnchorOutOfRange { subview, names }, so a caller can tell which anchor
+    // was wrong. See Correction 6.
     AnchorOutOfRange { names: usize },
     /// The view has no topmost core action, or two.
     Structure(ReassemblyError),
@@ -1486,6 +1495,7 @@ pub fn check_seeds_and_ids(view: &View) -> Result<(), SeedError> {
     for (i, action) in view.core.iter().enumerate() {
         if let Some(anchor) = action.parent {
             let parent = view.core.get(anchor.core_index)
+                // CORRECTED AFTER EXECUTION — raises ParentAnchorOutOfRange.
                 .ok_or(SeedError::AnchorOutOfRange { names: anchor.core_index })?;
             let derived = derive_node_seed(&parent.node_seed, anchor.position);
             if derived != action.node_seed {
@@ -1504,6 +1514,7 @@ pub fn check_seeds_and_ids(view: &View) -> Result<(), SeedError> {
 
     for (i, sub) in view.subviews.iter().enumerate() {
         let parent = view.core.get(sub.anchor.core_index)
+            // CORRECTED AFTER EXECUTION — raises SubviewAnchorOutOfRange.
             .ok_or(SeedError::AnchorOutOfRange { names: sub.anchor.core_index })?;
         let top = sub.view.topmost().map_err(SeedError::Structure)?;
         let derived = derive_node_seed(&parent.node_seed, sub.anchor.position);
@@ -1532,6 +1543,7 @@ Expected: PASS, 6 tests. (CORRECTED AFTER EXECUTION — 10, see Correction 2.)
 Make `check_seeds_and_ids` return `Ok(())` unconditionally. Confirm four tests redden and
 `the_topmost_seed_of_a_view_is_taken_as_given` and `a_well_formed_view_passes` stay green.
 Then make it return `Err(SeedError::AnchorOutOfRange { names: 0 })` unconditionally, and
+(CORRECTED AFTER EXECUTION — either of the two split variants serves here)
 confirm those two redden. Restore. Both directions matter: the first proves the check
 catches something, and the second proves it does not simply reject everything. Record both
 red sets.
