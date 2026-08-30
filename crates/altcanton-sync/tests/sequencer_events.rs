@@ -9,6 +9,7 @@
 //! process, and an integration-test file compiles to its own binary. A second
 //! test here would write into the same buffer and break these counts.
 
+use altcanton_proto::Envelope;
 use altcanton_sync::SequencerHandle;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -65,7 +66,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     let mut slow = h.subscribe("slow".into()).await;
     let mut fast = h.subscribe("fast".into()).await;
     for i in 0..10u8 {
-        h.submit("x".into(), vec![i]).await;
+        h.submit("x".into(), vec![Envelope::broadcast(vec![i])]).await;
         fast.recv().await.unwrap();
     }
     while slow.try_recv().is_ok() {}
@@ -79,6 +80,10 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     assert_eq!(sequenced[0]["fields"]["seq"], 0);
     assert_eq!(sequenced[0]["fields"]["sender"], "x");
     assert_eq!(sequenced[0]["fields"]["bytes"], 1);
+    // A reader of a 3d trace has to see how wide a batch was, not only how many
+    // bytes it carried. One confirmation request is one sequence and many
+    // envelopes, so the count is what says the request was addressed at all.
+    assert_eq!(sequenced[0]["fields"]["envelopes"], 1);
     assert_eq!(
         sequenced[0]["fields"]["node"], "synchronizer",
         "every event in this project names its emitter as a field, not only through a span"
@@ -125,7 +130,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     // the only thing it does know.
     let gone = h.subscribe("gone".into()).await;
     drop(gone);
-    h.submit("x".into(), vec![99]).await;
+    h.submit("x".into(), vec![Envelope::broadcast(vec![99])]).await;
     fast.recv().await.unwrap();
 
     let after = events(&buffer);
