@@ -19,5 +19,18 @@ pub mod codec;
 pub use sequencer::{
     sequencer_client::SequencerClient,
     sequencer_server::{Sequencer, SequencerServer},
-    SequencedMessage, SubmitRequest, SubmitResponse, SubscribeRequest,
+    Envelope, SequencedMessage, SubmitRequest, SubmitResponse, SubscribeRequest,
 };
+
+impl Envelope {
+    /// An envelope every subscriber receives. §7.1's one documented special
+    /// case: 3a's messages are broadcasts and their tests keep their meaning.
+    pub fn broadcast(payload: Vec<u8>) -> Envelope {
+        Envelope { recipients: Vec::new(), payload }
+    }
+
+    /// An envelope only the named subscribers receive.
+    pub fn to(recipients: Vec<String>, payload: Vec<u8>) -> Envelope {
+        Envelope { recipients, payload }
+    }
+}
