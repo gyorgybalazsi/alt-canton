@@ -31,6 +31,10 @@ pub enum CodecError {
     /// A payload field name the store cannot hold, or two entries sharing one name.
     /// Carries the offending name.
     BadFieldName(String),
+    /// A hash must be exactly 32 bytes. Carries the length that arrived.
+    BadHashLength(usize),
+    /// A rejection carried a code outside §7.2's closed set. Carries the string.
+    UnknownReasonCode(String),
 }
 
 impl std::fmt::Display for CodecError {
@@ -41,6 +45,8 @@ impl std::fmt::Display for CodecError {
             CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
             CodecError::EmptyPartySet(path) => write!(f, "party set {path} must not be empty"),
             CodecError::BadFieldName(k) => write!(f, "payload field name `{k}` is empty or repeated"),
+            CodecError::BadHashLength(n) => write!(f, "hash is {n} bytes, expected 32"),
+            CodecError::UnknownReasonCode(c) => write!(f, "reason code `{c}` is not in the closed set"),
         }
     }
 }
@@ -51,9 +57,9 @@ impl From<prost::DecodeError> for CodecError {
     fn from(e: prost::DecodeError) -> Self { CodecError::Decode(e) }
 }
 
-fn ps(v: &[PartyId]) -> Vec<String> { v.iter().map(|p| p.0.clone()).collect() }
-fn sp(v: &[String]) -> Vec<PartyId> { v.iter().map(|s| PartyId(s.clone())).collect() }
-fn sp_required(v: &[String], path: &'static str) -> Result<NonEmpty<PartyId>, CodecError> {
+pub(crate) fn ps(v: &[PartyId]) -> Vec<String> { v.iter().map(|p| p.0.clone()).collect() }
+pub(crate) fn sp(v: &[String]) -> Vec<PartyId> { v.iter().map(|s| PartyId(s.clone())).collect() }
+pub(crate) fn sp_required(v: &[String], path: &'static str) -> Result<NonEmpty<PartyId>, CodecError> {
     NonEmpty::new(sp(v)).map_err(|_| CodecError::EmptyPartySet(path))
 }
 

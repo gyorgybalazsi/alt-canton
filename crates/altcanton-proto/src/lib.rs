@@ -19,6 +19,7 @@ pub mod confirmation_proto {
 }
 
 pub mod codec;
+pub mod confirmation;
 
 pub use sequencer::{
     sequencer_client::SequencerClient,

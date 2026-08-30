@@ -27,3 +27,167 @@ fn the_confirmation_messages_have_seventy_twos_shape() {
     };
     assert!(!counted.approve);
 }
+
+use altcanton_model::transaction::Create;
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_proto::codec::CodecError;
+use altcanton_proto::confirmation::{
+    decode_view_envelope, decode_view_envelope_bytes, encode_view_envelope,
+    encode_view_envelope_bytes,
+};
+use altcanton_validation::hash::view_hash;
+use altcanton_validation::spine::{envelope_for, ViewEnvelope};
+use altcanton_validation::view::{
+    Anchor, CoreAction, CoreExercise, CoreKind, Informee, InputContract, Role, Subview, View,
+};
+use std::collections::BTreeSet;
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+/// One input the core's exercise targets. A recipient is often an informee
+/// through `actors` alone and has never stored the target, so the view carries
+/// it (§6.3 item 3). The codec must round-trip its field map.
+fn input(id: &str) -> InputContract {
+    InputContract {
+        contract_id: ContractId(id.into()),
+        code_ref: CodeRef::new("m", "T"),
+        signatories: vec![p("alice")],
+        observers: vec![p("bob")],
+        arguments: fm!{"amount" => 5i64, "memo" => "hi"},
+    }
+}
+
+/// Bob's view: an exercise on `t0` with a create folded under it. The create's
+/// anchor is what exercises `CoreAction.has_parent`; the exercise's `None` is
+/// what exercises the other branch.
+fn folded_view() -> View {
+    View {
+        core: vec![
+            CoreAction {
+                node_seed: seed(2),
+                parent: None,
+                kind: CoreKind::Exercise(CoreExercise {
+                    target: ContractId("t0".into()),
+                    choice: "Do".into(),
+                    actors: NonEmpty::one(p("bob")),
+                    choice_observers: vec![p("carol")],
+                    argument: fm!{"n" => 3i64},
+                    consuming: true,
+                }),
+            },
+            CoreAction {
+                node_seed: seed(3),
+                parent: Some(Anchor { core_index: 0, position: 1 }),
+                kind: CoreKind::Create(Create {
+                    contract_id: ContractId("c0".into()),
+                    code_ref: CodeRef::new("m", "T"),
+                    signatories: NonEmpty::one(p("bob")),
+                    observers: vec![],
+                    arguments: fm!{"n" => 4i64},
+                }),
+            },
+        ],
+        inputs: vec![input("t0")],
+        informees: vec![
+            Informee { party: p("bob"), role: Role::Confirming },
+            Informee { party: p("carol"), role: Role::Plain },
+        ],
+        threshold: 1,
+        subviews: vec![],
+    }
+}
+
+/// Alice's root, holding bob's view. `envelope_for` with parties {bob} then
+/// gives bob's view a spine of length one, so the codec's `AncestorStep` arm is
+/// reached.
+fn root_view() -> View {
+    View {
+        core: vec![CoreAction {
+            node_seed: seed(1),
+            parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("r0".into()),
+                choice: "Run".into(),
+                actors: NonEmpty::one(p("alice")),
+                choice_observers: vec![],
+                argument: fm!{},
+                consuming: false,
+            }),
+        }],
+        inputs: vec![input("r0")],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 0, position: 0 },
+            view: folded_view(),
+        }],
+    }
+}
+
+fn envelope_fixture() -> ViewEnvelope {
+    let bob: BTreeSet<PartyId> = [p("bob")].into_iter().collect();
+    envelope_for(&[root_view()], &[p("alice")], &bob)
+}
+
+// A round trip must be the identity on the whole envelope, not on a summary of
+// it. §9's check 1 recomputes every view hash from the content that arrives, so
+// a field the codec drops changes a hash and rejects the transaction.
+#[test]
+fn a_view_envelope_round_trips_whole() {
+    let envelope = envelope_fixture();
+    let back = decode_view_envelope_bytes(&encode_view_envelope_bytes(&envelope)).unwrap();
+    assert_eq!(back, envelope);
+}
+
+// The hashes are what the round trip is for. Asserting equality of the struct
+// alone would stay green if two fields swapped places inside one view.
+#[test]
+fn a_round_tripped_view_hashes_to_the_same_value() {
+    let envelope = envelope_fixture();
+    let back = decode_view_envelope_bytes(&encode_view_envelope_bytes(&envelope)).unwrap();
+    for (a, b) in envelope.tops.iter().zip(back.tops.iter()) {
+        assert_eq!(view_hash(&a.view), view_hash(&b.view));
+    }
+    assert_eq!(back.root_hash, envelope.root_hash);
+}
+
+// Decoding takes bytes off the sequencer stream, so every field is untrusted.
+// proto3 cannot constrain the length of `bytes`, and a 32-byte hash is the one
+// length every check below depends on.
+#[test]
+fn a_hash_of_the_wrong_length_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.root_hash = vec![0; 31];
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::BadHashLength(31))
+    ));
+}
+
+// proto3 makes every `oneof` optional on the wire. A core action with no kind is
+// a message the model has no shape for.
+#[test]
+fn a_core_action_with_no_kind_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.tops[0].view.as_mut().unwrap().core[0].kind = None;
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::MissingField("CoreAction.kind"))
+    ));
+}
+
+// `CoreExercise.actors` is a `NonEmpty` in the model, and proto3 cannot say so.
+#[test]
+fn an_exercise_with_no_actors_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    let core = &mut wire.tops[0].view.as_mut().unwrap().core[0];
+    match core.kind.as_mut().unwrap() {
+        altcanton_proto::confirmation_proto::core_action::Kind::Exercise(ex) => ex.actors.clear(),
+        other => panic!("the fixture's first core action is an exercise, got {other:?}"),
+    }
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::EmptyPartySet("CoreExercise.actors"))
+    ));
+}
