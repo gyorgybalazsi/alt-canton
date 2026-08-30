@@ -129,6 +129,17 @@ sabotaged separately, and each sabotage reddened exactly its own test.
 is not a test list per code path. Ask of every branch which fixture reaches it, and write the
 fixture down beside the test.
 
+**Correction 3 — Task 4's `Layered` reader needed a test the plan did not list.** The same
+defect a third time. `Layered::resolve` propagates a backend error instead of falling back,
+and the plan's doc comment explains why — but no fixture could produce one, because
+`InMemoryContracts::resolve` only ever returns `NotFound`. Widening the arm to
+`Err(_) => self.back.resolve(id)` would have passed every test in the repository while turning
+a reported fault into a wrong answer. `reader.rs`'s `mod tests` gains a `FailingReader` and
+`layered_propagates_a_backend_error_without_falling_back`.
+
+Three instances in four tasks. When a plan's prose explains why a branch exists, that prose is
+the signal a test is owed — the explanation and the fixture should be written together.
+
 ---
 
 ## File structure
