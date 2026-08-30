@@ -16,7 +16,7 @@ supplies rather than deriving every seed from a transaction seed, and
 `check_view_conformance`, which compares the result against the reassembled subtree.
 `ComponentRegistry` gains wasmtime's compilation cache.
 
-**Tech Stack:** Rust 1.93, edition 2024. `wasmtime` 45 (the `cache` feature is already on,
+**Tech Stack:** Rust 1.97.1, edition 2024. `wasmtime` 45 (the `cache` feature is already on,
 by default). `sha2` through `altcanton-model`. No new direct dependency except `tracing` in
 `altcanton-execution`.
 
@@ -27,7 +27,9 @@ Read §6.1, §6.2, §6.3, §6.4, §9, §12, §16, §17 and §19 decision 3 befor
 
 ## Global Constraints
 
-- Rust 1.93 exactly, pinned in `rust-toolchain.toml`. Do not change the pin.
+- Rust 1.97.1 exactly, pinned in `rust-toolchain.toml`. Do not change the pin.
+  CORRECTED AFTER EXECUTION — see Correction 7. This plan said 1.93 throughout, which is
+  `Cargo.toml`'s `rust-version`, not the pin.
 - `cargo fmt --all --check` is not a gate. Never reformat an existing line. Write a new
   line in the style of the file it joins.
 - `just lint` must exit 0. `main` carries 7 clippy warnings today; do not add an eighth.
@@ -185,6 +187,14 @@ close this properly** by spawning two cold processes against one temporary direc
 The pilot asked for the gap closed here rather than deferred. The test spawns two cold
 processes against a temporary directory, exactly as the sentence above proposed, so no
 developer cache is touched and nothing is accepted.
+
+**Correction 7 — this plan named the wrong Rust version, twice.** It said Rust 1.93 in its Tech
+Stack and its Global Constraints, and every task dispatch repeated it. `rust-toolchain.toml`
+pins `channel = "1.97.1"`. The 1.93 is `Cargo.toml`'s `rust-version`, which is the minimum a
+consumer needs — a different question, and `CLAUDE.md` draws exactly that distinction. Nothing
+broke, because nobody changed the pin and every run used the real toolchain. The error is worth
+recording because a later plan that copies this constraints block inherits it: branch two's plan
+states 1.97.1 correctly, and it is the one to copy.
 
 **Correction 6 — this branch closed its own accept, cleared eight deferred minors, and found a
 defect in the test that closed the accept.**
