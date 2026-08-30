@@ -109,6 +109,26 @@ Two tests the plan's Step-3 list omitted were added in the same fix round, for
 `SubviewAnchorOutOfRange` and `InSubview`. Task 1 therefore has 11 view tests, not the 9 its
 Step 8 states.
 
+**Correction 2 — Task 3's test list missed two whole paths, and has ten tests, not six.**
+§9's check 2 covers two cases, a parent inside a core and a parent across views. Every fixture
+the plan wrote produces a single-action core, so the first case had no test: nothing ever built
+a `CoreAction` whose `parent` names another entry of the same core, leaving the `NodeSeed`
+comparison and the interior `AnchorOutOfRange` unexercised. Sabotaging that branch passed all
+six tests **and** both of Step 6's directions — the failure mode CLAUDE.md names, where a test
+per outcome passes while an entire path writes nothing.
+
+The recursion into subviews had the same defect. Deleting `check_seeds_and_ids(&sub.view)?`
+left all six green, because the two tests that perturb a subview call the function on the
+subview directly and never traverse the recursive call.
+
+Four tests were added: a `folded_view()` fixture that `decompose` genuinely folds, three tests
+on it, and one that corrupts a subview and enters from the view above. Each new path was
+sabotaged separately, and each sabotage reddened exactly its own test.
+
+**The lesson, for whoever writes branch two's plan:** a test list assembled per error variant
+is not a test list per code path. Ask of every branch which fixture reaches it, and write the
+fixture down beside the test.
+
 ---
 
 ## File structure
@@ -1410,7 +1430,7 @@ In `crates/altcanton-validation/src/lib.rs`, add `pub mod seeds;` and
 - [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `cargo test -p altcanton-validation --test view_seeds`
-Expected: PASS, 6 tests.
+Expected: PASS, 6 tests. (CORRECTED AFTER EXECUTION — 10, see Correction 2.)
 
 - [ ] **Step 6: Prove the positive and the negative separate**
 
