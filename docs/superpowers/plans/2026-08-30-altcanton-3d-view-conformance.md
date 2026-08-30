@@ -140,6 +140,27 @@ a reported fault into a wrong answer. `reader.rs`'s `mod tests` gains a `Failing
 Three instances in four tasks. When a plan's prose explains why a branch exists, that prose is
 the signal a test is owed — the explanation and the fixture should be written together.
 
+**Correction 4 — Task 5's `check_view_conformance` had dead code and a duplicated mapping, and
+has 13 tests, not 9.** Three changes, all found by the task's own implementer before review:
+
+- The plan called `view.subtree()` and then `view.topmost()`. `subtree()` calls `topmost()`
+  internally as its first act, so the second call's `map_err` could never fire. The code
+  **reorders** them — `topmost()` first — which makes both `Reassembly` sources live and needs
+  no API change. Note honestly that the accompanying test does *not* discriminate between the
+  two orderings: both produce a `Reassembly` error. The fix rests on reading `View::subtree`,
+  not on that test.
+- The four `ExErr` arms were verbatim identical to `check_conformance`'s. The code extracts one
+  `error_of(e: ExErr) -> ConformanceError` used by both, so the existing transaction-path tests
+  cover the mapping for the view path too.
+- The `Create` and `Fetch` arms of the topmost-action match had no test, and neither did
+  `MissingCode` through the view path. Four tests were added.
+
+**A note on where this one was caught.** Tasks 1, 3 and 4 needed a reviewer to find the
+untested-branch defect. Task 5's dispatch asked the implementer to walk its own new branches
+and name which test reached each, and it returned `DONE_WITH_CONCERNS` listing all four gaps
+before any reviewer saw the diff. That question is cheap and belongs in every implementer
+dispatch.
+
 ---
 
 ## File structure
@@ -2173,6 +2194,9 @@ Then add the function:
 /// change. §6.6's view hash is what binds those, and §9 runs check 1 before
 /// this one for that reason.
 pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), ConformanceError> {
+    // CORRECTED AFTER EXECUTION — see Correction 4. These two lines are
+    // reordered in the code, and the four `ExErr` arms below became a shared
+    // `error_of`.
     let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
     let top = view.topmost().map_err(ConformanceError::Reassembly)?;
     let action = &view.core[top];
@@ -2199,7 +2223,7 @@ pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), C
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test -p altcanton-execution --test view_conformance`
-Expected: PASS, 9 tests.
+Expected: PASS, 9 tests. (CORRECTED AFTER EXECUTION — 13, see Correction 4.)
 
 - [ ] **Step 5: Prove the tamper test can fail**
 
