@@ -34,9 +34,12 @@ informee tree, the blinded projection a mediator receives. `altcanton-validation
 the `Aggregator`'s counting of confirmations into one verdict, its two deadlines, and the verdict
 it produces.
 
-**The six-group suite reads 531 passed, at `d816910`.** Workspace holds 442, participant 34, store
-18, view 23, ledger 6, contracts 8. Every test this branch added lands in the workspace group. The
-four Docker groups and `just test-contracts` are unchanged from `main` at `aa76373`. There, the
+**The six-group suite reads 533 passed, at `0a8dfc8`.** Workspace holds 444, participant 34, store
+18, view 23, ledger 6, contracts 8. The final-review fix wave added two of the workspace tests —
+`a_tree_with_no_views_is_rejected` and `an_aggregator_with_no_views_never_approves_and_times_out` —
+closing the zero-view verdict hole that review found, which is why workspace moved from 442 to 444
+and the total from 531 to 533. Every test this branch added lands in the workspace group. The four
+Docker groups and `just test-contracts` are unchanged from `main` at `aa76373`. There, the
 six-group total was 412, with workspace at 323. The inflated-sum check
 (`grep 'test result' <log> | grep -v '0 filtered out'`) came back empty across all six logs.
 
