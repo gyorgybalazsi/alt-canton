@@ -1463,7 +1463,10 @@ fn folded_view() -> View {
                     contract_id: ContractId("c0".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(p("bob")),
-                    observers: vec![],
+                    // Non-empty deliberately. An empty list is what a dropped
+                    // `observers` decodes back to, so a fixture carrying one
+                    // cannot tell the two apart.
+                    observers: vec![p("carol")],
                     arguments: fm!{"n" => 4i64},
                 }),
             },
