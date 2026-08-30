@@ -1685,7 +1685,7 @@ Create `crates/altcanton-validation/src/checks.rs`:
 use crate::projection::{action_roles, index_local_stakeholders};
 use crate::reason::{ReasonCode, ViewRejection};
 use crate::store::{ContractInfo, LedgerStore, StoreError};
-use crate::view::{ContractIndex, InputContract, Role, View};
+use crate::view::{ContractIndex, Role, View};
 use crate::{check_consistency_tolerant, check_root_authorization};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, PartyId, Seed};
@@ -1802,14 +1802,6 @@ pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
             format!("threshold {} is not the confirmer count {confirmers}", v.threshold)));
     }
     Ok(())
-}
-
-/// The input contracts a view carries, as a `ContractIndex`. Public because
-/// `grounding.rs` and the mediator's tests build the same index.
-pub fn index_of(inputs: impl IntoIterator<Item = InputContract>) -> ContractIndex {
-    let mut index = ContractIndex::new();
-    for c in inputs { index.insert(c); }
-    index
 }
 ```
 
