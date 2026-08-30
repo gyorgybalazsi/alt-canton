@@ -91,6 +91,11 @@ fn collect_consumed(v: &View, out: &mut Vec<ContractId>) {
 pub fn check_view_conflict(v: &View, locks: &LockRegistry, root: Hash, store: &dyn LedgerStore)
     -> Result<(), ViewRejection>
 {
+    // §7.2's closed set has no row for "the store failed" — `Conflict` is the
+    // nearest one available, and it is imprecise here: the request did not
+    // conflict with anything, the store broke while this check was reading it.
+    // Adding a code for it is a §7.2 table edit, a design change, not a fix to
+    // make locally in this function.
     for id in consumed_and_held(v, store)
         .map_err(|e| ViewRejection::new(ReasonCode::Conflict, e.to_string()))?
     {
