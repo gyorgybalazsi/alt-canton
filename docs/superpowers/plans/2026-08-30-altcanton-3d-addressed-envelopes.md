@@ -129,6 +129,23 @@ first.
 command succeeds between Task 1 and Task 5.** `cargo test -p altcanton-proto` is
 the exception: that crate's only dev-dependency is `prost`.
 
+**One weaker gate does survive, and Tasks 2 and 4 use it.**
+`cargo check -p altcanton-sync --lib` builds that crate's library alone. Cargo
+resolves dev-dependencies only for test targets, so this command never reaches
+`altcanton-participant`. **Measured at `de70099`**, with Task 1 committed and
+Task 2 not yet written, it reports exactly three errors — two in `sequencer.rs`
+and one at `service.rs:34` — and no `altcanton-participant` error at all.
+
+That gives each task a check it can actually run:
+
+| After | Command | Expected |
+|---|---|---|
+| Task 2 | `cargo check -p altcanton-sync --lib` | exactly one error, `no field `payload` on type `SubmitRequest`` at `service.rs:34` — Task 4 owns that line |
+| Task 4 | `cargo check -p altcanton-sync --lib` | clean |
+
+It proves the library compiles. It runs no test, so it is a compile gate and not
+a green gate.
+
 **What this changes.** Tasks 2, 3 and 4 keep their own commits, so a reviewer
 still reads one concern at a time. What moves is the measurement, not the work:
 **Task 5's Step 6 is the first green gate for all four tasks, and Task 5's Step 7
@@ -506,14 +523,17 @@ The `sequenced` event moved above the fan-out and changed its fields. That is
 Task 3's assertion; write it here because the fields no longer exist to read off
 a shared `msg`.
 
-- [ ] **Step 4: The green run waits for Task 5**
+- [ ] **Step 4: Check the library, and leave the green run to Task 5**
 
-Nothing in `altcanton-sync` builds until `altcanton-participant`'s library does,
-and Task 5 is where that happens. **Task 5's Step 6 is this task's green gate**,
+Run: `cargo check -p altcanton-sync --lib`
+Expected: **exactly one error**, `no field `payload` on type `SubmitRequest`` at
+`service.rs:34`. Task 4 owns that line — do not fix it here. Any other error is
+this task's.
+
+That command skips dev-dependencies, so it never reaches `altcanton-participant`.
+Do not run `cargo test -p altcanton-sync`: it fails on that crate, which says
+nothing about this task's code. **Task 5's Step 6 is this task's green gate**,
 and it expects 7 passed here — 3 existing and 4 new.
-
-Do not run `cargo test -p altcanton-sync` now. It fails on
-`altcanton-participant`, which says nothing about this task's code.
 
 - [ ] **Step 5: Prove each new test can fail — measured at Task 5's Step 7**
 
@@ -712,9 +732,13 @@ broadcast envelope, which is what 3a's payload always was:
             bytes = m.envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),
 ```
 
-- [ ] **Step 4: The green run waits for Task 5**
+- [ ] **Step 4: Check the library, and leave the green run to Task 5**
 
-`altcanton-participant`'s library still does not compile, and Task 5 fixes it.
+Run: `cargo check -p altcanton-sync --lib`
+Expected: **clean**. Step 3 fixes `service.rs:34`, which was the one error Task 2
+left standing, so this crate's library compiles from here.
+
+`altcanton-participant`'s library still does not, and Task 5 fixes it.
 **Task 5's Step 6 is this task's green gate**, and it expects both targets to
 pass there.
 
