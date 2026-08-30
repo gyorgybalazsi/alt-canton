@@ -156,6 +156,43 @@ fn a_deadline_after_an_approve_does_not_overwrite_the_verdict() {
     assert!(a.verdict().unwrap().approve);
 }
 
+/// The twin of the sequence-deadline test above, for `on_clock`'s own
+/// `verdict.is_none()` guard rather than `on_sequence`'s.
+#[test]
+fn a_clock_deadline_after_an_approve_does_not_overwrite_the_verdict() {
+    let t = tree();
+    let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
+    let mut a = agg(&t);
+    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
+    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    a.on_clock(999_999);
+    let v = a.verdict().unwrap();
+    assert!(v.approve);
+    assert_eq!(v.counted.len(), 2, "the settled counted list must not be disturbed");
+}
+
+/// Ruling 21: `a_settled_verdict_does_not_change` cannot catch a dropped
+/// `verdict.is_some()` guard, because the reject branch never removes its own
+/// party from `awaited`, so no later approve can make every view empty. A
+/// **second rejection**, naming a different reason code, is what an override
+/// would actually be observable through: without the guard, this second
+/// response's `settle` call would replace the first response's reason and
+/// counted list.
+#[test]
+fn a_second_rejection_does_not_overwrite_the_first() {
+    let t = tree();
+    let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
+    let mut a = agg(&t);
+    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
+    let mut second = answer("participant-b", root, v1, "bob", false);
+    second.views[0].reason = Some(ViewRejection::new(ReasonCode::Consistency, "also bad"));
+    a.on_response(&second, &topo());
+    let v = a.verdict().expect("the first rejection settled it");
+    assert_eq!(v.reason.as_ref().unwrap().code, ReasonCode::Conformance,
+        "the first response's reason must survive the second");
+    assert_eq!(v.counted.len(), 1, "the second response must not be aggregated at all");
+}
+
 // ---- the three entries it ignores ----
 
 #[test]
