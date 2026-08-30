@@ -149,6 +149,10 @@ back empty.
   it.** `canon.rs` holds the length-prefixed writer `ids.rs` set the convention for, and every hash
   in the project goes through it. Two implementations that disagree there compute different view
   hashes, and every participant then rejects every view.
+- **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
+  separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
+  so the seven constants in `hash.rs` are the whole guarantee.
+  `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
   hash is what makes reading them safe.

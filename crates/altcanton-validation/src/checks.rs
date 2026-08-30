@@ -21,6 +21,12 @@ use std::collections::BTreeMap;
 /// The status it reports for a front hit is whatever `ContractIndex` reports,
 /// which is always `Unknown`. That is why **check 4 must not read this store**:
 /// tolerance would swallow the archived contract check 4 exists to find.
+///
+/// **A front hit is a submitter's assertion, and nothing here checks it.** The
+/// front answers alone, so a view declaring false signatories for an input
+/// contract shadows the participant's own record of that contract. Issue #71
+/// carries the check that would close it, and §18's third accept now states the
+/// narrower guarantee that follows.
 pub struct LayeredStore<'a> {
     pub inputs: &'a ContractIndex,
     pub store: &'a dyn LedgerStore,

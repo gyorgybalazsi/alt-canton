@@ -9,7 +9,7 @@ this file is short.
 
 ## Where things stand — 2026-08-30
 
-**3d's second branch is open as PR #70, at `205a917` on `feature/3d-mediator-and-verdict`.** Ten
+**3d's second branch is open as PR #70, at `fd596fb` on `feature/3d-mediator-and-verdict`.** Ten
 tasks built it. Execution found corrections in nine of them. The plan's "Corrections after execution"
 section, in `docs/superpowers/plans/2026-08-30-altcanton-3d-mediator-and-verdict.md`, carries all
 eleven. Every task adds library code. **Nothing in a process calls any of it yet.** Branch three
@@ -26,6 +26,30 @@ one level up. It is closed now in both places, because nothing enforces the orde
 The other three were a check raising another check's reason code, two unraised codes the documents
 had miscounted, and the two unenforced orderings named under "What is next". One fix wave closed
 all four.
+
+**A second review pass then ran on the open pull request, and it found no correctness defect.**
+It found one behaviour gap and six smaller faults. One commit closes all seven.
+
+**The behaviour gap was a silent vote.** A sender may name one confirming party it hosts and one
+it does not. The mediator counted the first and dropped the second with no signal at all. A
+stale topology produces exactly that shape. The transaction would then time out with nothing
+saying why. `Aggregator::on_response` now reports a partly ignorable entry as well as a wholly
+ignorable one. §10 records the rule, and
+`a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts` is its guard.
+
+**Four guards had no test.** `Aggregator::warn` has four arms and only three were driven. A lost
+`WrongRoot` warning would have gone unnoticed.
+`every_ignored_entry_writes_a_warning_naming_the_mediator` now drives all four arms. Check 6's
+store-failure arm and its reassembly-failure arm had no test either. The reassembly arm carries a
+comment claiming check 6 rejects rather than panics when a caller reaches it before check 3.
+Nothing checked that claim, and a test does now. `hash_with` writes a domain separator with no
+length prefix. Two domains therefore stay apart only while no separator is a prefix of another.
+Nothing stated that and nothing checked it. **Every new test was sabotaged, and each sabotage
+reddened only the test that names it.**
+
+**The other two faults were documentation.** `altcanton-sync`'s crate doc still said "No ledger
+logic", which the mediator ends. `mediator.rs` carried a `use` statement in the middle of the
+file.
 
 Module by module: `altcanton-model::canon` is the length-prefixed canonical byte writer `ids.rs`
 set the convention for, now the one copy every hash in the project goes through.
@@ -46,17 +70,22 @@ informee tree, the blinded projection a mediator receives. `altcanton-validation
 the `Aggregator`'s counting of confirmations into one verdict, its two deadlines, and the verdict
 it produces.
 
-**The six-group suite reads 533 passed, at `0a8dfc8`.** Workspace holds 444, participant 34, store
-18, view 23, ledger 6, contracts 8. The final-review fix wave added two of the workspace tests —
-`a_tree_with_no_views_is_rejected` and `an_aggregator_with_no_views_never_approves_and_times_out` —
-closing the zero-view verdict hole that review found, which is why workspace moved from 442 to 444
-and the total from 531 to 533. Every test this branch added lands in the workspace group. The four
+**The six-group suite reads 537 passed, at `fd596fb`.** Workspace holds 448, participant 34, store
+18, view 23, ledger 6, contracts 8. Two fix waves moved that number. The final-review wave added
+`a_tree_with_no_views_is_rejected` and `an_aggregator_with_no_views_never_approves_and_times_out`,
+closing the zero-view verdict hole, which took workspace from 442 to 444. The second review pass
+added four more — `no_domain_separator_is_a_prefix_of_another`,
+`a_store_failure_while_walking_an_ancestor_is_rejected_by_check_six`,
+`a_view_that_does_not_reassemble_is_rejected_rather_than_panicking` and
+`a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts` — which takes workspace
+to 448 and the total to 537. Every test this branch added lands in the workspace group. The four
 Docker groups and `just test-contracts` are unchanged from `main` at `aa76373`. There, the
 six-group total was 412, with workspace at 323. The inflated-sum check
 (`grep 'test result' <log> | grep -v '0 filtered out'`) came back empty across all six logs.
 
-**`just lint` carries exactly 7 warning locations, unchanged from `aa76373`.** All three sit in
-`altcanton-ledger`, `altcanton-view` and `altcanton-execution`, none of them this branch's.
+**`just lint` carries exactly 7 warning locations, unchanged from `aa76373`.** All seven sit in
+three crates — `altcanton-ledger`, `altcanton-view` and `altcanton-execution` — and none is this
+branch's. `just lint` exits 0 at `fd596fb`.
 `cargo clippy -p altcanton-sync --all-targets -- -D warnings` does **not** exit 0. It builds that
 crate's tests, which dev-depend on `altcanton-participant`. That crate depends on
 `altcanton-ledger` and `altcanton-view`, which pull the same seven locations in.
@@ -126,8 +155,16 @@ sabotaged during this fix wave, and each reddened only its own test:
 Nothing in the library enforces either ordering; the binary that wires checks 1 through 8 and the
 mediator together on branch three is what has to run them in this order.
 
-**Two open items this branch found and did not close.**
+**Three open items this branch found and did not close.**
 
+- **A view's input contracts are never checked against a recipient's own store.** §9's check 7
+  resolves a target through the layered store, which answers from the view's inputs first and
+  never consults the store on a hit. So a submitter that declares false signatories for an input
+  contract makes every recipient recompute the informee set it wants. §18's third accept says an
+  omitted informee is caught when one confirming participant is honest, and for this vector the
+  condition does not deliver. **It is not a blocker for 3d**, because §18's second accept already
+  concedes that nothing authenticates a confirmation at all. Issue #71 carries it, and §18 now
+  states the narrower guarantee.
 - **A store failure inside `check_view_conflict` reports as `conflict`.** §7.2's closed reason-code
   set has no row for a store failure. The code is imprecise today: the request did not conflict,
   the store broke. Adding a row is a §7.2 table edit and a design change, left to branch three.

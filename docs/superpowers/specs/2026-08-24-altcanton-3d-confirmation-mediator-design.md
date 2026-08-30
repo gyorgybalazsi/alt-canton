@@ -1226,6 +1226,19 @@ confirming participant recomputes a view's informees from its core and compares 
 the declared set, which §6.6 puts inside the view hash. So the omission is caught **if at
 least one confirming participant of that view is honest.**
 
+**That condition covers an omitted informee and not a false input contract.** A recipient
+recomputes the informee set from the core and the view's input contracts. Nothing checks those
+contracts against its own store. §9's layered store answers from the view's inputs first, and
+on a hit it never consults the store. A submitter that declares false signatories for an input
+contract therefore makes every recipient recompute the set it wants, honest ones included. §6.6
+binds the declared inputs into the view hash, which stops the submitter telling two recipients
+different stories. It does not make one story true.
+
+**3d does not close that, and accept 2 already concedes more.** Nothing authenticates a
+confirmation at all, so any participant can confirm for any party. This vector adds nothing to
+that threat model, and it becomes real at the layer that adds §4's signatures and §5's topology
+ledger. Issue #71 carries the two checks that would close it, and the pilot decides which.
+
 ---
 
 ### 18.1 The theorem
