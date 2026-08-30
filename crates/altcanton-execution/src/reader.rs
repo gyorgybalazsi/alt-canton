@@ -112,4 +112,29 @@ mod tests {
         assert_eq!(info.status, ContractStatus::Active);
         assert!(matches!(c.resolve(&ContractId("nope".into())), Err(ReadError::NotFound)));
     }
+
+    struct FailingReader;
+    impl ContractReader for FailingReader {
+        fn resolve(&self, _: &ContractId) -> Result<ResolvedContract, ReadError> {
+            Err(ReadError::Backend("boom".into()))
+        }
+    }
+
+    /// A fault in the front reader must not be answered by the back one. Falling
+    /// back here would turn "I could not tell you" into "no such contract", which
+    /// is a wrong answer rather than a reported failure.
+    #[test]
+    fn layered_propagates_a_backend_error_without_falling_back() {
+        let mut back = InMemoryContracts::new();
+        back.insert("0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, &["alice"], &[]);
+        let layered = Layered {
+            front: std::rc::Rc::new(FailingReader),
+            back: std::rc::Rc::new(back),
+        };
+        match layered.resolve(&ContractId("0#0".into())) {
+            Err(ReadError::Backend(msg)) => assert_eq!(msg, "boom"),
+            Ok(_) => panic!("expected the backend error to propagate, got Ok"),
+            Err(ReadError::NotFound) => panic!("expected the backend error to propagate, got NotFound"),
+        }
+    }
 }
