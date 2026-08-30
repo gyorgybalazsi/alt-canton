@@ -154,8 +154,9 @@ fn a_core_whose_ancestor_does_not_confirm_the_party_below_it_is_rejected() {
 }
 
 /// §16: a view that is not an ancestor must not ground a party. Two disjoint
-/// root views reach this participant as two tops. Bob confirms the first. The
-/// second holds bob's ungrounded create, and the first is not its ancestor.
+/// root views reach this participant as two tops. The first holds bob's
+/// ungrounded create in its subview; the second is a bare exercise that
+/// confirms bob but is not the first's ancestor.
 ///
 /// **This is the sibling-authority attack.** The implementation carries a held
 /// ancestor chain rather than searching every view the recipient holds, so a

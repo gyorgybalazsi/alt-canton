@@ -214,6 +214,12 @@ fn tampering_the_outer_step_of_a_two_step_spine_is_rejected() {
 /// discriminator that only a spine of length two can exercise: the outer and
 /// inner tampers reach different variants, which is what a wrong-direction walk
 /// would confuse.
+///
+/// This test is not itself sabotage 5's canary for a reversed walk. Under a
+/// reversed walk it fails too, at the outer step, landing on `RootViewNotListed`
+/// by coincidence with the wrong error site — the positive
+/// `a_view_two_levels_below_the_root_verifies_through_a_two_step_spine` carries
+/// that role.
 #[test]
 fn tampering_the_inner_step_of_a_two_step_spine_is_rejected() {
     let mut env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));

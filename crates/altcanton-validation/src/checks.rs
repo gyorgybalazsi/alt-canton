@@ -87,6 +87,15 @@ pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
     let layered = LayeredStore { inputs: &index, store };
+    // `locals` is built from the whole reassembled subtree, not from one core
+    // action, because a target this loop resolves may be a contract created
+    // anywhere below the core — in a fold or in a subview — and only the full
+    // subtree makes that create visible. The per-action loop below still reads
+    // each core action through `as_bare_action()`: a role is a property of one
+    // action's own target and actors, and evaluating it against the bare
+    // action rather than the whole subtree is what keeps this check per-action
+    // as §9 states it, with `locals` supplying only the lookups a bare action
+    // cannot answer on its own.
     let locals = index_local_stakeholders(&shell(subtree, &[]));
 
     let mut computed: Option<BTreeMap<PartyId, Role>> = None;

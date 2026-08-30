@@ -131,6 +131,155 @@ confirming parties in the clear on every spine step, which contradicts §6.5.
 
 ---
 
+## Corrections after execution
+
+**This plan was written before the code and shipped with it.** Where execution proved a
+prescription wrong, the original text stays visible and carries an inline
+`CORRECTED AFTER EXECUTION` marker pointing here, so the reasoning stays readable and the next
+reader is not sent somewhere the code does not go. Read a marked block as history.
+
+**Correction 1 — Task 2's sabotage predictions were wrong in three of four rows, and two of its
+tests could not fail.** `a_code_refs_module_and_name_do_not_run_together`'s pair, `("a", "b#c")`
+against `("a#b", "c")`, differs under naive concatenation because the `#` itself moves, so the
+test passed even with `put_bytes`'s length prefix deleted — it was proving the domain separator
+between module and name, not the length prefix Task 2 built the module to establish. Per-name
+framing already makes a single party list self-delimiting once each name is length-prefixed, so
+`put_parties`' own count prefix was invisible to a single-list fixture, and sabotage 3 reddened
+nothing at all. `put_bool` had no test at all. Four rulings fixed it: the code-ref test gained a
+colliding pair, `("ab", "c")` against `("a", "bc")`, ahead of the pair the doc comment names, as
+the one that actually reddens when the length prefix goes; a new
+`two_party_lists_in_sequence_do_not_bleed_into_each_other` test puts two lists in one buffer, which
+is where a missing count prefix is observable; `a_field_map_is_length_prefixed_as_one_field` is
+deleted as unfalsifiable — `canonical_bytes` already self-delimits a field map, so no sabotage
+inside `put_field_map` can redden it; and `a_bool_is_one_byte_and_true_differs_from_false` covers
+`put_bool`. The plan's Step 2 also predicts `error[E0433]` when the module is undeclared. That does
+not occur: an orphan module under `#[cfg(test)]` is never compiled by `cargo test --lib
+canon::tests` in the first place, so the filter matches zero tests instead of failing to resolve
+one.
+
+**Correction 2 — Task 3's root-order test borrowed another test's discriminator, twice.** As
+written it separated its two root views by `threshold`, which `informee_hash` owns, not by
+anything `root_hash_from_parts` reads — the sabotage that deletes the count prefix in
+`root_hash_from_parts` would have left this test green regardless. The first fix moved the
+discriminator to `node_seed`, which `core_hash` owns — the same defect one field over, since
+`core_hash` is still not what `root_hash_from_parts` hashes. `the_root_hash_covers_the_order_of_the_root_views`
+now takes two literal `Hash` values directly, because `root_hash` takes `&[Hash]` and no field of
+a `View` is relevant to distinguishing two root hashes. `root_hash_from_parts`'s own count prefix
+(sabotage 6 in the corrected numbering) carries a named accept instead of a fixture: each entry is
+a fixed-width, length-prefixed 32-byte hash, so the list already self-delimits, and no black-box
+fixture can show the count prefix necessary. The doc comment on `root_hash_from_parts` says so.
+
+**Correction 3 — Task 4 shipped no fixture with a spine longer than one step**, so the direction of
+`check_inclusion`'s outward walk (`top.spine.iter().enumerate().rev()`) was argued by code
+inspection alone: `root_view()`'s two subviews sit at depth one, so every spine in Task 4's own
+tests has exactly one step, and reversing a list of length one leaves it unchanged. A
+`deep_root_view()` fixture, two steps deep, and a fifth sabotage removing `.rev()` now cover it,
+with `a_view_two_levels_below_the_root_verifies_through_a_two_step_spine` as the positive case. The
+plan's own prediction about tampering the *inner* step of that two-step spine was wrong, and the
+implementer measured rather than trusted it: it yields `NotInParent { top: 0, step: 0 }`, not
+`RootViewNotListed`, because the tampered middle step recomputes to a value the *outer* step's
+subview hashes do not contain — one level out, not against `env.root_view_hashes` at all. Tampering
+the *outer* step of the same fixture does land on `RootViewNotListed`, so the pair is what
+discriminates a correct outward walk from a reversed one; a one-step spine cannot make that
+distinction, which is why the depth-2 fixture was owed.
+
+**Correction 4 — Task 5's `index_of` was dropped from the plan before Task 5 executed**, by a
+preflight ruling (commit `786f33e`, "Drop an unused helper from Task 5, per preflight Ruling 1"):
+nothing called it, and `grounding.rs` and the mediator's tests build their own `ContractIndex`
+directly. That removal predates this branch's execution and needed no further correction.
+
+**Correction 5 — Task 5's check 7 shipped a sabotage that reddened zero tests.** The plan's
+`one_exercise_view` fixture makes alice and bob both confirming and declares no plain informee, so
+its threshold guard (`v.threshold != confirmers`) reads the same computed confirmer count every
+perturbation touches. Both of the plan's designated tests set `threshold = 1` against a computed
+confirmer count of 2, so both tripped the threshold guard first and never reached the `declared !=
+computed` comparison that §9 calls the actual point of check 7 — the exact failure mode this
+project's `CLAUDE.md` names: a test per outcome passing while an entire path writes nothing. Adding
+`carol` as a choice observer — an informee who does not confirm — let the fixtures perturb the
+*declared* set (dropping carol, or promoting her role) while leaving the *confirmer* count and the
+threshold both alone, so the comparison the sabotage targets is the one that actually reddens.
+Three of `check_view_informees`'s `return Err`/`map_err` branches also had no test at all: the
+`action_roles` propagation, the empty-core case, and the duplicate-party-in-`v.informees` case.
+All three now do:
+`a_store_error_while_recomputing_roles_is_rejected_by_check_seven`,
+`a_view_with_an_empty_core_is_rejected_by_check_seven`, and
+`a_declared_informee_list_naming_one_party_twice_is_rejected_by_check_seven`.
+
+**Correction 6 — Task 6's sixth sabotage does not fit `required_authorizers`' signature.** The
+function takes only the bare `Action`, with no view or ancestor chain in scope, so "return
+`action_confirmers`'s answer instead" cannot be expressed inside it; the sabotage was applied at
+`check_view`'s call site instead, substituting the confirming-party computation for the plain
+authorizer computation at the one place both are in scope. Sabotage 3 (dropping the submitter-set
+`continue` arm) reddens four tests rather than one, because the submitter arm is checked first of
+the four `continue` arms and a root-level action — every fixture in this file has one — never
+reaches a later arm to redden instead. Two branches of the walk had no test at first: the
+`Action::Exercise` arm's default case in `scope_increment`, and the `default` arm of
+`required_authorizers` itself. `check_view`'s anchor guard (`v.core.get(anchor.core_index)`) is
+unreachable, because `v.subtree()` on the line above it already rejects any parent anchor with
+`core_index >= v.core.len()`. It stays as a `ViewRejection` rather than becoming an `.expect()`,
+with a comment saying why: this function reads attacker-influenced data, and it becomes live the
+day a caller reaches the loop without reassembling the view first — an `.expect()` would then be a
+live panic reachable from the network.
+
+**Correction 7 — Task 7's `mod tests` cannot use `altcanton_testkit::FakeStore`.** `altcanton-testkit`
+is a dev-dependency of `altcanton-validation` that itself depends on `altcanton-validation`, so
+pulling it into `locks.rs`'s own `--lib` unit tests makes cargo build two distinct copies of
+`altcanton-validation` — the one under test and the one `altcanton-testkit` links against — and a
+`FakeStore: LedgerStore` impl compiled against the second copy does not satisfy the first copy's
+`LedgerStore` trait. An integration test under `tests/`, a separate compilation unit, escapes the
+cycle; `consistency.rs`'s own `mod tests` already sets the precedent of a local fake for the same
+reason, and `locks.rs`'s `mod tests` now writes a second one rather than reaching for the shared
+kit. The plan's `collect_consumed` also carried a `collapsible_if`: the nested `if let
+CoreKind::Exercise(ex) = &a.kind { if ex.consuming { ... } }` collapses to one `if let ... &&`
+let-chain, which is what ships.
+
+**Correction 8 — Task 8 shipped two fixtures blocked by an earlier guard than the one they name.**
+`a_parent_that_does_not_commit_to_its_child_is_rejected` sets a view's `subview_hashes` directly,
+without rebuilding that view's own `view_hash` from the amended fields. An internally inconsistent
+view trips check 1's per-view recomputation first, so check 2's subview-membership guard — the one
+the test's name claims to cover — is never reached. `a_declared_root_that_a_parent_claims_is_rejected`
+has the matching defect one level up: pushing a claimed hash into `root_view_hashes` without
+recomputing `root_hash` trips check 3b's root-hash comparison first and masks check 3a's
+set-equality guard. Both fixtures now rebuild what they must — the first recomputes `view_hash`
+via `view_hash_from_parts`, the second recomputes `root_hash` via `root_hash_from_parts` — and both
+assert on `err.detail` rather than only `err.code`, because the two guards each pair with a
+sibling that shares its reason code (`MalformedTree`) and only the message tells them apart.
+
+**Correction 9 — the plan's `Aggregator` had a real bug, and the plan's own test caught it.** The
+plan's `awaited: BTreeMap<Hash, BTreeSet<PartyId>>`, initialized to each view's full confirming set
+and shrunk as responses are counted, served two jobs at once: deciding which parties a sender may
+legitimately answer for, and tracking which parties have not yet answered. Once a party was counted
+and removed from `awaited`, a second, duplicate response from that same party read the empty
+remainder and answered `NotHosted` rather than `Duplicate` — the wrong `Ignored` variant, naming
+the wrong cause. A static `confirming: BTreeMap<Hash, BTreeSet<PartyId>>`, populated once at
+`start` and never mutated, now carries the permission check, and `awaited` is left to track
+completion alone.
+
+**Correction 10 — Task 9's third sabotage reddened nothing.** Dropping the `self.verdict.is_some()`
+guard at the top of `on_response` was supposed to redden `a_settled_verdict_does_not_change`, but
+that test's second response is an *approve*, and the reject path that settled the first verdict
+returns before clearing its own view's entry out of `awaited` — so no later approve can ever make
+every view's awaited set empty, and `settle` is never called a second time regardless of the guard.
+The guard is observable only on a **second rejection**: `a_second_rejection_does_not_overwrite_the_first`
+sends a second, differently-reasoned rejection and asserts the first response's reason and
+`counted` list survive it. Separately, `on_clock`'s own `verdict.is_none()` guard had no test at
+all, because the plan's existing deadline-after-approve test drives `on_sequence`'s copy of the
+same guard; `a_clock_deadline_after_an_approve_does_not_overwrite_the_verdict` is `on_clock`'s twin
+of it.
+
+**Correction 11 — the clippy gate this plan gives for `altcanton-sync`, in Tasks 8 and 9, cannot
+pass as written.** `cargo clippy -p altcanton-sync --all-targets -- -D warnings` builds that
+crate's tests, which dev-depend on `altcanton-participant`, which depends on `altcanton-ledger` and
+`altcanton-view` — and those two crates carry the seven clippy warning locations `main` already
+had at `aa76373`, none of them this branch's to fix. Measured: exit 101, both pre-existing warnings
+surfacing as errors under `-D warnings`, from inside `altcanton-view`'s own compile. The gate that
+actually holds is `cargo clippy -p altcanton-sync -- -D warnings` (without `--all-targets`, so the
+tests and their dependency on `altcanton-participant` never build) plus the workspace-wide location
+count that Task 10 already runs. `CLAUDE.md` now states the corrected gate as a durable fact, so
+the next branch's plan does not copy the failing command forward.
+
+---
+
 ## Task 1: Correct the design — the submitters, the root hash, and the spine's role
 
 **Files:**
@@ -370,6 +519,12 @@ mod tests {
 
     /// A code ref's two halves are committed to separately, which is the
     /// property `derive_contract_id` documents at `ids.rs:52`.
+    // CORRECTED AFTER EXECUTION — see Correction 1. This pair alone does not
+    // redden when `put_bytes`' length prefix is deleted: "a"+"b#c" and
+    // "a#b"+"c" already differ under naive concatenation, because the '#'
+    // itself moves. The shipped test puts `("ab","c")` against `("a","bc")`
+    // first, which collides under naive concatenation, and keeps this pair
+    // second for the reason named in the doc comment.
     #[test]
     fn a_code_refs_module_and_name_do_not_run_together() {
         let mut a = Vec::new();
@@ -389,6 +544,10 @@ mod tests {
         assert_eq!(out, expected);
     }
 
+    // CORRECTED AFTER EXECUTION — see Correction 1. This test is deleted, not
+    // shipped. `canonical_bytes` already self-delimits a field map, so no
+    // sabotage inside `put_field_map` can turn it red; it never fails on its
+    // own account, which is what "unfalsifiable" means here.
     /// A field map is length-prefixed as a whole, so a map cannot borrow bytes
     /// from the field written after it.
     #[test]
@@ -401,6 +560,11 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    // CORRECTED AFTER EXECUTION — see Correction 1. `put_bool` has no test
+    // above this line. The shipped module adds
+    // `a_bool_is_one_byte_and_true_differs_from_false`, and a
+    // `two_party_lists_in_sequence_do_not_bleed_into_each_other` test besides,
+    // for `put_parties`' own count prefix — see the next marker.
     #[test]
     fn a_seed_is_written_whole_and_at_fixed_width() {
         let mut out = Vec::new();
@@ -415,6 +579,9 @@ mod tests {
 Run: `cargo test -p altcanton-model --lib canon::tests`
 Expected: FAIL, `error[E0433]: failed to resolve: use of undeclared crate or module canon`, because
 `lib.rs` does not declare the module yet.
+CORRECTED AFTER EXECUTION — see Correction 1. This does not occur: an undeclared module under
+`#[cfg(test)]` is never compiled, so the filter matches zero tests instead of failing to resolve
+one. Measured on `aa76373`.
 
 - [ ] **Step 3: Declare the module**
 
@@ -425,11 +592,27 @@ in the order the existing list uses.
 
 Run: `cargo test -p altcanton-model --lib canon::tests`
 Expected: PASS, 7 tests.
+CORRECTED AFTER EXECUTION — see Correction 1. The shipped module has 9: this list's 7, minus the
+deleted `a_field_map_is_length_prefixed_as_one_field`, plus
+`two_party_lists_in_sequence_do_not_bleed_into_each_other` and
+`a_bool_is_one_byte_and_true_differs_from_false`.
 
 **The filter needs `::tests`.** A bare `canon` also matches `fieldmap::canon_tests`, and the run
 then reports 15. Measured on `aa76373`.
 
 - [ ] **Step 5: Prove each test can fail**
+
+CORRECTED AFTER EXECUTION — see Correction 1. Three of the four rows below were wrong. The shipped
+sabotage set is five deletions against nine tests: `put_u32` inside `put_bytes` reddens the
+length-prefix test, the *first* pair inside `a_code_refs_module_and_name_do_not_run_together`
+(`("ab","c")` vs `("a","bc")`), and `two_party_lists_in_sequence_do_not_bleed_into_each_other` —
+not the *second* pair the row below names, which differs under naive concatenation regardless of
+the prefix. `names.sort_unstable()` reddens the order test alone, as predicted.
+`put_u32(out, names.len() as u32)` in `put_parties` reddens
+`a_different_party_set_canonicalises_differently` **and**
+`two_party_lists_in_sequence_do_not_bleed_into_each_other`, not the single test row 3 predicts.
+`put_field_map`'s delegation reddens only `a_field_map_canonicalises_through_canonical_bytes`, since
+its sibling assertion is deleted, not two tests.
 
 Four sabotages, each restored before the next:
 
@@ -708,6 +891,11 @@ pub fn submitters_hash(submitters: &[PartyId]) -> Hash {
 pub fn root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash) -> Hash {
     let mut out = Vec::new();
     put_bytes(&mut out, &submitters_hash.0);
+    // CORRECTED AFTER EXECUTION — see Correction 2. This count prefix carries
+    // a named accept rather than a fixture: each entry below is a fixed-width,
+    // length-prefixed 32-byte hash, so the list already self-delimits and no
+    // black-box test can show the count necessary. The shipped doc comment on
+    // this line says so, in place of a sabotage row for it.
     put_u32(&mut out, root_view_hashes.len() as u32);
     for h in root_view_hashes { put_bytes(&mut out, &h.0); }
     hash_with(ROOT_DS, &out)
@@ -968,6 +1156,12 @@ mod tests {
         assert_ne!(root_hash(&tops, &[p("alice")]), root_hash(&tops, &[p("bob")]));
     }
 
+    // CORRECTED AFTER EXECUTION — see Correction 2. `other.threshold = 2` moves
+    // `informee_hash`'s output, not anything `root_hash_from_parts` reads, so
+    // this fixture cannot isolate an order fault in `root_hash_from_parts`
+    // itself. The shipped test takes two literal `Hash` values directly:
+    // `let a = Hash([1u8; 32]); let b = Hash([2u8; 32]);` — no `View` field is
+    // relevant to what this test needs to distinguish.
     #[test]
     fn the_root_hash_covers_the_order_of_the_root_views() {
         let a = view_hash(&two_children());
@@ -1256,6 +1450,12 @@ fn leaf(s: u8, id: &str, informee: &str) -> View {
     }
 }
 
+// CORRECTED AFTER EXECUTION — see Correction 3. Every subview below sits at
+// depth one, so every spine `check_inclusion` walks in this file has exactly
+// one step. Reversing a list of length one leaves it unchanged, so no fixture
+// here can tell an outward walk from a reversed one. The shipped test file
+// adds `deep_root_view()`, two levels deep, and a fifth sabotage removing
+// `.rev()` from `check_inclusion`'s walk.
 /// One root view for alice, holding two subviews: bob's and carol's. Two
 /// branches under one parent is the shape §16's sibling-authority test needs.
 fn root_view() -> View {
@@ -1378,8 +1578,17 @@ pub use spine::{check_inclusion, envelope_for, AncestorStep, InclusionError, Top
 
 Run: `cargo test -p altcanton-validation --test spine`
 Expected: PASS, 10 tests.
+CORRECTED AFTER EXECUTION — see Correction 3. The shipped file has 13: this plan's 10 plus
+`a_view_two_levels_below_the_root_verifies_through_a_two_step_spine`,
+`tampering_the_outer_step_of_a_two_step_spine_is_rejected`, and
+`tampering_the_inner_step_of_a_two_step_spine_is_rejected`.
 
 - [ ] **Step 5: Prove the tests can fail**
+
+CORRECTED AFTER EXECUTION — see Correction 3. A fifth sabotage ships beside the four below:
+removing `.rev()` from `check_inclusion`'s walk over `top.spine`. It reddens
+`a_view_two_levels_below_the_root_verifies_through_a_two_step_spine` — none of the four sabotages
+below need a spine longer than one step, so none of them can exercise the walk's direction.
 
 Four sabotages, each restored before the next:
 
@@ -1397,6 +1606,16 @@ Four sabotages, each restored before the next:
 **Sabotage 2 is the one to read carefully.** Two tests redden and they come from different faults —
 one from a step that recomputes to the wrong value, one from a list that omits the answer. If only
 one reddens, the other test is not reaching the guard it claims to.
+
+CORRECTED AFTER EXECUTION — see Correction 3. Tampering the *inner* step of the two-step fixture
+does **not** land on `RootViewNotListed` the way tampering the single step of a one-step spine
+does. It yields `NotInParent { top: 0, step: 0 }`, because the tampered middle step recomputes to a
+value the *outer* step's `subview_hashes` do not contain — one level out, never against
+`env.root_view_hashes` directly. Tampering the *outer* step of the same fixture does land on
+`RootViewNotListed`. `tests/spine.rs` carries a note that
+`tampering_the_inner_step_of_a_two_step_spine_is_rejected` is not itself sabotage 5's canary: under
+a reversed walk it fails too, at the outer step, landing on the same variant by coincidence: the
+positive `a_view_two_levels_below_the_root_verifies_through_a_two_step_spine` carries that role.
 
 - [ ] **Step 6: Lint and commit**
 
@@ -1956,6 +2175,17 @@ fn a_front_miss_propagates_the_backs_error() {
 
 // ---- check 7 ----
 
+// CORRECTED AFTER EXECUTION — see Correction 5. This fixture declares no plain
+// informee, so every perturbation below it changes the *computed* confirmer
+// count along with the declared one, and `v.threshold` is set to chase it. The
+// threshold guard (`v.threshold != confirmers`) then fires first on both of
+// the tests below that mean to reach the `declared != computed` comparison,
+// leaving that comparison's own two branches unexercised — the failure mode
+// this project's `CLAUDE.md` names: a test per outcome passing while the path
+// itself writes nothing. The shipped fixture adds carol as a choice observer —
+// an informee who does not confirm — so a fixture can perturb the *declared*
+// set while the *computed* confirmer count, and the threshold that tracks it,
+// both stay put.
 /// One consuming exercise on `t`, whose signatory is alice and whose actor is
 /// bob. So alice and bob both confirm, and neither is a plain informee.
 fn one_exercise_view() -> View {
@@ -2066,6 +2296,14 @@ Six sabotages, each restored before the next:
 **Sabotage 5 is the one that separates two paths through one error code.** Both tests raise
 `Informees`, and a single test would leave one of the two comparisons unexercised — the fault
 Correction 2 of branch one's plan found three times.
+
+CORRECTED AFTER EXECUTION — see Correction 5. Sabotage 5 as measured against this plan's own
+`one_exercise_view` reddens **neither** named test — as predicted above, the threshold guard fires
+first on both, before the comparison is ever reached. That measurement is what forced carol into
+the fixture; with her present, sabotage 5 reddens the two tests as this row always claimed to.
+Three of `check_view_informees`' `return Err`/`map_err` branches had no test at all — the
+`action_roles` propagation, the empty-core case, and the duplicate-declared-party case — and the
+shipped file gives each its own test.
 
 - [ ] **Step 11: Run the crate whole, lint and commit**
 
@@ -2228,6 +2466,14 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
         let mut from_core: BTreeSet<PartyId> = BTreeSet::new();
         let mut at = action.parent;
         while let Some(anchor) = at {
+            // CORRECTED AFTER EXECUTION — see Correction 6. This guard is
+            // unreachable: `v.subtree()` above already rejects any parent
+            // anchor with `core_index >= v.core.len()`, so `.get` here cannot
+            // miss. It stays a `ViewRejection` rather than an `.expect()`
+            // because this function reads attacker-influenced data, and it
+            // becomes live the day a caller reaches this loop without having
+            // reassembled the view first — the shipped code carries this
+            // comment in place of a deletion.
             let parent = v.core.get(anchor.core_index).ok_or_else(|| ViewRejection::new(
                 ReasonCode::Conformance,
                 format!("core action {i} anchors to {} which this view does not hold",
@@ -2512,8 +2758,11 @@ Five sabotages, each restored before the next. **Each must redden only its own t
    `a_nested_action_grounded_by_its_ancestor_view_is_accepted` reddens alone.
 2. Delete the `if from_core.contains(&q) { continue; }` arm. Confirm
    `a_witness_folded_into_the_same_core_grounds_the_action_below_it` reddens alone.
-3. Delete the `if submitter_set.contains(&q) { continue; }` arm. Confirm
-   `a_required_authorizer_that_is_a_submitter_is_grounded` reddens alone.
+3. Delete the `if submitter_set.contains(&q) { continue; }` arm.
+   CORRECTED AFTER EXECUTION — see Correction 6. Confirm the four tests exercising a root-level
+   action redden, not one, because the submitter arm is checked first of the four `continue` arms
+   and a root-level action has no later arm to redden instead.
+   Confirm `a_required_authorizer_that_is_a_submitter_is_grounded` reddens alone.
 4. Delete the `if !hosted.contains(&q) { continue; }` arm. Confirm
    `an_ungrounded_party_this_participant_does_not_host_is_conceded` reddens alone. **This one is
    Finding 3's accept**, and one test is its only guard.
@@ -2524,7 +2773,11 @@ Five sabotages, each restored before the next. **Each must redden only its own t
    only thing that separates the chain from a search**, and without it the sibling test passes for
    the reason its neighbour already covers. It is the one sabotage here that needs scaffolding, and
    it is worth the scaffolding.
-6. Change `required_authorizers` for an exercise to return `action_confirmers`' answer instead.
+6. CORRECTED AFTER EXECUTION — see Correction 6. `required_authorizers` takes only a bare `Action`,
+   with no view or ancestor chain in scope, so it cannot itself return `action_confirmers`' answer.
+   The sabotage is applied at `check_view`'s call site instead, substituting the confirming-party
+   computation for the plain authorizer computation at the one place both are in scope.
+   Change `required_authorizers` for an exercise to return `action_confirmers`' answer instead.
    Confirm `required_authorizers_are_the_actors_and_not_the_target_signatories` reddens, and note
    which grounding tests move. §9 predicts a check over confirming parties rejects almost every
    nested exercise, and this sabotage is where that prediction is either confirmed or corrected.
@@ -2658,6 +2911,10 @@ pub fn consumed_and_held(v: &View, store: &dyn LedgerStore)
     Ok(kept)
 }
 
+// CORRECTED AFTER EXECUTION — see Correction 7. The nested `if let ... { if
+// ex.consuming { ... } }` below is a `collapsible_if` under this workspace's
+// clippy configuration. The shipped code writes one let-chain instead:
+// `if let CoreKind::Exercise(ex) = &a.kind && ex.consuming { ... }`.
 fn collect_consumed(v: &View, out: &mut Vec<ContractId>) {
     for a in &v.core {
         if let CoreKind::Exercise(ex) = &a.kind {
@@ -2684,6 +2941,17 @@ pub fn check_view_conflict(v: &View, locks: &LockRegistry, root: Hash, store: &d
     Ok(())
 }
 
+// CORRECTED AFTER EXECUTION — see Correction 7. `use altcanton_testkit::FakeStore;`
+// below does not compile in this crate's own `--lib` unit tests.
+// `altcanton-testkit` is a dev-dependency of `altcanton-validation` that
+// itself depends on `altcanton-validation`, so cargo builds two distinct
+// copies of this crate — the one under test and the one `altcanton-testkit`
+// links against — and a `FakeStore: LedgerStore` impl compiled against the
+// second copy does not satisfy the first copy's `LedgerStore` trait. An
+// integration test under `tests/`, a separate compilation unit, escapes the
+// cycle; `consistency.rs`'s own `mod tests` already takes that way out with a
+// local fake. The shipped module writes a second local `FakeStore` here
+// instead of importing the shared one.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3189,6 +3457,13 @@ fn a_tree_declaring_a_smaller_confirming_set_than_its_view_is_rejected() {
 
 /// §16: a tree whose parent hash does not commit to its children's hashes.
 /// §10's first check, and it gates every later one.
+// CORRECTED AFTER EXECUTION — see Correction 8. Setting `subview_hashes`
+// without rebuilding this view's own `view_hash` from the amended fields
+// leaves the view internally inconsistent, so check 1's per-view
+// recomputation fires first and check 2's membership guard — the one this
+// test names — is never reached. The shipped test recomputes `view_hash` via
+// `view_hash_from_parts` after the tamper, and asserts on `err.detail`, not
+// only `err.code`, because both guards share `MalformedTree`.
 #[test]
 fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
@@ -3209,6 +3484,13 @@ fn a_declared_root_hash_that_does_not_match_its_tree_is_rejected() {
 /// A declared root that some parent already claims is not a root. Without this
 /// the tree could name a subview as a root and every response about it would
 /// name a view the mediator placed twice.
+// CORRECTED AFTER EXECUTION — see Correction 8. Pushing a claimed hash into
+// `root_view_hashes` without recomputing `root_hash` trips check 3b's
+// root-hash comparison first, masking check 3a's set-equality guard — the one
+// this test names. The shipped test recomputes `root_hash` via
+// `root_hash_from_parts` after the tamper, and asserts
+// `err.detail.contains("the declared root views are not the views nobody
+// claims")`, because both guards share `MalformedTree`.
 #[test]
 fn a_declared_root_that_a_parent_claims_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
@@ -3329,6 +3611,12 @@ List every `return Err` in `check_tree` and name the test that reaches it. Repor
 
 Run: `cargo clippy -p altcanton-sync --all-targets -- -D warnings && cargo clippy -p altcanton-validation --all-targets -- -D warnings`
 Expected: exit 0 for both.
+CORRECTED AFTER EXECUTION — see Correction 11. The `altcanton-sync` half cannot pass:
+`--all-targets` builds that crate's tests, which dev-depend on `altcanton-participant`, which
+depends on `altcanton-ledger` and `altcanton-view` — carrying seven pre-existing warning locations
+this branch does not touch. Measured: exit 101. Run `cargo clippy -p altcanton-sync -- -D
+warnings` (no `--all-targets`) instead, and lean on Task 10's workspace-wide location count for the
+rest.
 
 ```bash
 git add crates/altcanton-validation/src/informee.rs crates/altcanton-validation/src/lib.rs \
@@ -3489,6 +3777,14 @@ pub enum Ignored {
 /// **The expected set is built at the request's own sequence, and never a later
 /// one.** A mediator that read topology as of the response would let a submitter
 /// move the expected set by waiting.
+// CORRECTED AFTER EXECUTION — see Correction 9. `awaited` below serves two
+// jobs at once: deciding which parties a sender may answer for, and tracking
+// which have not yet answered. Once a party is counted and removed, a
+// duplicate response from that same party reads the empty remainder and
+// answers `NotHosted` rather than `Duplicate` — the wrong `Ignored` variant.
+// The shipped struct adds a static `confirming: BTreeMap<Hash,
+// BTreeSet<PartyId>>`, populated once in `start` and never mutated, to carry
+// the permission check; `awaited` is left to track completion alone.
 pub struct Aggregator {
     node: String,
     root_hash: Hash,
@@ -3987,10 +4283,20 @@ Seven sabotages, each restored before the next:
    `a_transaction_approves_when_every_confirming_party_has_approved` reddens alone.
 2. Make a rejection fall through instead of settling. Confirm
    `one_rejection_settles_the_verdict_at_once` and `a_settled_verdict_does_not_change` redden.
-3. Drop the `self.verdict.is_some()` guard at the top of `on_response`. Confirm
-   `a_settled_verdict_does_not_change` reddens alone.
+3. Drop the `self.verdict.is_some()` guard at the top of `on_response`.
+   CORRECTED AFTER EXECUTION — see Correction 10. `a_settled_verdict_does_not_change`'s second
+   response is an approve, and the reject path that settled the first verdict returns before
+   clearing its own view's entry out of `awaited` — so no later approve can ever make every view's
+   `awaited` empty, and `settle` is never called again regardless of this guard. Measured: reddens
+   nothing. The guard is observable only on a **second rejection**, naming a different reason;
+   `a_second_rejection_does_not_overwrite_the_first` is the test that ships in its place.
+   Confirm `a_settled_verdict_does_not_change` reddens alone.
 4. Drop the `verdict.is_none()` guard in `on_sequence`. Confirm
    `a_deadline_after_an_approve_does_not_overwrite_the_verdict` reddens alone.
+   CORRECTED AFTER EXECUTION — see Correction 10. `on_clock` carries its own copy of this guard,
+   and this plan names no test for it: the deadline-after-approve test above only drives
+   `on_sequence`'s copy. `a_clock_deadline_after_an_approve_does_not_overwrite_the_verdict` ships
+   as `on_clock`'s twin.
 5. Change `on_sequence`'s comparison to `>`. Confirm `a_sequence_deadline_produces_a_timeout_reject`
    reddens alone, which is what says the boundary is tested rather than the neighbourhood.
 6. Drop the `topo.hosts(...) == Some(sender)` filter. Confirm
@@ -4009,6 +4315,9 @@ that reaches each. Report any with none.
 
 Run: `cargo clippy -p altcanton-sync --all-targets -- -D warnings && cargo clippy -p altcanton-model --all-targets -- -D warnings`
 Expected: exit 0 for both.
+CORRECTED AFTER EXECUTION — see Correction 11. As in Task 8's Step 10, the `altcanton-sync` half
+cannot pass under `--all-targets`, for the same reason. Run `cargo clippy -p altcanton-sync -- -D
+warnings` instead.
 
 ```bash
 git add crates/altcanton-model/src/topology.rs crates/altcanton-model/src/lib.rs \
