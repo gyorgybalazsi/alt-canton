@@ -1,0 +1,489 @@
+//! §6.6's field-wise view hash.
+//!
+//! The view hashes four field hashes rather than four fields. Each field hash
+//! is a leaf that a holder computes and a non-holder receives whole, so any
+//! party recomputes `view_hash` while reading only the fields it is entitled
+//! to. The mediator uses that: it holds three opaque field hashes and the
+//! informee data in the clear.
+//!
+//! Each field takes its own domain separator. Without one, a core and an input
+//! list that serialise alike would hash alike, and a submitter could move bytes
+//! between fields while keeping the view hash.
+
+use crate::view::{Anchor, CoreAction, CoreKind, Informee, InputContract, Role, Subview, View};
+use altcanton_model::canon::{put_bool, put_bytes, put_code_ref, put_field_map, put_parties,
+    put_seed, put_str, put_u32};
+use altcanton_model::PartyId;
+use sha2::{Digest, Sha256};
+use std::fmt;
+
+const CORE_DS: &[u8] = b"altcanton-view-core-v1";
+const INPUTS_DS: &[u8] = b"altcanton-view-inputs-v1";
+const INFORMEES_DS: &[u8] = b"altcanton-view-informees-v1";
+const ANCHORS_DS: &[u8] = b"altcanton-view-anchors-v1";
+const VIEW_DS: &[u8] = b"altcanton-view-v1";
+const SUBMITTERS_DS: &[u8] = b"altcanton-submitters-v1";
+const ROOT_DS: &[u8] = b"altcanton-root-v1";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Hash(pub [u8; 32]);
+
+/// Hex, for events and messages. One-way: nothing parses it back, the way
+/// `CodeRef`'s `Display` is one-way.
+impl fmt::Display for Hash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for b in self.0 { write!(f, "{b:02x}")?; }
+        Ok(())
+    }
+}
+
+/// The one place a domain separator meets a body. Every hash below goes through
+/// it, so no field can be hashed without one.
+fn hash_with(ds: &[u8], body: &[u8]) -> Hash {
+    let mut h = Sha256::new();
+    h.update(ds);
+    h.update(body);
+    Hash(h.finalize().into())
+}
+
+/// A view's four field hashes. A recipient computes all four. A spine step
+/// carries all four, which is what lets a recipient recompute an ancestor's
+/// view hash without its content.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FieldHashes {
+    pub core: Hash,
+    pub inputs: Hash,
+    pub informees: Hash,
+    pub anchors: Hash,
+}
+
+fn put_anchor(out: &mut Vec<u8>, a: &Anchor) {
+    put_u32(out, a.core_index as u32);
+    put_u32(out, a.position);
+}
+
+/// One core action: its seed, its parent anchor, and its kind. §6.6 names the
+/// seed and the anchor explicitly, because §6.1's fold takes the core's own
+/// tree shape away and the anchors are what carry it back.
+fn put_core_action(out: &mut Vec<u8>, a: &CoreAction) {
+    put_seed(out, &a.node_seed);
+    match &a.parent {
+        None => put_bool(out, false),
+        Some(anchor) => { put_bool(out, true); put_anchor(out, anchor); }
+    }
+    match &a.kind {
+        CoreKind::Create(c) => {
+            out.push(0x01);
+            put_str(out, &c.contract_id.0);
+            put_code_ref(out, &c.code_ref);
+            put_parties(out, &c.signatories);
+            put_parties(out, &c.observers);
+            put_field_map(out, &c.arguments);
+        }
+        CoreKind::Exercise(ex) => {
+            out.push(0x02);
+            put_str(out, &ex.target.0);
+            put_str(out, &ex.choice);
+            put_parties(out, &ex.actors);
+            put_parties(out, &ex.choice_observers);
+            put_field_map(out, &ex.argument);
+            put_bool(out, ex.consuming);
+        }
+        CoreKind::Fetch(f) => {
+            out.push(0x03);
+            put_str(out, &f.target.0);
+            put_parties(out, &f.actors);
+        }
+    }
+}
+
+fn core_hash(core: &[CoreAction]) -> Hash {
+    let mut out = Vec::new();
+    put_u32(&mut out, core.len() as u32);
+    for a in core { put_core_action(&mut out, a); }
+    hash_with(CORE_DS, &out)
+}
+
+/// Sorted by contract id, because a view's inputs are a set. `decompose` already
+/// yields them in that order, out of a `BTreeMap`. Sorting here makes the hash a
+/// property of the set rather than of one construction path.
+fn inputs_hash(inputs: &[InputContract]) -> Hash {
+    let mut sorted: Vec<&InputContract> = inputs.iter().collect();
+    sorted.sort_by(|a, b| a.contract_id.0.cmp(&b.contract_id.0));
+    let mut out = Vec::new();
+    put_u32(&mut out, sorted.len() as u32);
+    for c in sorted {
+        put_str(&mut out, &c.contract_id.0);
+        put_code_ref(&mut out, &c.code_ref);
+        put_parties(&mut out, &c.signatories);
+        put_parties(&mut out, &c.observers);
+        put_field_map(&mut out, &c.arguments);
+    }
+    hash_with(INPUTS_DS, &out)
+}
+
+/// The informees with their roles, and the threshold. §7.2's `AncestorStep`
+/// carries this one hash and no threshold field, because the threshold is
+/// inside it.
+///
+/// Sorted by party, because an informee list is a set. §18's third accept rests
+/// on this hash: it is what stops a submitter declaring one confirming set to
+/// the mediator and another to the recipients.
+pub fn informee_hash(informees: &[Informee], threshold: usize) -> Hash {
+    let mut sorted: Vec<&Informee> = informees.iter().collect();
+    sorted.sort_by(|a, b| a.party.0.cmp(&b.party.0));
+    let mut out = Vec::new();
+    put_u32(&mut out, sorted.len() as u32);
+    for i in sorted {
+        put_str(&mut out, &i.party.0);
+        out.push(match i.role { Role::Confirming => 0x01, Role::Plain => 0x02 });
+    }
+    put_u32(&mut out, threshold as u32);
+    hash_with(INFORMEES_DS, &out)
+}
+
+/// The subview anchors, in subview order and not sorted. `subview_hashes` is a
+/// positional list, so the two must line up entry by entry.
+fn anchors_hash(subviews: &[Subview]) -> Hash {
+    let mut out = Vec::new();
+    put_u32(&mut out, subviews.len() as u32);
+    for s in subviews { put_anchor(&mut out, &s.anchor); }
+    hash_with(ANCHORS_DS, &out)
+}
+
+pub fn field_hashes(v: &View) -> FieldHashes {
+    FieldHashes {
+        core: core_hash(&v.core),
+        inputs: inputs_hash(&v.inputs),
+        informees: informee_hash(&v.informees, v.threshold),
+        anchors: anchors_hash(&v.subviews),
+    }
+}
+
+pub fn subview_hashes(v: &View) -> Vec<Hash> {
+    v.subviews.iter().map(|s| view_hash(&s.view)).collect()
+}
+
+/// The view hash from its six parts. A holder passes hashes it computed and the
+/// mediator passes three it received, and both get the same answer. That single
+/// property is what §6.6 exists for.
+pub fn view_hash_from_parts(f: &FieldHashes, subview_hashes: &[Hash]) -> Hash {
+    let mut out = Vec::new();
+    put_bytes(&mut out, &f.core.0);
+    put_bytes(&mut out, &f.inputs.0);
+    put_bytes(&mut out, &f.informees.0);
+    put_bytes(&mut out, &f.anchors.0);
+    put_u32(&mut out, subview_hashes.len() as u32);
+    for h in subview_hashes { put_bytes(&mut out, &h.0); }
+    hash_with(VIEW_DS, &out)
+}
+
+/// The hash covers the subview hashes, so the tree is a Merkle tree and nobody
+/// grafts a subview onto a different parent.
+pub fn view_hash(v: &View) -> Hash {
+    view_hash_from_parts(&field_hashes(v), &subview_hashes(v))
+}
+
+pub fn submitters_hash(submitters: &[PartyId]) -> Hash {
+    let mut out = Vec::new();
+    put_parties(&mut out, submitters);
+    hash_with(SUBMITTERS_DS, &out)
+}
+
+/// The transaction's global identity (§6.6): the submitters, then the root view
+/// hashes in the roots' own order.
+///
+/// This form takes the submitters already hashed, because the mediator holds
+/// only the hash. §4's fourth rule keeps a submitter's name away from it, and
+/// this is the same field-wise trick §6.6 plays for a view.
+pub fn root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash) -> Hash {
+    let mut out = Vec::new();
+    put_bytes(&mut out, &submitters_hash.0);
+    put_u32(&mut out, root_view_hashes.len() as u32);
+    for h in root_view_hashes { put_bytes(&mut out, &h.0); }
+    hash_with(ROOT_DS, &out)
+}
+
+/// The same hash, for a holder that has the submitters themselves. A recipient
+/// recomputes it from the two fields its envelope carries, so a submitter
+/// cannot tell two recipients different submitter lists.
+pub fn root_hash(root_view_hashes: &[Hash], submitters: &[PartyId]) -> Hash {
+    root_hash_from_parts(root_view_hashes, submitters_hash(submitters))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use altcanton_model::fm;
+    use altcanton_model::transaction::{Create, Fetch};
+    use altcanton_model::{CodeRef, ContractId, NonEmpty, Seed};
+    use crate::view::CoreExercise;
+
+    fn p(s: &str) -> PartyId { PartyId(s.into()) }
+    fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+    fn create(id: &str) -> CoreKind {
+        CoreKind::Create(Create {
+            contract_id: ContractId(id.into()),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(p("alice")),
+            observers: vec![],
+            arguments: fm!{"n" => 1i64},
+        })
+    }
+
+    fn exercise(target: &str) -> CoreKind {
+        CoreKind::Exercise(CoreExercise {
+            target: ContractId(target.into()),
+            choice: "Do".into(),
+            actors: NonEmpty::one(p("alice")),
+            choice_observers: vec![],
+            argument: fm!{},
+            consuming: false,
+        })
+    }
+
+    /// One exercise, a folded create under it, and one subview beside that
+    /// create. The same shape `view.rs`'s tests use, so a reader comparing the
+    /// two files compares like with like.
+    fn two_children() -> View {
+        View {
+            core: vec![
+                CoreAction { node_seed: seed(1), parent: None, kind: exercise("t") },
+                CoreAction { node_seed: seed(2),
+                    parent: Some(Anchor { core_index: 0, position: 0 }), kind: create("c0") },
+            ],
+            inputs: vec![],
+            informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+            threshold: 1,
+            subviews: vec![Subview {
+                anchor: Anchor { core_index: 0, position: 1 },
+                view: View {
+                    core: vec![CoreAction { node_seed: seed(3), parent: None, kind: create("c1") }],
+                    inputs: vec![],
+                    informees: vec![Informee { party: p("bob"), role: Role::Confirming }],
+                    threshold: 1,
+                    subviews: vec![],
+                },
+            }],
+        }
+    }
+
+    /// §16's domain-separation test. Constructing a core and an input list whose
+    /// canonical bytes are literally equal is not possible here — the two writers
+    /// emit different shapes. So the test asserts the property directly, on one
+    /// body under all four separators. If the separators were absent or shared,
+    /// equal bytes in two fields would produce equal field hashes, and a
+    /// submitter could move bytes between fields while keeping the view hash.
+    #[test]
+    fn the_four_field_separators_hash_one_body_four_different_ways() {
+        let body = b"same bytes in every field";
+        let all = [
+            hash_with(CORE_DS, body),
+            hash_with(INPUTS_DS, body),
+            hash_with(INFORMEES_DS, body),
+            hash_with(ANCHORS_DS, body),
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j], "separators {i} and {j} collide");
+            }
+        }
+    }
+
+    /// The view, submitter and root separators must differ from the four field
+    /// ones too, or a field hash could stand in for a view hash.
+    #[test]
+    fn the_view_submitter_and_root_separators_differ_from_the_field_ones() {
+        let body = b"same bytes";
+        let all = [
+            hash_with(CORE_DS, body), hash_with(INPUTS_DS, body),
+            hash_with(INFORMEES_DS, body), hash_with(ANCHORS_DS, body),
+            hash_with(VIEW_DS, body), hash_with(SUBMITTERS_DS, body),
+            hash_with(ROOT_DS, body),
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j], "separators {i} and {j} collide");
+            }
+        }
+    }
+
+    /// §16: a view hash that changes when the informee set changes. This is what
+    /// pins §18's third accept.
+    #[test]
+    fn changing_an_informees_role_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.informees[0].role = Role::Plain;
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn adding_an_informee_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.informees.push(Informee { party: p("carol"), role: Role::Plain });
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn changing_the_threshold_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.threshold = 2;
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    /// The informee list is a set, so its order is not part of the view.
+    #[test]
+    fn reordering_the_informees_leaves_the_view_hash_alone() {
+        let mut before = two_children();
+        before.informees = vec![
+            Informee { party: p("alice"), role: Role::Confirming },
+            Informee { party: p("bob"), role: Role::Plain },
+        ];
+        let mut after = two_children();
+        after.informees = vec![
+            Informee { party: p("bob"), role: Role::Plain },
+            Informee { party: p("alice"), role: Role::Confirming },
+        ];
+        assert_eq!(view_hash(&before), view_hash(&after));
+    }
+
+    /// The tree is a Merkle tree: a subview moved to another parent's position
+    /// changes the hash, because the anchors are hashed beside the subview
+    /// hashes.
+    #[test]
+    fn moving_a_subview_to_another_position_moves_the_view_hash() {
+        let mut before = two_children();
+        // A second position under the same core action. This test hashes and
+        // never reassembles, so the positions need not fill 0..n.
+        before.core[1].parent = Some(Anchor { core_index: 0, position: 2 });
+        let mut after = before.clone();
+        after.subviews[0].anchor.position = 3;
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn a_views_own_subview_hash_is_that_subviews_view_hash() {
+        let v = two_children();
+        assert_eq!(subview_hashes(&v), vec![view_hash(&v.subviews[0].view)]);
+    }
+
+    /// Editing a subview's content moves the parent's hash, which is what makes
+    /// the parent commit to its children.
+    #[test]
+    fn editing_a_subview_moves_the_parents_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.subviews[0].view.core[0].node_seed = seed(9);
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn changing_a_core_actions_node_seed_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.core[1].node_seed = seed(9);
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    /// §6.3's eighth item is inside the hash, so a wrong parent anchor is not
+    /// only detectable by reassembly but also bound to the view's identity.
+    #[test]
+    fn changing_a_core_actions_parent_anchor_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.core[1].parent = Some(Anchor { core_index: 0, position: 5 });
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn a_core_action_that_loses_its_parent_anchor_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        after.core[1].parent = None;
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn changing_a_fetch_target_moves_the_view_hash() {
+        let mut before = two_children();
+        before.core[1].kind = CoreKind::Fetch(Fetch {
+            target: ContractId("t".into()), actors: NonEmpty::one(p("alice")) });
+        let mut after = before.clone();
+        after.core[1].kind = CoreKind::Fetch(Fetch {
+            target: ContractId("u".into()), actors: NonEmpty::one(p("alice")) });
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    fn input(id: &str) -> InputContract {
+        InputContract {
+            contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
+            signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64},
+        }
+    }
+
+    #[test]
+    fn reordering_the_inputs_leaves_the_view_hash_alone() {
+        let mut before = two_children();
+        before.inputs = vec![input("a"), input("b")];
+        let mut after = two_children();
+        after.inputs = vec![input("b"), input("a")];
+        assert_eq!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn changing_an_inputs_arguments_moves_the_view_hash() {
+        let mut before = two_children();
+        before.inputs = vec![input("a")];
+        let mut after = two_children();
+        let mut edited = input("a");
+        edited.arguments = fm!{"n" => 2i64};
+        after.inputs = vec![edited];
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    /// §6.6, as the pilot settled it on 2026-08-30: the root hash covers the
+    /// submitters, so a recipient that recomputes it detects a lie about them.
+    #[test]
+    fn the_root_hash_covers_the_submitters() {
+        let tops = vec![view_hash(&two_children())];
+        assert_ne!(root_hash(&tops, &[p("alice")]), root_hash(&tops, &[p("bob")]));
+    }
+
+    #[test]
+    fn the_root_hash_covers_the_order_of_the_root_views() {
+        let a = view_hash(&two_children());
+        let mut other = two_children();
+        other.threshold = 2;
+        let b = view_hash(&other);
+        assert_ne!(root_hash(&[a, b], &[p("alice")]), root_hash(&[b, a], &[p("alice")]));
+    }
+
+    #[test]
+    fn the_root_hash_covers_how_many_root_views_there_are() {
+        let a = view_hash(&two_children());
+        assert_ne!(root_hash(&[a], &[p("alice")]), root_hash(&[a, a], &[p("alice")]));
+    }
+
+    /// The mediator computes the root hash from a submitters hash it received,
+    /// and a holder computes it from the submitters. **The two forms must
+    /// agree**, or the mediator rejects every tree an honest submitter sends.
+    #[test]
+    fn the_two_root_hash_forms_agree() {
+        let tops = vec![view_hash(&two_children())];
+        let subs = [p("alice"), p("bob")];
+        assert_eq!(root_hash(&tops, &subs),
+                   root_hash_from_parts(&tops, submitters_hash(&subs)));
+    }
+
+    /// The submitters are a set, like every other party list in this file.
+    #[test]
+    fn reordering_the_submitters_leaves_the_root_hash_alone() {
+        let tops = vec![view_hash(&two_children())];
+        assert_eq!(root_hash(&tops, &[p("alice"), p("bob")]),
+                   root_hash(&tops, &[p("bob"), p("alice")]));
+    }
+}
