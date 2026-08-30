@@ -23,8 +23,9 @@ pub enum DecomposeError {
     /// `contract_info` always returns `Ok` — so nothing reaches this variant
     /// yet. It exists because `action_informees`/`action_confirmers` are typed
     /// against `LedgerStore` and so can fail for a real store, and `map_err`
-    /// needs somewhere to put that failure. A caller that passes a live
-    /// `LedgerStore` (a real Neo4j-backed one, say) is what would reach it.
+    /// needs somewhere to put that failure. A signature change — `decompose`
+    /// accepting a real store instead of `&ContractIndex` — is what would
+    /// reach it, not merely a different caller.
     Store(StoreError),
 }
 

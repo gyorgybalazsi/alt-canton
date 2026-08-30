@@ -136,7 +136,7 @@ back empty.
   shared across the process behind a `OnceLock`. The design measured a cold run at 1346 ms over
   the six fixtures and a warm one at 55 ms, at `703c1ee`. This branch reproduced the same shape
   at its own commit. It measured 1.476 s cold and 57.0 ms warm, over the six fixtures, at
-  `adc4e9a` on Darwin 25.5.0 arm64. `just build-contracts` rewrites every fixture's bytes, so it
+  `1af24a1` on Darwin 25.5.0 arm64. `just build-contracts` rewrites every fixture's bytes, so it
   makes the next run cold again.
 - **`altcanton-validation` now carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by

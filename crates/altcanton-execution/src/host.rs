@@ -33,7 +33,9 @@ pub struct HostState {
 // `HostState` is created fresh per call by `fresh_store` and lives entirely on the thread that
 // calls it (never moved to, shared with, or cloned across another OS thread, and wasmtime's sync
 // APIs used here never spawn threads to drive the guest) so no `Rc` clone is ever touched from a
-// second thread. This upholds `Rc`'s aliasing requirement despite the `Send` marker.
+// second thread. This upholds `Rc`'s aliasing requirement despite the `Send` marker. The one
+// exception is the compilation cache's worker thread, spawned by `Cache::new`; it runs on the
+// compilation side and never touches a `HostState` or an `InterpCtx`, so it does not bear here.
 unsafe impl Send for HostState {}
 
 // wasm32-wasip1 guests import WASI Preview 2; the host must satisfy it to instantiate them.

@@ -19,7 +19,8 @@ child into its parent's core when their informee roles match exactly. `check_see
 `check_view_conformance` (`altcanton-execution::conformance`) is §9's check 3. Wasmtime's
 compilation cache (`altcanton-execution::host`) is on, process-wide.
 
-**The six-group suite reads 412 passed, at `73eeed7`.** The workspace group holds 323, up from 258
+**The six-group suite reads 412 passed, at `73eeed7`.** The commits after it touch documentation
+and comments only, so the count still stands at the tip. The workspace group holds 323, up from 258
 at `3493b72`. The four Docker groups and `just test-contracts` sum to 89, unchanged from `main`.
 `just lint` exits 0, with the same 7 clippy warnings `main` carried. `just sabotage` reproduced the
 table below byte-identical. This branch's tests call neither `create_args` nor `exercise_args`, so

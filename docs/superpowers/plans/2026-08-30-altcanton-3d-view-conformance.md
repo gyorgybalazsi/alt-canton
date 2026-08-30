@@ -215,7 +215,9 @@ and quietly re-breaks the count.
 **The eight minors** are cleared: `Role`'s unused `Ord`, a `debug_assert` that could not fail,
 `SeedError::AnchorOutOfRange` split into `ParentAnchorOutOfRange { core_index, names }` and
 `SubviewAnchorOutOfRange { subview, names }`, so a caller can tell which anchor was wrong —
-Task 3's text still shows the single variant, under inline markers. `finish()` taking
+Task 3's text still shows the single variant, under inline markers. The single variant served
+two raise sites — the shape Correction 2 found leaves a path unexercised. Naming each site made
+the two paths separable by a test. `finish()` taking
 rather than cloning its submitters, a depth-2 subview recursion test, and two tests reaching
 `ExErr::Reject` and `ExErr::Trap` through the view path.
 
@@ -1547,6 +1549,14 @@ Then make it return `Err(SeedError::AnchorOutOfRange { names: 0 })` unconditiona
 confirm those two redden. Restore. Both directions matter: the first proves the check
 catches something, and the second proves it does not simply reject everything. Record both
 red sets.
+
+**CORRECTED AFTER EXECUTION — a third direction, since the variant split in two.** Correction 2
+warns that one shared error against one shared raise site proves less than it looks like it
+proves. Disable the `ParentAnchorOutOfRange` raise site's `ok_or` alone. Confirm
+`a_core_parent_anchor_out_of_range_is_reported` reddens and `an_anchor_out_of_range_is_reported`
+stays green. Restore it. Then disable the `SubviewAnchorOutOfRange` raise site's `ok_or` alone.
+Confirm `an_anchor_out_of_range_is_reported` reddens and `a_core_parent_anchor_out_of_range_is_reported`
+stays green. Restore it. Each raise site must redden only its own test.
 
 - [ ] **Step 7: Commit**
 
