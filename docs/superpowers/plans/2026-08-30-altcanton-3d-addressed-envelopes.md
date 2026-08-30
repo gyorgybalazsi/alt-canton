@@ -997,8 +997,9 @@ it.** Say which, before running any sabotage.
 
 - [ ] **Step 7: Prove every new test can fail — Tasks 2, 3 and 5**
 
-Nine sabotages, one at a time, each reverted before the next. They wait until
-here because a sabotage needs a green baseline, and Step 6 is the first one.
+Six sabotages, one at a time, each reverted before the next — four from Task 2,
+one from Task 3, one from this task. They wait until here because a sabotage
+needs a green baseline, and Step 6 is the first one.
 
 **Task 2's four**, from its Step 5 table, measured with
 `cargo test -p altcanton-sync --test sequencer_core`.
@@ -1010,16 +1011,25 @@ alone, across the whole group.
 
 **Task 5's own.** Delete the `skip(&store, &id, msg.sequence).await?;` line from
 the `[]` arm, leaving its `continue;`. Expected red:
-`empty_deliveries_do_not_read_as_a_gap` alone. The failure is the closed
-broadcast channel, and `check_watermark` writes the reason: a `sequence gap`
-error naming sequences 1 through 3. Restore it. Run it with
+`empty_deliveries_do_not_read_as_a_gap` alone. Restore it. Run it with
 `cargo test -p altcanton-participant --test apply_loop -- --test-threads=1`.
 
-**Confirm each red's message, not only its colour.** Task 5's red must say
-`sequence gap`; anything else means the test failed for another reason and the
-arm it guards is still unproven.
+**What that red looks like, measured on this branch.** The visible failure is a
+closed broadcast channel: `rx.recv()` answers `Err(RecvError::Closed)` and the
+`.unwrap()` panics. **It does not print `sequence gap`.** `apply_loop.rs`
+installs no tracing subscriber, so `check_watermark`'s event is dropped, and the
+test binds the apply loop's join handle as `_loop_handle` and never reads the
+error it returns. The `sequence gap` text lives in exactly those two places, and
+the test reads neither.
 
-Record all nine red sets in the pull request. Tasks 4, 6, 7, 8 and 9 keep their
+So confirming the cause takes one more step, and it is worth taking. Add a
+temporary `eprintln!` on the apply loop's returned error, or await
+`_loop_handle`, and read the message. It must be
+`sequence gap: applied through 0, next delivered is 4; 1..=3 were never delivered and cannot be recovered`.
+Remove the probe before committing. A closed channel on its own would also follow
+from the loop dying for an unrelated reason, and this is what rules that out.
+
+Record all six red sets in the pull request. Tasks 4, 6, 7, 8 and 9 keep their
 own sabotage steps where they stand, because each of those runs after the tree
 compiles.
 
