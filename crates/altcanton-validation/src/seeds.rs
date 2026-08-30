@@ -20,9 +20,12 @@ pub enum SeedError {
     SubviewSeed { subview: usize, declared: Seed, derived: Seed },
     /// A create's declared id does not derive from its own node seed.
     ContractId { core_index: usize, declared: ContractId, derived: ContractId },
-    /// An anchor names a core action this view does not hold, so nothing says
-    /// which seed the child should derive from.
-    AnchorOutOfRange { names: usize },
+    /// A core action's own parent anchor names a core action this view does
+    /// not hold, so nothing says which seed it should derive from.
+    ParentAnchorOutOfRange { core_index: usize, names: usize },
+    /// A subview's anchor names a core action this view does not hold, so
+    /// nothing says which seed the subview's topmost action should derive from.
+    SubviewAnchorOutOfRange { subview: usize, names: usize },
     /// The view has no topmost core action, or two.
     Structure(ReassemblyError),
 }
@@ -36,7 +39,7 @@ pub fn check_seeds_and_ids(view: &View) -> Result<(), SeedError> {
     for (i, action) in view.core.iter().enumerate() {
         if let Some(anchor) = action.parent {
             let parent = view.core.get(anchor.core_index)
-                .ok_or(SeedError::AnchorOutOfRange { names: anchor.core_index })?;
+                .ok_or(SeedError::ParentAnchorOutOfRange { core_index: i, names: anchor.core_index })?;
             let derived = derive_node_seed(&parent.node_seed, anchor.position);
             if derived != action.node_seed {
                 return Err(SeedError::NodeSeed { core_index: i, declared: action.node_seed, derived });
@@ -54,7 +57,7 @@ pub fn check_seeds_and_ids(view: &View) -> Result<(), SeedError> {
 
     for (i, sub) in view.subviews.iter().enumerate() {
         let parent = view.core.get(sub.anchor.core_index)
-            .ok_or(SeedError::AnchorOutOfRange { names: sub.anchor.core_index })?;
+            .ok_or(SeedError::SubviewAnchorOutOfRange { subview: i, names: sub.anchor.core_index })?;
         let top = sub.view.topmost().map_err(SeedError::Structure)?;
         let derived = derive_node_seed(&parent.node_seed, sub.anchor.position);
         let declared = sub.view.core[top].node_seed;

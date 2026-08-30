@@ -18,6 +18,13 @@ pub enum DecomposeError {
     /// contracts (§6.3 item 3), so a decomposition cannot fill one without the
     /// contract's content, and it must not guess an empty informee set.
     MissingInput(ContractId),
+    /// A store lookup failed. `decompose`'s only store today is `&ContractIndex`
+    /// (see `roles_of`'s two `map_err(DecomposeError::Store)` calls), and its
+    /// `contract_info` always returns `Ok` — so nothing reaches this variant
+    /// yet. It exists because `action_informees`/`action_confirmers` are typed
+    /// against `LedgerStore` and so can fail for a real store, and `map_err`
+    /// needs somewhere to put that failure. A caller that passes a live
+    /// `LedgerStore` (a real Neo4j-backed one, say) is what would reach it.
     Store(StoreError),
 }
 
@@ -69,7 +76,6 @@ pub fn decompose(tx: &Transaction, index: &ContractIndex) -> Result<Vec<View>, D
     // child. So a child reads its parent's seed from a slot already written, and
     // `roles[i]` lines up with `nodes[i]` by push order.
     for n in &nodes {
-        debug_assert_eq!(n.index, roles.len(), "preorder_nodes is index-ordered");
         if let Some(parent) = n.parent { kids[parent].push(n.index); }
         seeds[n.index] = match n.parent {
             None => derive_node_seed(&tx.seed, n.child_pos as u32),

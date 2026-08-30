@@ -3,9 +3,11 @@
 use altcanton_execution::conformance::{check_view_conformance, ConformanceError};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
-use altcanton_model::{fm, CodeRef, ContractId, PartyId, Scalar, Seed};
+use altcanton_model::transaction::Create;
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Scalar, Seed};
 use altcanton_validation::decompose::decompose;
-use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract, View};
+use altcanton_validation::view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind,
+    InputContract, View};
 use std::rc::Rc;
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
@@ -206,4 +208,58 @@ fn every_view_of_the_transaction_conforms() {
 fn the_outer_views_subtree_is_the_transactions_root() {
     let (tx, views) = transaction_and_views();
     assert_eq!(views[0].subtree().unwrap(), tx.roots[0]);
+}
+
+/// `ExErr::Reject` through the view path. A hand-built view whose topmost
+/// action is a create of `probes#Refuses`, which declines to answer
+/// `signatories` before the create body ever runs. `error_of` maps
+/// `ExErr::Reject` to `NonconformantReject`; see
+/// `a_guest_refusing_to_compute_signatories_names_the_export` in
+/// `error_kinds.rs` for the transaction-path version of the same guest.
+#[test]
+fn a_view_whose_create_is_refused_reports_nonconformant_reject() {
+    let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
+    let view = View {
+        core: vec![CoreAction {
+            node_seed: Seed::ZERO,
+            parent: None,
+            kind: CoreKind::Create(Create {
+                contract_id: ContractId("probes#0".into()),
+                code_ref: CodeRef::new("probes", "Refuses"),
+                signatories: NonEmpty::one(p("alice")),
+                observers: vec![],
+                arguments: fm!{"owner" => "alice"},
+            }),
+        }],
+        inputs: vec![], informees: vec![], threshold: 0, subviews: vec![],
+    };
+    assert!(matches!(check_view_conformance(&interp, &view),
+        Err(ConformanceError::NonconformantReject(_))));
+}
+
+/// `ExErr::Trap` through the view path. A hand-built view whose topmost
+/// action is an exercise of `Recur`, which recurses without bound and trips
+/// `MAX_DEPTH` inside the guest. `error_of` maps `ExErr::Trap` to `Interp`;
+/// see `unbounded_recursion_traps_at_depth_limit` in `nesting.rs` for the
+/// transaction-path version of the same recursion.
+#[test]
+fn a_view_whose_exercise_recurses_without_bound_reports_interp() {
+    let view = View {
+        core: vec![CoreAction {
+            node_seed: Seed::ZERO,
+            parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("9#0".into()),
+                choice: "Recur".into(),
+                actors: NonEmpty::one(p("alice")),
+                choice_observers: vec![],
+                argument: fm!{},
+                consuming: false,
+            }),
+        }],
+        inputs: vec![input("9#0", "alice", 0)],
+        informees: vec![], threshold: 0, subviews: vec![],
+    };
+    assert!(matches!(check_view_conformance(&interp(), &view),
+        Err(ConformanceError::Interp(_))));
 }

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// An informee's role in one view (§6.2). A confirming party has authority over
 /// one of the core's actions and votes on the view. A plain informee sees the
 /// view, checks the view, and never votes.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role { Confirming, Plain }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

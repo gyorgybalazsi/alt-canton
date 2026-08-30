@@ -123,11 +123,11 @@ impl PartialTx {
         assert_eq!(self.frames.len(), 1, "finish requires exactly the root frame");
         self.frames.pop().unwrap().actions
     }
-    pub fn finish(self) -> Transaction {
+    pub fn finish(mut self) -> Transaction {
         let FrameSeed::Derived(seed) = self.root else {
             panic!("finish is for a transaction; a core run uses finish_actions")
         };
-        let submitters = self.submitters.clone();
+        let submitters = std::mem::take(&mut self.submitters);
         Transaction { seed, submitters, roots: self.finish_actions() }
     }
 }

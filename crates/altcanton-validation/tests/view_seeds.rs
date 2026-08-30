@@ -162,7 +162,7 @@ fn a_create_moved_to_a_different_position_no_longer_matches_its_id() {
 fn an_anchor_out_of_range_is_reported() {
     let mut v = views().remove(0);
     v.subviews[0].anchor.core_index = 9;
-    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::AnchorOutOfRange { names: 9 }));
+    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::SubviewAnchorOutOfRange { subview: 0, names: 9 }));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn a_core_actions_seed_must_derive_from_its_parent_in_the_same_core() {
 fn a_core_parent_anchor_out_of_range_is_reported() {
     let mut v = folded_view();
     v.core[1].parent = Some(Anchor { core_index: 9, position: 0 });
-    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::AnchorOutOfRange { names: 9 }));
+    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::ParentAnchorOutOfRange { core_index: 1, names: 9 }));
 }
 
 /// A fault inside a subview, caught by checking the view *above* it. The two
@@ -203,6 +203,77 @@ fn a_fault_inside_a_subview_is_caught_from_the_view_above() {
         c.contract_id = ContractId("deadbeef".into());
     }
     assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::ContractId { core_index: 0, .. })));
+}
+
+/// The same fault, one level further down: a view holding a subview that
+/// itself holds a subview, and the fault sits in the innermost one. alice's
+/// exercise, bob's exercise and carol's create each confirm alone, so no two
+/// adjacent roles match and the split gives three views rather than folding
+/// any of them together — the shape assertions below prove that before the
+/// fault is planted, so the test cannot pass vacuously on a folded view.
+#[test]
+fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
+    let alice = p("alice");
+    let bob = p("bob");
+    let carol = p("carol");
+    let mut ix = ContractIndex::new();
+    ix.insert(InputContract {
+        contract_id: ContractId("t1".into()), code_ref: CodeRef::new("m", "T"),
+        signatories: vec![alice.clone()], observers: vec![], arguments: fm!{},
+    });
+    ix.insert(InputContract {
+        contract_id: ContractId("t2".into()), code_ref: CodeRef::new("m", "T"),
+        signatories: vec![bob.clone()], observers: vec![], arguments: fm!{},
+    });
+    let tx = Transaction {
+        seed: Seed([7u8; 32]), submitters: vec![alice.clone()],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("t1".into()), choice: "Do".into(),
+            actors: NonEmpty::one(alice.clone()), choice_observers: vec![], argument: fm!{},
+            consuming: false,
+            consequences: vec![Action::Exercise(Exercise {
+                target: ContractId("t2".into()), choice: "Do".into(),
+                actors: NonEmpty::one(bob.clone()), choice_observers: vec![], argument: fm!{},
+                consuming: false,
+                consequences: vec![Action::Create(Create {
+                    contract_id: ContractId("placeholder".into()),
+                    code_ref: CodeRef::new("m", "T"),
+                    signatories: NonEmpty::one(carol.clone()),
+                    observers: vec![], arguments: fm!{"n" => 1i64},
+                })],
+            })],
+        })],
+    };
+    let mut views = decompose(&tx, &ix).unwrap();
+    assert_eq!(views.len(), 1);
+    {
+        let outer = &mut views[0];
+        assert_eq!(outer.core.len(), 1, "alice's exercise did not fold with bob's");
+        assert_eq!(outer.subviews.len(), 1);
+        let middle = &mut outer.subviews[0].view;
+        assert_eq!(middle.core.len(), 1, "bob's exercise did not fold with carol's create");
+        assert_eq!(middle.subviews.len(), 1);
+        let inner = &mut middle.subviews[0].view;
+        assert_eq!(inner.core.len(), 1);
+        assert!(inner.subviews.is_empty());
+
+        // Mint the create's real id, so the view is valid before it is perturbed.
+        let seed = inner.core[0].node_seed;
+        if let CoreKind::Create(c) = &mut inner.core[0].kind {
+            c.contract_id = derive_contract_id(&seed, &c.code_ref,
+                &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
+        }
+    }
+    assert_eq!(check_seeds_and_ids(&views[0]), Ok(()));
+
+    // Plant the fault two levels down, and catch it from the outermost view.
+    if let CoreKind::Create(c) =
+        &mut views[0].subviews[0].view.subviews[0].view.core[0].kind
+    {
+        c.contract_id = ContractId("deadbeef".into());
+    }
+    assert!(matches!(check_seeds_and_ids(&views[0]),
+        Err(SeedError::ContractId { core_index: 0, .. })));
 }
 
 /// A view whose core has no topmost action at all. Both entries anchor to each
