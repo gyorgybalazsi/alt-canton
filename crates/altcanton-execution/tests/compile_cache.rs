@@ -71,3 +71,70 @@ fn concurrent_registries_share_one_cache_directory() {
 fn a_registry_without_a_cache_still_builds() {
     ComponentRegistry::new_with_cache(fixtures(), None).unwrap();
 }
+
+/// The env var that tells `child_builds_into_env_named_cache_dir` where to
+/// compile. Unset, that test does nothing; it is set only by the process this
+/// crate has no binary target to be, so `two_processes_sharing_one_cache_directory_produce_usable_entries`
+/// spawns this very test binary as its own child instead.
+const CACHE_DIR_ENV: &str = "ALTCANTON_COMPILE_CACHE_CHILD_DIR";
+
+/// Not a test of anything on its own — a normal run leaves `CACHE_DIR_ENV`
+/// unset and this returns immediately. It exists to be spawned as a child
+/// process by `two_processes_sharing_one_cache_directory_produce_usable_entries`,
+/// which sets the variable and reads this test's exit status; that test names
+/// this one explicitly, so read the two together.
+#[test]
+fn child_builds_into_env_named_cache_dir() {
+    let Ok(dir) = std::env::var(CACHE_DIR_ENV) else { return };
+    let mut config = CacheConfig::new();
+    config.with_directory(&dir);
+    let cache = Cache::new(config).expect("a cache under the directory the parent named");
+    ComponentRegistry::new_with_cache(fixtures(), Some(cache)).unwrap();
+}
+
+/// §12's second caveat, and the one the thread-based test above cannot reach:
+/// two **processes**, not two threads in one, writing the same cache directory
+/// at once. A participant and a synchronizer are separate OS processes, so the
+/// contention §12 actually has to survive is file-level, between processes
+/// that share no `Cache` handle at all — which is what this spawns and checks.
+///
+/// It creates a fresh, empty directory, then launches two copies of this test
+/// binary at once (`child_builds_into_env_named_cache_dir`, over `--exact`),
+/// both pointed at that directory by `CACHE_DIR_ENV`. Both find it empty, so
+/// both compile all six fixtures cold and both write — that is the contention.
+/// Once both exit successfully, a third, unrelated `Cache` built in this
+/// process over the same directory must find what they left: hits, not a
+/// corrupted directory.
+#[test]
+fn two_processes_sharing_one_cache_directory_produce_usable_entries() {
+    let dir = std::env::temp_dir().join(format!("altcanton-cache-multiproc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a fresh, empty cache directory");
+
+    let exe = std::env::current_exe().expect("this test binary's own path");
+    let spawn_child = |dir: &std::path::Path| {
+        std::process::Command::new(&exe)
+            .args(["child_builds_into_env_named_cache_dir", "--exact", "--nocapture"])
+            .env(CACHE_DIR_ENV, dir)
+            .spawn()
+            .expect("spawn a child compiling into the shared cache directory")
+    };
+    // Spawned before either is waited on, so both run at once rather than in
+    // sequence — sequential children never contend for the directory at all.
+    let mut a = spawn_child(&dir);
+    let mut b = spawn_child(&dir);
+    let a = a.wait().expect("the first child ran to completion");
+    let b = b.wait().expect("the second child ran to completion");
+    assert!(a.success(), "the first child failed to compile: {a:?}");
+    assert!(b.success(), "the second child failed to compile: {b:?}");
+
+    let mut config = CacheConfig::new();
+    config.with_directory(&dir);
+    let cache = Cache::new(config).expect("a cache under the directory the children shared");
+    ComponentRegistry::new_with_cache(fixtures(), Some(cache.clone())).unwrap();
+    assert!(cache.cache_hits() > 0,
+        "a fresh cache over the directory two processes just compiled into found no hits: {:?}",
+        (cache.cache_hits(), cache.cache_misses()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
