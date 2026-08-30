@@ -9,7 +9,7 @@ this file is short.
 
 ## Where things stand — 2026-08-30
 
-**3d's first branch is built and reviewed, at `adc4e9a` on `feature/3d-view-conformance`.** Six
+**3d's first branch is built and reviewed, at `d64a848` on `feature/3d-view-conformance`.** Six
 tasks built it. Every task adds library code. Nothing in production calls any of it yet.
 `altcanton-validation::view` holds the view tree and `View::subtree`, the reassembly that inverts
 the split. `decompose` (`altcanton-validation::decompose`) is §6.1's split itself. It merges a
@@ -19,7 +19,7 @@ child into its parent's core when their informee roles match exactly. `check_see
 `check_view_conformance` (`altcanton-execution::conformance`) is §9's check 3. Wasmtime's
 compilation cache (`altcanton-execution::host`) is on, process-wide.
 
-**The six-group suite reads 405 passed, at `adc4e9a`.** The workspace group holds 316, up from 258
+**The six-group suite reads 407 passed, at `d64a848`.** The workspace group holds 318, up from 258
 at `3493b72`. The four Docker groups and `just test-contracts` sum to 89, unchanged from `main`.
 `just lint` exits 0, with the same 7 clippy warnings `main` carried. `just sabotage` reproduced the
 table below byte-identical. This branch's tests call neither `create_args` nor `exercise_args`, so
