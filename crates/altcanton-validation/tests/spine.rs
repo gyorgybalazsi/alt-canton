@@ -54,6 +54,36 @@ fn root_view() -> View {
     }
 }
 
+/// A three-level chain: alice's root holds a middle view carol is the sole
+/// informee of, which holds bob's leaf. `envelope_for` on this with parties
+/// {bob} gives bob's leaf a spine of length two — the root step first, the
+/// middle step second (§6.5's root-first order) — which is the shortest chain
+/// that can catch a walk running in the wrong direction.
+fn middle_view() -> View {
+    View {
+        core: vec![CoreAction { node_seed: seed(4), parent: None, kind: exercise("m") }],
+        inputs: vec![],
+        informees: vec![Informee { party: p("carol"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![
+            Subview { anchor: Anchor { core_index: 0, position: 0 },
+                      view: leaf(5, "c2", "bob") },
+        ],
+    }
+}
+
+fn deep_root_view() -> View {
+    View {
+        core: vec![CoreAction { node_seed: seed(1), parent: None, kind: exercise("t") }],
+        inputs: vec![],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![
+            Subview { anchor: Anchor { core_index: 0, position: 0 }, view: middle_view() },
+        ],
+    }
+}
+
 fn subs() -> Vec<PartyId> { vec![p("alice")] }
 
 #[test]
@@ -120,6 +150,13 @@ fn a_declared_root_hash_that_does_not_match_its_list_is_rejected() {
 /// Finding 1's guard, from the recipient's side. A submitter that tells this
 /// recipient a different submitter list fails the root hash, which is what makes
 /// §9's checks 5 and 6 safe to run against it.
+///
+/// This test owns "`check_inclusion` consults the root hash comparison at all"
+/// (its sabotage 3 twin, `a_declared_root_hash_that_does_not_match_its_list_is_rejected`,
+/// proves that on its own). It borrows "`root_hash` actually depends on its
+/// submitters argument" from `hash.rs`'s `the_root_hash_covers_the_submitters` —
+/// that is a lower-layer property this test builds on, not a sibling test's
+/// field, so it is not the coupling Task 3's lesson warned against.
 #[test]
 fn an_edited_submitter_list_fails_the_root_hash() {
     let mut env = envelope_for(&[root_view()], &subs(), &parties(&["alice"]));
@@ -144,4 +181,42 @@ fn a_view_selected_as_a_top_does_not_repeat_its_subviews_as_tops() {
     let env = envelope_for(&[root_view()], &subs(), &parties(&["alice", "bob"]));
     assert_eq!(env.tops.len(), 1);
     assert_eq!(env.tops[0].view.subviews.len(), 2);
+}
+
+/// Ruling 10: a one-step spine cannot catch a walk that runs in the wrong
+/// direction, because reversing a list of length one leaves it unchanged. This
+/// pins the spine's length explicitly, so the fixture can't silently degrade to
+/// one step if an informee set is edited later.
+#[test]
+fn a_view_two_levels_below_the_root_verifies_through_a_two_step_spine() {
+    let env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));
+    assert_eq!(env.tops.len(), 1);
+    assert_eq!(env.tops[0].spine.len(), 2);
+    assert_eq!(check_inclusion(&env), Ok(()));
+}
+
+/// Ruling 10: tampering the outer (root) step of a two-step spine. Its
+/// recompute is checked last, straight against the root view hashes, with no
+/// further step above it — so a bad recompute here surfaces as
+/// `RootViewNotListed`, the same variant the one-step case
+/// (`an_ancestor_step_that_does_not_recompute_is_rejected`) already reaches.
+#[test]
+fn tampering_the_outer_step_of_a_two_step_spine_is_rejected() {
+    let mut env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));
+    env.tops[0].spine[0].fields.informees = Hash([0u8; 32]);
+    assert_eq!(check_inclusion(&env), Err(InclusionError::RootViewNotListed { top: 0 }));
+}
+
+/// Ruling 10: tampering the inner (middle) step of a two-step spine. Its
+/// recompute is checked against the *outer* step's subview hashes, one level
+/// out — not against the root view hashes — so a bad recompute here surfaces as
+/// `NotInParent` at the outer step, not `RootViewNotListed`. This is the
+/// discriminator that only a spine of length two can exercise: the outer and
+/// inner tampers reach different variants, which is what a wrong-direction walk
+/// would confuse.
+#[test]
+fn tampering_the_inner_step_of_a_two_step_spine_is_rejected() {
+    let mut env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));
+    env.tops[0].spine[1].fields.informees = Hash([0u8; 32]);
+    assert_eq!(check_inclusion(&env), Err(InclusionError::NotInParent { top: 0, step: 0 }));
 }
