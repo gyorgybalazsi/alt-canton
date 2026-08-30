@@ -1,21 +1,26 @@
 pub mod authorization;
+pub mod checks;
 pub mod consistency;
 pub mod decompose;
 pub mod error;
 pub mod hash;
 pub mod partial;
 pub mod projection;
+pub mod reason;
 pub mod seeds;
 pub mod spine;
 pub mod store;
 pub mod view;
 
+pub use checks::{check_view_consistency, check_view_informees, check_view_root_authorization,
+    LayeredStore};
 pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use decompose::{decompose, DecomposeError};
 pub use error::{Rejection, RejectionReason};
 pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, submitters_hash,
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
 pub use partial::check_root_authorization;
+pub use reason::{ReasonCode, ViewRejection};
 pub use seeds::{check_seeds_and_ids, SeedError};
 pub use spine::{check_inclusion, envelope_for, AncestorStep, InclusionError, TopView, ViewEnvelope};
 pub use store::{ContractInfo, ContractStatus, LedgerStore, StoreError};

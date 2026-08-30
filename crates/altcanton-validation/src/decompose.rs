@@ -4,7 +4,7 @@
 //! Two actions can share an informee set while differing in who confirms, and
 //! folding those together would give one core two answers about its confirmers.
 
-use crate::projection::{action_confirmers, action_informees, index_local_stakeholders, LocalIndex};
+use crate::projection::{action_roles, index_local_stakeholders, LocalIndex};
 use crate::store::StoreError;
 use crate::view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind, Informee,
     InputContract, Role, Subview, View};
@@ -133,14 +133,7 @@ fn require_inputs(nodes: &[PreorderNode<'_>], locals: &LocalIndex, index: &Contr
 fn roles_of(action: &Action, index: &ContractIndex, locals: &LocalIndex)
     -> Result<Roles, DecomposeError>
 {
-    let informees = action_informees(action, index, locals).map_err(DecomposeError::Store)?;
-    let confirmers = action_confirmers(action, index, locals).map_err(DecomposeError::Store)?;
-    let mut roles: Roles = informees.into_iter().map(|p| (p, Role::Plain)).collect();
-    // Every confirmer is an informee by construction, for all three kinds. The
-    // insert covers it either way rather than asserting a fact this function
-    // does not own.
-    for p in confirmers { roles.insert(p, Role::Confirming); }
-    Ok(roles)
+    action_roles(action, index, locals).map_err(DecomposeError::Store)
 }
 
 fn build_view(top: usize, w: &Walk<'_>) -> View {
