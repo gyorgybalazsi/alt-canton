@@ -1692,11 +1692,19 @@ Five sabotages, one at a time, each reverted before the next:
 | `hash_of` pads a short input to 32 bytes instead of rejecting | `a_hash_of_the_wrong_length_is_rejected` alone |
 | `core_action_of` defaults a missing `kind` to a fetch | `a_core_action_with_no_kind_is_rejected` alone |
 | `core_exercise_of` uses `sp` instead of `sp_required` | `an_exercise_with_no_actors_is_rejected` alone |
-| `full_view_of` drops `threshold`, reading 0 | `a_round_tripped_view_hashes_to_the_same_value`, because §6.6 folds the threshold into `informee_hash` |
+| `full_view_of` drops `threshold`, reading 0 | **both** `a_view_envelope_round_trips_whole` and `a_round_tripped_view_hashes_to_the_same_value` |
 
-The last row is the one worth reading. It is why the second test exists: the
-struct-equality test would catch it too, but only the hash test explains what
-breaks.
+The last row is the one worth reading, and its red set is two tests rather than
+one. `threshold` is a plain field of `View`, so struct equality catches the drop;
+and §6.6 folds the threshold into `informee_hash`, so the view hash moves too.
+**Both tests go red, and only the hash test explains what breaks.** That is why
+the second test exists — not to catch what the first misses, but to say what the
+failure means.
+
+**An earlier revision of this table named only the hash test here, and
+contradicted the paragraph directly beneath it.** Execution measured both. A
+table and its own prose disagreeing is findable by reading, and this one was
+missed by a verification pass that read them separately.
 
 - [ ] **Step 8: Commit**
 
