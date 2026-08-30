@@ -32,10 +32,17 @@ use altcanton_model::transaction::{Create, Fetch};
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{
-    decode_view_envelope, decode_view_envelope_bytes, encode_view_envelope,
-    encode_view_envelope_bytes,
+    decode_confirmation_response_bytes, decode_informee_tree_bytes, decode_verdict,
+    decode_verdict_bytes, decode_view_envelope, decode_view_envelope_bytes,
+    encode_confirmation_response_bytes, encode_informee_tree_bytes, encode_verdict,
+    encode_verdict_bytes, encode_view_envelope, encode_view_envelope_bytes,
 };
-use altcanton_validation::hash::view_hash;
+use altcanton_validation::confirmation::{
+    ConfirmationResponse, CountedResponse, Verdict, ViewResponse,
+};
+use altcanton_validation::hash::{view_hash, Hash};
+use altcanton_validation::informee::{informee_tree, InformeeTree};
+use altcanton_validation::reason::{ReasonCode, ViewRejection};
 use altcanton_validation::spine::{envelope_for, ViewEnvelope};
 use altcanton_validation::view::{
     Anchor, CoreAction, CoreExercise, CoreKind, Informee, InputContract, Role, Subview, View,
@@ -200,4 +207,90 @@ fn an_exercise_with_no_actors_is_rejected() {
         decode_view_envelope(&wire),
         Err(CodecError::EmptyPartySet("CoreExercise.actors"))
     ));
+}
+
+// The tree fixture reuses Task 8's views, so the two halves of the codec are
+// tested against one shape.
+fn tree_fixture() -> InformeeTree {
+    informee_tree(&[root_view()], &[p("alice")])
+}
+
+#[test]
+fn an_informee_tree_round_trips_whole() {
+    let tree = tree_fixture();
+    let back = decode_informee_tree_bytes(&encode_informee_tree_bytes(&tree)).unwrap();
+    assert_eq!(back, tree);
+}
+
+// The sender is not in the body. It comes from the sequencer's own
+// `SequencedMessage.sender`, so a decode has to be handed it.
+#[test]
+fn a_response_takes_its_sender_from_the_sequenced_message() {
+    let r = ConfirmationResponse {
+        sender: "participant-a".into(),
+        root_hash: Hash([7; 32]),
+        views: vec![ViewResponse {
+            view_hash: Hash([8; 32]),
+            parties: vec![PartyId("alice".into())],
+            approve: true,
+            reason: None,
+        }],
+    };
+    let back = decode_confirmation_response_bytes(
+        &encode_confirmation_response_bytes(&r),
+        "participant-a",
+    )
+    .unwrap();
+    assert_eq!(back, r);
+
+    let other = decode_confirmation_response_bytes(
+        &encode_confirmation_response_bytes(&r),
+        "participant-b",
+    )
+    .unwrap();
+    assert_eq!(other.sender, "participant-b", "the sequencer's sender wins");
+}
+
+#[test]
+fn a_verdict_round_trips_with_its_evidence() {
+    let v = Verdict {
+        root_hash: Hash([1; 32]),
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
+        counted: vec![CountedResponse {
+            view_hash: Hash([2; 32]),
+            party: PartyId("bob".into()),
+            approve: false,
+        }],
+    };
+    let back = decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap();
+    assert_eq!(back, v);
+}
+
+// §7.2's set is closed, and both the mediator's aggregation and §11's warnings
+// key on the code. A code outside the set has nothing to key on, so it is a
+// malformed message rather than one to pass along.
+#[test]
+fn a_reject_reason_outside_the_closed_set_is_rejected() {
+    let mut wire = encode_verdict(&Verdict {
+        root_hash: Hash([1; 32]),
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Timeout, "no answer")),
+        counted: vec![],
+    });
+    wire.reason.as_mut().unwrap().code = "made_up".into();
+    assert!(matches!(
+        decode_verdict(&wire),
+        Err(CodecError::UnknownReasonCode(c)) if c == "made_up"
+    ));
+}
+
+// proto3 has no null. An approving verdict carries no reason, and an unset
+// message field is how that travels.
+#[test]
+fn an_approving_verdict_carries_no_reason() {
+    let v = Verdict { root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![] };
+    let wire = encode_verdict(&v);
+    assert!(wire.reason.is_none());
+    assert_eq!(decode_verdict(&wire).unwrap(), v);
 }

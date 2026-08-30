@@ -15,9 +15,11 @@ use crate::transaction as tx;
 use altcanton_model::transaction::{Create, Fetch};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use altcanton_validation::hash::{FieldHashes, Hash};
+use altcanton_validation::reason::ReasonCode;
 use altcanton_validation::{
-    Anchor, AncestorStep, CoreAction, CoreExercise, CoreKind, Informee, InputContract, Role,
-    Subview, TopView, View, ViewEnvelope,
+    Anchor, AncestorStep, ConfirmationResponse, CoreAction, CoreExercise, CoreKind,
+    CountedResponse, Informee, InformeeTree, InformeeView, InputContract, Role, Subview, TopView,
+    Verdict, View, ViewEnvelope, ViewRejection, ViewResponse,
 };
 
 fn h(x: Hash) -> Vec<u8> { x.0.to_vec() }
@@ -264,4 +266,160 @@ pub fn encode_view_envelope_bytes(e: &ViewEnvelope) -> Vec<u8> {
 pub fn decode_view_envelope_bytes(b: &[u8]) -> Result<ViewEnvelope, CodecError> {
     use prost::Message;
     decode_view_envelope(&conf::ViewEnvelope::decode(b)?)
+}
+
+fn informee_view(v: &InformeeView) -> conf::InformeeView {
+    conf::InformeeView {
+        view_hash: h(v.view_hash),
+        core_hash: h(v.core_hash),
+        inputs_hash: h(v.inputs_hash),
+        anchors_hash: h(v.anchors_hash),
+        informees: v.informees.iter().map(informee).collect(),
+        threshold: v.threshold as u32,
+        subview_hashes: v.subview_hashes.iter().map(|x| h(*x)).collect(),
+    }
+}
+
+fn informee_view_of(p: &conf::InformeeView) -> Result<InformeeView, CodecError> {
+    Ok(InformeeView {
+        view_hash: hash_of(&p.view_hash)?,
+        core_hash: hash_of(&p.core_hash)?,
+        inputs_hash: hash_of(&p.inputs_hash)?,
+        anchors_hash: hash_of(&p.anchors_hash)?,
+        informees: p.informees.iter().map(informee_of).collect(),
+        threshold: p.threshold as usize,
+        subview_hashes: p.subview_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
+    })
+}
+
+pub fn encode_informee_tree(t: &InformeeTree) -> conf::InformeeTree {
+    conf::InformeeTree {
+        root_hash: h(t.root_hash),
+        submitters_hash: h(t.submitters_hash),
+        root_view_hashes: t.root_view_hashes.iter().map(|x| h(*x)).collect(),
+        views: t.views.iter().map(informee_view).collect(),
+    }
+}
+
+pub fn decode_informee_tree(p: &conf::InformeeTree) -> Result<InformeeTree, CodecError> {
+    Ok(InformeeTree {
+        root_hash: hash_of(&p.root_hash)?,
+        submitters_hash: hash_of(&p.submitters_hash)?,
+        root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
+        views: p.views.iter().map(informee_view_of).collect::<Result<_, _>>()?,
+    })
+}
+
+pub fn encode_informee_tree_bytes(t: &InformeeTree) -> Vec<u8> {
+    use prost::Message;
+    encode_informee_tree(t).encode_to_vec()
+}
+
+pub fn decode_informee_tree_bytes(b: &[u8]) -> Result<InformeeTree, CodecError> {
+    use prost::Message;
+    decode_informee_tree(&conf::InformeeTree::decode(b)?)
+}
+
+// §7.2's code is the closed set `ReasonCode` enumerates. An unrecognised
+// string has nothing for the mediator's aggregation or §11's warnings to key
+// on, so it is `UnknownReasonCode` rather than a fallback code.
+fn reject_reason(r: &ViewRejection) -> conf::RejectReason {
+    conf::RejectReason { code: r.code.as_str().into(), detail: r.detail.clone() }
+}
+
+fn reject_reason_of(p: &conf::RejectReason) -> Result<ViewRejection, CodecError> {
+    let code =
+        ReasonCode::from_wire(&p.code).ok_or_else(|| CodecError::UnknownReasonCode(p.code.clone()))?;
+    Ok(ViewRejection { code, detail: p.detail.clone() })
+}
+
+fn view_response(r: &ViewResponse) -> conf::ViewResponse {
+    conf::ViewResponse {
+        view_hash: h(r.view_hash),
+        parties: ps(&r.parties),
+        approve: r.approve,
+        reason: r.reason.as_ref().map(reject_reason),
+    }
+}
+
+fn view_response_of(p: &conf::ViewResponse) -> Result<ViewResponse, CodecError> {
+    Ok(ViewResponse {
+        view_hash: hash_of(&p.view_hash)?,
+        parties: sp(&p.parties),
+        approve: p.approve,
+        reason: p.reason.as_ref().map(reject_reason_of).transpose()?,
+    })
+}
+
+pub fn encode_confirmation_response(r: &ConfirmationResponse) -> conf::ConfirmationResponse {
+    conf::ConfirmationResponse {
+        root_hash: h(r.root_hash),
+        views: r.views.iter().map(view_response).collect(),
+    }
+}
+
+// §7.2's message carries no sender field: `SequencedMessage.sender` is the
+// one source of truth, and a second copy in the body could disagree with it.
+pub fn decode_confirmation_response(
+    p: &conf::ConfirmationResponse,
+    sender: &str,
+) -> Result<ConfirmationResponse, CodecError> {
+    Ok(ConfirmationResponse {
+        sender: sender.to_string(),
+        root_hash: hash_of(&p.root_hash)?,
+        views: p.views.iter().map(view_response_of).collect::<Result<_, _>>()?,
+    })
+}
+
+pub fn encode_confirmation_response_bytes(r: &ConfirmationResponse) -> Vec<u8> {
+    use prost::Message;
+    encode_confirmation_response(r).encode_to_vec()
+}
+
+pub fn decode_confirmation_response_bytes(
+    b: &[u8],
+    sender: &str,
+) -> Result<ConfirmationResponse, CodecError> {
+    use prost::Message;
+    decode_confirmation_response(&conf::ConfirmationResponse::decode(b)?, sender)
+}
+
+fn counted_response(c: &CountedResponse) -> conf::CountedResponse {
+    conf::CountedResponse { view_hash: h(c.view_hash), party: c.party.0.clone(), approve: c.approve }
+}
+
+fn counted_response_of(p: &conf::CountedResponse) -> Result<CountedResponse, CodecError> {
+    Ok(CountedResponse {
+        view_hash: hash_of(&p.view_hash)?,
+        party: PartyId(p.party.clone()),
+        approve: p.approve,
+    })
+}
+
+pub fn encode_verdict(v: &Verdict) -> conf::Verdict {
+    conf::Verdict {
+        root_hash: h(v.root_hash),
+        approve: v.approve,
+        reason: v.reason.as_ref().map(reject_reason),
+        counted: v.counted.iter().map(counted_response).collect(),
+    }
+}
+
+pub fn decode_verdict(p: &conf::Verdict) -> Result<Verdict, CodecError> {
+    Ok(Verdict {
+        root_hash: hash_of(&p.root_hash)?,
+        approve: p.approve,
+        reason: p.reason.as_ref().map(reject_reason_of).transpose()?,
+        counted: p.counted.iter().map(counted_response_of).collect::<Result<_, _>>()?,
+    })
+}
+
+pub fn encode_verdict_bytes(v: &Verdict) -> Vec<u8> {
+    use prost::Message;
+    encode_verdict(v).encode_to_vec()
+}
+
+pub fn decode_verdict_bytes(b: &[u8]) -> Result<Verdict, CodecError> {
+    use prost::Message;
+    decode_verdict(&conf::Verdict::decode(b)?)
 }
