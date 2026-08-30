@@ -4,6 +4,7 @@
 //! It reads hashes and the informee data, and never view content. §4's fourth
 //! rule is what that preserves, and the informee data was always its input.
 
+use altcanton_model::{PartyId, Topology};
 use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
     FieldHashes, Hash};
 use altcanton_validation::informee::{InformeeTree, InformeeView};
@@ -105,8 +106,6 @@ fn recompute(v: &InformeeView) -> Hash {
     }, &v.subview_hashes)
 }
 
-use altcanton_model::{PartyId, Topology};
-
 /// One participant's answer about one view. §7.2 batches a participant's
 /// answers, so a response carries one of these per view it judged.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -142,12 +141,15 @@ pub struct Verdict {
     pub counted: Vec<CountedResponse>,
 }
 
-/// Why one response entry changed nothing. §10 names three, and a response for
-/// another transaction is the fourth a real inbox produces.
+/// Why a response entry, or part of one, changed nothing. §10 names three, and a
+/// response for another transaction is the fourth a real inbox produces.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Ignored {
     WrongRoot { sender: String, root_hash: Hash },
     UnknownView { sender: String, view_hash: Hash },
+    /// At least one of an entry's parties was not counted: one this view gives
+    /// no confirming role, or one topology says this sender does not host. The
+    /// entry's other parties may still have counted.
     NotHosted { sender: String, view_hash: Hash },
     Duplicate { sender: String, view_hash: Hash, party: PartyId },
 }
@@ -240,19 +242,30 @@ impl Aggregator {
                 ignored.push(i);
                 continue;
             };
-            // The parties this sender legitimately answers for: confirming
-            // parties of this view that topology says it hosts.
-            let mine: Vec<PartyId> = entry.parties.iter()
-                .filter(|p| confirming.contains(p))
+            // `eligible` is the parties this view gives a confirming role.
+            // `mine` narrows those to the ones topology says this sender hosts,
+            // which is the set it legitimately answers for.
+            let eligible: Vec<&PartyId> =
+                entry.parties.iter().filter(|p| confirming.contains(p)).collect();
+            let mine: Vec<PartyId> = eligible.iter()
                 .filter(|p| topo.hosts(p, self.seq) == Some(r.sender.as_str()))
-                .cloned().collect();
-            if mine.is_empty() {
+                .map(|p| (*p).clone()).collect();
+            // A sender naming a confirming party it does not host is a fault
+            // worth reporting **even when the rest of the entry counts**. A
+            // stale topology produces exactly that shape, and without this the
+            // dropped vote would leave the transaction to time out with no
+            // signal saying why.
+            //
+            // One warning per entry rather than one per party: `entry.parties`
+            // is attacker-controlled, so a per-party warning would let a sender
+            // choose how many lines the mediator writes.
+            if mine.len() != eligible.len() || mine.is_empty() {
                 let i = Ignored::NotHosted {
                     sender: r.sender.clone(), view_hash: entry.view_hash };
                 self.warn(&i);
                 ignored.push(i);
-                continue;
             }
+            if mine.is_empty() { continue; }
             let mut fresh = Vec::new();
             for p in mine {
                 if !self.answered.insert((entry.view_hash, p.clone())) {
@@ -331,7 +344,7 @@ impl Aggregator {
                 "response names a view this mediator does not know"),
             Ignored::NotHosted { sender, view_hash } => tracing::warn!(
                 node = %self.node, sender = %sender, view_hash = %view_hash,
-                "response from a participant hosting none of this view's confirming parties"),
+                "response names a party this sender may not answer for"),
             Ignored::Duplicate { sender, view_hash, party } => tracing::warn!(
                 node = %self.node, sender = %sender, view_hash = %view_hash, party = %party.0,
                 "duplicate response entry"),

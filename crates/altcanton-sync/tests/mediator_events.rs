@@ -103,8 +103,10 @@ fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
     }
 }
 
-/// §10: each of the three entries the mediator ignores is a fault worth
-/// reporting. Each writes a warning, and none may change a verdict.
+/// §10: each entry the mediator ignores is a fault worth reporting. Each writes
+/// a warning, and none may change a verdict. All four `Ignored` variants appear
+/// here, because each has its own arm in `Aggregator::warn` and an arm no test
+/// reaches is an arm that can go silent unnoticed.
 ///
 /// The assertion is on `node` as a field of its own. A span is a convenience and
 /// the field is the guarantee: a filter that names targets disables every target
@@ -129,11 +131,13 @@ fn every_ignored_entry_writes_a_warning_naming_the_mediator() {
     a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
     a.on_response(&answer("participant-a", root, Hash([9u8; 32]), "alice", true), &topo());
     a.on_response(&answer("participant-b", root, v0, "alice", true), &topo());
+    a.on_response(&answer("participant-a", Hash([8u8; 32]), v0, "alice", true), &topo());
 
     let captured = events(&buffer);
     for message in ["duplicate response entry",
                     "response names a view this mediator does not know",
-                    "response from a participant hosting none of this view's confirming parties"] {
+                    "response names a party this sender may not answer for",
+                    "response names another transaction"] {
         let hits = with_message(&captured, message);
         assert_eq!(hits.len(), 1, "expected exactly one {message:?}");
         assert_eq!(hits[0]["fields"]["node"], "mediator");

@@ -8,6 +8,7 @@ use altcanton_validation::grounding::{check_envelope_grounding, required_authori
 use altcanton_validation::projection::{index_local_stakeholders, LocalIndex};
 use altcanton_validation::reason::ReasonCode;
 use altcanton_validation::spine::{check_inclusion, envelope_for};
+use altcanton_validation::store::{ContractInfo, LedgerStore, StoreError};
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee,
     InputContract, Role, Subview, View};
 use std::collections::BTreeSet;
@@ -15,6 +16,17 @@ use std::collections::BTreeSet;
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
 fn set(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
+
+/// A store that fails every lookup. Same shape as `view_checks.rs`'s own, and
+/// the only way to reach check 6's store-failure arm: `FakeStore` answers a
+/// contract it has never heard of rather than erroring.
+struct FailingStore;
+
+impl LedgerStore for FailingStore {
+    fn contract_info(&self, _id: &ContractId) -> Result<ContractInfo, StoreError> {
+        Err(StoreError::Backend("the back was consulted".into()))
+    }
+}
 
 fn input(id: &str, sig: &str) -> InputContract {
     InputContract {
@@ -255,4 +267,45 @@ fn a_fetchs_scope_increment_is_empty() {
     let fetch = Action::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("alice")) });
     let locals: LocalIndex = LocalIndex::new();
     assert_eq!(scope_increment(&fetch, &FakeStore::new(), &locals).unwrap(), Vec::<PartyId>::new());
+}
+
+// ---- the two arms nothing above reaches ----
+
+/// Check 6's store-failure arm. Grounding core action 1 needs core action 0's
+/// confirmers, and those need the target's signatories. Emptying the view's
+/// inputs sends that lookup past the layered front to the participant's own
+/// store, and this store fails.
+///
+/// **Bob is the submitter here on purpose.** The loop judges core action 0
+/// before it ever walks core action 1's parents, so an ungrounded bob would
+/// return `Grounding` from the wrong line and the test would pass for the wrong
+/// reason. The detail assertion is the second guard on that.
+#[test]
+fn a_store_failure_while_walking_an_ancestor_is_rejected_by_check_six() {
+    let mut roots = folded();
+    roots[0].inputs = vec![];
+    let env = envelope_for(&roots, &[p("bob")], &set(&["bob", "carol"]));
+    let err = check_envelope_grounding(&env, &set(&["bob", "carol"]), &FailingStore)
+        .unwrap_err();
+    assert_eq!(err.code, ReasonCode::Grounding);
+    assert!(err.detail.contains("the back was consulted"), "got: {}", err.detail);
+}
+
+/// Check 6 reads attacker-influenced data, so a view that does not reassemble
+/// must reject rather than panic. §9's check 3 rejects that view first when the
+/// eight checks run in order, and nothing enforces the order — this pins what
+/// check 6 does when a caller reaches it without check 3.
+///
+/// The code is `Conformance`, which is check 3's, and not one of check 6's own:
+/// a view that fails to reassemble is check 3's fault whoever notices it, and
+/// §7.2 has no other row for a structural fault.
+#[test]
+fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
+    let mut roots = nested();
+    // The only core action now hangs from itself, so nothing is topmost.
+    roots[0].core[0].parent = Some(Anchor { core_index: 0, position: 0 });
+    let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
+    let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
+        .unwrap_err();
+    assert_eq!(err.code, ReasonCode::Conformance);
 }

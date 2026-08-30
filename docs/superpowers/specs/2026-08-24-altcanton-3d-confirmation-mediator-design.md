@@ -814,8 +814,16 @@ recovery is operational rather than protocol-level: restart the participant. §1
 durable catch-up, which would make this worse, stays out of scope.
 
 **Three response entries it ignores, each with a warning event.** A duplicate. One naming a
-view it does not know. One from a participant hosting none of that view's confirming parties.
-Each is a fault worth reporting, and none may change a verdict.
+view it does not know. One naming a party the sender may not answer for — a party the view
+gives no confirming role, or a party topology says the sender does not host. Each is a fault
+worth reporting, and none may change a verdict.
+
+**The third fires on a partly ignorable entry too.** A sender may name one confirming party it
+hosts and one it does not. The mediator counts the party it hosts. It also warns about the
+party the sender may not answer for. A stale topology produces exactly that shape. Without the
+warning the mediator drops that vote in silence, and the transaction then times out with
+nothing saying why. The warning is one per entry and not one per party, because a sender
+chooses how many parties it names.
 
 **The rule applies per entry, not per batch.** §7.2 batches a participant's answers, so one
 bad entry must not discard the good ones beside it. A batch that a participant sends twice is

@@ -39,6 +39,12 @@ impl fmt::Display for Hash {
 
 /// The one place a domain separator meets a body. Every hash below goes through
 /// it, so no field can be hashed without one.
+///
+/// **A separator is written without a length prefix**, so `DS ‖ body` names one
+/// domain only while no separator is a prefix of another. The bodies are
+/// attacker-influenced and the separators are not, so the constants above are
+/// the whole guarantee. `no_domain_separator_is_a_prefix_of_another` is what
+/// checks them.
 fn hash_with(ds: &[u8], body: &[u8]) -> Hash {
     let mut h = Sha256::new();
     h.update(ds);
@@ -291,6 +297,25 @@ mod tests {
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
                 assert_ne!(all[i], all[j], "separators {i} and {j} collide");
+            }
+        }
+    }
+
+    /// Distinct separators are not enough. `hash_with` concatenates the
+    /// separator and the body with no framing between them, so if one separator
+    /// were a prefix of another, an attacker choosing the body could make two
+    /// domains hash the same bytes. The test above cannot see that, because it
+    /// hashes one fixed body under each separator.
+    #[test]
+    fn no_domain_separator_is_a_prefix_of_another() {
+        let all = [("core", CORE_DS), ("inputs", INPUTS_DS), ("informees", INFORMEES_DS),
+            ("anchors", ANCHORS_DS), ("view", VIEW_DS), ("submitters", SUBMITTERS_DS),
+            ("root", ROOT_DS)];
+        for (i, (na, a)) in all.iter().enumerate() {
+            for (j, (nb, b)) in all.iter().enumerate() {
+                if i != j {
+                    assert!(!b.starts_with(a), "separator {na} is a prefix of separator {nb}");
+                }
             }
         }
     }

@@ -264,6 +264,42 @@ fn an_entry_from_a_participant_hosting_none_of_the_confirming_parties_is_ignored
     assert!(a.verdict().is_none());
 }
 
+/// A sender naming one confirming party it hosts and one it does not. The entry
+/// still counts the party it hosts, **and the party it does not still produces a
+/// signal**. Without the second half a stale topology drops a vote silently, and
+/// the transaction times out with nothing saying why.
+///
+/// `an_entry_from_a_participant_hosting_none_of_the_confirming_parties_is_ignored`
+/// covers the all-or-nothing case beside it. Only a mixed entry separates "the
+/// entry was ignored" from "part of the entry was ignored".
+#[test]
+fn a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts() {
+    let mut roots = views();
+    // Both parties confirm the root view, so one sender can name both on it.
+    roots[0].informees.push(Informee { party: p("bob"), role: Role::Confirming });
+    roots[0].threshold = 2;
+    let t = informee_tree(&roots, &[p("alice")]);
+    let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
+    let mut a = agg(&t);
+
+    let ignored = a.on_response(&ConfirmationResponse {
+        sender: "participant-a".into(), root_hash: root,
+        views: vec![ViewResponse { view_hash: v0, parties: vec![p("alice"), p("bob")],
+            approve: true, reason: None }],
+    }, &topo());
+    assert!(matches!(ignored.as_slice(), [Ignored::NotHosted { .. }]),
+        "the party participant-a does not host must be reported");
+    assert!(a.verdict().is_none(), "bob has not answered for either view");
+
+    // Alice's vote counted despite the report beside it, so bob alone finishes
+    // the root view.
+    a.on_response(&answer("participant-b", root, v0, "bob", true), &topo());
+    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    let v = a.verdict().expect("every confirming party of every view has answered");
+    assert!(v.approve);
+    assert_eq!(v.counted.len(), 3);
+}
+
 #[test]
 fn a_response_naming_another_transaction_is_ignored() {
     let t = tree();
