@@ -1,0 +1,137 @@
+//! §9's check 2: every node seed a view declares must derive from its parent's,
+//! and every create's id from its own node seed.
+
+use altcanton_model::fieldmap::canonical_bytes;
+use altcanton_model::fm;
+use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
+use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, ContractId, NonEmpty,
+    PartyId, Seed};
+use altcanton_validation::decompose::decompose;
+use altcanton_validation::seeds::{check_seeds_and_ids, SeedError};
+use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+
+fn target() -> InputContract {
+    InputContract {
+        contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
+        signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 0i64},
+    }
+}
+
+fn index() -> ContractIndex {
+    let mut ix = ContractIndex::new();
+    ix.insert(target());
+    ix
+}
+
+/// alice exercises a contract she signs; the consequence create adds bob as a
+/// signatory, so its roles differ and it becomes a subview. That gives one view
+/// with a subview below it — the two places a seed is checked.
+fn views() -> Vec<View> {
+    let tx = Transaction {
+        seed: Seed([7u8; 32]), submitters: vec![p("alice")],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("t".into()), choice: "Do".into(),
+            actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+            consuming: false,
+            consequences: vec![Action::Create(Create {
+                contract_id: ContractId("placeholder".into()),
+                code_ref: CodeRef::new("m", "T"),
+                signatories: NonEmpty::new(vec![p("alice"), p("bob")]).unwrap(),
+                observers: vec![], arguments: fm!{"n" => 1i64},
+            })],
+        })],
+    };
+    let mut views = decompose(&tx, &index()).unwrap();
+    // The create's id in the transaction above is a placeholder, because
+    // `decompose` copies actions rather than minting ids. Mint the real one
+    // from the seed the decomposition assigned, so a valid view exists to
+    // perturb.
+    let sub = &mut views[0].subviews[0].view;
+    let seed = sub.core[0].node_seed;
+    if let CoreKind::Create(c) = &mut sub.core[0].kind {
+        c.contract_id = derive_contract_id(&seed, &c.code_ref,
+            &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
+    }
+    views
+}
+
+/// One exercise, no consequences: a view of one core action, with no subview
+/// and no create below it. Every seed it holds is its topmost one.
+fn lone_view() -> View {
+    let tx = Transaction {
+        seed: Seed([7u8; 32]), submitters: vec![p("alice")],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("t".into()), choice: "Do".into(),
+            actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+            consuming: false, consequences: vec![],
+        })],
+    };
+    decompose(&tx, &index()).unwrap().remove(0)
+}
+
+#[test]
+fn a_well_formed_view_passes() {
+    assert_eq!(check_seeds_and_ids(&views()[0]), Ok(()));
+}
+
+/// §16: the topmost seed of a received subtree, asserted *not* to be rejected.
+/// Its parent sits in a view this participant does not hold, so nothing can
+/// check it. Without this test a check that rejected everything would pass the
+/// suite.
+///
+/// It runs on the lone view, and it has to. Changing the topmost seed of a view
+/// that *has* children breaks every seed below it, and the check would then
+/// reject for a reason this test is not about.
+#[test]
+fn the_topmost_seed_of_a_view_is_taken_as_given() {
+    let mut v = lone_view();
+    assert_eq!(v.core.len(), 1);
+    assert!(v.subviews.is_empty());
+    v.core[0].node_seed = Seed([99u8; 32]);
+    assert_eq!(check_seeds_and_ids(&v), Ok(()));
+}
+
+/// §16: a node seed that does not derive from its parent's seed and position,
+/// rejected where the participant holds the parent. The subview's topmost seed
+/// has its parent inside this view, so it is checkable.
+#[test]
+fn a_subviews_topmost_seed_must_derive_from_the_action_it_hangs_from() {
+    let mut v = views().remove(0);
+    v.subviews[0].view.core[0].node_seed = Seed([99u8; 32]);
+    assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::SubviewSeed { subview: 0, .. })));
+}
+
+/// §16: a contract id re-derived inside a view matches the submitter's, and one
+/// that does not is rejected.
+#[test]
+fn a_create_whose_id_does_not_derive_from_its_seed_is_rejected() {
+    let mut v = views().remove(0);
+    if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
+        c.contract_id = ContractId("deadbeef".into());
+    }
+    assert!(matches!(check_seeds_and_ids(&v.subviews[0].view),
+        Err(SeedError::ContractId { core_index: 0, .. })));
+}
+
+/// §16: a create moved to a different position derives a different id. The
+/// seed is what carries the position, so moving the create means moving its
+/// seed, and the id no longer matches.
+#[test]
+fn a_create_moved_to_a_different_position_no_longer_matches_its_id() {
+    let mut v = views().remove(0);
+    let parent_seed = v.core[0].node_seed;
+    let sub = &mut v.subviews[0].view;
+    sub.core[0].node_seed = derive_node_seed(&parent_seed, 1);
+    assert!(matches!(check_seeds_and_ids(sub), Err(SeedError::ContractId { .. })));
+}
+
+/// An anchor naming a core action that does not exist would index out of
+/// bounds. It reports rather than panics.
+#[test]
+fn an_anchor_out_of_range_is_reported() {
+    let mut v = views().remove(0);
+    v.subviews[0].anchor.core_index = 9;
+    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::AnchorOutOfRange { names: 9 }));
+}
