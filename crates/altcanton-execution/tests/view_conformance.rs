@@ -1,7 +1,7 @@
 //! §9's check 3, for one view, and the boundary it does not cover.
 
 use altcanton_execution::conformance::{check_view_conformance, ConformanceError};
-use altcanton_execution::interp::Interpreter;
+use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, PartyId, Scalar, Seed};
 use altcanton_validation::decompose::decompose;
@@ -127,6 +127,61 @@ fn a_view_that_does_not_reassemble_is_reported_as_such() {
     inner.core[1].parent = Some(Anchor { core_index: 0, position: 4 });
     assert!(matches!(check_view_conformance(&interp(), &inner),
         Err(ConformanceError::Reassembly(_))));
+}
+
+/// A view with no topmost core action fails before reassembly, on the line
+/// that looks for one. Its neighbour above reaches the reassembly line instead,
+/// so the two together cover both `Reassembly` sources.
+#[test]
+fn a_view_with_no_topmost_action_is_reported_as_such() {
+    let (_tx, views) = transaction_and_views();
+    let mut inner = views[0].subviews[0].view.clone();
+    inner.core[0].parent = Some(Anchor { core_index: 0, position: 0 });
+    assert!(matches!(check_view_conformance(&interp(), &inner),
+        Err(ConformanceError::Reassembly(_))));
+}
+
+/// The commonest view of all: one create, nothing below it. Every other test
+/// here puts an exercise on top, so this arm of the command match had no test.
+#[test]
+fn a_view_whose_topmost_action_is_a_create_conforms() {
+    let tx = interp().run_create_command(vec![p("alice")], Seed([7u8; 32]),
+        &CodeRef::new("counter", "Counter"), counter_args("alice", 5)).unwrap();
+    let views = decompose(&tx, &ContractIndex::new()).unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(matches!(views[0].core[0].kind, CoreKind::Create(_)));
+    assert!(check_view_conformance(&interp(), &views[0]).is_ok());
+}
+
+/// A fetch on top. It reads a contract and records the read; the view carries
+/// that contract as its input, exactly as an exercise's target would be.
+#[test]
+fn a_view_whose_topmost_action_is_a_fetch_conforms() {
+    let mut own = InMemoryContracts::new();
+    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    let tx = interp().with_reader(Rc::new(own))
+        .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
+            target: "5#0".into(), actors: vec![p("alice")] }]).unwrap();
+    let mut ix = ContractIndex::new();
+    ix.insert(input("5#0", "alice", 0));
+    let views = decompose(&tx, &ix).unwrap();
+    assert!(matches!(views[0].core[0].kind, CoreKind::Fetch(_)));
+    assert!(check_view_conformance(&interp(), &views[0]).is_ok());
+}
+
+/// The view path reaches the same error mapping the transaction path does.
+/// An interpreter with no components registered cannot resolve the core's
+/// module, and that must surface as `MissingCode`, not as a nonconformance.
+/// The outer view's core still resolves its target (5#0, from the view's own
+/// inputs) before the missing module is what fails, so the variant is always
+/// `MissingCode`, never `Interp` — confirmed by printing the error before
+/// writing this assertion.
+#[test]
+fn a_core_naming_an_unregistered_module_reports_missing_code() {
+    let (_tx, views) = transaction_and_views();
+    let empty = Interpreter::new(vec![]).unwrap();
+    assert!(matches!(check_view_conformance(&empty, &views[0]),
+        Err(ConformanceError::MissingCode(m)) if m == "counter"));
 }
 
 /// Every view of the transaction conforms, checked the way a recipient holding

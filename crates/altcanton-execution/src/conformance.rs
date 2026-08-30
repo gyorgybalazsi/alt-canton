@@ -29,6 +29,18 @@ pub enum ConformanceError {
     Reassembly(ReassemblyError),
 }
 
+/// One mapping for both conformance entry points. `check_conformance` runs a
+/// whole transaction and `check_view_conformance` runs one core, but an
+/// interpreter fault means the same thing to each, and two copies would drift.
+fn error_of(e: ExErr) -> ConformanceError {
+    match e {
+        ExErr::MissingModule(m) => ConformanceError::MissingCode(m),
+        ExErr::NotFound(m) => ConformanceError::Interp(m),
+        ExErr::Reject(m) => ConformanceError::NonconformantReject(m),
+        ExErr::Trap(e) => ConformanceError::Interp(format!("{e:#}")),
+    }
+}
+
 /// Conformance verdict (spec §4/§5): re-run `tx`'s roots and require the produced
 /// transaction to equal `tx`. Pure Layer-2 — no Layer-1 dependency.
 pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), ConformanceError> {
@@ -43,10 +55,7 @@ pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), C
                 })
             }
         }
-        Err(ExErr::MissingModule(m)) => Err(ConformanceError::MissingCode(m)),
-        Err(ExErr::NotFound(m)) => Err(ConformanceError::Interp(m)),
-        Err(ExErr::Reject(m)) => Err(ConformanceError::NonconformantReject(m)),
-        Err(ExErr::Trap(e)) => Err(ConformanceError::Interp(format!("{e:#}"))),
+        Err(e) => Err(error_of(e)),
     }
 }
 
@@ -83,8 +92,8 @@ pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx
 /// change. §6.6's view hash is what binds those, and §9 runs check 1 before
 /// this one for that reason.
 pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), ConformanceError> {
-    let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
     let top = view.topmost().map_err(ConformanceError::Reassembly)?;
+    let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
     let action = &view.core[top];
     let command = match &action.kind {
         CoreKind::Create(c) => Command::Create { code_ref: c.code_ref.clone(), args: c.arguments.clone() },
@@ -98,9 +107,6 @@ pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), C
         Ok(produced) if produced == expected => Ok(()),
         Ok(produced) => Err(ConformanceError::ViewNonconformant {
             recorded: Box::new(expected), produced: Box::new(produced) }),
-        Err(ExErr::MissingModule(m)) => Err(ConformanceError::MissingCode(m)),
-        Err(ExErr::NotFound(m)) => Err(ConformanceError::Interp(m)),
-        Err(ExErr::Reject(m)) => Err(ConformanceError::NonconformantReject(m)),
-        Err(ExErr::Trap(e)) => Err(ConformanceError::Interp(format!("{e:#}"))),
+        Err(e) => Err(error_of(e)),
     }
 }
