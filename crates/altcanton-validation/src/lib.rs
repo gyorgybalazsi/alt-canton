@@ -3,6 +3,7 @@ pub mod checks;
 pub mod consistency;
 pub mod decompose;
 pub mod error;
+pub mod grounding;
 pub mod hash;
 pub mod partial;
 pub mod projection;
@@ -17,6 +18,7 @@ pub use checks::{check_view_consistency, check_view_informees, check_view_root_a
 pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use decompose::{decompose, DecomposeError};
 pub use error::{Rejection, RejectionReason};
+pub use grounding::{check_envelope_grounding, required_authorizers, scope_increment};
 pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, submitters_hash,
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
 pub use partial::check_root_authorization;

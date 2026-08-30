@@ -1,0 +1,137 @@
+//! §9's check 6: every required authorizer of every core action is grounded.
+//!
+//! A party is grounded when it is a submitter, or when it confirms a strict
+//! action-ancestor of the action it authorizes. §18 proves this is the inductive
+//! step that Layer 1's whole-transaction authorization gives, restricted to what
+//! one participant can see.
+//!
+//! The check quantifies over **required authorizers** and not over confirming
+//! parties. The two differ by the target's signatories, which an exercise adds
+//! to the child scope precisely because they are not in the parent's. A check
+//! over confirming parties would reject almost every nested exercise, and
+//! `a_nested_exercise_whose_target_signatory_is_not_in_scope_is_accepted` is the
+//! test that says so.
+
+use crate::projection::{action_confirmers, index_local_stakeholders, LocalIndex};
+use crate::reason::{ReasonCode, ViewRejection};
+use crate::store::{LedgerStore, StoreError};
+use crate::spine::{TopView, ViewEnvelope};
+use crate::view::{ContractIndex, View};
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{PartyId, Seed};
+use std::collections::BTreeSet;
+
+/// The parties an action needs authority from: a create's signatories, an
+/// exercise's or a fetch's actors. This is `check_root_authorization`'s rule
+/// (`partial.rs:17`) and `authorize`'s (`authorization.rs:45`), stated once for
+/// one action.
+pub fn required_authorizers(action: &Action) -> Vec<PartyId> {
+    match action {
+        Action::Create(c) => c.signatories.to_vec(),
+        Action::Exercise(ex) => ex.actors.to_vec(),
+        Action::Fetch(f) => f.actors.to_vec(),
+    }
+}
+
+/// What descending into an exercise adds to the authorization scope: the
+/// target's signatories, and the actors. `authorization.rs:50` opens that
+/// block, and its two `extend` calls are the lines below it. §18.3's
+/// identity says this equals that exercise's view's confirming parties, and
+/// `action_confirmers` computes the same two sets for an exercise.
+///
+/// It exists as its own function so §18.3's test asserts the two **sets**
+/// rather than an outcome. An outcome test stays green while the theorem's
+/// load-bearing step drifts.
+pub fn scope_increment(action: &Action, store: &dyn LedgerStore, locals: &LocalIndex)
+    -> Result<Vec<PartyId>, StoreError>
+{
+    match action {
+        Action::Exercise(_) => action_confirmers(action, store, locals),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// §9's check 6 over one envelope. Every top, and every view below it.
+///
+/// **It reads `submitters` and the views, and never a spine step.** The whole
+/// envelope is the argument because a caller holds one, and because narrowing
+/// it would hide that the spine is deliberately unused here. `check_inclusion`
+/// is what makes the nesting trustworthy, and this walks the nesting.
+pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
+    store: &dyn LedgerStore) -> Result<(), ViewRejection>
+{
+    for top in &env.tops {
+        check_top(top, &env.submitters, hosted, store)?;
+    }
+    Ok(())
+}
+
+fn check_top(top: &TopView, submitters: &[PartyId], hosted: &BTreeSet<PartyId>,
+    store: &dyn LedgerStore) -> Result<(), ViewRejection>
+{
+    // A top view's ancestors sit outside this participant, so the chain starts
+    // empty. Every view below it inherits a chain that is held in full.
+    check_view(&top.view, &[], submitters, hosted, store)
+}
+
+fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
+    hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<(), ViewRejection>
+{
+    let subtree = v.subtree().map_err(|e| ViewRejection::new(
+        ReasonCode::Conformance, format!("{e:?}")))?;
+    let mut index = ContractIndex::new();
+    for c in v.inputs_deep() { index.insert(c); }
+    let layered = crate::checks::LayeredStore { inputs: &index, store };
+    let locals = index_local_stakeholders(&Transaction {
+        seed: Seed::ZERO, submitters: Vec::new(), roots: vec![subtree] });
+
+    let submitter_set: BTreeSet<&PartyId> = submitters.iter().collect();
+    // Every party that confirms some held ancestor view. Check 7 has already
+    // proved a view's declared informees equal its recomputed ones, so reading
+    // the declaration here reads a checked value.
+    let mut from_ancestors: BTreeSet<&PartyId> = BTreeSet::new();
+    for a in held_ancestors {
+        for i in &a.informees {
+            if i.role == crate::view::Role::Confirming { from_ancestors.insert(&i.party); }
+        }
+    }
+
+    for (i, action) in v.core.iter().enumerate() {
+        let bare = action.kind.as_bare_action();
+        // The strict action-ancestors of this core action, inside this core.
+        let mut from_core: BTreeSet<PartyId> = BTreeSet::new();
+        let mut at = action.parent;
+        while let Some(anchor) = at {
+            let parent = v.core.get(anchor.core_index).ok_or_else(|| ViewRejection::new(
+                ReasonCode::Conformance,
+                format!("core action {i} anchors to {} which this view does not hold",
+                    anchor.core_index)))?;
+            for p in action_confirmers(&parent.kind.as_bare_action(), &layered, &locals)
+                .map_err(|e| ViewRejection::new(ReasonCode::Grounding, e.to_string()))? {
+                from_core.insert(p);
+            }
+            at = parent.parent;
+        }
+
+        for q in required_authorizers(&bare) {
+            if submitter_set.contains(&q) { continue; }
+            if from_core.contains(&q) { continue; }
+            if from_ancestors.contains(&q) { continue; }
+            // §18.6 bounds this. A party this participant does not host is
+            // grounded, if at all, in a view delivered to the participant that
+            // does host it. Nothing here can see that view, and nothing here
+            // votes for that party either.
+            if !hosted.contains(&q) { continue; }
+            return Err(ViewRejection::new(ReasonCode::Grounding, format!(
+                "core action {i} needs authority from {}, which is neither a submitter nor a \
+                 confirmer of any ancestor this participant holds", q.0)));
+        }
+    }
+
+    let mut below = held_ancestors.to_vec();
+    below.push(v);
+    for s in &v.subviews {
+        check_view(&s.view, &below, submitters, hosted, store)?;
+    }
+    Ok(())
+}
