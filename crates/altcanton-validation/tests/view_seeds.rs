@@ -8,7 +8,7 @@ use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, ContractId,
     PartyId, Seed};
 use altcanton_validation::decompose::decompose;
 use altcanton_validation::seeds::{check_seeds_and_ids, SeedError};
-use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
+use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract, View};
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
@@ -69,6 +69,34 @@ fn lone_view() -> View {
         })],
     };
     decompose(&tx, &index()).unwrap().remove(0)
+}
+
+/// A core that holds two actions. §6.1 folds the create into its parent
+/// exercise when their roles match exactly, and then the create's seed has a
+/// parent *inside this core* — §9 check 2's other case, which `views()` and
+/// `lone_view()` never produce because both give a core one action.
+fn folded_view() -> View {
+    let tx = Transaction {
+        seed: Seed([7u8; 32]), submitters: vec![p("alice")],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("t".into()), choice: "Do".into(),
+            actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+            consuming: false,
+            consequences: vec![Action::Create(Create {
+                contract_id: ContractId("placeholder".into()),
+                code_ref: CodeRef::new("m", "T"),
+                signatories: NonEmpty::one(p("alice")),
+                observers: vec![], arguments: fm!{"n" => 1i64},
+            })],
+        })],
+    };
+    let mut v = decompose(&tx, &index()).unwrap().remove(0);
+    let seed = v.core[1].node_seed;
+    if let CoreKind::Create(c) = &mut v.core[1].kind {
+        c.contract_id = derive_contract_id(&seed, &c.code_ref,
+            &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
+    }
+    v
 }
 
 #[test]
@@ -134,4 +162,44 @@ fn an_anchor_out_of_range_is_reported() {
     let mut v = views().remove(0);
     v.subviews[0].anchor.core_index = 9;
     assert_eq!(check_seeds_and_ids(&v), Err(SeedError::AnchorOutOfRange { names: 9 }));
+}
+
+#[test]
+fn a_folded_core_holds_two_actions_and_passes() {
+    let v = folded_view();
+    assert_eq!(v.core.len(), 2, "the create folded into the exercise's core");
+    assert_eq!(v.core[1].parent, Some(Anchor { core_index: 0, position: 0 }));
+    assert!(v.subviews.is_empty());
+    assert_eq!(check_seeds_and_ids(&v), Ok(()));
+}
+
+/// §9 check 2's parent-inside-a-core case. A core action's seed must derive
+/// from the core action its own anchor names.
+#[test]
+fn a_core_actions_seed_must_derive_from_its_parent_in_the_same_core() {
+    let mut v = folded_view();
+    v.core[1].node_seed = Seed([99u8; 32]);
+    assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::NodeSeed { core_index: 1, .. })));
+}
+
+/// The interior anchor's out-of-range guard. Its twin on the subview path is
+/// `an_anchor_out_of_range_is_reported`; before this test only that twin ran.
+#[test]
+fn a_core_parent_anchor_out_of_range_is_reported() {
+    let mut v = folded_view();
+    v.core[1].parent = Some(Anchor { core_index: 9, position: 0 });
+    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::AnchorOutOfRange { names: 9 }));
+}
+
+/// A fault inside a subview, caught by checking the view *above* it. The two
+/// tests below that perturb a subview call `check_seeds_and_ids` on the subview
+/// itself, so they pass whether or not the recursion happens. Removing the
+/// recursive call leaves every one of them green and only this test red.
+#[test]
+fn a_fault_inside_a_subview_is_caught_from_the_view_above() {
+    let mut v = views().remove(0);
+    if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
+        c.contract_id = ContractId("deadbeef".into());
+    }
+    assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::ContractId { core_index: 0, .. })));
 }
