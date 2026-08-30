@@ -124,7 +124,6 @@ pub enum ReassemblyError {
     DuplicatePosition { core_index: usize, position: u32 },
     PositionGap { core_index: usize, missing: u32 },
     Unreachable { core_index: usize },
-    SubviewUnreachable { subview: usize },
     InSubview { subview: usize, source: Box<ReassemblyError> },
 }
 
@@ -186,20 +185,20 @@ impl View {
             place(&mut children, s.anchor, Child::Sub(i))?;
         }
         let mut seen_core = vec![false; self.core.len()];
-        let mut seen_sub = vec![false; self.subviews.len()];
         seen_core[top] = true;
-        let out = self.build(top, &children, &mut seen_core, &mut seen_sub)?;
+        let out = self.build(top, &children, &mut seen_core)?;
+        // This covers an orphaned subview too, and is why no separate check for
+        // one exists: a subview's anchor names a core action, so a subview
+        // `build` never reached hangs from a core action `build` never reached,
+        // and that core action is what this reports.
         if let Some(i) = seen_core.iter().position(|v| !v) {
             return Err(ReassemblyError::Unreachable { core_index: i });
-        }
-        if let Some(i) = seen_sub.iter().position(|v| !v) {
-            return Err(ReassemblyError::SubviewUnreachable { subview: i });
         }
         Ok(out)
     }
 
     fn build(&self, at: usize, children: &Children,
-        seen_core: &mut [bool], seen_sub: &mut [bool]) -> Result<Action, ReassemblyError>
+        seen_core: &mut [bool]) -> Result<Action, ReassemblyError>
     {
         let kids = children.get(&at);
         Ok(match &self.core[at].kind {
@@ -218,10 +217,9 @@ impl View {
                         consequences.push(match *child {
                             Child::Core(i) => {
                                 seen_core[i] = true;
-                                self.build(i, children, seen_core, seen_sub)?
+                                self.build(i, children, seen_core)?
                             }
                             Child::Sub(i) => {
-                                seen_sub[i] = true;
                                 self.subviews[i].view.subtree()
                                     .map_err(|e| ReassemblyError::InSubview { subview: i, source: Box::new(e) })?
                             }
@@ -376,6 +374,28 @@ mod tests {
         v.core.push(CoreAction { node_seed: seed(5),
             parent: Some(Anchor { core_index: 2, position: 0 }), kind: create("c2") });
         assert_eq!(v.subtree(), Err(ReassemblyError::Unreachable { core_index: 2 }));
+    }
+
+    /// A subview anchor naming a core action this view does not hold. Its twin
+    /// on the core-parent path is
+    /// `an_anchor_naming_a_core_action_that_does_not_exist_is_rejected`.
+    #[test]
+    fn a_subview_anchored_outside_the_core_is_rejected() {
+        let mut v = two_children();
+        v.subviews[0].anchor.core_index = 7;
+        assert_eq!(v.subtree(), Err(ReassemblyError::SubviewAnchorOutOfRange { subview: 0, names: 7 }));
+    }
+
+    /// A subview that does not reassemble on its own carries its own error up,
+    /// named by the subview it came from. Without the wrapper the message would
+    /// read as though the outer view held the fault.
+    #[test]
+    fn a_subviews_own_failure_is_reported_against_that_subview() {
+        let mut v = two_children();
+        // Takes away the inner view's only topmost action.
+        v.subviews[0].view.core[0].parent = Some(Anchor { core_index: 99, position: 0 });
+        assert_eq!(v.subtree(), Err(ReassemblyError::InSubview {
+            subview: 0, source: Box::new(ReassemblyError::NoTopmost) }));
     }
 
     #[test]
