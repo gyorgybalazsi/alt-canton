@@ -161,6 +161,26 @@ and name which test reached each, and it returned `DONE_WITH_CONCERNS` listing a
 before any reviewer saw the diff. That question is cheap and belongs in every implementer
 dispatch.
 
+**Correction 5 — the six-group suite does NOT verify §12's concurrency caveat, and Task 6's
+Step 8 claimed it does.** §12 requires that wasmtime's cache be proved safe for concurrent
+access rather than assumed safe. Task 6 covers part of that: four threads drive registries
+through one cloned `Cache`. The plan then asserted the suite covers the rest, because separate
+test binaries share the default cache directory. Task 7's implementer checked and reported
+that this is wrong. `cargo test` runs a group's binaries **sequentially**, so many processes
+touch the directory over a run and never two at the same moment.
+
+**What is verified:** threads sharing one `Cache` concurrently, and many processes using the
+directory in sequence, across a 405-test run with no cache failure or corruption.
+**What is not:** two processes writing that directory simultaneously.
+
+**Named accept, by the controller.** Forcing the unverified case needs both processes cold,
+which needs deleting the developer's real wasmtime cache — a destructive act outside the
+worktree that this loop will not take unilaterally. The residual risk is low for a reason that
+can be read rather than run: wasmtime writes each entry to a lock path and `fs::rename`s it
+into place, which is atomic on POSIX, at `wasmtime-internal-cache-45.0.3/src/lib.rs:332-340`.
+A torn entry would surface as a cache miss, not as a wrong compilation. **Branch two should
+close this properly** by spawning two cold processes against one temporary directory.
+
 ---
 
 ## File structure
@@ -2439,6 +2459,11 @@ costs as much as compiling. Do not delete the developer's default cache director
 a cold run — the test's own directory is what makes that unnecessary.
 
 - [ ] **Step 8: Run the six-group suite, as the cross-process evidence**
+
+CORRECTED AFTER EXECUTION — see Correction 5. The claim below is false: `cargo test` runs a
+group's test binaries one after another, not at once, so the suite never puts two processes
+on the cache directory simultaneously. Run the six groups for their counts, which is reason
+enough; do not read them as evidence for §12's concurrency caveat.
 
 The in-process test above proves concurrent threads share one cache. The suite is what
 proves concurrent **processes** do: after this change every test binary in a group shares
