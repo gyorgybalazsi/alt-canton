@@ -152,20 +152,21 @@ back empty.
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
   hash is what makes reading them safe.
-- **Check 6 grounds a party against ancestor views the recipient holds in full**, and never against
-  a spine step. A step carries `informee_hash`, and nothing reads a party out of a hash. The check
-  concedes for a party this participant does not host, and §18.6 bounds that concession.
+- **Check 6 grounds a party against ancestor views the recipient holds in full.** It never grounds
+  against a spine step. A step carries `informee_hash`, and nothing reads a party out of a hash.
+  The check concedes for a party this participant does not host. §18.6 bounds that concession.
 - **`altcanton-sync` depends on `altcanton-validation` and `altcanton-model` now.** §10 has the
   mediator recompute every view hash it is given, so the dependency is what that check needs.
 - **`altcanton-sync`'s own clippy gate cannot use `--all-targets`.**
-  `cargo clippy -p altcanton-sync --all-targets -- -D warnings` builds that crate's tests, which
-  dev-depend on `altcanton-participant`, which depends on `altcanton-ledger` and `altcanton-view` —
-  and those two carry the seven pre-existing warning locations this repo already had. The gate that
-  holds is `cargo clippy -p altcanton-sync -- -D warnings`, plus the workspace-wide location count.
+  `cargo clippy -p altcanton-sync --all-targets -- -D warnings` builds that crate's tests. Those
+  tests dev-depend on `altcanton-participant`, which depends on `altcanton-ledger` and
+  `altcanton-view`. Both carry the seven pre-existing warning locations this repo already had. The
+  gate that holds is `cargo clippy -p altcanton-sync -- -D warnings`, plus the workspace-wide
+  location count.
 - **A crate's own `--lib` unit tests cannot use `altcanton-testkit`**, because that crate depends
-  on `altcanton-validation`: a crate inside that dependency pulling its own dev-dependency back in
-  builds two distinct copies of itself, and a fake store built against one does not satisfy the
-  other's trait. An integration test under `tests/`, a separate compilation unit, escapes it.
+  on `altcanton-validation`. A crate inside that dependency, pulling its own dev-dependency back
+  in, builds two distinct copies of itself. A fake store built against one copy does not satisfy
+  the other's trait. An integration test under `tests/`, a separate compilation unit, escapes it.
   `consistency.rs` sets the precedent of a local fake; `locks.rs`'s own `mod tests` follows it.
 
 ## The measurement discipline that keeps paying

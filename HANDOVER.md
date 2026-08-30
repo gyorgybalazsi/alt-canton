@@ -10,21 +10,23 @@ this file is short.
 ## Where things stand — 2026-08-30
 
 **3d's second branch is built, at `d816910` on `feature/3d-mediator-and-verdict`.** Ten tasks
-built it, plus the corrections execution found in nine of them (`docs/superpowers/plans/2026-08-30-altcanton-3d-mediator-and-verdict.md`'s
-"Corrections after execution" section carries all eleven). Every task adds library code. **Nothing
-in a process calls any of it yet** — branch three wires it to the sequencer and the participants.
+built it. Execution found corrections in nine of them. The plan's "Corrections after execution"
+section, in `docs/superpowers/plans/2026-08-30-altcanton-3d-mediator-and-verdict.md`, carries all
+eleven. Every task adds library code. **Nothing in a process calls any of it yet.** Branch three
+wires it to the sequencer and the participants.
 
 Module by module: `altcanton-model::canon` is the length-prefixed canonical byte writer `ids.rs`
 set the convention for, now the one copy every hash in the project goes through.
 `altcanton-model::topology` holds `Topology::hosts(party, seq)`, the party-to-participant map,
 which ignores its sequence argument today. `altcanton-validation::hash` computes the four field
-hashes (core, inputs, informees, anchors), the view hash from them, and the root hash — which
-covers the submitters, per the pilot's 2026-08-30 decision recorded in the plan's Finding 1.
-`altcanton-validation::spine` is `AncestorStep`, the envelope `envelope_for` builds, and
+hashes (core, inputs, informees, anchors) and the view hash built from them, plus the root hash.
+The root hash covers the submitters, per the pilot's 2026-08-30 decision recorded in the plan's
+Finding 1. `altcanton-validation::spine` is `AncestorStep`, the envelope `envelope_for` builds, and
 `check_inclusion`, §9's check 1. `altcanton-validation::checks` is §9's checks 4, 5 and 7, over a
 layered store that reads a view's own inputs before the participant's. `altcanton-validation::grounding`
-is §9's check 6: it grounds a nested action against an ancestor view the recipient holds in full,
-never against a spine step, because a step carries only opaque hashes. `altcanton-validation::locks`
+is §9's check 6. It grounds a nested action against an ancestor view the recipient holds in full,
+never against a spine step. A step carries only opaque hashes, so nothing in it names a party.
+`altcanton-validation::locks`
 is the in-flight lock registry and §9's check 8. `altcanton-validation::informee` is §7.2's
 informee tree, the blinded projection a mediator receives. `altcanton-validation::reason` is
 §7.2's closed reason-code set, one enum both the recipient checks and the mediator key on.
@@ -32,76 +34,79 @@ informee tree, the blinded projection a mediator receives. `altcanton-validation
 the `Aggregator`'s counting of confirmations into one verdict, its two deadlines, and the verdict
 it produces.
 
-**The six-group suite reads 531 passed, at `d816910`.** Workspace 442, participant 34, store 18,
-view 23, ledger 6, contracts 8 — every test this branch added lands in the workspace group, and
-the four Docker groups plus `just test-contracts` are unchanged from `main` at `aa76373` (412
-total there, workspace 323). The inflated-sum check
+**The six-group suite reads 531 passed, at `d816910`.** Workspace holds 442, participant 34, store
+18, view 23, ledger 6, contracts 8. Every test this branch added lands in the workspace group. The
+four Docker groups and `just test-contracts` are unchanged from `main` at `aa76373`. There, the
+six-group total was 412, with workspace at 323. The inflated-sum check
 (`grep 'test result' <log> | grep -v '0 filtered out'`) came back empty across all six logs.
 
-**`just lint` carries exactly 7 warning locations, unchanged from `aa76373`**, all in
-`altcanton-ledger`, `altcanton-view` and `altcanton-execution` — none of them this branch's.
-`cargo clippy -p altcanton-sync --all-targets -- -D warnings` does **not** exit 0: it builds that
-crate's tests, which dev-depend on `altcanton-participant`, which pulls the same seven locations in
-through `altcanton-ledger` and `altcanton-view`. `cargo clippy -p altcanton-sync -- -D warnings`
-(no `--all-targets`) does exit 0, and that is the gate `CLAUDE.md` now states.
+**`just lint` carries exactly 7 warning locations, unchanged from `aa76373`.** All three sit in
+`altcanton-ledger`, `altcanton-view` and `altcanton-execution`, none of them this branch's.
+`cargo clippy -p altcanton-sync --all-targets -- -D warnings` does **not** exit 0. It builds that
+crate's tests, which dev-depend on `altcanton-participant`. That crate depends on
+`altcanton-ledger` and `altcanton-view`, which pull the same seven locations in.
+`cargo clippy -p altcanton-sync -- -D warnings`, without `--all-targets`, does exit 0. That is the
+gate `CLAUDE.md` now states.
 
 **`just sabotage` reproduced the table below byte-identical.** No test this branch added calls
 `create_args` or `exercise_args`, so no cell moved.
 
 **The demo ran end to end, unchanged.** `just demo-layer3-up` rebuilt the six wasm fixtures as its
-second-to-last step, as it always does; they were restored with `git checkout --
-crates/altcanton-execution/tests/fixtures/` and none is committed. Nothing on this branch touches a
-binary, so the narration and the verdict-free outcome match a run before it.
+second-to-last step, as it always does. `git checkout -- crates/altcanton-execution/tests/fixtures/`
+restored them. None is committed. Nothing on this branch touches a binary, so the narration and the
+verdict-free outcome match a run before it.
 
 **Finding 3's accept, in full.** §9 states that check 6's cross-view half is "a walk over the steps
-a recipient already holds," and that is false: a spine step carries only opaque field hashes, and
-nothing reads a party's identity out of one. Check 6 grounds a required authorizer against the
-recipient's own held ancestor chain — the enclosing views §6.5 delivers in full — and never against
-a spine step. **What it concedes:** a required authorizer of a top view's topmost action, needing a
-cross-view witness, who is neither a submitter nor a confirmer of any ancestor this participant
-holds, is accepted rather than rejected — but only when this participant does not host that party.
-§18.6 bounds the concession: if this participant hosted the party, §6.5 would have delivered the
-grounding ancestor view here too, and the view under check would not be a top view at all.
+a recipient already holds." That is false. A spine step carries only opaque field hashes. Nothing
+reads a party's identity out of one. Check 6 grounds a required authorizer against the recipient's
+own held ancestor chain instead. §6.5 delivers those enclosing views in full. Check 6 never grounds
+against a spine step. **What it concedes.** A required authorizer of a top view's topmost action sometimes needs a
+cross-view witness from outside the view. Check 6 accepts, rather than rejects, an authorizer who
+is neither a submitter nor a confirmer of any ancestor this participant holds. It does so only
+when this participant does not host that authorizer. §18.6 bounds the concession on that last
+condition. A hosted authorizer would have its grounding ancestor view delivered here by §6.5. The
+view under check would then not be a top view at all. The concession costs nothing extra: this
+participant never had a way to ground that authorizer in the first place.
 `an_ungrounded_party_this_participant_does_not_host_is_conceded` is the test that pins it, and it is
 the concession's only guard.
 
 **Two reason codes nothing raises yet: `payload` and `verdict_evidence`.** Both are declared in
-`altcanton-validation::reason` and enumerated in its closed-set test, and neither is constructed
+`altcanton-validation::reason` and enumerated in its closed-set test. Neither is constructed
 anywhere in this branch. Both belong to §11's apply path, which branch three builds. §7.2 calls a
 reason code no test proves reachable a bug, so this branch names the two rather than leaving them
 silent.
 
 **`Topology::hosts` ignores its sequence argument**, so §10's "as of the request's own sequence"
-rule has no behavioural test yet — a real topology ledger, keyed by sequence, arrives with branch
-three's wire. `the_aggregator_keeps_the_requests_own_sequence` pins what can be pinned today: that
-`Aggregator::start` records the sequence it is given, not that the mediator reads topology
-correctly as of it.
+rule has no behavioural test yet. A real topology ledger, keyed by sequence, arrives with branch
+three's wire. `the_aggregator_keeps_the_requests_own_sequence` pins what can be pinned today.
+`Aggregator::start` records the sequence it is given. It does not prove the mediator reads
+topology correctly as of it.
 
 ## What is next
 
 **3d's third branch puts this library on the wire.** It adds `confirmation.proto` and addressed
 delivery per §6.5 and §7.1. It builds the two-phase apply loop §12 describes: interpret, wait on a
 verdict, then apply or reject. It builds the verdict audit §11 requires. It adds the demo's verdict
-narration. It closes issue #56 — privacy on the wire is what that branch builds, and not before it.
+narration. It closes issue #56. Privacy on the wire is that branch's to build, not before it.
 
 **Two open items this branch found and did not close.**
 
 - **A store failure inside `check_view_conflict` reports as `conflict`.** §7.2's closed reason-code
-  set has no row for a store failure, so the code is imprecise today: the request did not conflict,
+  set has no row for a store failure. The code is imprecise today: the request did not conflict,
   the store broke. Adding a row is a §7.2 table edit and a design change, left to branch three.
 - **§11's verdict audit must expect a participant's own entries after a rejecting entry in the same
   batch to be absent from `counted`.** `Aggregator::on_response` counts the rejecting entry and
   returns, so later entries in the same batch are never used by the aggregation. A participant that
-  sent `[reject, approve]` in one batch would otherwise read its missing approve as a dropped
-  response rather than as a batch the aggregator stopped reading early.
+  sent `[reject, approve]` in one batch would otherwise misread the outcome. It would see its
+  missing approve as a dropped response, not as a batch the aggregator stopped reading early.
 
 **Four deferred findings, left for the final whole-branch review to triage.**
 
 - `canon.rs` writes `put_bytes` and `put_code_ref` as three-line blocks where `fieldmap.rs` keeps
   two-statement bodies on one line — inherited from the plan's own template code.
 - `put_u32` and `put_str` have transitive coverage only; no test calls either directly.
-- §6.3 numbers nine items in a list titled "What a view holds," and the ninth — the submitters —
-  sits on the envelope, not the view. The header line says so; the list still reads as one list.
+- §6.3 numbers nine items in a list titled "What a view holds." The ninth — the submitters — sits
+  on the envelope, not the view. The header line says so; the list still reads as one list.
 - `the_aggregator_keeps_the_requests_own_sequence` cannot fail except by corrupting `start`'s field
   assignment, because `hosts` ignores its sequence argument, per the row above. The behavioural
   test arrives with the topology ledger.
@@ -109,7 +114,7 @@ narration. It closes issue #56 — privacy on the wire is what that branch build
 **Three things this branch inherits, still true and still unclosed.**
 
 - **The transaction seed is the master key to the whole seed tree.** Anyone holding it derives
-  every node seed and confirms a create's contents by guessing them and checking the id.
+  every node seed. They then confirm a create's contents by guessing them and checking the id.
   `Transaction.seed` (`crates/altcanton-proto/proto/transaction.proto:5`) still travels on the wire.
 - **§9's check 2 concedes the outermost view's topmost seed**, because its parent sits in a view
   this participant may never hold. `the_topmost_seed_of_a_view_is_taken_as_given` is the test that
