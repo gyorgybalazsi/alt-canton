@@ -175,7 +175,7 @@ count looks exactly like tests that were lost.
 | Crate | Owns |
 |---|---|
 | `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation. No I/O. |
-| `altcanton-validation` | Layer 1: consistency, authorization, projection. Reads no payload. |
+| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |

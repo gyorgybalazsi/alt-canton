@@ -8,7 +8,8 @@ use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, ContractId,
     PartyId, Seed};
 use altcanton_validation::decompose::decompose;
 use altcanton_validation::seeds::{check_seeds_and_ids, SeedError};
-use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract, View};
+use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract,
+    ReassemblyError, View};
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
@@ -202,4 +203,26 @@ fn a_fault_inside_a_subview_is_caught_from_the_view_above() {
         c.contract_id = ContractId("deadbeef".into());
     }
     assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::ContractId { core_index: 0, .. })));
+}
+
+/// A view whose core has no topmost action at all. Both entries anchor to each
+/// other, so nothing is the root of anything.
+#[test]
+fn a_view_with_no_topmost_core_action_is_reported_as_structural() {
+    let mut v = folded_view();
+    v.core[0].parent = Some(Anchor { core_index: 1, position: 0 });
+    assert_eq!(check_seeds_and_ids(&v),
+        Err(SeedError::Structure(ReassemblyError::NoTopmost)));
+}
+
+/// Two topmost actions, which is the case that passes silently if the
+/// structural check is removed. Neither entry carries an anchor, so the seed
+/// comparison never runs, and the create's id still verifies against its own
+/// untouched seed. Only `topmost()` separates this view from a valid one.
+#[test]
+fn a_view_with_two_topmost_core_actions_is_reported_as_structural() {
+    let mut v = folded_view();
+    v.core[1].parent = None;
+    assert_eq!(check_seeds_and_ids(&v),
+        Err(SeedError::Structure(ReassemblyError::TwoTopmost { first: 0, second: 1 })));
 }
