@@ -28,7 +28,7 @@ fn the_confirmation_messages_have_seventy_twos_shape() {
     assert!(!counted.approve);
 }
 
-use altcanton_model::transaction::Create;
+use altcanton_model::transaction::{Create, Fetch};
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{
@@ -85,6 +85,16 @@ fn folded_view() -> View {
                     signatories: NonEmpty::one(p("bob")),
                     observers: vec![],
                     arguments: fm!{"n" => 4i64},
+                }),
+            },
+            // The third `CoreKind`, otherwise unexercised by any fixture: without it
+            // the codec's `Fetch` arm round-trips nothing and no test would notice.
+            CoreAction {
+                node_seed: seed(4),
+                parent: Some(Anchor { core_index: 0, position: 2 }),
+                kind: CoreKind::Fetch(Fetch {
+                    target: ContractId("t0".into()),
+                    actors: NonEmpty::one(p("bob")),
                 }),
             },
         ],
