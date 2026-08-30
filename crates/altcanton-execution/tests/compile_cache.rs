@@ -112,21 +112,33 @@ fn two_processes_sharing_one_cache_directory_produce_usable_entries() {
     std::fs::create_dir_all(&dir).expect("a fresh, empty cache directory");
 
     let exe = std::env::current_exe().expect("this test binary's own path");
+    // Piped, not inherited: the child is itself a libtest binary, and it prints its own
+    // `test result: ok. N passed; ...` line regardless of --nocapture. Inherited, that
+    // line lands in this crate's own test log and gets summed into the suite total by
+    // CLAUDE.md's `grep -oE '^test result: ok\. [0-9]+ passed'` recipe — silently
+    // inflating every future count by two. Piping keeps it out of the log while still
+    // giving a failing assertion below something to show. To watch a child directly:
+    //   ALTCANTON_COMPILE_CACHE_CHILD_DIR=/tmp/probe cargo test -p altcanton-execution \
+    //     --test compile_cache child_builds_into_env_named_cache_dir -- --exact --nocapture
     let spawn_child = |dir: &std::path::Path| {
         std::process::Command::new(&exe)
-            .args(["child_builds_into_env_named_cache_dir", "--exact", "--nocapture"])
+            .args(["child_builds_into_env_named_cache_dir", "--exact"])
             .env(CACHE_DIR_ENV, dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn a child compiling into the shared cache directory")
     };
     // Spawned before either is waited on, so both run at once rather than in
     // sequence — sequential children never contend for the directory at all.
-    let mut a = spawn_child(&dir);
-    let mut b = spawn_child(&dir);
-    let a = a.wait().expect("the first child ran to completion");
-    let b = b.wait().expect("the second child ran to completion");
-    assert!(a.success(), "the first child failed to compile: {a:?}");
-    assert!(b.success(), "the second child failed to compile: {b:?}");
+    let a = spawn_child(&dir);
+    let b = spawn_child(&dir);
+    let a = a.wait_with_output().expect("the first child ran to completion");
+    let b = b.wait_with_output().expect("the second child ran to completion");
+    assert!(a.status.success(), "the first child failed to compile:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&a.stdout), String::from_utf8_lossy(&a.stderr));
+    assert!(b.status.success(), "the second child failed to compile:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
 
     let mut config = CacheConfig::new();
     config.with_directory(&dir);
