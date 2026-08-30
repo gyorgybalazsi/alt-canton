@@ -288,7 +288,7 @@ what it does when it disagrees.
 
 ### 6.3 What a view holds
 
-A view carries eight things.
+A view carries eight things, and the envelope carries a ninth.
 
 1. **One node seed per core action**, per §6.4. A merged core holds several original tree
    nodes, and each keeps its own seed. A single seed per view would be wrong the moment
@@ -306,6 +306,13 @@ A view carries eight things.
    action's consequences.
 8. **Each core action's parent anchor**: the core action it hangs from, and its position among
    that action's consequences. The core's topmost action carries none.
+9. **The transaction's submitters**, carried once on the envelope rather than once per view.
+   §9's checks 5 and 6 both ask whether a party is a submitter, and no other field answers them.
+
+**The submitters travel on the envelope and the root hash covers them**, per §6.6. A per-view copy
+would repeat one transaction-wide list once per view, and it would hand the mediator a field it has
+no use for. The root hash binds them, so a submitter cannot tell two recipients different submitter
+lists. That is the attack §6.6 closes for the informee set, closed the same way.
 
 **Both anchors are explicit rather than positional.** A recipient reassembles a tree by reading
 two numbers, so a wrong anchor is detectable. Ordered holes would make a reordering undetectable
@@ -423,8 +430,26 @@ compute different view hashes**, and every participant then rejects every view. 
 consensus-breaking hole rather than a stylistic one, and it is the first thing the view-tree
 branch settles. The same definition serves `H(core)`, `H(inputs)` and `H(anchors)`.
 
-**The root hash is the transaction's global identity.** 3b §5 deferred that question here
-and this answers it. §11 puts the root hash on the `Transaction` node in the store.
+**The root hash is the transaction's global identity, and it is a flat list over the root views.**
+3b §5 deferred that question here and this answers it. §11 puts the root hash on the `Transaction`
+node in the store.
+
+    root_hash = H(DS_root ‖ H(submitters) ‖ n ‖ root_view_hash_1 ‖ … ‖ root_view_hash_n)
+
+`n` is the number of root views, which is the number of root actions, because §6.1 gives one view
+per root action. The order is the roots' own order in the transaction.
+
+**The root hash covers the submitters**, which is how §9's checks 5 and 6 get a submitter list they
+can trust. A recipient recomputes this hash from the submitters and the root view hashes its
+envelope carries, so a lie about either shows up as a root hash that does not match.
+
+**It costs one further piece of structural metadata.** A recipient learns how many root actions the
+transaction has. §6.5 already pays that class of cost for subview counts, and for the same reason: an
+inclusion proof names the siblings it hashes beside.
+
+**A binary tree over the root hashes was refused.** It hides the sibling hashes and hides nothing
+else, because the path length publishes the count. No transaction in this project has enough roots
+for the proof size to matter.
 
 ---
 
@@ -474,7 +499,8 @@ further field is coming.
 // What the mediator receives. It holds hashes and the informee data, never content.
 // core_hash, inputs_hash and anchors_hash are opaque to it, and it recomputes
 // view_hash from all six fields, per §6.6.
-message InformeeTree { bytes root_hash = 1; repeated InformeeView views = 2; }
+message InformeeTree { bytes root_hash = 1; bytes submitters_hash = 2;
+                       repeated bytes root_view_hashes = 3; repeated InformeeView views = 4; }
 message InformeeView { bytes view_hash = 1;
                        bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
                        repeated Informee informees = 5; uint32 threshold = 6;
@@ -483,7 +509,10 @@ message Informee     { string party = 1; bool confirming = 2; }
 
 // What a recipient participant receives. One TopView per maximal view, each with
 // its own spine, because two maximal views have different ancestor chains.
-message ViewEnvelope { bytes root_hash = 1; repeated TopView tops = 2; }
+// submitters and root_view_hashes are the whole preimage of root_hash beside
+// H(submitters), so a recipient recomputes it. §6.6.
+message ViewEnvelope { bytes root_hash = 1; repeated string submitters = 2;
+                       repeated bytes root_view_hashes = 3; repeated TopView tops = 4; }
 message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 
 // One ancestor, root-first. These five fields are the whole preimage of that
@@ -523,6 +552,9 @@ message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReas
 message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
 message RejectReason         { string code = 1; string detail = 2; }
 ```
+
+**The mediator receives `submitters_hash` and not the submitters.** It checks the root hash and it
+never reads a submitter name, so §4's fourth rule stands unchanged.
 
 **A response batches every view a participant answers at once.** One message carries the root
 hash and one `ViewResponse` per view. The mediator still aggregates per view, so the batch and
@@ -677,10 +709,26 @@ core is a strict action-ancestor of `v`, and it is not an ancestor view. **Self-
 stay forbidden**, because `R(v) ⊆ C(view(v))` holds for all three action kinds, so grounding a
 view against itself would make check 6 vacuous.
 
-**Both halves of the ancestor relation are now on the wire.** §6.5's spine carries each ancestor
-view root-down, so the cross-view half is a walk over the steps a recipient already holds.
-§6.3's eighth item carries each core action's parent anchor, so the intra-core half is a lookup
-inside the core the recipient is checking.
+**The intra-core half is on the wire, and the cross-view half is not.** §6.3's eighth item carries
+each core action's parent anchor, so the intra-core half is a lookup inside the core the recipient is
+checking. The cross-view half is different in kind. A spine step carries `informee_hash` and never
+the informees, because §6.5 says a recipient learns nothing about an ancestor's parties. So a
+recipient grounds a party against an ancestor view it **holds in full**, and §6.5 is what puts one
+there: a maximal view arrives with every subview below it, so a view that is not a top has its whole
+ancestor chain held. Check 1 is what makes that chain trustworthy, because the spine binds the top
+view to the root hash and the Merkle hashes bind everything below it.
+
+**A view that is not an ancestor cannot ground a party**, and it is not reachable either. The check
+carries the ancestor chain rather than searching every view the recipient holds, so a sibling branch
+never becomes a candidate.
+
+**That concedes one case, and §18.6 bounds it.** A required authorizer of a top view's topmost
+action, who is neither a submitter nor grounded inside that core, sits above everything this
+participant holds. §18.6's identity says a party confirming an exercise is an informee of that
+exercise's view. So if this participant hosts that party, §6.5 has already delivered the ancestor
+view here, and the view under check is not a top view at all. The concession therefore reaches only
+parties this participant does not host, on views it holds by divulgence. Such a party casts no vote
+here, and the participant that does host it runs the check with the ancestor in hand.
 
 **A recipient resolves a target's stakeholders from the view's inputs first, then its own
 store.** `informees` (`projection.rs:19`) reads target signatories through a `LedgerStore`, and
@@ -766,8 +814,16 @@ recovery is operational rather than protocol-level: restart the participant. §1
 durable catch-up, which would make this worse, stays out of scope.
 
 **Three response entries it ignores, each with a warning event.** A duplicate. One naming a
-view it does not know. One from a participant hosting none of that view's confirming parties.
-Each is a fault worth reporting, and none may change a verdict.
+view it does not know. One naming a party the sender may not answer for — a party the view
+gives no confirming role, or a party topology says the sender does not host. Each is a fault
+worth reporting, and none may change a verdict.
+
+**The third fires on a partly ignorable entry too.** A sender may name one confirming party it
+hosts and one it does not. The mediator counts the party it hosts. It also warns about the
+party the sender may not answer for. A stale topology produces exactly that shape. Without the
+warning the mediator drops that vote in silence, and the transaction then times out with
+nothing saying why. The warning is one per entry and not one per party, because a sender
+chooses how many parties it names.
 
 **The rule applies per entry, not per batch.** §7.2 batches a participant's answers, so one
 bad entry must not discard the good ones beside it. A batch that a participant sends twice is
@@ -1029,10 +1085,11 @@ everything passes it. A grounding test needs both polarities, and only the posit
 
 **A view that is not an ancestor must not ground a party.** The participant holds two
 disjoint top views, and the party confirms only the first. Check 6 rejects the second,
-because the first view's hash is absent from the second's spine. **That is the attack of
-reusing authority from a sibling branch**, and the spine is the only thing that detects it.
-A recipient holds sibling subtrees routinely, by §6.5, so the case is ordinary rather than
-contrived.
+because the first view is not among the second's ancestors at all — the ancestor chain
+§6.5 delivers with the second view never includes it, so the first view is not a candidate
+to check against. **That is the attack of reusing authority from a sibling branch, and the
+ancestor chain is what forecloses it.** A recipient holds sibling subtrees routinely, by §6.5,
+so the case is ordinary rather than contrived.
 
 **Identity and collision.** A tree whose declared `root_hash` does not match the hashes below
 it, asserted rejected by §10's shape check. A second in-flight request carrying a root hash
@@ -1169,6 +1226,19 @@ confirming participant recomputes a view's informees from its core and compares 
 the declared set, which §6.6 puts inside the view hash. So the omission is caught **if at
 least one confirming participant of that view is honest.**
 
+**That condition covers an omitted informee and not a false input contract.** A recipient
+recomputes the informee set from the core and the view's input contracts. Nothing checks those
+contracts against its own store. §9's layered store answers from the view's inputs first, and
+on a hit it never consults the store. A submitter that declares false signatories for an input
+contract therefore makes every recipient recompute the set it wants, honest ones included. §6.6
+binds the declared inputs into the view hash, which stops the submitter telling two recipients
+different stories. It does not make one story true.
+
+**3d does not close that, and accept 2 already concedes more.** Nothing authenticates a
+confirmation at all, so any participant can confirm for any party. This vector adds nothing to
+that threat model, and it becomes real at the layer that adds §4's signatures and §5's topology
+ledger. Issue #71 carries the two checks that would close it, and the pilot decides which.
+
 ---
 
 ### 18.1 The theorem
@@ -1271,8 +1341,8 @@ confirming parties of every ancestor exercise view.
 **That identity turns a global rule into a local one.** Take a party p that must authorize an
 action. Either p is a submitter, or p confirms some ancestor view a. In the second case p is
 an informee of a, so §6.5 already delivered a and its whole subtree to p's participant. **The
-evidence for p's authority always reaches the participant that needs it**, and §9's check 6 is
-where that participant uses it.
+evidence for p's authority always reaches p's own participant**, and §9's check 6 is where that
+participant uses it.
 
 **The union then closes.** Every required authorizer of an action is a confirming party of that
 action's view, by §6.2. Each one is therefore asked to answer, and each checks its own

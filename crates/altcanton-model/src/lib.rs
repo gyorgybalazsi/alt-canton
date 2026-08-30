@@ -1,8 +1,11 @@
 pub mod ids;
 pub mod transaction;
+pub mod canon;
 pub mod fieldmap;
 pub mod nonempty;
+pub mod topology;
 
 pub use ids::{CodeRef, ContractId, Offset, PartyId, Seed, derive_contract_id, derive_node_seed};
 pub use fieldmap::{FieldMap, Scalar};
 pub use nonempty::{EmptySet, NonEmpty};
+pub use topology::Topology;

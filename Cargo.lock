@@ -145,8 +145,10 @@ dependencies = [
 name = "altcanton-sync"
 version = "0.1.0"
 dependencies = [
+ "altcanton-model",
  "altcanton-participant",
  "altcanton-proto",
+ "altcanton-validation",
  "serde_json",
  "tokio",
  "tokio-stream",
@@ -173,6 +175,7 @@ dependencies = [
  "altcanton-testkit",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.18",
 ]
 

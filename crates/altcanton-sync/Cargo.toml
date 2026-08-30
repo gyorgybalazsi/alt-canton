@@ -5,7 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+altcanton-model = { path = "../altcanton-model" }
 altcanton-proto = { path = "../altcanton-proto" }
+altcanton-validation = { path = "../altcanton-validation" }
 tokio = { workspace = true }
 tonic = { workspace = true }
 tokio-stream = { workspace = true }

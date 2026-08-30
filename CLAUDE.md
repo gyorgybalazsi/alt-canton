@@ -145,6 +145,33 @@ back empty.
 - **A commit subject in this repository runs to about 70 characters, not the 50 a generic guide
   gives.** Measured across 180 recent subjects: they span 21–75 characters, clustered at 50–70.
   Recent subjects also drop the `fix:`/`docs:` conventional-commit prefixes older ones carry.
+- **`altcanton-validation` owns the view hash, and `altcanton-model` owns the byte convention under
+  it.** `canon.rs` holds the length-prefixed writer `ids.rs` set the convention for, and every hash
+  in the project goes through it. Two implementations that disagree there compute different view
+  hashes, and every participant then rejects every view.
+- **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
+  separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
+  so the seven constants in `hash.rs` are the whole guarantee.
+  `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
+- **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
+  are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
+  hash is what makes reading them safe.
+- **Check 6 grounds a party against ancestor views the recipient holds in full.** It never grounds
+  against a spine step. A step carries `informee_hash`, and nothing reads a party out of a hash.
+  The check concedes for a party this participant does not host. §18.6 bounds that concession.
+- **`altcanton-sync` depends on `altcanton-validation` and `altcanton-model` now.** §10 has the
+  mediator recompute every view hash it is given, so the dependency is what that check needs.
+- **`altcanton-sync`'s own clippy gate cannot use `--all-targets`.**
+  `cargo clippy -p altcanton-sync --all-targets -- -D warnings` builds that crate's tests. Those
+  tests dev-depend on `altcanton-participant`, which depends on `altcanton-ledger` and
+  `altcanton-view`. Both carry the seven pre-existing warning locations this repo already had. The
+  gate that holds is `cargo clippy -p altcanton-sync -- -D warnings`, plus the workspace-wide
+  location count.
+- **A crate's own `--lib` unit tests cannot use `altcanton-testkit`**, because that crate depends
+  on `altcanton-validation`. A crate inside that dependency, pulling its own dev-dependency back
+  in, builds two distinct copies of itself. A fake store built against one copy does not satisfy
+  the other's trait. An integration test under `tests/`, a separate compilation unit, escapes it.
+  `consistency.rs` sets the precedent of a local fake; `locks.rs`'s own `mod tests` follows it.
 
 ## The measurement discipline that keeps paying
 
@@ -183,15 +210,15 @@ back empty.
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation. No I/O. |
-| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, `canon` (the canonical byte convention every hash goes through) and `topology` (the party-to-participant map). No I/O. |
+| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), and `reason` (§7.2's closed reason-code set). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. |
-| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. |
+| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 
 **The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of

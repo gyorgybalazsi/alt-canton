@@ -1,7 +1,8 @@
 use crate::store::{LedgerStore, StoreError};
+use crate::view::Role;
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, PartyId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub struct ProjectedAction {
     pub preorder_index: usize,
@@ -104,17 +105,39 @@ pub(crate) fn action_confirmers(
     })
 }
 
+/// One action's informees, each with its role (§6.2). `BTreeMap` so two actions'
+/// maps compare as maps rather than as orders: §6.1's fold predicate is equality.
+///
+/// `decompose` builds a view's declared map with this, and §9's check 7
+/// recomputes it with this. One function, so a recomputation cannot disagree
+/// with the construction by reading the rule differently.
+pub(crate) fn action_roles(
+    action: &Action,
+    store: &dyn LedgerStore,
+    local_sigs: &LocalIndex,
+) -> Result<BTreeMap<PartyId, Role>, StoreError> {
+    let informees = action_informees(action, store, local_sigs)?;
+    let confirmers = action_confirmers(action, store, local_sigs)?;
+    let mut roles: BTreeMap<PartyId, Role> =
+        informees.into_iter().map(|p| (p, Role::Plain)).collect();
+    // Every confirmer is an informee by construction, for all three kinds. The
+    // insert covers it either way rather than asserting a fact this function
+    // does not own.
+    for p in confirmers { roles.insert(p, Role::Confirming); }
+    Ok(roles)
+}
+
 /// Stakeholders of a contract, as recorded on its create.
-pub(crate) struct LocalStakeholders {
+pub struct LocalStakeholders {
     pub(crate) signatories: Vec<PartyId>,
     pub(crate) observers: Vec<PartyId>,
 }
 
 /// Contracts this transaction creates, so an action targeting one resolves its
 /// stakeholders without asking the store — the store has never heard of it.
-pub(crate) type LocalIndex = HashMap<String, LocalStakeholders>;
+pub type LocalIndex = HashMap<String, LocalStakeholders>;
 
-pub(crate) fn index_local_stakeholders(tx: &Transaction) -> LocalIndex {
+pub fn index_local_stakeholders(tx: &Transaction) -> LocalIndex {
     fn rec(actions: &[Action], out: &mut LocalIndex) {
         for a in actions {
             match a {

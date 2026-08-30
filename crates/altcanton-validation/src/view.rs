@@ -37,6 +37,26 @@ pub struct CoreExercise {
 #[derive(Clone, PartialEq, Debug)]
 pub enum CoreKind { Create(Create), Exercise(CoreExercise), Fetch(Fetch) }
 
+impl CoreKind {
+    /// This action with an empty consequence list. Only the informee and
+    /// confirmer rules may read the result, and neither reads consequences.
+    ///
+    /// This is **not** `View::subtree`'s reconstruction, which puts the real
+    /// consequences back. Using this where the consequences matter would judge
+    /// a subtree by its topmost action alone.
+    pub fn as_bare_action(&self) -> Action {
+        match self {
+            CoreKind::Create(c) => Action::Create(c.clone()),
+            CoreKind::Fetch(f) => Action::Fetch(f.clone()),
+            CoreKind::Exercise(ex) => Action::Exercise(Exercise {
+                target: ex.target.clone(), choice: ex.choice.clone(), actors: ex.actors.clone(),
+                choice_observers: ex.choice_observers.clone(), argument: ex.argument.clone(),
+                consuming: ex.consuming, consequences: Vec::new(),
+            }),
+        }
+    }
+}
+
 /// Where a child hangs: the core action it belongs to, and its position among
 /// that action's consequences. Explicit rather than positional, so a wrong
 /// anchor is detectable and a missing child does not shift every later one
