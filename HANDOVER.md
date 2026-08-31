@@ -7,6 +7,31 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
+## Where this stands right now — 2026-08-31, mid-session
+
+**PR #73 is reviewed and not merged. One measurement is missing: `just sabotage`.**
+
+The review pass after the code found three defects, and all three are fixed and committed.
+
+1. `38d6d1f` — the codec's `Subview` arm reached neither encoder nor decoder, and every `Anchor`
+   in the fixture read `{0, 0}`. Four sabotages measured both gaps. Each left all eleven tests
+   green before the fix, and each reddens `a_view_envelope_round_trips_whole` and
+   `a_round_tripped_view_hashes_to_the_same_value` after it.
+2. `903ee54` — `run.rs` and `apply_events.rs` justified the undecodable-payload arm by saying the
+   sequencer hands every subscriber the same bytes. This branch is what stopped that being true.
+3. `fd0a4eb` — `CLAUDE.md` gains the two shapes of the fixture-value trap the review found.
+
+**Measured at `fd0a4eb`, on this machine.** The six-group suite reads 466, 35, 18, 23, 6 and 8:
+**556 passed, 0 failed**, unchanged, because the fix strengthens a fixture rather than adding a
+test. The inflated-sum check came back empty on all six logs. `just lint` exits 0 with the same
+seven pre-existing warning locations. `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
+
+**What is left before merge.** Run `just sabotage` to completion and confirm the table below is
+byte-identical. The run was interrupted three rows in, and it restored
+`crates/altcanton-contract/src/lib.rs` on its way out. Nothing on this branch calls `create_args`
+or `exercise_args`, so no cell should move. Then refresh the paragraphs below, which still cite
+`1906c31`, and update the pull request body, which still cites `3ffb537`.
+
 ## Where things stand — 2026-08-31
 
 **3d's third branch, PR A, sits on `feature/3d-addressed-envelopes` at `1906c31`, ten tasks in,
