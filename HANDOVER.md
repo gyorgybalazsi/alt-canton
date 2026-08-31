@@ -81,14 +81,16 @@ committed regardless. Nothing on this branch touches a binary the demo runs, so 
 outcomes — five sequences, alice's and bob's divergent stores, the rejected double-archive — match
 a run before this branch.
 
-**Issue #56 itself is already closed** — the pilot closed it 2026-08-30T15:35:29Z, no comment,
-before this branch existed. Its own text scoped its ask to *recording* the store-vs-wire privacy
-gap, and named the two follow-on changes (recipient addressing, per-view encryption) as explicitly
-out of its own scope. **The gap it named does not close with this branch, regardless of the
-tracker's state.** This branch adds addressed-envelope *types* and delivery, but the submission
-service still broadcasts one envelope holding the whole `Transaction` — every participant still
-receives every action in plaintext. §16's privacy test needs a real view envelope on the wire to
-exist, and nothing sends one until PR B.
+**Issue #56 itself is already closed.** The pilot closed it 2026-08-30T15:35:29Z, without comment,
+before this branch existed. Its own text scoped its ask to *recording* the store-versus-wire
+privacy gap. It named the two follow-on changes — recipient addressing and per-view encryption —
+as explicitly out of its own scope.
+
+**The gap it named does not close with this branch, and issue #74 now tracks that gap.** This
+branch adds addressed-envelope types and delivery. The submission service still broadcasts one
+envelope holding the whole `Transaction`, so every participant still receives every action in
+plaintext. §16's privacy test needs a real view envelope on the wire, and nothing sends one until
+PR B.
 
 ## What is next
 
@@ -115,11 +117,13 @@ exist, and nothing sends one until PR B.
 8. §13's four synchronizer settings, and the `--host` flag the pilot chose on 2026-08-30.
 9. The demo's verdict narration, and `SubmitCommandsResponse` gaining the root hash and the
    verdict's sequence.
-10. §16's privacy test on delivered envelopes — the item that actually closes the gap issue #56
-    named, whatever the issue's own tracker state.
+10. §16's privacy test on delivered envelopes. **Items 1 and 10 together close issue #74.** Item 1
+    stops the broadcast and addresses real views. Item 10 measures it. #74 says outright that it
+    must not close without item 10, because #56's own complaint was that the guarantee was
+    asserted rather than measured.
 
-**Open issues carry the rest:** #71, #68, #63, #62, #61, #59, #58, #55, #54, #50, #47, #41, #39,
-#38, #37, #30, #16.
+**Open issues carry the rest:** #74, #71, #68, #63, #62, #61, #59, #58, #55, #54, #50, #47, #41,
+#39, #38, #37, #30, #16.
 
 ## Evidence the tests can fail
 
