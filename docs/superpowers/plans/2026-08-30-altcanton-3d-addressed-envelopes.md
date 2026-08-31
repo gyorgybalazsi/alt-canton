@@ -104,10 +104,24 @@ rests on it. The two fields share a name and have opposite standing.
 exists for the message, so nothing on the wire moves. The design doc is already
 edited; Task 7 writes the renumbered message.
 
-**What PR A deliberately does not do.** It closes no issue. §16's privacy test
-that closes **issue #56** needs real view envelopes on the wire, and no code
-sends one until PR B. PR A proves the sequencer's addressing, which is what that
-test will stand on.
+**What PR A deliberately does not do.** It closes no issue.
+
+**Issue #56 is already closed, and this plan assumed otherwise.** The pilot closed
+it on 2026-08-30 at 15:35Z, about eight hours before this branch existed. Its own
+text scoped the ask narrowly — "Nothing in `docs/` records the difference" — and
+recording the difference is what closed it. Verified with `gh issue view 56`.
+
+**The technical gap it describes is a different question, and it persists.**
+Task 2 builds the addressing: `addressed_to` filters each batch per subscriber,
+so the sequencer can now deliver different bytes to different recipients. But
+nothing sends a view envelope. The submission service still broadcasts one
+envelope holding a whole `Transaction`, so every participant still receives every
+transaction in full. PR A builds the mechanism; PR B uses it, and §16's privacy
+test over delivered envelopes is what measures it.
+
+**Do not write "this closes issue #56" into any document.** The tracker says it
+is closed already, and the wire-privacy gap is open until PR B ships. Those are
+two different facts and a handover that conflates them misleads the next reader.
 
 ---
 
@@ -2164,4 +2178,7 @@ plan.
    2026-08-30.
 9. The demo's verdict narration, and `SubmitCommandsResponse` gaining the root
    hash and the verdict's sequence.
-10. §16's privacy test on delivered envelopes, which is what closes **issue #56**.
+10. §16's privacy test on delivered envelopes. It measures the wire-privacy gap
+    issue #56 described. **It does not close that issue — the pilot closed it on
+    2026-08-30**, because its ask was to record the difference in `docs/`, not to
+    fix it. Whether the fix wants a new issue is the pilot's call.
