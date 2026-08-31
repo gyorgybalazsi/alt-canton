@@ -51,7 +51,7 @@ use altcanton_proto::participant::{
     submission_server::Submission, Arguments, Command as ProtoCommand, Outcome,
     SubmitCommandsRequest, SubmitCommandsResponse,
 };
-use altcanton_proto::{codec, transaction as tx, SequencerClient};
+use altcanton_proto::{codec, transaction as tx, Envelope, SequencerClient};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -262,7 +262,7 @@ impl Submission for SubmissionService {
             let sequence = crate::client::submit(
                 &mut client,
                 self.id.clone(),
-                vec![altcanton_proto::Envelope::broadcast(codec::encode_bytes(&txn))],
+                vec![Envelope::broadcast(codec::encode_bytes(&txn))],
             )
             .await
             .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;

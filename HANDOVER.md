@@ -49,10 +49,13 @@ fixture value was `false` (`6b6fa3f`); `ViewResponse.reason`'s only fixture valu
 (`c34caa9`), which also incidentally closed a fifth — every `ViewResponse.approve` fixture was
 `true`; `Create.observers`'s only fixture value was an empty vec (`1906c31`). Each was invisible to
 sabotage until its fixture carried both states, and each was caught by running the sabotage and
-reading that nothing reddened, not by reading the code. The standing exception: every `bytes`
-field is self-defending regardless of fixture, because `hash_of` and `seed_of` demand exactly 32
-bytes and fail `CodecError::BadHashLength` before any comparison runs. `CLAUDE.md`'s measurement
-discipline now carries this as its own bullet, because it is this branch's most expensive lesson.
+reading that nothing reddened, not by reading the code. The standing exception: every singular
+`bytes` field is self-defending regardless of fixture, because `hash_of` and `seed_of` demand
+exactly 32 bytes and fail `CodecError::BadHashLength` before any comparison runs. A `repeated
+bytes` field does not share that exception. Decoding maps `hash_of` over each element in the
+list. A dropped field decodes to an empty `Vec`, and `hash_of` then runs zero times. Only a
+non-empty fixture catches a dropped `repeated bytes` field. `CLAUDE.md`'s measurement discipline
+now carries this as its own bullet, because it is this branch's most expensive lesson.
 
 **The six-group suite reads 556 passed, at `1906c31`.** Workspace 466 (+18 over the `f23ffc9`
 baseline of 448 — proto +12, sync +4, validation +2), participant 35 (+1), store 18, view 23,

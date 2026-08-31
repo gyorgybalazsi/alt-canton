@@ -209,9 +209,12 @@ back empty.
   fixture was `false`; `ViewResponse.reason` where the only fixture was `None`;
   `ViewResponse.approve` where every fixture was `true`; `Create.observers` where the only
   fixture was an empty vec. Each was invisible to sabotage until its fixture carried both states.
-  The one exception worth remembering: **every `bytes` field is self-defending regardless of
-  fixture**, because `hash_of` and `seed_of` demand exactly 32 bytes, so a dropped hash fails
-  `CodecError::BadHashLength` before any comparison runs.
+  The one exception worth remembering: **every singular `bytes` field is self-defending
+  regardless of fixture**, because `hash_of` and `seed_of` demand exactly 32 bytes, so a dropped
+  hash fails `CodecError::BadHashLength` before any comparison runs. **A `repeated bytes` field
+  does not share that exception.** Decoding maps `hash_of` over each element in the list. A
+  dropped field decodes to an empty `Vec`, and `hash_of` then runs zero times. Only a non-empty
+  fixture catches a dropped `repeated bytes` field.
 
 ## Architecture Notes
 

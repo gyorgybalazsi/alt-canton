@@ -182,13 +182,25 @@ async fn empty_deliveries_do_not_read_as_a_gap() {
     assert_eq!(first, 0);
     assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
 
-    // Three sequences addressed to a subscriber that is not this one. Each
-    // reaches p1 as a delivery with an empty envelope list.
-    for _ in 0..3 {
-        client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
-            .await
-            .unwrap();
-    }
+    // Three deliveries carry nothing this node can apply: two are addressed
+    // to a subscriber that is not this one, and one carries more envelopes
+    // than this node can choose between.
+    client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
+        .await
+        .unwrap();
+    client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
+        .await
+        .unwrap();
+    client::submit(
+        &mut c,
+        "p2".into(),
+        vec![
+            Envelope::to(vec!["p1".into()], vec![0xff]),
+            Envelope::to(vec!["p1".into()], vec![0xff]),
+        ],
+    )
+    .await
+    .unwrap();
     let seq = client::submit(
         &mut c,
         "p1".into(),
@@ -196,7 +208,7 @@ async fn empty_deliveries_do_not_read_as_a_gap() {
     )
     .await
     .unwrap();
-    assert_eq!(seq, 4, "the three empty deliveries were sequenced 1, 2 and 3");
+    assert_eq!(seq, 4, "the three unreadable deliveries were sequenced 1, 2 and 3");
 
     let (got_seq, outcome) =
         tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
