@@ -203,6 +203,15 @@ back empty.
 - **Stage new files by name.** `git status --short | grep -v '^??'` drops untracked files, so a
   new test file goes missing while every edited file is staged. It happened on PR #49: a commit
   described a test file it did not contain.
+- **A round-trip test proves nothing about a field whose fixture value equals what a
+  dropped-field bug would produce.** PR A's most expensive lesson, and it produced five defects:
+  a codec arm no fixture reached (`CoreKind::Fetch`); `CountedResponse.approve` where the only
+  fixture was `false`; `ViewResponse.reason` where the only fixture was `None`;
+  `ViewResponse.approve` where every fixture was `true`; `Create.observers` where the only
+  fixture was an empty vec. Each was invisible to sabotage until its fixture carried both states.
+  The one exception worth remembering: **every `bytes` field is self-defending regardless of
+  fixture**, because `hash_of` and `seed_of` demand exactly 32 bytes, so a dropped hash fails
+  `CodecError::BadHashLength` before any comparison runs.
 
 ## Architecture Notes
 
@@ -217,7 +226,7 @@ back empty.
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
-| `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. |
+| `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. Depends on `altcanton-validation`, because the confirmation codec maps that crate's types. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 
