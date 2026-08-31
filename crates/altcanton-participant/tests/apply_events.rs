@@ -128,9 +128,9 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     .await
     .unwrap();
 
-    // seq 1 does not decode. The sequencer hands every subscriber the same bytes, so
-    // this is a sender's fault rather than this node's, and the loop must carry on —
-    // it publishes no outcome, which is why the wait below counts two, not three.
+    // seq 1 does not decode. That is a sender's fault rather than this node's, and
+    // the loop must carry on — it publishes no outcome, which is why the wait below
+    // counts two, not three.
     //
     // It goes here rather than last on purpose. A watermark that does not account
     // for this sequence leaves the next one looking like a missed delivery, and the

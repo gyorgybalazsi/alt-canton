@@ -174,8 +174,9 @@ pub async fn apply_stream(
                             ));
                         }
                     },
-                    // The sequencer hands every subscriber the same bytes, so an
-                    // undecodable payload is the sender's problem, not this node's.
+                    // An undecodable payload is the sender's fault, and this node
+                    // cannot repair it. §7.1 addresses envelopes, so this node cannot
+                    // even assume another subscriber received the same bytes.
                     // No outcome is published for this sequence: a well-formed submission
                     // always encodes, so this arm never fires for a request this node's
                     // own submission service is waiting on. That request waits on the
