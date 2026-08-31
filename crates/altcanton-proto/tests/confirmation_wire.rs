@@ -65,9 +65,40 @@ fn input(id: &str) -> InputContract {
     }
 }
 
-/// Bob's view: an exercise on `t0` with a create folded under it. The create's
-/// anchor is what exercises `CoreAction.has_parent`; the exercise's `None` is
-/// what exercises the other branch.
+/// Carol's view, which hangs under bob's as a subview. A maximal view travels
+/// with its subviews inside it, so this is the only way a `conf::Subview`
+/// reaches the codec at all.
+fn nested_view() -> View {
+    View {
+        core: vec![CoreAction {
+            node_seed: seed(5),
+            parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("t2".into()),
+                choice: "Ack".into(),
+                actors: NonEmpty::one(p("carol")),
+                choice_observers: vec![],
+                argument: fm!{"ok" => true},
+                consuming: false,
+            }),
+        }],
+        inputs: vec![input("t2")],
+        informees: vec![Informee { party: p("carol"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![],
+    }
+}
+
+/// Bob's view: an exercise on `t0`, a second exercise folded under it, and a
+/// create and a subview hanging under that second one. The create's anchor is
+/// what exercises `CoreAction.has_parent`; the first exercise's `None` is what
+/// exercises the other branch.
+///
+/// **Two anchor fields carry a non-zero value on purpose.** The create hangs
+/// from core index 1, and the subview hangs at position 1 of core index 1. A
+/// dropped `parent_index`, `anchor_core_index` or `anchor_position` decodes back
+/// to zero, so a fixture whose every anchor is `{0, 0}` cannot tell a preserved
+/// field from a dropped one.
 fn folded_view() -> View {
     View {
         core: vec![
@@ -84,8 +115,20 @@ fn folded_view() -> View {
                 }),
             },
             CoreAction {
+                node_seed: seed(6),
+                parent: Some(Anchor { core_index: 0, position: 0 }),
+                kind: CoreKind::Exercise(CoreExercise {
+                    target: ContractId("t1".into()),
+                    choice: "Inner".into(),
+                    actors: NonEmpty::one(p("bob")),
+                    choice_observers: vec![],
+                    argument: fm!{"n" => 7i64},
+                    consuming: false,
+                }),
+            },
+            CoreAction {
                 node_seed: seed(3),
-                parent: Some(Anchor { core_index: 0, position: 1 }),
+                parent: Some(Anchor { core_index: 1, position: 0 }),
                 kind: CoreKind::Create(Create {
                     contract_id: ContractId("c0".into()),
                     code_ref: CodeRef::new("m", "T"),
@@ -101,20 +144,23 @@ fn folded_view() -> View {
             // the codec's `Fetch` arm round-trips nothing and no test would notice.
             CoreAction {
                 node_seed: seed(4),
-                parent: Some(Anchor { core_index: 0, position: 2 }),
+                parent: Some(Anchor { core_index: 0, position: 1 }),
                 kind: CoreKind::Fetch(Fetch {
                     target: ContractId("t0".into()),
                     actors: NonEmpty::one(p("bob")),
                 }),
             },
         ],
-        inputs: vec![input("t0")],
+        inputs: vec![input("t0"), input("t1")],
         informees: vec![
             Informee { party: p("bob"), role: Role::Confirming },
             Informee { party: p("carol"), role: Role::Plain },
         ],
         threshold: 1,
-        subviews: vec![],
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 1, position: 1 },
+            view: nested_view(),
+        }],
     }
 }
 

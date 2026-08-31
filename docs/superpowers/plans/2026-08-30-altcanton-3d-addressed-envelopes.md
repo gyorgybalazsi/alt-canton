@@ -1408,8 +1408,9 @@ git commit -m "Define the confirmation protocol's messages"
 
 Add to `crates/altcanton-proto/tests/confirmation_wire.rs`. The fixture mirrors
 `crates/altcanton-validation/tests/spine.rs`'s helpers, and it is built to reach
-every arm the codec has: a core with three actions, one anchored to another, an
-exercise, a create and a fetch, a non-empty input list, and a spine of length one.
+every arm the codec has: a core with four actions, two of them anchored to
+another, an exercise, a create and a fetch, a non-empty input list, a subview,
+and a spine of length one.
 
 **The fetch is the third `CoreKind`, and an earlier revision of this fixture left
 it out.** That revision claimed to reach "every arm" while naming only two of the
@@ -1417,6 +1418,20 @@ three variants, so `core_fetch`, `core_fetch_of` and both `Fetch` match arms in
 `core_action`/`core_action_of` had no coverage at all. A round trip that silently
 dropped a fetch's `target` or `actors` would have passed. Decoding is the
 untrusted path, so an unexercised arm there is a gap rather than a nicety.
+
+**The subview and the non-zero anchors are the same defect, found again by the
+review pass after the code existed.** The revision that shipped to review claimed
+"every arm" a second time and reached neither `subview` nor `subview_of`.
+`envelope_for` sends a maximal view whole, and this fixture's maximal view had no
+subviews, so no test ever built a `conf::Subview`. Every anchor in that fixture
+also read `{0, 0}`, and a dropped `uint32` decodes back to zero. **Four
+sabotages measured it.** Dropping `full_view`'s `subviews`, `core_action`'s
+`parent_index`, `subview`'s `anchor_core_index` and `subview`'s `anchor_position`
+each left all eleven tests green. The fixture now folds a second exercise under
+the first, anchors the create at core index 1, and hangs a subview at position 1
+of that same action. Each of the four sabotages then reddens
+`a_view_envelope_round_trips_whole` and `a_round_tripped_view_hashes_to_the_same_value`,
+and nothing else.
 
 **Append the fetch as `core[2]`.** `an_exercise_with_no_actors_is_rejected` indexes
 `core[0]` and matches on `Kind::Exercise`; appending keeps that test unchanged.
