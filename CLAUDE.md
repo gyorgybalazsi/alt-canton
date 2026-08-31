@@ -230,6 +230,12 @@ back empty.
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 
+**Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,
+`altcanton_proto::confirmation` holds the codec, and `altcanton_proto::confirmation_proto` holds
+the wire types. The codec imports the model's names bare and reaches the wire's through
+`use crate::confirmation_proto as conf;`. A bare-imported wire type is the mistake this convention
+prevents.
+
 **The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of
 named scalar leaves. A guest builds its own leaves, so the host validates what arrives:
 `crates/altcanton-execution/src/wire.rs` rejects an empty leaf name, a dot, and a duplicate,

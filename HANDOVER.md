@@ -37,8 +37,8 @@ per the plan's Decision 2 rather than duplicating them as `CoreCreate`/`CoreExer
 
 **Ten type names now appear on both sides of the codec** — `ViewEnvelope`, `TopView`,
 `AncestorStep`, `Informee`, `InputContract`, `Subview`, `ConfirmationResponse`, `ViewResponse`,
-`Verdict`, `CountedResponse`. Task 8 settled the convention the codec follows throughout: the
-model's name bare, the wire's behind a `conf::` alias.
+`Verdict`, `CountedResponse`. Task 8 settled the convention the codec follows throughout; see
+`CLAUDE.md`'s "Confirmation's three modules."
 
 **Execution found five defects in one family, all in Tasks 8 and 9's round-trip tests, none in
 verification.** *A round-trip test proves nothing about a field whose fixture value equals what a
