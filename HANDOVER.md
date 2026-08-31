@@ -21,19 +21,20 @@ Module by module: Task 1 gives `Envelope` a `to`/`broadcast` constructor pair an
 broadcast. Task 2's sequencer addresses each subscriber's own envelopes rather than handing every
 subscriber the whole batch, and its `sequenced` event now reports `envelopes`/`bytes` per delivery
 rather than bytes alone. Tasks 3 and 4 carry the new type through the gRPC service and its client.
-Task 5 is the branch's largest: the participant's apply loop reads only its own envelopes,
+Task 5 is the branch's largest. The participant's apply loop reads only its own envelopes.
 `empty_deliveries_do_not_read_as_a_gap` proves an all-empty run still advances the watermark
-without tripping the gap check, and six sabotages confirm every wired path — including a
-reverted, temporary `eprintln!` needed to see past `apply_loop.rs`'s dropped tracing event and read
-the real panic message underneath a closed broadcast channel. Task 6 moves `ViewResponse`,
-`ConfirmationResponse`, `CountedResponse` and `Verdict` out of `altcanton-sync::mediator` into
-`altcanton-validation::confirmation`, re-exported with `pub use` so `altcanton-sync`'s public API
-and both mediator test files are unchanged. Task 7 adds `confirmation.proto` — `FullView` (five
-fields, no `view_hash`), `CoreAction`, `AncestorStep`, and the response/verdict messages §7.2
-lists — and makes `altcanton-proto` depend on `altcanton-validation` for the first time, so the
-codec can map wire types onto that crate's model types; `Cargo.lock` moved with it. Tasks 8 and 9
-write `altcanton-proto::confirmation`, the codec, reusing `altcanton.transaction.Create`/`Exercise`
-per the plan's Decision 2 rather than duplicating them as `CoreCreate`/`CoreExercise`.
+without tripping the gap check. Six sabotages confirm every wired path. One sabotage panics with
+a closed-broadcast-channel message, not the gap error. `apply_loop.rs` drops its own tracing
+event, so the real message is never logged. Reading it needed a temporary, reverted `eprintln!`.
+Task 6 moves `ViewResponse`, `ConfirmationResponse`, `CountedResponse` and `Verdict` out of
+`altcanton-sync::mediator` into `altcanton-validation::confirmation`, re-exported with `pub use`
+so `altcanton-sync`'s public API and both mediator test files are unchanged. Task 7 adds
+`confirmation.proto`: `FullView` (five fields, no `view_hash`), `CoreAction`, `AncestorStep`, and
+the response/verdict messages §7.2 lists. Task 7 also makes `altcanton-proto` depend on
+`altcanton-validation` for the first time. The codec needs it to map wire types onto that crate's
+model types. `Cargo.lock` moved with it. Tasks 8 and 9 write `altcanton-proto::confirmation`, the
+codec, reusing `altcanton.transaction.Create`/`Exercise` per the plan's Decision 2 rather than
+duplicating them as `CoreCreate`/`CoreExercise`.
 
 **Ten type names now appear on both sides of the codec** — `ViewEnvelope`, `TopView`,
 `AncestorStep`, `Informee`, `InputContract`, `Subview`, `ConfirmationResponse`, `ViewResponse`,
