@@ -215,6 +215,13 @@ back empty.
   does not share that exception.** Decoding maps `hash_of` over each element in the list. A
   dropped field decodes to an empty `Vec`, and `hash_of` then runs zero times. Only a non-empty
   fixture catches a dropped `repeated bytes` field.
+- **A zero is the same trap as an empty vec, and so is a message the fixture never builds.** The
+  review pass after PR A's code found two more instances of the bullet above. `conf::Subview`
+  reached neither encoder nor decoder, because `envelope_for` sends a maximal view whole and the
+  fixture's maximal view had no subviews. Every `Anchor` in that fixture also read `{0, 0}`, and
+  a dropped `uint32` decodes back to zero. **Ask what a fixture's every value is, not only which
+  types it names.** A field whose fixture value is the type's default proves nothing, whatever
+  the type.
 
 ## Architecture Notes
 
