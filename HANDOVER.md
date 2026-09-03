@@ -7,197 +7,148 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where things stand — 2026-08-30
+## Where this stands right now — 2026-08-31, mid-session
 
-**3d's second branch is open as PR #70, at `fd596fb` on `feature/3d-mediator-and-verdict`.** Ten
-tasks built it. Execution found corrections in nine of them. The plan's "Corrections after execution"
-section, in `docs/superpowers/plans/2026-08-30-altcanton-3d-mediator-and-verdict.md`, carries all
-eleven. Every task adds library code. **Nothing in a process calls any of it yet.** Branch three
-wires it to the sequencer and the participants.
+**PR #73 is reviewed and not merged. One measurement is missing: `just sabotage`.**
 
-**A whole-branch review ran after the ten tasks, and it earned its seat.** Each task review reads
-one task, so none of them could see a seam. The whole-branch review found one correctness defect
-and three lesser ones. **`check_tree` accepted an informee tree with zero views**, because the
-declared and unclaimed root sets were then both empty and equal, and the root hash over an empty
-list verified. `Aggregator` treated an empty wait-set as satisfied. The two together settled an
-approve with no confirmations at all. That is the hole §10's answerability check exists to close,
-one level up. It is closed now in both places, because nothing enforces the ordering between them.
+The review pass after the code found three defects, and all three are fixed and committed.
 
-The other three were a check raising another check's reason code, two unraised codes the documents
-had miscounted, and the two unenforced orderings named under "What is next". One fix wave closed
-all four.
+1. `38d6d1f` — the codec's `Subview` arm reached neither encoder nor decoder, and every `Anchor`
+   in the fixture read `{0, 0}`. Four sabotages measured both gaps. Each left all eleven tests
+   green before the fix, and each reddens `a_view_envelope_round_trips_whole` and
+   `a_round_tripped_view_hashes_to_the_same_value` after it.
+2. `903ee54` — `run.rs` and `apply_events.rs` justified the undecodable-payload arm by saying the
+   sequencer hands every subscriber the same bytes. This branch is what stopped that being true.
+3. `fd0a4eb` — `CLAUDE.md` gains the two shapes of the fixture-value trap the review found.
 
-**A second review pass then ran on the open pull request, and it found no correctness defect.**
-It found one behaviour gap and six smaller faults. One commit closes all seven.
+**Measured at `fd0a4eb`, on this machine.** The six-group suite reads 466, 35, 18, 23, 6 and 8:
+**556 passed, 0 failed**, unchanged, because the fix strengthens a fixture rather than adding a
+test. The inflated-sum check came back empty on all six logs. `just lint` exits 0 with the same
+seven pre-existing warning locations. `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
 
-**The behaviour gap was a silent vote.** A sender may name one confirming party it hosts and one
-it does not. The mediator counted the first and dropped the second with no signal at all. A
-stale topology produces exactly that shape. The transaction would then time out with nothing
-saying why. `Aggregator::on_response` now reports a partly ignorable entry as well as a wholly
-ignorable one. §10 records the rule, and
-`a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts` is its guard.
+**What is left before merge.** Run `just sabotage` to completion and confirm the table below is
+byte-identical. The run was interrupted three rows in, and it restored
+`crates/altcanton-contract/src/lib.rs` on its way out. Nothing on this branch calls `create_args`
+or `exercise_args`, so no cell should move. Then refresh the paragraphs below, which still cite
+`1906c31`, and update the pull request body, which still cites `3ffb537`.
 
-**Four guards had no test.** `Aggregator::warn` has four arms and only three were driven. A lost
-`WrongRoot` warning would have gone unnoticed.
-`every_ignored_entry_writes_a_warning_naming_the_mediator` now drives all four arms. Check 6's
-store-failure arm and its reassembly-failure arm had no test either. The reassembly arm carries a
-comment claiming check 6 rejects rather than panics when a caller reaches it before check 3.
-Nothing checked that claim, and a test does now. `hash_with` writes a domain separator with no
-length prefix. Two domains therefore stay apart only while no separator is a prefix of another.
-Nothing stated that and nothing checked it. **Every new test was sabotaged, and each sabotage
-reddened only the test that names it.**
+## Where things stand — 2026-08-31
 
-**The other two faults were documentation.** `altcanton-sync`'s crate doc still said "No ledger
-logic", which the mediator ends. `mediator.rs` carried a `use` statement in the middle of the
-file.
+**3d's third branch, PR A, sits on `feature/3d-addressed-envelopes` at `1906c31`, ten tasks in,
+based on `main` at `e401a6d`.** The plan's own verification pass fixed thirteen defects before
+Task 1 ran; execution found five more, all one family (below). PR A puts addressed envelopes on
+the sequencer and defines the confirmation wire's codec. **It changes no participant decision.**
+The submission service still broadcasts one envelope holding a whole `Transaction`, exactly as
+before main; nothing sends a view envelope until PR B.
 
-Module by module: `altcanton-model::canon` is the length-prefixed canonical byte writer `ids.rs`
-set the convention for, now the one copy every hash in the project goes through.
-`altcanton-model::topology` holds `Topology::hosts(party, seq)`, the party-to-participant map,
-which ignores its sequence argument today. `altcanton-validation::hash` computes the four field
-hashes (core, inputs, informees, anchors) and the view hash built from them, plus the root hash.
-The root hash covers the submitters, per the pilot's 2026-08-30 decision recorded in the plan's
-Finding 1. `altcanton-validation::spine` is `AncestorStep`, the envelope `envelope_for` builds, and
-`check_inclusion`, §9's check 1. `altcanton-validation::checks` is §9's checks 4, 5 and 7, over a
-layered store that reads a view's own inputs before the participant's. `altcanton-validation::grounding`
-is §9's check 6. It grounds a nested action against an ancestor view the recipient holds in full,
-never against a spine step. A step carries only opaque hashes, so nothing in it names a party.
-`altcanton-validation::locks`
-is the in-flight lock registry and §9's check 8. `altcanton-validation::informee` is §7.2's
-informee tree, the blinded projection a mediator receives. `altcanton-validation::reason` is
-§7.2's closed reason-code set, one enum both the recipient checks and the mediator key on.
-`altcanton-sync::mediator` is the mediator itself: `check_tree`'s shape and answerability checks,
-the `Aggregator`'s counting of confirmations into one verdict, its two deadlines, and the verdict
-it produces.
+Module by module: Task 1 gives `Envelope` a `to`/`broadcast` constructor pair and widens
+`SubmitRequest`/`SequencedMessage` to carry a list of them, an empty recipient list meaning
+broadcast. Task 2's sequencer addresses each subscriber's own envelopes rather than handing every
+subscriber the whole batch, and its `sequenced` event now reports `envelopes`/`bytes` per delivery
+rather than bytes alone. Tasks 3 and 4 carry the new type through the gRPC service and its client.
+Task 5 is the branch's largest. The participant's apply loop reads only its own envelopes.
+`empty_deliveries_do_not_read_as_a_gap` proves an all-empty run still advances the watermark
+without tripping the gap check. Six sabotages confirm every wired path. One sabotage panics with
+a closed-broadcast-channel message, not the gap error. `apply_loop.rs` drops its own tracing
+event, so the real message is never logged. Reading it needed a temporary, reverted `eprintln!`.
+Task 6 moves `ViewResponse`, `ConfirmationResponse`, `CountedResponse` and `Verdict` out of
+`altcanton-sync::mediator` into `altcanton-validation::confirmation`, re-exported with `pub use`
+so `altcanton-sync`'s public API and both mediator test files are unchanged. Task 7 adds
+`confirmation.proto`: `FullView` (five fields, no `view_hash`), `CoreAction`, `AncestorStep`, and
+the response/verdict messages §7.2 lists. Task 7 also makes `altcanton-proto` depend on
+`altcanton-validation` for the first time. The codec needs it to map wire types onto that crate's
+model types. `Cargo.lock` moved with it. Tasks 8 and 9 write `altcanton-proto::confirmation`, the
+codec, reusing `altcanton.transaction.Create`/`Exercise` per the plan's Decision 2 rather than
+duplicating them as `CoreCreate`/`CoreExercise`.
 
-**The six-group suite reads 537 passed, at `fd596fb`.** Workspace holds 448, participant 34, store
-18, view 23, ledger 6, contracts 8. Two fix waves moved that number. The final-review wave added
-`a_tree_with_no_views_is_rejected` and `an_aggregator_with_no_views_never_approves_and_times_out`,
-closing the zero-view verdict hole, which took workspace from 442 to 444. The second review pass
-added four more — `no_domain_separator_is_a_prefix_of_another`,
-`a_store_failure_while_walking_an_ancestor_is_rejected_by_check_six`,
-`a_view_that_does_not_reassemble_is_rejected_rather_than_panicking` and
-`a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts` — which takes workspace
-to 448 and the total to 537. Every test this branch added lands in the workspace group. The four
-Docker groups and `just test-contracts` are unchanged from `main` at `aa76373`. There, the
-six-group total was 412, with workspace at 323. The inflated-sum check
-(`grep 'test result' <log> | grep -v '0 filtered out'`) came back empty across all six logs.
+**Ten type names now appear on both sides of the codec** — `ViewEnvelope`, `TopView`,
+`AncestorStep`, `Informee`, `InputContract`, `Subview`, `ConfirmationResponse`, `ViewResponse`,
+`Verdict`, `CountedResponse`. Task 8 settled the convention the codec follows throughout; see
+`CLAUDE.md`'s "Confirmation's three modules."
 
-**`just lint` carries exactly 7 warning locations, unchanged from `aa76373`.** All seven sit in
-three crates — `altcanton-ledger`, `altcanton-view` and `altcanton-execution` — and none is this
-branch's. `just lint` exits 0 at `fd596fb`.
-`cargo clippy -p altcanton-sync --all-targets -- -D warnings` does **not** exit 0. It builds that
-crate's tests, which dev-depend on `altcanton-participant`. That crate depends on
-`altcanton-ledger` and `altcanton-view`, which pull the same seven locations in.
-`cargo clippy -p altcanton-sync -- -D warnings`, without `--all-targets`, does exit 0. That is the
-gate `CLAUDE.md` now states.
+**Execution found five defects in one family, all in Tasks 8 and 9's round-trip tests, none in
+verification.** *A round-trip test proves nothing about a field whose fixture value equals what a
+dropped-field bug would produce, or an arm no fixture reaches.* Instances: `CoreKind::Fetch` had
+zero coverage until a fetch action joined the fixture (`c162b22`); `CountedResponse.approve`'s only
+fixture value was `false` (`6b6fa3f`); `ViewResponse.reason`'s only fixture value was `None`
+(`c34caa9`), which also incidentally closed a fifth — every `ViewResponse.approve` fixture was
+`true`; `Create.observers`'s only fixture value was an empty vec (`1906c31`). Each was invisible to
+sabotage until its fixture carried both states, and each was caught by running the sabotage and
+reading that nothing reddened, not by reading the code. The standing exception: every singular
+`bytes` field is self-defending regardless of fixture, because `hash_of` and `seed_of` demand
+exactly 32 bytes and fail `CodecError::BadHashLength` before any comparison runs. A `repeated
+bytes` field does not share that exception. Decoding maps `hash_of` over each element in the
+list. A dropped field decodes to an empty `Vec`, and `hash_of` then runs zero times. Only a
+non-empty fixture catches a dropped `repeated bytes` field. `CLAUDE.md`'s measurement discipline
+now carries this as its own bullet, because it is this branch's most expensive lesson.
 
-**`just sabotage` reproduced the table below byte-identical.** No test this branch added calls
+**The six-group suite reads 556 passed, at `1906c31`.** Workspace 466 (+18 over the `f23ffc9`
+baseline of 448 — proto +12, sync +4, validation +2), participant 35 (+1), store 18, view 23,
+ledger 6, contracts 8; the four Docker groups and contracts unchanged from baseline. The
+inflated-sum check (`grep 'test result' <log> | grep -v '0 filtered out'`) came back empty across
+all six logs, and no test failed.
+
+**`just lint` carries exactly 7 warning locations, unchanged from `f23ffc9` and none this
+branch's**: `altcanton-ledger/src/lib.rs:28`, `altcanton-view/src/pipeline.rs:50` and `:362`,
+`altcanton-execution/tests/conformance.rs:110`, `altcanton-view/tests/e2e_multi_participant.rs:73`,
+`altcanton-ledger/examples/demo.rs:5` and `:7`. `just lint` exits 0 at `1906c31`.
+`cargo clippy -p altcanton-sync -- -D warnings`, without `--all-targets`, also exits 0 — the gate
+`CLAUDE.md` states, because `--all-targets` builds this crate's tests, which dev-depend on
+`altcanton-participant` and pull the same seven locations in.
+
+**`just sabotage` reproduced the table below byte-identical.** No test this branch adds calls
 `create_args` or `exercise_args`, so no cell moved.
 
 **The demo ran end to end, unchanged.** `just demo-layer3-up` rebuilt the six wasm fixtures as its
-second-to-last step, as it always does. `git checkout -- crates/altcanton-execution/tests/fixtures/`
-restored them. None is committed. Nothing on this branch touches a binary, so the narration and the
-verdict-free outcome match a run before it.
+second-to-last step; on this machine the rebuild produced byte-identical output, so
+`git checkout -- crates/altcanton-execution/tests/fixtures/` found nothing to restore. None is
+committed regardless. Nothing on this branch touches a binary the demo runs, so its narration and
+outcomes — five sequences, alice's and bob's divergent stores, the rejected double-archive — match
+a run before this branch.
 
-**Finding 3's accept, in full.** §9 states that check 6's cross-view half is "a walk over the steps
-a recipient already holds." That is false. A spine step carries only opaque field hashes. Nothing
-reads a party's identity out of one. Check 6 grounds a required authorizer against the recipient's
-own held ancestor chain instead. §6.5 delivers those enclosing views in full. Check 6 never grounds
-against a spine step. **What it concedes.** A required authorizer of a top view's topmost action sometimes needs a
-cross-view witness from outside the view. Check 6 accepts, rather than rejects, an authorizer who
-is neither a submitter nor a confirmer of any ancestor this participant holds. It does so only
-when this participant does not host that authorizer. §18.6 bounds the concession on that last
-condition. A hosted authorizer would have its grounding ancestor view delivered here by §6.5. The
-view under check would then not be a top view at all. The concession costs nothing extra: this
-participant never had a way to ground that authorizer in the first place.
-`an_ungrounded_party_this_participant_does_not_host_is_conceded` is the test that pins it, and it is
-the concession's only guard.
+**Issue #56 itself is already closed.** The pilot closed it 2026-08-30T15:35:29Z, without comment,
+before this branch existed. Its own text scoped its ask to *recording* the store-versus-wire
+privacy gap. It named the two follow-on changes — recipient addressing and per-view encryption —
+as explicitly out of its own scope.
 
-**Four reason codes nothing raises yet: `payload`, `verdict_evidence`, `view_hash` and
-`contract_id`.** All four are declared in `altcanton-validation::reason` and enumerated in its
-closed-set test. None is constructed anywhere in this branch. `payload` and `verdict_evidence`
-belong to §11's apply path, which branch three builds. `view_hash` and `contract_id` are different:
-check 1 (`spine.rs`'s `check_inclusion`) already exists and already fails, but it returns its own
-`InclusionError`, which nothing maps into §7.2's set; check 2 (`seeds.rs`'s `check_seeds_and_ids`,
-from the previous branch) likewise returns its own `SeedError`, unmapped. **Branch three owes the
-mapping**, at the point where a recipient turns a check's failure into a wire rejection: an
-`InclusionError` becomes `ReasonCode::ViewHash`, a `SeedError` becomes `ReasonCode::ContractId`.
-§7.2 calls a reason code no test proves reachable a bug, so this branch names all four rather than
-leaving any silent.
-
-**`Topology::hosts` ignores its sequence argument**, so §10's "as of the request's own sequence"
-rule has no behavioural test yet. A real topology ledger, keyed by sequence, arrives with branch
-three's wire. `the_aggregator_keeps_the_requests_own_sequence` pins what can be pinned today.
-`Aggregator::start` records the sequence it is given. It does not prove the mediator reads
-topology correctly as of it.
+**The gap it named does not close with this branch, and issue #74 now tracks that gap.** This
+branch adds addressed-envelope types and delivery. The submission service still broadcasts one
+envelope holding the whole `Transaction`, so every participant still receives every action in
+plaintext. §16's privacy test needs a real view envelope on the wire, and nothing sends one until
+PR B.
 
 ## What is next
 
-**3d's third branch puts this library on the wire.** It adds `confirmation.proto` and addressed
-delivery per §6.5 and §7.1. It builds the two-phase apply loop §12 describes: interpret, wait on a
-verdict, then apply or reject. It builds the verdict audit §11 requires. It adds the demo's verdict
-narration. It closes issue #56. Privacy on the wire is that branch's to build, not before it.
+**PR B carries ten items, all named in the plan's "What PR B carries" section:**
 
-**Two cross-task orderings are unenforced today, and branch three's pipeline must respect both.**
-Neither is a type or a runtime guard; each is only a doc-comment `# Preconditions` note on this
-branch. First: check 3 (`check_view_conformance`, reassembly) must run before check 6
-(`check_envelope_grounding`), and check 7 (`check_view_informees`) must run before check 6 as well
-— check 6 reads a held ancestor's *declared* informees on the assumption check 7 already proved
-them equal to the recomputed ones, and it reads the reassembled subtree on the assumption check 3
-already proved it reassembles. Second: `check_tree` must run before any `Aggregator::start` —
-`Aggregator::start` assumes the tree it is given already passed every one of `check_tree`'s shape
-and answerability guards, including the branch's own new empty-tree guard — both new guards were
-sabotaged during this fix wave, and each reddened only its own test:
-`a_tree_with_no_views_is_rejected` (`mediator_tree.rs`) alone for `check_tree`'s guard, and
-`an_aggregator_with_no_views_never_approves_and_times_out` (`mediator_aggregation.rs`) alone for
-`Aggregator`'s.
-Nothing in the library enforces either ordering; the binary that wires checks 1 through 8 and the
-mediator together on branch three is what has to run them in this order.
+1. The submitter builds the request — `decompose`, `informee_tree`, one `envelope_for` per
+   recipient participant, one addressed batch.
+2. The recipient runs §9's eight checks in the order §9 fixes — check 3 and check 7 before check
+   6, `check_tree` before any `Aggregator::start`. Neither ordering is a type or a runtime guard
+   today; the pipeline PR B writes is what has to enforce them.
+3. The reason-code mapping: an `InclusionError` becomes `ReasonCode::ViewHash`, a `SeedError`
+   becomes `ReasonCode::ContractId`. Those two, plus `payload` and `verdict_evidence`, are the four
+   reason codes nothing raises yet.
+4. The mediator runs inside the synchronizer, subscribing and submitting through the in-process
+   `SequencerHandle` under §13's reserved identifier.
+5. The participant's two-phase loop: locks, pending state keyed by root hash, the verdict audit,
+   the local filter keeping a failed view's passing subviews, and the warning naming every
+   contract `check_consistency_tolerant` tolerated.
+6. `ApplyOutcome` loses `Skipped`'s "did not witness it" cause and gains a partly-applied case.
+7. The `Transaction` node gains the root hash. §11 cites `commit.rs:92`, and the confirmation path
+   never runs that line — `altcanton-view::pipeline::write_projection` writes the participant's
+   own `Transaction` node with its own Cypher. PR B's plan must say whether `commit.rs` changes
+   too.
+8. §13's four synchronizer settings, and the `--host` flag the pilot chose on 2026-08-30.
+9. The demo's verdict narration, and `SubmitCommandsResponse` gaining the root hash and the
+   verdict's sequence.
+10. §16's privacy test on delivered envelopes. **Items 1 and 10 together close issue #74.** Item 1
+    stops the broadcast and addresses real views. Item 10 measures it. #74 says outright that it
+    must not close without item 10, because #56's own complaint was that the guarantee was
+    asserted rather than measured.
 
-**Three open items this branch found and did not close.**
-
-- **A view's input contracts are never checked against a recipient's own store.** §9's check 7
-  resolves a target through the layered store, which answers from the view's inputs first and
-  never consults the store on a hit. So a submitter that declares false signatories for an input
-  contract makes every recipient recompute the informee set it wants. §18's third accept says an
-  omitted informee is caught when one confirming participant is honest, and for this vector the
-  condition does not deliver. **It is not a blocker for 3d**, because §18's second accept already
-  concedes that nothing authenticates a confirmation at all. Issue #71 carries it, and §18 now
-  states the narrower guarantee.
-- **A store failure inside `check_view_conflict` reports as `conflict`.** §7.2's closed reason-code
-  set has no row for a store failure. The code is imprecise today: the request did not conflict,
-  the store broke. Adding a row is a §7.2 table edit and a design change, left to branch three.
-- **§11's verdict audit must expect a participant's own entries after a rejecting entry in the same
-  batch to be absent from `counted`.** `Aggregator::on_response` counts the rejecting entry and
-  returns, so later entries in the same batch are never used by the aggregation. A participant that
-  sent `[reject, approve]` in one batch would otherwise misread the outcome. It would see its
-  missing approve as a dropped response, not as a batch the aggregator stopped reading early.
-
-**Four deferred findings the whole-branch review triaged, and cleared to ship.** Each was raised
-by a task review and held back for a reviewer who could see the branch whole. None blocks a merge.
-
-- `canon.rs` writes `put_bytes` and `put_code_ref` as three-line blocks where `fieldmap.rs` keeps
-  two-statement bodies on one line — inherited from the plan's own template code.
-- `put_u32` and `put_str` have transitive coverage only; no test calls either directly.
-- §6.3 numbers nine items in a list titled "What a view holds." The ninth — the submitters — sits
-  on the envelope, not the view. The header line says so; the list still reads as one list.
-- `the_aggregator_keeps_the_requests_own_sequence` cannot fail except by corrupting `start`'s field
-  assignment, because `hosts` ignores its sequence argument, per the row above. The behavioural
-  test arrives with the topology ledger.
-
-**Three things this branch inherits, still true and still unclosed.**
-
-- **The transaction seed is the master key to the whole seed tree.** Anyone holding it derives
-  every node seed. They then confirm a create's contents by guessing them and checking the id.
-  `Transaction.seed` (`crates/altcanton-proto/proto/transaction.proto:5`) still travels on the wire.
-- **§9's check 2 concedes the outermost view's topmost seed**, because its parent sits in a view
-  this participant may never hold. `the_topmost_seed_of_a_view_is_taken_as_given` is the test that
-  pins the concession.
-- **Issue #56 closes on the third branch and not before.**
-
-**Open issues carry the rest:** #63, #62, #61, #59, #58, #56, #55, #54, #50, #47, #41, #39, #38,
-#37, #30, #16. §19 decision 4 puts 3d ahead of #30 and #50.
+**Open issues carry the rest:** #74, #71, #68, #63, #62, #61, #59, #58, #55, #54, #50, #47, #41,
+#39, #38, #37, #30, #16.
 
 ## Evidence the tests can fail
 

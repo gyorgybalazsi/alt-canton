@@ -1,6 +1,6 @@
 use altcanton_participant::client as participant;
 use altcanton_proto::{
-    SequencedMessage, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest,
+    Envelope, SequencedMessage, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest,
 };
 use altcanton_sync::{SequencerHandle, SequencerService};
 use tokio::net::TcpListener;
@@ -49,7 +49,7 @@ async fn two_subscribers_observe_identical_order_over_grpc() {
     let mut cs = SequencerClient::connect(addr.clone()).await.unwrap();
     for i in 0..6u8 {
         let resp = cs
-            .submit(SubmitRequest { sender: "S".into(), payload: vec![i] })
+            .submit(SubmitRequest { sender: "S".into(), envelopes: vec![Envelope::broadcast(vec![i])] })
             .await
             .unwrap()
             .into_inner();
@@ -67,7 +67,9 @@ async fn two_subscribers_observe_identical_order_over_grpc() {
     }
 
     // Criterion 1: both subscribers observe the identical total order (agreement).
-    let key = |m: &SequencedMessage| (m.sequence, m.sender.clone(), m.payload.clone());
+    let key = |m: &SequencedMessage| {
+        (m.sequence, m.sender.clone(), m.envelopes.iter().map(|e| e.payload.clone()).collect::<Vec<_>>())
+    };
     assert_eq!(
         va.iter().map(key).collect::<Vec<_>>(),
         vb.iter().map(key).collect::<Vec<_>>(),
@@ -95,11 +97,14 @@ async fn participant_client_submit_delivered_over_grpc() {
     // A participant submits via the participant crate's submit helper — exercises
     // the participant Submit path over real gRPC (spec §5).
     let mut pc = participant::connect(addr.clone()).await.unwrap();
-    let seq = participant::submit(&mut pc, "P".into(), vec![42]).await.unwrap();
+    let seq = participant::submit(&mut pc, "P".into(), vec![Envelope::broadcast(vec![42])])
+        .await
+        .unwrap();
     assert_eq!(seq, 0);
 
     let m = a.message().await.unwrap().unwrap();
     assert_eq!(m.sequence, 0);
     assert_eq!(m.sender, "P");
-    assert_eq!(m.payload, vec![42]);
+    assert_eq!(m.envelopes.len(), 1);
+    assert_eq!(m.envelopes[0].payload, vec![42]);
 }

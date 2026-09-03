@@ -1,4 +1,4 @@
-use altcanton_proto::SequencedMessage;
+use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_sync::SequencerHandle;
 
 // Criterion 2: monotonic, gap-free; Submit's returned seq == the delivered seq.
@@ -9,7 +9,7 @@ async fn monotonic_gap_free_and_delivered_equals_assigned() {
 
     let mut assigned = Vec::new();
     for i in 0..5u8 {
-        assigned.push(h.submit("a".into(), vec![i]).await);
+        assigned.push(h.submit("a".into(), vec![Envelope::broadcast(vec![i])]).await);
     }
     assert_eq!(assigned, vec![0, 1, 2, 3, 4]);
 
@@ -21,7 +21,7 @@ async fn monotonic_gap_free_and_delivered_equals_assigned() {
         delivered.iter().map(|m| m.sequence).collect::<Vec<_>>(),
         assigned
     );
-    assert_eq!(delivered[3].payload, vec![3]);
+    assert_eq!(delivered[3].envelopes[0].payload, vec![3]);
 }
 
 // Criteria 1 + 3: two subscribers observe the identical total order (agreement),
@@ -37,7 +37,9 @@ async fn two_subscribers_agree_on_total_order() {
     let mut tasks = Vec::new();
     for i in 0..10u8 {
         let h = h.clone();
-        tasks.push(tokio::spawn(async move { h.submit(format!("s{i}"), vec![i]).await }));
+        tasks.push(tokio::spawn(async move {
+            h.submit(format!("s{i}"), vec![Envelope::broadcast(vec![i])]).await
+        }));
     }
     for t in tasks {
         t.await.unwrap();
@@ -52,7 +54,9 @@ async fn two_subscribers_agree_on_total_order() {
         vb.push(b.recv().await.unwrap());
     }
 
-    let key = |m: &SequencedMessage| (m.sequence, m.sender.clone(), m.payload.clone());
+    let key = |m: &SequencedMessage| {
+        (m.sequence, m.sender.clone(), m.envelopes.iter().map(|e| e.payload.clone()).collect::<Vec<_>>())
+    };
     assert_eq!(
         va.iter().map(key).collect::<Vec<_>>(),
         vb.iter().map(key).collect::<Vec<_>>(),
@@ -77,7 +81,7 @@ async fn slow_subscriber_dropped_others_proceed() {
     // subscribed); slow fills its 2 slots then is dropped. Fully deterministic
     // because submit().await returns only after the actor has fanned out.
     for i in 0..10u8 {
-        let seq = h.submit("x".into(), vec![i]).await; // must not hang
+        let seq = h.submit("x".into(), vec![Envelope::broadcast(vec![i])]).await; // must not hang
         assert_eq!(seq, i as u64);
         let m = fast.recv().await.unwrap();
         assert_eq!(m.sequence, i as u64);
@@ -89,4 +93,93 @@ async fn slow_subscriber_dropped_others_proceed() {
         n += 1;
     }
     assert_eq!(n, 2, "slow subscriber should hold its 2 buffered msgs then have been dropped");
+}
+
+// Spec 7.1: the sequencer assigns one sequence to the whole batch. A
+// confirmation request must be one atomic sequenced event, or two recipients
+// could see its parts in different orders.
+#[tokio::test]
+async fn one_sequence_covers_a_whole_batch() {
+    let h = SequencerHandle::spawn(64);
+    let mut a = h.subscribe("a".into()).await;
+
+    let seq = h
+        .submit("s".into(), vec![
+            Envelope::to(vec!["a".into()], vec![1]),
+            Envelope::to(vec!["a".into()], vec![2]),
+        ])
+        .await;
+
+    let m = a.recv().await.unwrap();
+    assert_eq!(m.sequence, seq);
+    assert_eq!(
+        m.envelopes.iter().map(|e| e.payload.clone()).collect::<Vec<_>>(),
+        vec![vec![1], vec![2]],
+        "one batch is one sequenced event, carrying both envelopes"
+    );
+}
+
+// Spec 7.1: a subscriber receives only its own envelopes. This is the addressing
+// that issue #56's privacy test will stand on, once PR B sends a real view.
+#[tokio::test]
+async fn a_subscriber_receives_only_the_envelopes_addressed_to_it() {
+    let h = SequencerHandle::spawn(64);
+    let mut a = h.subscribe("a".into()).await;
+    let mut b = h.subscribe("b".into()).await;
+
+    h.submit("s".into(), vec![
+        Envelope::to(vec!["a".into()], vec![0xaa]),
+        Envelope::to(vec!["b".into()], vec![0xbb]),
+    ])
+    .await;
+
+    let ma = a.recv().await.unwrap();
+    let mb = b.recv().await.unwrap();
+    assert_eq!(ma.envelopes.len(), 1);
+    assert_eq!(ma.envelopes[0].payload, vec![0xaa]);
+    assert_eq!(mb.envelopes.len(), 1);
+    assert_eq!(mb.envelopes[0].payload, vec![0xbb]);
+}
+
+// Spec 7.1 and 19 point 1: delivering the sequence anyway is what keeps
+// `check_watermark` meaning what it means. A subscriber addressed nothing must
+// still see the sequence, or its next real delivery reads as an unrecoverable
+// gap.
+//
+// Bounded, because the failure mode is a hang. An actor that skips a subscriber
+// with nothing addressed to it sends `b` no message at all, and a bare
+// `b.recv().await` would then wait for ever and block the suite instead of
+// reporting. `sequencer_events.rs:98-100` records the same rule for the same
+// reason.
+#[tokio::test]
+async fn a_subscriber_addressed_nothing_still_receives_the_sequence() {
+    let h = SequencerHandle::spawn(64);
+    let mut b = h.subscribe("b".into()).await;
+
+    let seq = h
+        .submit("s".into(), vec![Envelope::to(vec!["a".into()], vec![0xaa])])
+        .await;
+
+    let m = tokio::time::timeout(std::time::Duration::from_secs(5), b.recv())
+        .await
+        .expect("a subscriber addressed nothing must still be delivered the sequence")
+        .unwrap();
+    assert_eq!(m.sequence, seq);
+    assert!(m.envelopes.is_empty(), "delivered, carrying nothing");
+}
+
+// Spec 7.1's one documented special case. 3a's messages are broadcasts.
+#[tokio::test]
+async fn an_empty_recipient_list_reaches_every_subscriber() {
+    let h = SequencerHandle::spawn(64);
+    let mut a = h.subscribe("a".into()).await;
+    let mut b = h.subscribe("b".into()).await;
+
+    h.submit("s".into(), vec![Envelope::broadcast(vec![7])]).await;
+
+    for rx in [&mut a, &mut b] {
+        let m = rx.recv().await.unwrap();
+        assert_eq!(m.envelopes.len(), 1);
+        assert_eq!(m.envelopes[0].payload, vec![7]);
+    }
 }

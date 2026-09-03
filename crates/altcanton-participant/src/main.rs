@@ -3,7 +3,7 @@ use altcanton_participant::config::ParticipantConfig;
 use altcanton_participant::run;
 use altcanton_participant::submission::SubmissionService;
 use altcanton_proto::participant::submission_server::SubmissionServer;
-use altcanton_proto::SubscribeRequest;
+use altcanton_proto::{Envelope, SubscribeRequest};
 use tonic::transport::Server;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
@@ -147,7 +147,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .into_inner();
     if let Some(payload) = cfg.submit.clone() {
-        let seq = client::submit(&mut c, cfg.id.clone(), payload.into_bytes()).await?;
+        let seq = client::submit(
+            &mut c,
+            cfg.id.clone(),
+            vec![Envelope::broadcast(payload.into_bytes())],
+        )
+        .await?;
         tracing::info!(node = %cfg.id, seq, "submitted payload");
     }
     while let Some(m) = stream.message().await? {
@@ -157,7 +162,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             node = %cfg.id,
             seq = m.sequence,
             sender = %m.sender,
-            bytes = m.payload.len(),
+            envelopes = m.envelopes.len(),
+            bytes = m.envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),
             "delivered"
         );
     }

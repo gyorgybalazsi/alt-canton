@@ -1,0 +1,367 @@
+use altcanton_proto::confirmation_proto as conf;
+
+// The messages exist with §7.2's shape. A field this test names and the proto
+// lacks is a compile error, which is the point: §7.2 fixes the field numbers and
+// the plan must not quietly drift from them.
+#[test]
+fn the_confirmation_messages_have_seventy_twos_shape() {
+    let step = conf::AncestorStep {
+        core_hash: vec![0; 32],
+        inputs_hash: vec![1; 32],
+        informee_hash: vec![2; 32],
+        anchors_hash: vec![3; 32],
+        subview_hashes: vec![vec![4; 32]],
+    };
+    assert_eq!(step.subview_hashes.len(), 1);
+
+    let informee = conf::Informee { party: "alice".into(), confirming: true };
+    assert!(informee.confirming);
+
+    let reason = conf::RejectReason { code: "conflict".into(), detail: "locked".into() };
+    assert_eq!(reason.code, "conflict");
+
+    let counted = conf::CountedResponse {
+        view_hash: vec![5; 32],
+        party: "bob".into(),
+        approve: false,
+    };
+    assert!(!counted.approve);
+}
+
+use altcanton_model::transaction::{Create, Fetch};
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_proto::codec::CodecError;
+use altcanton_proto::confirmation::{
+    decode_confirmation_response_bytes, decode_informee_tree_bytes, decode_verdict,
+    decode_verdict_bytes, decode_view_envelope, decode_view_envelope_bytes,
+    encode_confirmation_response_bytes, encode_informee_tree_bytes, encode_verdict,
+    encode_verdict_bytes, encode_view_envelope, encode_view_envelope_bytes,
+};
+use altcanton_validation::confirmation::{
+    ConfirmationResponse, CountedResponse, Verdict, ViewResponse,
+};
+use altcanton_validation::hash::{view_hash, Hash};
+use altcanton_validation::informee::{informee_tree, InformeeTree};
+use altcanton_validation::reason::{ReasonCode, ViewRejection};
+use altcanton_validation::spine::{envelope_for, ViewEnvelope};
+use altcanton_validation::view::{
+    Anchor, CoreAction, CoreExercise, CoreKind, Informee, InputContract, Role, Subview, View,
+};
+use std::collections::BTreeSet;
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+/// One input the core's exercise targets. A recipient is often an informee
+/// through `actors` alone and has never stored the target, so the view carries
+/// it (§6.3 item 3). The codec must round-trip its field map.
+fn input(id: &str) -> InputContract {
+    InputContract {
+        contract_id: ContractId(id.into()),
+        code_ref: CodeRef::new("m", "T"),
+        signatories: vec![p("alice")],
+        observers: vec![p("bob")],
+        arguments: fm!{"amount" => 5i64, "memo" => "hi"},
+    }
+}
+
+/// Carol's view, which hangs under bob's as a subview. A maximal view travels
+/// with its subviews inside it, so this is the only way a `conf::Subview`
+/// reaches the codec at all.
+fn nested_view() -> View {
+    View {
+        core: vec![CoreAction {
+            node_seed: seed(5),
+            parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("t2".into()),
+                choice: "Ack".into(),
+                actors: NonEmpty::one(p("carol")),
+                choice_observers: vec![],
+                argument: fm!{"ok" => true},
+                consuming: false,
+            }),
+        }],
+        inputs: vec![input("t2")],
+        informees: vec![Informee { party: p("carol"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![],
+    }
+}
+
+/// Bob's view: an exercise on `t0`, a second exercise folded under it, and a
+/// create and a subview hanging under that second one. The create's anchor is
+/// what exercises `CoreAction.has_parent`; the first exercise's `None` is what
+/// exercises the other branch.
+///
+/// **Two anchor fields carry a non-zero value on purpose.** The create hangs
+/// from core index 1, and the subview hangs at position 1 of core index 1. A
+/// dropped `parent_index`, `anchor_core_index` or `anchor_position` decodes back
+/// to zero, so a fixture whose every anchor is `{0, 0}` cannot tell a preserved
+/// field from a dropped one.
+fn folded_view() -> View {
+    View {
+        core: vec![
+            CoreAction {
+                node_seed: seed(2),
+                parent: None,
+                kind: CoreKind::Exercise(CoreExercise {
+                    target: ContractId("t0".into()),
+                    choice: "Do".into(),
+                    actors: NonEmpty::one(p("bob")),
+                    choice_observers: vec![p("carol")],
+                    argument: fm!{"n" => 3i64},
+                    consuming: true,
+                }),
+            },
+            CoreAction {
+                node_seed: seed(6),
+                parent: Some(Anchor { core_index: 0, position: 0 }),
+                kind: CoreKind::Exercise(CoreExercise {
+                    target: ContractId("t1".into()),
+                    choice: "Inner".into(),
+                    actors: NonEmpty::one(p("bob")),
+                    choice_observers: vec![],
+                    argument: fm!{"n" => 7i64},
+                    consuming: false,
+                }),
+            },
+            CoreAction {
+                node_seed: seed(3),
+                parent: Some(Anchor { core_index: 1, position: 0 }),
+                kind: CoreKind::Create(Create {
+                    contract_id: ContractId("c0".into()),
+                    code_ref: CodeRef::new("m", "T"),
+                    signatories: NonEmpty::one(p("bob")),
+                    // Non-empty deliberately: carol is already this view's
+                    // plain informee, and an empty list here is what a
+                    // dropped `observers` field would decode back to as well.
+                    observers: vec![p("carol")],
+                    arguments: fm!{"n" => 4i64},
+                }),
+            },
+            // The third `CoreKind`, otherwise unexercised by any fixture: without it
+            // the codec's `Fetch` arm round-trips nothing and no test would notice.
+            CoreAction {
+                node_seed: seed(4),
+                parent: Some(Anchor { core_index: 0, position: 1 }),
+                kind: CoreKind::Fetch(Fetch {
+                    target: ContractId("t0".into()),
+                    actors: NonEmpty::one(p("bob")),
+                }),
+            },
+        ],
+        inputs: vec![input("t0"), input("t1")],
+        informees: vec![
+            Informee { party: p("bob"), role: Role::Confirming },
+            Informee { party: p("carol"), role: Role::Plain },
+        ],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 1, position: 1 },
+            view: nested_view(),
+        }],
+    }
+}
+
+/// Alice's root, holding bob's view. `envelope_for` with parties {bob} then
+/// gives bob's view a spine of length one, so the codec's `AncestorStep` arm is
+/// reached.
+fn root_view() -> View {
+    View {
+        core: vec![CoreAction {
+            node_seed: seed(1),
+            parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("r0".into()),
+                choice: "Run".into(),
+                actors: NonEmpty::one(p("alice")),
+                choice_observers: vec![],
+                argument: fm!{},
+                consuming: false,
+            }),
+        }],
+        inputs: vec![input("r0")],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 0, position: 0 },
+            view: folded_view(),
+        }],
+    }
+}
+
+fn envelope_fixture() -> ViewEnvelope {
+    let bob: BTreeSet<PartyId> = [p("bob")].into_iter().collect();
+    envelope_for(&[root_view()], &[p("alice")], &bob)
+}
+
+// A round trip must be the identity on the whole envelope, not on a summary of
+// it. §9's check 1 recomputes every view hash from the content that arrives, so
+// a field the codec drops changes a hash and rejects the transaction.
+#[test]
+fn a_view_envelope_round_trips_whole() {
+    let envelope = envelope_fixture();
+    let back = decode_view_envelope_bytes(&encode_view_envelope_bytes(&envelope)).unwrap();
+    assert_eq!(back, envelope);
+}
+
+// The hashes are what the round trip is for. Asserting equality of the struct
+// alone would stay green if two fields swapped places inside one view.
+#[test]
+fn a_round_tripped_view_hashes_to_the_same_value() {
+    let envelope = envelope_fixture();
+    let back = decode_view_envelope_bytes(&encode_view_envelope_bytes(&envelope)).unwrap();
+    for (a, b) in envelope.tops.iter().zip(back.tops.iter()) {
+        assert_eq!(view_hash(&a.view), view_hash(&b.view));
+    }
+    assert_eq!(back.root_hash, envelope.root_hash);
+}
+
+// Decoding takes bytes off the sequencer stream, so every field is untrusted.
+// proto3 cannot constrain the length of `bytes`, and a 32-byte hash is the one
+// length every check below depends on.
+#[test]
+fn a_hash_of_the_wrong_length_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.root_hash = vec![0; 31];
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::BadHashLength(31))
+    ));
+}
+
+// proto3 makes every `oneof` optional on the wire. A core action with no kind is
+// a message the model has no shape for.
+#[test]
+fn a_core_action_with_no_kind_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.tops[0].view.as_mut().unwrap().core[0].kind = None;
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::MissingField("CoreAction.kind"))
+    ));
+}
+
+// `CoreExercise.actors` is a `NonEmpty` in the model, and proto3 cannot say so.
+#[test]
+fn an_exercise_with_no_actors_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    let core = &mut wire.tops[0].view.as_mut().unwrap().core[0];
+    match core.kind.as_mut().unwrap() {
+        altcanton_proto::confirmation_proto::core_action::Kind::Exercise(ex) => ex.actors.clear(),
+        other => panic!("the fixture's first core action is an exercise, got {other:?}"),
+    }
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::EmptyPartySet("CoreExercise.actors"))
+    ));
+}
+
+// The tree fixture reuses Task 8's views, so the two halves of the codec are
+// tested against one shape.
+fn tree_fixture() -> InformeeTree {
+    informee_tree(&[root_view()], &[p("alice")])
+}
+
+#[test]
+fn an_informee_tree_round_trips_whole() {
+    let tree = tree_fixture();
+    let back = decode_informee_tree_bytes(&encode_informee_tree_bytes(&tree)).unwrap();
+    assert_eq!(back, tree);
+}
+
+// The sender is not in the body. It comes from the sequencer's own
+// `SequencedMessage.sender`, so a decode has to be handed it.
+#[test]
+fn a_response_takes_its_sender_from_the_sequenced_message() {
+    let r = ConfirmationResponse {
+        sender: "participant-a".into(),
+        root_hash: Hash([7; 32]),
+        views: vec![
+            ViewResponse {
+                view_hash: Hash([8; 32]),
+                parties: vec![PartyId("alice".into())],
+                approve: true,
+                reason: None,
+            },
+            // Both states of `reason`, deliberately, for the same reason the
+            // verdict's `counted` carries both `approve` states: a fixture whose
+            // only `reason` is `None` cannot tell a dropped reason from a
+            // preserved one.
+            ViewResponse {
+                view_hash: Hash([9; 32]),
+                parties: vec![PartyId("bob".into())],
+                approve: false,
+                reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
+            },
+        ],
+    };
+    let back = decode_confirmation_response_bytes(
+        &encode_confirmation_response_bytes(&r),
+        "participant-a",
+    )
+    .unwrap();
+    assert_eq!(back, r);
+
+    let other = decode_confirmation_response_bytes(
+        &encode_confirmation_response_bytes(&r),
+        "participant-b",
+    )
+    .unwrap();
+    assert_eq!(other.sender, "participant-b", "the sequencer's sender wins");
+}
+
+#[test]
+fn a_verdict_round_trips_with_its_evidence() {
+    let v = Verdict {
+        root_hash: Hash([1; 32]),
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
+        counted: vec![
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("bob".into()),
+                approve: false,
+            },
+            // Both states, deliberately. With one entry the round trip cannot
+            // tell a dropped `approve` from a preserved one, because a decode
+            // that always reads `false` reproduces a `false` entry exactly.
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("carol".into()),
+                approve: true,
+            },
+        ],
+    };
+    let back = decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap();
+    assert_eq!(back, v);
+}
+
+// §7.2's set is closed, and both the mediator's aggregation and §11's warnings
+// key on the code. A code outside the set has nothing to key on, so it is a
+// malformed message rather than one to pass along.
+#[test]
+fn a_reject_reason_outside_the_closed_set_is_rejected() {
+    let mut wire = encode_verdict(&Verdict {
+        root_hash: Hash([1; 32]),
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Timeout, "no answer")),
+        counted: vec![],
+    });
+    wire.reason.as_mut().unwrap().code = "made_up".into();
+    assert!(matches!(
+        decode_verdict(&wire),
+        Err(CodecError::UnknownReasonCode(c)) if c == "made_up"
+    ));
+}
+
+// proto3 has no null. An approving verdict carries no reason, and an unset
+// message field is how that travels.
+#[test]
+fn an_approving_verdict_carries_no_reason() {
+    let v = Verdict { root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![] };
+    let wire = encode_verdict(&v);
+    assert!(wire.reason.is_none());
+    assert_eq!(decode_verdict(&wire).unwrap(), v);
+}

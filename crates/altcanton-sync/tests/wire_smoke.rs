@@ -1,4 +1,4 @@
-use altcanton_proto::{SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest};
+use altcanton_proto::{Envelope, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -34,7 +34,7 @@ async fn submit_then_receive_over_grpc() {
         .into_inner();
 
     let resp = client
-        .submit(SubmitRequest { sender: "p1".into(), payload: vec![9] })
+        .submit(SubmitRequest { sender: "p1".into(), envelopes: vec![Envelope::broadcast(vec![9])] })
         .await
         .unwrap()
         .into_inner();
@@ -43,5 +43,6 @@ async fn submit_then_receive_over_grpc() {
     let msg = stream.message().await.unwrap().unwrap();
     assert_eq!(msg.sequence, 0);
     assert_eq!(msg.sender, "p1");
-    assert_eq!(msg.payload, vec![9]);
+    assert_eq!(msg.envelopes.len(), 1);
+    assert_eq!(msg.envelopes[0].payload, vec![9]);
 }

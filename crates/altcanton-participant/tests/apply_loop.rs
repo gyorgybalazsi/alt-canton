@@ -6,7 +6,7 @@ use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_participant::client;
 use altcanton_participant::run;
-use altcanton_proto::{codec, SequencerServer, SubmitRequest};
+use altcanton_proto::{codec, Envelope, SequencerServer, SubmitRequest};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
@@ -40,12 +40,12 @@ async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
     (container, store)
 }
 
-fn a_create() -> Transaction {
+fn a_create(cid: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
-            contract_id: ContractId("c0".into()),
+            contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
@@ -86,7 +86,7 @@ async fn a_store_failure_stops_the_loop() {
     let mut submitter = client::connect(addr).await.unwrap();
     submitter.submit(SubmitRequest {
         sender: "s".into(),
-        payload: codec::encode_bytes(&a_create()),
+        envelopes: vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
     }).await.unwrap();
 
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), loop_handle)
@@ -116,14 +116,104 @@ async fn every_applied_sequence_is_published_to_subscribers() {
         outcomes,
     ));
 
-    let seq = client::submit(&mut c, "p1".into(), codec::encode_bytes(&a_create()))
-        .await
-        .unwrap();
+    let seq = client::submit(
+        &mut c,
+        "p1".into(),
+        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
+    )
+    .await
+    .unwrap();
 
     let (got_seq, outcome) =
         tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
             .await
             .expect("the loop should publish this sequence, not leave a request waiting")
+            .unwrap();
+    assert_eq!(got_seq, seq);
+    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
+}
+
+/// §11 and §19 point 1. A participant that receives empty deliveries for a run
+/// of sequences keeps applying: its watermark advances across them, so a later
+/// real delivery is not read as a gap.
+///
+/// **Sequence 0 is what arms this test, and without it the test cannot fail.**
+/// `check_watermark` exempts a fresh store from its gap check: `applied_seq`
+/// reads -1 until something is applied, and the gap branch is guarded by
+/// `applied >= 0` (`altcanton-view/src/pipeline.rs:208-243`,
+/// `altcanton-view/src/store.rs:76-92`). A test that sent only the three empty
+/// deliveries would meet that exemption on its next real delivery, apply it, and
+/// stay green with the empty arm deleted.
+///
+/// With sequence 0 applied first, the watermark is 0. Delete the empty arm's
+/// `skip` and sequence 4 arrives against a watermark of 0, which is the hole
+/// `check_watermark` refuses. The node stops, the apply loop drops the broadcast
+/// sender, and `rx.recv()` returns a closed-channel error rather than an outcome.
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_deliveries_do_not_read_as_a_gap() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+
+    let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
+    let mut c = client::connect(addr).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let _loop_handle = tokio::spawn(run::apply_stream(
+        stream,
+        store,
+        "p1".to_string(),
+        vec![PartyId("alice".into())],
+        outcomes,
+    ));
+
+    // Sequence 0 applies, which moves the watermark off -1 and arms the gap
+    // check for everything below.
+    client::submit(
+        &mut c,
+        "p1".into(),
+        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
+    )
+    .await
+    .unwrap();
+    let (first, outcome) =
+        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("the first delivery must apply")
+            .unwrap();
+    assert_eq!(first, 0);
+    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
+
+    // Three deliveries carry nothing this node can apply: two are addressed
+    // to a subscriber that is not this one, and one carries more envelopes
+    // than this node can choose between.
+    client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
+        .await
+        .unwrap();
+    client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
+        .await
+        .unwrap();
+    client::submit(
+        &mut c,
+        "p2".into(),
+        vec![
+            Envelope::to(vec!["p1".into()], vec![0xff]),
+            Envelope::to(vec!["p1".into()], vec![0xff]),
+        ],
+    )
+    .await
+    .unwrap();
+    let seq = client::submit(
+        &mut c,
+        "p1".into(),
+        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c1")))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(seq, 4, "the three unreadable deliveries were sequenced 1, 2 and 3");
+
+    let (got_seq, outcome) =
+        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("the fifth delivery must apply, not stop the node")
             .unwrap();
     assert_eq!(got_seq, seq);
     assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);

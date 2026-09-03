@@ -6,7 +6,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tonic_prost_build::configure()
         .compile_protos(
-            &["proto/sequencer.proto", "proto/transaction.proto", "proto/participant.proto"],
+            &["proto/sequencer.proto", "proto/transaction.proto", "proto/participant.proto",
+              "proto/confirmation.proto"],
             &["proto"],
         )?;
     Ok(())

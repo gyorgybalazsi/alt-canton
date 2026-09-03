@@ -60,6 +60,13 @@ impl ReasonCode {
         ReasonCode::DuplicateContract, ReasonCode::MalformedTree, ReasonCode::UnanswerableView,
         ReasonCode::Timeout, ReasonCode::VerdictEvidence, ReasonCode::DuplicateRequest,
     ];
+
+    /// The inverse of `as_str`, over §7.2's closed set. A string outside it is a
+    /// malformed message: the mediator and §11's warnings both key on the code,
+    /// so a code nothing recognises has nothing to key on.
+    pub fn from_wire(s: &str) -> Option<ReasonCode> {
+        ReasonCode::ALL.into_iter().find(|c| c.as_str() == s)
+    }
 }
 
 impl fmt::Display for ReasonCode {
@@ -116,5 +123,21 @@ mod tests {
     fn the_all_array_holds_fifteen_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
         assert_eq!(distinct.len(), 15);
+    }
+
+    // The wire carries `as_str`'s spelling. A reader must be able to get back
+    // the code, and §7.2's set is closed, so a code outside it is a malformed
+    // message rather than an unknown-but-tolerable one.
+    #[test]
+    fn every_reason_code_round_trips_through_its_wire_spelling() {
+        for code in ReasonCode::ALL {
+            assert_eq!(ReasonCode::from_wire(code.as_str()), Some(code));
+        }
+    }
+
+    #[test]
+    fn a_code_outside_the_closed_set_does_not_parse() {
+        assert_eq!(ReasonCode::from_wire("nonsense"), None);
+        assert_eq!(ReasonCode::from_wire(""), None);
     }
 }

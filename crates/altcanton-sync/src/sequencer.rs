@@ -14,7 +14,7 @@
 //! which is the premise issue #62 was filed under. Issue #62 carries the fix, a
 //! non-blocking writer, and now carries the corrected premise too.
 
-use altcanton_proto::SequencedMessage;
+use altcanton_proto::{Envelope, SequencedMessage};
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
@@ -29,7 +29,7 @@ pub const SYNCHRONIZER: &str = "synchronizer";
 enum Command {
     Submit {
         sender: String,
-        payload: Vec<u8>,
+        envelopes: Vec<Envelope>,
         reply: oneshot::Sender<u64>,
     },
     Subscribe {
@@ -77,11 +77,12 @@ impl SequencerHandle {
         SequencerHandle { cmds, sub_capacity }
     }
 
-    /// Submit a payload; resolves to the assigned global sequence number.
-    pub async fn submit(&self, sender: String, payload: Vec<u8>) -> u64 {
+    /// Submit a batch of addressed envelopes; resolves to the assigned global
+    /// sequence number, shared by the whole batch.
+    pub async fn submit(&self, sender: String, envelopes: Vec<Envelope>) -> u64 {
         let (reply, resp) = oneshot::channel();
         self.cmds
-            .send(Command::Submit { sender, payload, reply })
+            .send(Command::Submit { sender, envelopes, reply })
             .await
             .expect("sequencer task alive");
         resp.await.expect("sequencer task replied")
@@ -102,6 +103,17 @@ impl SequencerHandle {
     }
 }
 
+/// The envelopes of one batch this subscriber may see (§7.1). An empty
+/// recipient list is a broadcast: 3a's messages carry one, and their tests keep
+/// their meaning only while that holds.
+fn addressed_to(envelopes: &[Envelope], subscriber: &str) -> Vec<Envelope> {
+    envelopes
+        .iter()
+        .filter(|e| e.recipients.is_empty() || e.recipients.iter().any(|r| r == subscriber))
+        .cloned()
+        .collect()
+}
+
 async fn run(mut rx: mpsc::Receiver<Command>) {
     let mut next: u64 = 0;
     let mut subs: Vec<Subscriber> = Vec::new();
@@ -113,22 +125,27 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 subs.push(Subscriber { id: subscriber, tx });
                 let _ = ack.send(());
             }
-            Command::Submit { sender, payload, reply } => {
+            Command::Submit { sender, envelopes, reply } => {
                 let sequence = next;
                 next += 1;
-                let msg = SequencedMessage { sequence, sender, payload };
-                // Read off `msg`: `sender` and `payload` moved into it above.
                 tracing::info!(
                     node = SYNCHRONIZER,
-                    seq = msg.sequence,
-                    sender = %msg.sender,
-                    bytes = msg.payload.len(),
+                    seq = sequence,
+                    sender = %sender,
+                    envelopes = envelopes.len(),
+                    bytes = envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),
                     "sequenced"
                 );
-                // Fan out in sequence order. `try_send` never blocks the actor:
-                // a subscriber whose bounded channel is Full, or that has hung up
-                // (Closed), is dropped and logged — it cannot stall the global
-                // order (§7). Global assignment stays gap-free regardless.
+                // Fan out in sequence order. Every subscriber receives the
+                // sequence; only its own envelopes travel with it (§7.1). A
+                // subscriber addressed nothing gets an empty list rather than
+                // nothing at all, which is what keeps `check_watermark`
+                // meaning what it means (§11).
+                //
+                // `try_send` never blocks the actor: a subscriber whose bounded
+                // channel is Full, or that has hung up (Closed), is dropped and
+                // logged — it cannot stall the global order (§7). Global
+                // assignment stays gap-free regardless.
                 //
                 // Reaping is submit-driven: a hung/disconnected subscriber is
                 // removed only when a later Submit try-sends to it and observes
@@ -137,38 +154,45 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 // the expected workload submits); independent liveness — reaping
                 // on stream-drop or on a timer, plus the broader subscriber
                 // lifecycle — is a 3b concern (per the Layer 3 decomposition).
-                subs.retain(|s| match s.tx.try_send(msg.clone()) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        // The two causes are not the same event. `Full` means a
-                        // subscriber fell behind and is now losing the ledger.
-                        // `Closed` means it hung up, which is orderly. A reader of a
-                        // 3d multi-node trace has to tell data loss from a normal
-                        // disconnect, so the discriminant is a field.
-                        //
-                        // Both at WARN, and the `reason` field is what separates
-                        // them. An earlier revision put `closed` at INFO, on the
-                        // argument that a subscriber which hung up did so on
-                        // purpose. It need not have: a participant killed by
-                        // SIGKILL, by the OOM killer, or by a dropped link presents
-                        // to this actor as `Closed` too. A reap is the only record
-                        // either process keeps of that, so it does not get a level
-                        // that says nothing is wrong.
-                        //
-                        // `full` means the subscriber fell behind and is losing the
-                        // ledger. `closed` means it went away, for a reason this
-                        // actor cannot know.
-                        let reason = match e {
-                            mpsc::error::TrySendError::Full(_) => "full",
-                            mpsc::error::TrySendError::Closed(_) => "closed",
-                        };
-                        tracing::warn!(
-                            node = SYNCHRONIZER,
-                            subscriber = %s.id,
-                            reason,
-                            "dropping subscriber"
-                        );
-                        false
+                subs.retain(|s| {
+                    let msg = SequencedMessage {
+                        sequence,
+                        sender: sender.clone(),
+                        envelopes: addressed_to(&envelopes, &s.id),
+                    };
+                    match s.tx.try_send(msg) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            // The two causes are not the same event. `Full` means a
+                            // subscriber fell behind and is now losing the ledger.
+                            // `Closed` means it hung up, which is orderly. A reader of a
+                            // 3d multi-node trace has to tell data loss from a normal
+                            // disconnect, so the discriminant is a field.
+                            //
+                            // Both at WARN, and the `reason` field is what separates
+                            // them. An earlier revision put `closed` at INFO, on the
+                            // argument that a subscriber which hung up did so on
+                            // purpose. It need not have: a participant killed by
+                            // SIGKILL, by the OOM killer, or by a dropped link presents
+                            // to this actor as `Closed` too. A reap is the only record
+                            // either process keeps of that, so it does not get a level
+                            // that says nothing is wrong.
+                            //
+                            // `full` means the subscriber fell behind and is losing the
+                            // ledger. `closed` means it went away, for a reason this
+                            // actor cannot know.
+                            let reason = match e {
+                                mpsc::error::TrySendError::Full(_) => "full",
+                                mpsc::error::TrySendError::Closed(_) => "closed",
+                            };
+                            tracing::warn!(
+                                node = SYNCHRONIZER,
+                                subscriber = %s.id,
+                                reason,
+                                "dropping subscriber"
+                            );
+                            false
+                        }
                     }
                 });
                 let _ = reply.send(sequence);

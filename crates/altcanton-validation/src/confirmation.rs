@@ -1,0 +1,51 @@
+//! §7.2's response and verdict, the messages a participant and the mediator
+//! exchange about one transaction.
+//!
+//! They live here rather than in `altcanton-sync` because three crates read
+//! them. `altcanton-proto` encodes them, and `altcanton-sync` already depends on
+//! `altcanton-proto`, so defining them in the synchronizer's crate would close a
+//! dependency cycle. `altcanton-view` and `altcanton-participant` need them too,
+//! and neither may depend on the synchronizer.
+//!
+//! The mediator's own machinery — the aggregation, its deadlines and the entries
+//! it ignores — stays in `altcanton-sync::mediator`, because only the mediator
+//! runs it.
+
+use crate::hash::Hash;
+use crate::reason::ViewRejection;
+use altcanton_model::PartyId;
+
+/// One participant's answer about one view. §7.2 batches a participant's
+/// answers, so a response carries one of these per view it judged.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ViewResponse {
+    pub view_hash: Hash,
+    pub parties: Vec<PartyId>,
+    pub approve: bool,
+    pub reason: Option<ViewRejection>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConfirmationResponse {
+    pub sender: String,
+    pub root_hash: Hash,
+    pub views: Vec<ViewResponse>,
+}
+
+/// One answer the aggregation used. A participant recomputes §10's rule over
+/// these and compares the answer against the verdict it received, which is what
+/// §18's second accept claims the field buys.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CountedResponse {
+    pub view_hash: Hash,
+    pub party: PartyId,
+    pub approve: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Verdict {
+    pub root_hash: Hash,
+    pub approve: bool,
+    pub reason: Option<ViewRejection>,
+    pub counted: Vec<CountedResponse>,
+}

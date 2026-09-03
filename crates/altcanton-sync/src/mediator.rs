@@ -106,40 +106,8 @@ fn recompute(v: &InformeeView) -> Hash {
     }, &v.subview_hashes)
 }
 
-/// One participant's answer about one view. §7.2 batches a participant's
-/// answers, so a response carries one of these per view it judged.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ViewResponse {
-    pub view_hash: Hash,
-    pub parties: Vec<PartyId>,
-    pub approve: bool,
-    pub reason: Option<ViewRejection>,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ConfirmationResponse {
-    pub sender: String,
-    pub root_hash: Hash,
-    pub views: Vec<ViewResponse>,
-}
-
-/// One answer the aggregation used. A participant recomputes §10's rule over
-/// these and compares the answer against the verdict it received, which is what
-/// §18's second accept claims the field buys.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct CountedResponse {
-    pub view_hash: Hash,
-    pub party: PartyId,
-    pub approve: bool,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Verdict {
-    pub root_hash: Hash,
-    pub approve: bool,
-    pub reason: Option<ViewRejection>,
-    pub counted: Vec<CountedResponse>,
-}
+pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse, Verdict,
+    ViewResponse};
 
 /// Why a response entry, or part of one, changed nothing. §10 names three, and a
 /// response for another transaction is the fourth a real inbox produces.

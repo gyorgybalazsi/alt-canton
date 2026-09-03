@@ -203,6 +203,25 @@ back empty.
 - **Stage new files by name.** `git status --short | grep -v '^??'` drops untracked files, so a
   new test file goes missing while every edited file is staged. It happened on PR #49: a commit
   described a test file it did not contain.
+- **A round-trip test proves nothing about a field whose fixture value equals what a
+  dropped-field bug would produce.** PR A's most expensive lesson, and it produced five defects:
+  a codec arm no fixture reached (`CoreKind::Fetch`); `CountedResponse.approve` where the only
+  fixture was `false`; `ViewResponse.reason` where the only fixture was `None`;
+  `ViewResponse.approve` where every fixture was `true`; `Create.observers` where the only
+  fixture was an empty vec. Each was invisible to sabotage until its fixture carried both states.
+  The one exception worth remembering: **every singular `bytes` field is self-defending
+  regardless of fixture**, because `hash_of` and `seed_of` demand exactly 32 bytes, so a dropped
+  hash fails `CodecError::BadHashLength` before any comparison runs. **A `repeated bytes` field
+  does not share that exception.** Decoding maps `hash_of` over each element in the list. A
+  dropped field decodes to an empty `Vec`, and `hash_of` then runs zero times. Only a non-empty
+  fixture catches a dropped `repeated bytes` field.
+- **A zero is the same trap as an empty vec, and so is a message the fixture never builds.** The
+  review pass after PR A's code found two more instances of the bullet above. `conf::Subview`
+  reached neither encoder nor decoder, because `envelope_for` sends a maximal view whole and the
+  fixture's maximal view had no subviews. Every `Anchor` in that fixture also read `{0, 0}`, and
+  a dropped `uint32` decodes back to zero. **Ask what a fixture's every value is, not only which
+  types it names.** A field whose fixture value is the type's default proves nothing, whatever
+  the type.
 
 ## Architecture Notes
 
@@ -217,9 +236,15 @@ back empty.
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
-| `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. |
+| `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
+
+**Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,
+`altcanton_proto::confirmation` holds the codec, and `altcanton_proto::confirmation_proto` holds
+the wire types. The codec imports the model's names bare and reaches the wire's through
+`use crate::confirmation_proto as conf;`. A bare-imported wire type is the mistake this convention
+prevents.
 
 **The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of
 named scalar leaves. A guest builds its own leaves, so the host validates what arrives:

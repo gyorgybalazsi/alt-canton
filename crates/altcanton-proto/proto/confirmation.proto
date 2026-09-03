@@ -1,0 +1,86 @@
+syntax = "proto3";
+package altcanton.confirmation;
+
+import "transaction.proto";
+
+// What the mediator receives. It holds hashes and the informee data, never
+// content. core_hash, inputs_hash and anchors_hash are opaque to it, and it
+// recomputes view_hash from all six fields (spec 6.6).
+message InformeeTree { bytes root_hash = 1; bytes submitters_hash = 2;
+                       repeated bytes root_view_hashes = 3; repeated InformeeView views = 4; }
+message InformeeView { bytes view_hash = 1;
+                       bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
+                       repeated Informee informees = 5; uint32 threshold = 6;
+                       repeated bytes subview_hashes = 7; }
+message Informee     { string party = 1; bool confirming = 2; }
+
+// What a recipient participant receives. One TopView per maximal view, each with
+// its own spine, because two maximal views have different ancestor chains.
+// submitters and root_view_hashes are the whole preimage of root_hash beside
+// H(submitters), so a recipient recomputes it (spec 6.6).
+message ViewEnvelope { bytes root_hash = 1; repeated string submitters = 2;
+                       repeated bytes root_view_hashes = 3; repeated TopView tops = 4; }
+message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
+
+// One ancestor, root-first. These five fields are the whole preimage of that
+// ancestor's view hash, so a recipient recomputes it. Its own child's hash
+// appears in subview_hashes. There is no threshold field: spec 6.6 folds the
+// threshold into informee_hash, and a recipient needs only the hash.
+message AncestorStep { bytes core_hash = 1; bytes inputs_hash = 2; bytes informee_hash = 3;
+                       bytes anchors_hash = 4; repeated bytes subview_hashes = 5; }
+
+// A view carries no hash of its own. Spec 6.6 computes a view hash from content,
+// and spec 9's check 1 recomputes every one of them, so a declared hash would be
+// a field nothing reads. Contrast InformeeView above, whose view_hash the
+// mediator does recompute and compare: that one is load-bearing. Spec 19 point 6
+// records the decision.
+message FullView     { repeated CoreAction core = 1; repeated InputContract inputs = 2;
+                       repeated Informee informees = 3; uint32 threshold = 4;
+                       repeated Subview subviews = 5; }
+message Subview      { uint32 anchor_core_index = 1; uint32 anchor_position = 2; FullView view = 3; }
+
+// An action without its consequences. A transaction.Action nests them, and a
+// view's unfolded children are subviews rather than consequences.
+//
+// Each core action carries its own node seed, because a merged core holds
+// several original tree nodes. parent_index and parent_position give the core's
+// own tree shape, which spec 6.1's fold takes away. The core's topmost action
+// sets has_parent false. Spec 6.3 item 8.
+//
+// `create` and `fetch` name transaction.Create and transaction.Fetch rather than
+// core-local copies, because neither carries consequences already. Spec 7.2's
+// comment asks for a CoreCreate; it would be field-for-field identical to
+// transaction.Create, and a duplicate that must stay identical is a duplicate
+// that will drift. altcanton-validation's CoreKind reuses both the same way, and
+// spec 7.2's own oneof already names transaction.Fetch.
+message CoreAction   { bytes node_seed = 1;
+                       bool has_parent = 5; uint32 parent_index = 6; uint32 parent_position = 7;
+                       oneof kind { altcanton.transaction.Create create = 2;
+                                    CoreExercise exercise = 3;
+                                    altcanton.transaction.Fetch fetch = 4; } }
+
+// An exercise with the consequences removed. transaction.Exercise carries them
+// in field 7; a core's children are subviews or later core actions instead.
+message CoreExercise { string target = 1;
+                       string choice = 2;
+                       repeated string actors = 3;
+                       repeated string choice_observers = 4;
+                       repeated altcanton.transaction.FieldEntry argument = 5;
+                       bool consuming = 6; }
+
+message InputContract { string contract_id = 1; altcanton.transaction.CodeRef code_ref = 2;
+                        repeated string signatories = 3; repeated string observers = 4;
+                        repeated altcanton.transaction.FieldEntry arguments = 5; }
+
+// A response batches every view a participant answers at once. The sender is not
+// a field: the sequencer's SequencedMessage carries it, and a second copy inside
+// the body could disagree with it.
+message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views = 2; }
+message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
+                               bool approve = 3; RejectReason reason = 4; }
+message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
+                               repeated CountedResponse counted = 4; }
+message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
+// The code is spec 7.2's closed set, so the mediator can aggregate on it. The
+// detail is free text and is never parsed: it is attacker-influenced.
+message RejectReason         { string code = 1; string detail = 2; }

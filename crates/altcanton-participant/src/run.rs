@@ -39,6 +39,23 @@ pub async fn subscribe(
         .into_inner())
 }
 
+/// Advance the watermark for a delivered sequence that carried nothing to
+/// apply, or stop the node if the store refuses.
+///
+/// It was delivered; it just held nothing. Left behind, the next sequence reads
+/// as a hole and `apply_sequenced` stops the node for a delivery that was never
+/// missed. Three arms reach here: an empty delivery, a delivery this node cannot
+/// read, and an undecodable payload.
+async fn skip(store: &ParticipantStore, id: &str, seq: u64) -> Result<(), String> {
+    match record_skipped(store, seq).await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            tracing::error!(node = %id, seq, error = ?e, "store error");
+            Err(format!("[{id}] store error at seq {seq}: {e:?}"))
+        }
+    }
+}
+
 /// Drain an already-registered subscription and apply each message in order.
 pub async fn apply_stream(
     mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
@@ -82,7 +99,35 @@ pub async fn apply_stream(
     let mut worker = tokio::spawn(
         async move {
             while let Some(msg) = rx.recv().await {
-                match codec::decode_bytes(&msg.payload) {
+                // §7.1 delivers every sequence to every subscriber, carrying only
+                // that subscriber's envelopes. A subscriber addressed nothing
+                // receives the message with an empty list, and the watermark still
+                // has to move: `check_watermark` reads a hole as loss this node can
+                // never recover, which an empty delivery is not (§11, §19 point 1).
+                //
+                // PR A sends exactly one envelope per submit, always a broadcast.
+                // A batch of several is PR B's shape, and until the two-phase loop
+                // exists this node cannot say which one it should apply. It reports
+                // that and moves its watermark rather than guessing.
+                let payload = match msg.envelopes.as_slice() {
+                    [one] => one.payload.clone(),
+                    [] => {
+                        tracing::debug!(node = %id, seq = msg.sequence, "nothing addressed here");
+                        skip(&store, &id, msg.sequence).await?;
+                        continue;
+                    }
+                    many => {
+                        tracing::warn!(
+                            node = %id,
+                            seq = msg.sequence,
+                            envelopes = many.len(),
+                            "more than one envelope in a delivery"
+                        );
+                        skip(&store, &id, msg.sequence).await?;
+                        continue;
+                    }
+                };
+                match codec::decode_bytes(&payload) {
                     Ok(txn) => match apply_sequenced(&store, msg.sequence, &txn, &parties).await {
                         Ok(outcome) => {
                             match &outcome {
@@ -129,8 +174,9 @@ pub async fn apply_stream(
                             ));
                         }
                     },
-                    // The sequencer hands every subscriber the same bytes, so an
-                    // undecodable payload is the sender's problem, not this node's.
+                    // An undecodable payload is the sender's fault, and this node
+                    // cannot repair it. §7.1 addresses envelopes, so this node cannot
+                    // even assume another subscriber received the same bytes.
                     // No outcome is published for this sequence: a well-formed submission
                     // always encodes, so this arm never fires for a request this node's
                     // own submission service is waiting on. That request waits on the
@@ -150,18 +196,7 @@ pub async fn apply_stream(
                             error = %e,
                             "undecodable payload"
                         );
-                        if let Err(store_err) = record_skipped(&store, msg.sequence).await {
-                            tracing::error!(
-                                node = %id,
-                                seq = msg.sequence,
-                                error = ?store_err,
-                                "store error"
-                            );
-                            return Err(format!(
-                                "[{}] store error at seq {}: {:?}",
-                                id, msg.sequence, store_err
-                            ));
-                        }
+                        skip(&store, &id, msg.sequence).await?;
                     }
                 }
             }
