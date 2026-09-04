@@ -10,26 +10,27 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`. Read §3A first — it says what already landed. Then §9, §10, §11, §13 and §19 points 7 to 10.
 
-## Decisions the pilot owes before this plan runs
+## Decisions the pilot took, 2026-09-04
 
-Four, each raised by a verification round and each recorded where it bites. Nothing here is a
-wording question; every one changes what gets built.
+Four, each raised by a verification round and each answered before this plan runs. §19 points 11
+to 13 carry three of them in the spec.
 
-1. **The verdict list's shape, before Task 3.** The mediator awaits a confirmation for every view,
-   subviews included, and the sketched `validate_envelope` answers only for top views. Walk the
-   tree, or narrow the informee tree. Task 3 carries both options and recommends the walk.
-2. **The reason code for a view that does not reassemble, before Task 3.** `grounding.rs:97` says
-   `Conformance` and Task 3 says `ViewHash`, for one condition. Pick one, or add a §7.2 row. A
-   test asserts whichever value is chosen.
-3. **Whether the new module may be created, before Task 3.** `crates/altcanton-participant/src/confirm.rs`,
-   under CLAUDE.md's rule. No second source file is needed.
-4. **The wall-clock backstop, before Task 4.** Either Task 5's loop gains the tick that calls
-   `on_clock`, or Task 4 drops `deadline_backstop_ms` until B2. Configuring it without the tick
-   ships a setting nothing reads.
+1. **A recipient answers per view.** `validate_envelope` walks the view tree and returns one
+   `ViewVerdict` per view, in `informee_tree`'s order. Check 7 runs per view; checks 2, 3, 4, 5, 6
+   and 8 already cover a subtree, so each runs once and folds into every view below it. The
+   refused alternative was narrowing the informee tree to top views. §19 point 11.
+2. **`reassembly` joins §7.2's closed set**, and `grounding.rs:97` moves from `conformance` onto
+   it. One condition, one code, wherever it is raised. §19 point 12. **`reason.rs` goes from
+   fifteen codes to sixteen**, and Task 1 carries that edit because it is already in the file.
+3. **`crates/altcanton-participant/src/confirm.rs` is approved.** No second source file is needed:
+   the crate already has a `lib.rs`.
+4. **The mediator's loop calls `on_clock` on a timer**, so §13's backstop can fire on a silent
+   network. §19 point 13. `altcanton-sync` gains its first clock, written once as `now_ms()`.
 
-**Task 1 also owes the pilot a number rather than a decision.** §19 point 8 was settled believing
-check 8 was the only place a `StoreError` becomes a rejection. It is four places. Task 1 fixes
-three and says why the fourth waits.
+**Task 1 also owed a number, and here it is.** §19 point 8 was settled believing check 8 was the
+only place a `StoreError` becomes a rejection. It is four places. Task 1 fixes three; check 4's
+conversion happens in Layer 1 code that `altcanton-ledger::validate_and_commit` also calls, so it
+stays for a separate decision.
 
 ## Global Constraints
 
@@ -99,6 +100,8 @@ manifest line against pulling the wasm host into the store's crate. B2's two-pha
 - Modify: `crates/altcanton-validation/src/locks.rs:91-110` — check 8.
 - Modify: `crates/altcanton-validation/src/grounding.rs:68`, `:77`, `:85` and `:133` — check 6. All three functions in the recursion return the doubled `Result`.
 - Modify: `crates/altcanton-validation/src/checks.rs:91-111` — check 7.
+- Modify: `crates/altcanton-validation/src/reason.rs` — decision 2's `Reassembly` code, and
+  `grounding.rs:97` onto it.
 - Test: three existing tests are rewritten. `crates/altcanton-validation/src/locks.rs`'s own `mod tests`, `crates/altcanton-validation/tests/grounding.rs`, and `crates/altcanton-validation/tests/view_checks.rs`.
 
 **There is no `tests/locks.rs` and no `tests/checks.rs`.** Check 8's tests live in `src/locks.rs`'s `mod tests`, which defines its own `FailingStore` at `src/locks.rs:147`. Check 7's tests live in `tests/view_checks.rs`, whose `FailingStore` sits at `:102`. `tests/grounding.rs` holds check 6's, with its fake at `:23`. All three fakes answer `StoreError::Backend("the back was consulted")`, and the rewritten assertions keep that string.
@@ -213,15 +216,44 @@ test is reaching a check it was not written for; one that reddens none means tha
 and the sweep missed it. This is the per-path discipline CLAUDE.md names: a test per outcome passes
 while a whole path writes nothing.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 9: Add §7.2's `reassembly` row to `reason.rs`**
+
+Decision 2, and this task carries it because `grounding.rs` is already open. `ReasonCode` gains
+`Reassembly`, spelled `"reassembly"`, **last in the enum and last in `ALL`**, because
+`the_spellings_are_the_ones_the_design_table_gives` asserts the order and §7.2's table appends the
+row rather than inserting it.
+
+Four places in `reason.rs` move together, and its own tests are what say so:
+
+- the enum variant,
+- `as_str`'s arm,
+- `ALL`, whose type is `[ReasonCode; 15]` and becomes `[ReasonCode; 16]`,
+- the three tests naming fifteen: the spelling list, `the_all_array_holds_fifteen_distinct_variants`
+  and its assertion. Rename that test to sixteen rather than leaving a name that lies.
+
+Then change `grounding.rs:97` from `ReasonCode::Conformance` to `ReasonCode::Reassembly`, and fix
+the test in `tests/grounding.rs` that asserts the old code. **Read that test's name**: if it says
+`conformance`, rename it too.
+
+- [ ] **Step 10: Prove the new code is reachable**
+
+Run the group. Then change `grounding.rs:97` back to `Conformance`. Expected: exactly the test
+above goes red. Restore. **A new reason code nothing raises is a row in a table**, and §7.2 says a
+code that reaches the wire without a row is a bug — the converse, a row nothing raises, is how the
+four unraised codes §19 point 3 names came to exist.
+
+- [ ] **Step 11: Commit**
 
 ```bash
 git add crates/altcanton-validation/src/locks.rs crates/altcanton-validation/src/grounding.rs \
-        crates/altcanton-validation/src/checks.rs \
+        crates/altcanton-validation/src/checks.rs crates/altcanton-validation/src/reason.rs \
         crates/altcanton-validation/tests/grounding.rs \
         crates/altcanton-validation/tests/view_checks.rs
 git commit -m "Stop checks 6, 7 and 8 reporting a broken store as a rejection"
 ```
+
+**Two commits are better here.** The store-failure sweep and the new reason code are separate
+changes that happen to touch one crate. Split them if the diff reads as two things, which it will.
 
 **Stage by name and read the list back.** `src/locks.rs` carries both the change and its test, so
 it appears once. `checks.rs` is the file an earlier revision of this task left out of every step.
@@ -344,44 +376,28 @@ git commit -m "Key the apply path on ReasonCode, not free strings"
 
 §9 fixes an order and nothing enforces it. **`grounding.rs:60-67` states the requirement in its own words** and ends "Nothing here enforces the ordering": check 7 must have passed for every view in the envelope, because check 6 reads a held ancestor's *declared* informees and never recomputes them. Run check 6 first and a mis-declared informee list grounds a party the view's content never confirmed. This task is the enforcement that comment asks for.
 
-**BLOCKER — the verdict list is per top view, and the mediator awaits one per view.** A reviewer
-must settle this before Task 3 starts, because it decides the shape of `validate_envelope`'s
-return.
+**The verdict list is per view, per decision 1.** A verification round found the two sides
+disagreeing, and the pilot settled it on 2026-09-04.
 
 `informee_tree` (`informee.rs:41`) says in its own words that **every view in the transaction
 appears**, and `push_view` recurses into `v.subviews`. `Aggregator::start` builds its `confirming`
 map from `tree.views`, so the mediator awaits a confirmation for every subview hash as well as
-every root's. The sketch below produces one `ViewVerdict` per entry in `env.tops` and none for a
-subview. A participant answering from that list would leave every subview hash unanswered, and
-every transaction carrying a subview would sit until the deadline and settle as a `Timeout` — a
-rejection naming the recipient's silence rather than anything about the transaction.
+every root's. An earlier revision of this task produced one `ViewVerdict` per entry in `env.tops`
+and none for a subview, which would have left every subview hash unanswered and settled every
+transaction carrying a subview as a `Timeout`.
 
-**No test in this plan would catch it.** `a_two_view_envelope` builds two *top* views and
-Task 5's `a_one_party_view` builds one view with no subview at all. This is the fixture trap
-`CLAUDE.md` records: a message the fixture never builds is a path no round trip covers.
+**No test in the earlier revision would have caught it.** `a_two_view_envelope` built two *top*
+views and Task 5's `a_one_party_view` builds one view with no subview at all. That is the fixture
+trap `CLAUDE.md` records: a message the fixture never builds is a path no test covers. **Every
+fixture in this task now carries a subview.**
 
-**Check 7 has the same root cause.** `check_view_informees` does not recurse — `checks.rs` never
-mentions `subviews` — so calling it once per top leaves every subview's declared informee set and
-threshold unchecked. §9 says the eight checks run *per view*, and §18's third accept rests on
-check 7 meaning what it says.
-
-**The other checks are already whole-subtree, and must not be re-run per view.** `check_seeds_and_ids`
-recurses (`seeds.rs:58`), `check_view_conformance` compares against the subtree the view and its
-subviews reassemble into, checks 4 and 5 take `v.subtree()`, `check_envelope_grounding` recurses,
-and `check_view_conflict` recurses through `collect_consumed` (`locks.rs:86`). Running any of them
+**Check 7 runs per view, and the rest do not.** `check_view_informees` does not recurse — `checks.rs`
+never mentions `subviews` — so the walk is what recomputes a subview's declared informee set and
+threshold. The others already cover a whole subtree: `check_seeds_and_ids` recurses
+(`seeds.rs:58`), `check_view_conformance` compares against the subtree the view and its subviews
+reassemble into, checks 4 and 5 take `v.subtree()`, `check_envelope_grounding` recurses, and
+`check_view_conflict` recurses through `collect_consumed` (`locks.rs:86`). Running any of those
 again per view would report one failure many times.
-
-**Two ways out, and the pilot picks one:**
-
-1. **Walk the tree for the verdict list.** `validate_envelope` returns one `ViewVerdict` per view,
-   in `informee_tree`'s order, so the two lists agree by construction. Check 7 runs per view. Each
-   whole-subtree check runs once per top and its answer folds into every view in that subtree.
-   Recommended: the informee tree already exists and is tested, and §9 already says "per view".
-2. **Answer per top view and narrow the informee tree to match.** That changes §6 and §10 rather
-   than this task, and it gives up per-view verdicts, which §11 needs to keep a failed view's
-   passing siblings.
-
-**Task 3's fixtures must carry a subview either way**, or neither option is measurable.
 
 **Files:**
 - Create: `crates/altcanton-participant/src/confirm.rs`
@@ -579,28 +595,77 @@ pub fn validate_envelope(
     //
     // A `StoreError` leaves through `?`, per §19's eighth point. The inner
     // `Result` is the rejection.
+    //
+    // One verdict per view, in `informee_tree`'s order, per §19 point 11: the
+    // mediator awaits a confirmation for every subview hash too, so a list keyed
+    // on tops alone would leave those unanswered.
     let mut out = Vec::new();
     for top in &env.tops {
-        let v = &top.view;
-        out.push(ViewVerdict {
-            view_hash: view_hash(v),
-            outcome: up_to_check_seven(v, top.spine.is_empty(), env, interp, store)?,
-        });
-    }
-    let grounding = check_envelope_grounding(env, hosted, store)?;
-
-    // 6 then 8, in §9's order, over the views that survived the first pass.
-    for (top, verdict) in env.tops.iter().zip(out.iter_mut()) {
-        if verdict.outcome.is_err() { continue; }
-        if let Err(r) = &grounding {
-            verdict.outcome = Err(r.clone());
+        // `first` is where this subtree's verdicts begin, so a whole-subtree
+        // failure below can fold into exactly this top's views and no others.
+        let first = out.len();
+        let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
+            interp, store)?;
+        push_view_verdicts(&top.view, &mut out);
+        if let Err(r) = subtree_outcome {
+            for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
             continue;
         }
-        verdict.outcome = check_view_conflict(&top.view, locks, env.root_hash, store)?;
+        // Check 7 is the one that does not recurse, so the walk runs it per view.
+        for (v, verdict) in views_in_order(&top.view).into_iter().zip(out[first..].iter_mut()) {
+            // Unreachable once check 3 has passed for this top, which reassembles
+            // the whole subtree. Rejected rather than unwrapped all the same,
+            // because this reads attacker-influenced data — the same reason
+            // `grounding.rs:97` gives for its own arm.
+            let subtree = match v.subtree() {
+                Ok(sub) => sub,
+                Err(e) => {
+                    verdict.outcome = Err(ViewRejection::new(
+                        ReasonCode::Reassembly, format!("{e:?}")));
+                    continue;
+                }
+            };
+            if let Err(r) = check_view_informees(v, &subtree, store)? {
+                verdict.outcome = Err(r);
+            }
+        }
+        // Check 8 reads the whole subtree through `collect_consumed`, so it runs
+        // once per top and folds into that top's views.
+        if let Err(r) = check_view_conflict(&top.view, locks, env.root_hash, store)? {
+            for verdict in &mut out[first..] {
+                if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
+            }
+        }
+    }
+
+    // Check 6 is an envelope property and runs last, after check 7 has passed for
+    // every view. `grounding.rs`'s own comment asks for exactly this ordering.
+    if let Err(r) = check_envelope_grounding(env, hosted, store)? {
+        for verdict in &mut out {
+            if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
+        }
     }
     Ok(out)
 }
+
+/// Every view of this subtree, parent before its own subviews — `push_view`'s
+/// order in `informee.rs`, which is what makes the two lists line up.
+fn views_in_order(v: &View) -> Vec<&View> {
+    let mut out = vec![v];
+    for s in &v.subviews { out.extend(views_in_order(&s.view)); }
+    out
+}
+
+fn push_view_verdicts(v: &View, out: &mut Vec<ViewVerdict>) {
+    for v in views_in_order(v) {
+        out.push(ViewVerdict { view_hash: view_hash(v), outcome: Ok(()) });
+    }
+}
 ```
+
+**`views_in_order` must stay in step with `informee.rs`'s `push_view`.** Both walk parent-first,
+depth-first. A test asserts the two lists are equal rather than trusting the reading, because
+nothing in the type system ties them together and they live in different crates.
 
 **Note for the implementer:** `check_envelope_grounding` answers once for the whole envelope, and
 Task 1 gives it the doubled `Result` this snippet calls with `?`. §9 treats grounding as an
@@ -611,19 +676,22 @@ view, which the self-review below puts to the reviewer.
 - [ ] **Step 4: Write the per-view half**
 
 ```rust
-/// Checks 2, 3, 4, 5 and 7 over one view. Checks 6 and 8 run in the caller,
-/// after every view has cleared this, because check 6 is an envelope property
-/// and reads other views' informee sets.
-fn up_to_check_seven(
+/// Checks 2, 3, 4 and 5 over one top view and everything below it. Each of them
+/// already covers the whole subtree, so each runs once and its answer belongs to
+/// every view in that subtree. Check 7 does not recurse and runs in the caller's
+/// walk; checks 6 and 8 run there too.
+fn whole_subtree_checks(
     v: &View,
     is_root: bool,
     env: &ViewEnvelope,
     interp: &Interpreter,
     store: &dyn LedgerStore,
 ) -> Result<Result<(), ViewRejection>, StoreError> {
+    // §19 point 12: a view that does not reassemble gets its own code. It failed
+    // neither its hash nor its conformance check, because neither ran.
     let subtree = match v.subtree() {
         Ok(s) => s,
-        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::ViewHash, format!("{e:?}")))),
+        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Reassembly, format!("{e:?}")))),
     };
     // 2. Contract ids and node seeds.
     if let Err(e) = check_seeds_and_ids(v) {
@@ -640,14 +708,12 @@ fn up_to_check_seven(
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {
         return Ok(Err(r));
     }
-    // 7. Informees. Check 6 in the caller depends on this having passed for
-    //    every view, which is what `grounding.rs`'s precondition comment asks.
-    //    The `?` is Task 1's: a store failure leaves, a rejection is the inner
-    //    `Result`.
-    if let Err(r) = check_view_informees(v, &subtree, store)? { return Ok(Err(r)); }
     Ok(Ok(()))
 }
 ```
+
+**Check 7 is deliberately absent here.** It is per view, and the caller's walk runs it. The `?` on
+that call is Task 1's: a store failure leaves, and a rejection is the inner `Result`.
 
 **The two store-reading calls in this function look alike and are not.** Task 1 gives
 `check_view_informees` the doubled `Result`, so its call takes a `?` before the `if let`.
@@ -679,15 +745,15 @@ container per test.
 
 - [ ] **Step 7: Prove every one of the eight checks is wired**
 
-**Step 1's six tests reach four checks: 1, 2, 6 and 8.** Nothing in them fails conformance,
-consistency, root authorization or informees, so deleting the line that calls check 3, 4, 5 or 7
-from `up_to_check_seven` leaves the whole file green. This task wires eight checks, and a test per
+**Step 1's tests reach five checks: 1, 2, 6, 7 and 8.** Nothing in them fails conformance,
+consistency or root authorization, so deleting the line that calls check 3, 4 or 5 from
+`whole_subtree_checks` leaves the whole file green. This task wires eight checks, and a test per
 *outcome* is not a test per *path* — the defect that recurred five times on 3d's first branch.
 
 Delete each of the eight call lines in turn and run
 `cargo test -p altcanton-participant --test confirm -- --test-threads=1`. **Each deletion must
 redden at least one test, and the task is not done until all eight do.** Restore the line, then add
-a test for each check whose deletion changed nothing. The four that need one today:
+a test for each check whose deletion changed nothing. The three that need one today:
 
 - **check 3**, an envelope whose core action does not re-interpret to what it claims. Assert
   `ReasonCode::Conformance`.
@@ -696,11 +762,14 @@ a test for each check whose deletion changed nothing. The four that need one tod
 - **check 5**, a root view whose submitters do not authorize its root action. Assert
   `ReasonCode::RootAuthorization`. Use a root view, since a non-root one skips this check by
   design, and that skip deserves its own test too.
-- **check 7**, a view whose declared informee list disagrees with its core. Assert
-  `ReasonCode::Informees`.
-
 `tests/view_checks.rs` and `tests/grounding.rs` already build fixtures that fail checks 4, 5 and 7
-one at a time, so lift those rather than inventing new ones.
+one at a time, so lift those rather than inventing new ones. Check 7 already has a test —
+`a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone` — and it is deliberately on a
+*subview*, because that is the call the walk added.
+
+**Delete `views_in_order`'s recursion too, as a ninth deletion.** Make it return `vec![v]` and run
+the file. `a_verdict_comes_back_for_every_view_the_informee_tree_names` must go red. If it does
+not, the fixtures have no subview and decision 1 is untested.
 
 - [ ] **Step 8: Prove the ordering is load-bearing**
 
@@ -1028,29 +1097,18 @@ Cover what changed, why, how it was tested with the counts above, and the key de
 
 **Spec coverage.** B1 covers PR B items 2 (§9's order, Task 3), 4 (the mediator in the synchronizer, Task 5) and 8 (§13's settings, Task 4), plus §19 points 8 and 9 (Tasks 1 and 2). **B2 carries items 1, 3, 5, 6, 7, 9 and 10** — the submitter, the reason-code mapping for `InclusionError` and `SeedError`, the two-phase apply loop, `ApplyOutcome`'s partly-applied case, the root hash on the `Transaction` node, the demo's verdict narration, and §16's privacy test.
 
-**Four decisions sit in "Decisions the pilot owes" above.** The three paragraphs here are the
-arguments behind two of them, plus the count Task 1 owes.
+**The four decisions are taken, and "Decisions the pilot took" above records them.** Two things
+still deserve a reviewer's push.
 
 Task 1's sweep is three of four. Check 4 turns a `StoreError` into an `Inconsistent` rejection at
 `consistency.rs:73`, a layer below the check itself, in Layer 1 code that
 `altcanton-ledger::validate_and_commit` also calls. §19 point 8 was decided believing check 8 was
 the only instance. The count is four. B1 fixes three and leaves check 4 for a decision that has to
-weigh Layer 1's callers, and Task 3's `up_to_check_seven` calls the unfixed one.
+weigh Layer 1's callers, and Task 3's `whole_subtree_checks` calls the unfixed one.
 
-`check_envelope_grounding` answers per envelope, and Task 3 folds one answer into every view. So
-one ungrounded party fails every view in the envelope, including views it has nothing to do with.
-§11 has a participant keep a failed view's passing siblings, and this coarse answer works against
-that. If a reviewer decides grounding must answer per view, that function's signature changes and
-Task 3 grows. **This is the same conversation as decision 1**: walking the tree for the verdict
-list makes the coarse grounding answer visible on every view it fails, where answering per top view
-hides it.
-
-`ReasonCode` has no row for a reassembly failure, **and the tree already answers the question two
-different ways.** `grounding.rs:97` maps a `ReassemblyError` to `ReasonCode::Conformance`, and
-Task 3's `up_to_check_seven` maps the same error to `ReasonCode::ViewHash`. One condition, two
-codes, in one pipeline: whichever check reaches the malformed view first decides what the mediator
-is told. Neither code is right — a view that does not reassemble failed neither its hash nor its
-conformance check, because neither ran. This is the same shape as the store-failure question §19
-point 8 settled, and it wants the same treatment before B1 merges: either both sites use one
-existing code, or §7.2 gains a row. **The pilot decides, and Task 3 cannot start until one of the
-two is chosen**, because the answer is the value one of its own tests asserts.
+`check_envelope_grounding` answers per envelope, and Task 3 folds one answer into every view in
+the envelope, including views the ungrounded party has nothing to do with. §11 has a participant
+keep a failed view's passing siblings, and this coarse answer works against that. Decision 1 makes
+it visible rather than hiding it: with a verdict per view, one ungrounded party now fails a list of
+views instead of a list of tops. If a reviewer decides grounding must answer per view, that
+function's signature changes and Task 3 grows.

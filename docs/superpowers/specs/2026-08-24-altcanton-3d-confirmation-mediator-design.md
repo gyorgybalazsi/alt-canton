@@ -637,7 +637,8 @@ does and does not detect.
 
 **A rejection carries a code and free text.** The code is a closed set, so the mediator can
 aggregate on it. **The set is closed and therefore it is written down here.** Four literals
-exist today at `pipeline.rs:159-182`, and 3d adds eleven.
+exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 and #70 landed, and
+`reassembly`, which B1 adds. `reason.rs` holds fifteen today and sixteen once B1 lands.
 
 | Code | Raised by | New |
 |---|---|---|
@@ -656,6 +657,15 @@ exist today at `pipeline.rs:159-182`, and 3d adds eleven.
 | `timeout` | §10's deadline | yes |
 | `verdict_evidence` | §11's verdict audit | yes |
 | `duplicate_request` | §11's pending-key collision | yes |
+| `reassembly` | a view whose core does not reassemble into a subtree | yes |
+
+**`reassembly` is the row the pilot added on 2026-09-04**, and §19's eleventh point carries the
+decision. Two places raise it and they disagreed before: `grounding.rs:97` reported `conformance`
+and B1's recipient pipeline reported `view_hash`, for one condition. Neither is honest. A view that
+does not reassemble failed neither check, because neither ran — the hash checked out, which is how
+the view reached this far, and the conformance check needs a subtree it has not got. So the set
+gains a row rather than borrowing the nearest one, which is what §19's eighth point did for the
+store failure.
 
 **A code is added by editing this table and nowhere else.** A reason code that reaches the wire
 without a row here is a bug, because the mediator's aggregation keys on it.
@@ -1781,6 +1791,39 @@ section still blocks implementation.
     participant's node carries a root hash; Layer 1 and 2's does not. Adding a nullable field to
     the older path would put a field there that nothing can ever fill. `docs/demo-cypher.md`
     records the schema, so it changes with B2.
+
+11. **A recipient answers per view, and not per top view.** The pilot chose this on 2026-09-04,
+    after a plan-verification round found that the two sides disagreed. `informee_tree`
+    (`informee.rs:41`) makes every view appear, subviews included, and `Aggregator::start` builds
+    its awaited set from that list. A recipient answering per top view would leave every subview
+    hash unanswered, and every transaction carrying a subview would settle as a `timeout` naming
+    the recipient's silence rather than anything about the transaction.
+
+    **So B1's `validate_envelope` walks the view tree** and returns one verdict per view, in
+    `informee_tree`'s order, so the two lists agree by construction. **Check 7 runs per view**,
+    because `check_view_informees` does not recurse and a subview's declared informee set would
+    otherwise never be recomputed — which §18's third accept rests on. The checks that already
+    cover a whole subtree — 2, 3, 4, 5, 6 and 8 — run once and fold their answer into every view
+    below, because running them per view would report one failure many times.
+
+    **Refused: narrowing the informee tree to top views.** It would change §6 and §10 rather than
+    the recipient, and it gives up the per-view verdicts §11 reads to keep a failed view's passing
+    siblings.
+
+12. **`reassembly` joins §7.2's closed set.** The pilot chose this on 2026-09-04. §7.2's table
+    carries the row and the reason. `grounding.rs:97` changes from `conformance` to it, so one
+    condition has one code wherever it is raised.
+
+13. **The mediator's loop calls `on_clock` on a timer.** The pilot chose this on 2026-09-04.
+    §13's wall-clock backstop exists for a network with no further traffic, and a loop that wakes
+    only on `inbox.recv()` never reaches it — `deadline_backstop_ms` would be a setting nothing
+    reads. The loop selects over the inbox and an interval derived from the backstop, and a test
+    with a low backstop proves the timeout fires with no traffic at all.
+
+    **`altcanton-sync` gains its first clock.** The crate names no `SystemTime`, `Instant` or
+    `tokio::time` today, and `Aggregator` takes `now` and `backstop` as opaque `u64`s it only adds
+    and compares. One `now_ms()` in `mediator.rs` feeds both `Aggregator::start` and the tick, so
+    `deadline_at` and the timer cannot come from two different clocks.
 
 ---
 
