@@ -1761,7 +1761,10 @@ section still blocks implementation.
    closed set, so an operator reads one vocabulary across the local log and the wire, and §7.2's
    rule that a code is added in one place becomes true rather than aspirational.
 
-   **B1 carries it**, because B1 already touches `altcanton-view` to wire the checks.
+   **B1 carries it**, and its Task 2 is the whole change. The reason is not that B1 wires the
+   checks there: the recipient's pipeline lives in `altcanton-participant`, for the dependency
+   reason the B1 plan gives. B1 touches `altcanton-view` because `ApplyOutcome::Rejected` is
+   the type Task 3's callers read.
 
 10. **The root hash goes on `pipeline.rs`'s `Transaction` node alone.** The pilot chose this on
     2026-09-04. `commit.rs:92` serves `altcanton-ledger`'s `validate_and_commit`, which runs no

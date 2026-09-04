@@ -4,7 +4,7 @@
 
 **Goal:** Wire §9's eight checks into one recipient pipeline that enforces their order, run the mediator inside the synchronizer binary, and move the apply path onto `ReasonCode` — without changing one byte on the wire.
 
-**Architecture:** Every piece B1 needs already exists and has tests; none of it has a caller. B1 supplies the callers. A new `altcanton-view::confirm` module runs the eight checks over a `ViewEnvelope` in the order §9 fixes. `altcanton-sync::mediator` gains a `run` loop that subscribes under §13's reserved identifier, calls `check_tree`, drives an `Aggregator` per transaction, and submits the verdict. Nothing sends a `ViewEnvelope` yet — the submission service still broadcasts a whole `Transaction` — so B1's tests construct requests directly, and B2 makes the participant produce them.
+**Architecture:** Every piece B1 needs already exists and has tests; none of it has a caller. B1 supplies the callers. A new `altcanton-participant::confirm` module runs the eight checks over a `ViewEnvelope` in the order §9 fixes. `altcanton-sync::mediator` gains a `run` loop that subscribes under §13's reserved identifier, calls `check_tree`, drives an `Aggregator` per transaction, and submits the verdict. Nothing sends a `ViewEnvelope` yet — the submission service still broadcasts a whole `Transaction` — so B1's tests construct requests directly, and B2 makes the participant produce them.
 
 **Tech Stack:** Rust 1.97.1 (pinned), tokio, tonic, prost, neo4rs, testcontainers.
 
@@ -43,6 +43,8 @@ CLAUDE.md forbids creating source modules without the pilot's approval. This pla
 | File | Responsibility |
 |---|---|
 | `crates/altcanton-validation/src/locks.rs` | Modify: check 8 stops propagating a store error as `Conflict` |
+| `crates/altcanton-validation/src/grounding.rs` | Modify: check 6 stops propagating a store error as `Grounding` |
+| `crates/altcanton-validation/src/checks.rs` | Modify: check 7 stops propagating a store error as `Informees` |
 | `crates/altcanton-view/src/pipeline.rs` | Modify: `ApplyOutcome::Rejected` carries `ViewRejection` |
 | `crates/altcanton-participant/src/confirm.rs` | Create: §9's eight checks, in §9's order, over one envelope |
 | `crates/altcanton-participant/src/main.rs` | Modify: declare the new module |
@@ -52,7 +54,7 @@ CLAUDE.md forbids creating source modules without the pilot's approval. This pla
 
 ---
 
-### Task 1: A store failure stops the node, in checks 6 and 8 both
+### Task 1: A store failure stops the node, in checks 6, 7 and 8
 
 §19 point 8. `check_view_conflict` reads the store to learn which consumed contracts this participant holds, and reports `ReasonCode::Conflict` when that read fails. Nothing conflicted; the store broke. A local fault must not reach the wire as a verdict reason.
 
@@ -73,9 +75,10 @@ CLAUDE.md forbids creating source modules without the pilot's approval. This pla
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
-- Produces: two signatures Task 3 calls, both letting `StoreError` leave through `?`:
+- Produces: three signatures Task 3 calls, each letting `StoreError` leave through `?`:
   - `check_view_conflict(v: &View, locks: &LockRegistry, root: Hash, store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>`
   - `check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>`
+  - `check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>`
 
 - [ ] **Step 1: Write the failing test**
 
