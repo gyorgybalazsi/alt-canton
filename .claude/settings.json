@@ -41,7 +41,6 @@
       "Bash(wasm-tools:*)",
       "Bash(wasmtime:*)",
       "Bash(docker:*)",
-      "Bash(pkill -f:*)",
       "Bash(python3:*)",
 
       "Bash(git status:*)",
