@@ -30,11 +30,27 @@ from `altcanton-view` to `altcanton-participant`, because `altcanton-view` does 
 on a `ViewRejection`. And the store-failure defect that §19 point 8 settled for check 8 recurs in
 checks 6 and 7, so B1's first task is a sweep of all four store-reading checks.
 
-**A last pass over the plan found three more defects**, all internal contradictions rather than
-claims about the tree. The architecture paragraph put the new module in `altcanton-view`, while
-the same document's table and rationale put it in `altcanton-participant`. Task 1's heading named
-two checks where its body named three. The file table listed one of the three files Task 1
-modifies. This branch fixes all three.
+**A second loop then ran five rounds over the plan itself, and found about thirty defects.** The
+first loop read the spec; none of its rounds read the plan back against the tree. Round 1 found
+blockers: Task 1 named a test file that does not exist, told the implementer to add three tests
+that already exist asserting the opposite, and had no step for one of the three checks its own
+heading named. Round 2 found stale rationale. Round 3 read the plan against §9 and §13. Round 4
+found a race. Round 5 found nothing new against the code.
+
+**Round 3's find is the one to remember.** `informee_tree` says every view appears, and
+`push_view` recurses, so the mediator awaits a confirmation for every subview hash.
+`validate_envelope` answered only for top views, and `check_view_informees` does not recurse. Any
+transaction carrying a subview would have timed out, and **no fixture in the plan had a subview**,
+so nothing would have caught it. That is the fixture trap `CLAUDE.md` records, in a plan rather
+than in a codec.
+
+**Round 3 also withdrew a §13 sentence the architecture cannot support.** It said the synchronizer
+reports a party-map mismatch at startup. The two processes exchange no configuration, so it has
+nothing to compare.
+
+**Four decisions now sit at the top of the plan**, and Task 1 owes the pilot a number: §19 point 8
+was settled believing check 8 was the only place a `StoreError` becomes a rejection, and it is
+four places.
 
 ## Where things stood — 2026-09-03
 
