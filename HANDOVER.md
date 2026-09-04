@@ -7,30 +7,47 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where this stands right now — 2026-08-31, mid-session
+## Where this stands right now — 2026-09-03
 
-**PR #73 is reviewed and not merged. One measurement is missing: `just sabotage`.**
+**PR #73 is merged.** It squashed to `main` at `b791628`. The paragraphs below describe the branch
+as it stood before the merge, and their commit citations are pre-squash.
 
-The review pass after the code found three defects, and all three are fixed and committed.
+The review pass after the code found three defects, and all three are fixed and merged.
 
 1. `38d6d1f` — the codec's `Subview` arm reached neither encoder nor decoder, and every `Anchor`
    in the fixture read `{0, 0}`. Four sabotages measured both gaps. Each left all eleven tests
    green before the fix, and each reddens `a_view_envelope_round_trips_whole` and
    `a_round_tripped_view_hashes_to_the_same_value` after it.
 2. `903ee54` — `run.rs` and `apply_events.rs` justified the undecodable-payload arm by saying the
-   sequencer hands every subscriber the same bytes. This branch is what stopped that being true.
+   sequencer hands every subscriber the same bytes. That branch is what stopped that being true.
 3. `fd0a4eb` — `CLAUDE.md` gains the two shapes of the fixture-value trap the review found.
 
 **Measured at `fd0a4eb`, on this machine.** The six-group suite reads 466, 35, 18, 23, 6 and 8:
-**556 passed, 0 failed**, unchanged, because the fix strengthens a fixture rather than adding a
-test. The inflated-sum check came back empty on all six logs. `just lint` exits 0 with the same
-seven pre-existing warning locations. `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
+**556 passed, 0 failed**. The total does not move, because the fix strengthens a fixture rather
+than adding a test. The inflated-sum check came back empty on all six logs. `just lint` exits 0
+with the same seven pre-existing warning locations.
+`cargo clippy -p altcanton-sync -- -D warnings` exits 0.
 
-**What is left before merge.** Run `just sabotage` to completion and confirm the table below is
-byte-identical. The run was interrupted three rows in, and it restored
-`crates/altcanton-contract/src/lib.rs` on its way out. Nothing on this branch calls `create_args`
-or `exercise_args`, so no cell should move. Then refresh the paragraphs below, which still cite
-`1906c31`, and update the pull request body, which still cites `3ffb537`.
+**`just sabotage` ran to completion and reproduced the table below byte-identical.** No cell
+moved. An earlier revision of this section called that run the one gate left before merge, which
+overstated it. `CLAUDE.md`'s trigger is *adding a test*, and that branch strengthened a fixture
+instead. The table measures `create_args` and `exercise_args`, and nothing on the branch calls
+either. A moved cell would have meant a stale document rather than a wrong wire.
+
+**Two sessions must not run `just sabotage` at once.** The recipe edits
+`crates/altcanton-contract/src/lib.rs` in place, and every local session shares one checkout. Two
+runs overlapped on 2026-09-03 and each corrupted cells the other measured. Both exited 0 and
+neither warned. Check `pgrep -f "T/just-.*sabotage"` before starting, claim `crates/` out loud,
+and never switch branches while a run holds that file. A worktree per session ends the whole
+class: `git worktree add <path> -b <branch> origin/main`.
+
+**PR #75 is merged too**, at `1bf5466`. It adds `.claude/settings.json`, a 52-entry permission
+allow list covering this repo's toolchain. `pkill -f` was in its first draft and is not in the
+merged file. It kills by pattern match, and it is what killed both sabotage runs above. `rm`,
+`git push` and `git reset` are absent, so they still prompt.
+
+**What is next.** PR B, whose ten items the plan document lists under "What PR B carries". Issue
+#74 tracks the wire-privacy gap, which items 1 and 10 close together.
 
 ## Where things stand — 2026-08-31
 
