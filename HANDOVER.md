@@ -48,9 +48,15 @@ than in a codec.
 reports a party-map mismatch at startup. The two processes exchange no configuration, so it has
 nothing to compare.
 
-**Four decisions now sit at the top of the plan**, and Task 1 owes the pilot a number: §19 point 8
-was settled believing check 8 was the only place a `StoreError` becomes a rejection, and it is
-four places.
+**The pilot took all four decisions on 2026-09-04**, and §19 gains points 11 to 13. A recipient
+answers **per view**, so `validate_envelope` walks the view tree and check 7 runs per view. §7.2
+gains a `reassembly` row, so `reason.rs` goes from fifteen codes to sixteen and `grounding.rs:97`
+moves onto it. The mediator's loop calls `on_clock` on a timer, and `altcanton-sync` gains its
+first clock. `confirm.rs` is approved.
+
+**Task 1 owes the pilot a number, not a decision.** §19 point 8 was settled believing check 8 was
+the only place a `StoreError` becomes a rejection. It is four places, and B1 fixes three: check 4's
+conversion sits in Layer 1 code `altcanton-ledger::validate_and_commit` also calls.
 
 ## Where things stood — 2026-09-03
 
