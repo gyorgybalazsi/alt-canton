@@ -660,20 +660,17 @@ exist today at `pipeline.rs:159-182`, and 3d adds eleven.
 **A code is added by editing this table and nowhere else.** A reason code that reaches the wire
 without a row here is a bug, because the mediator's aggregation keys on it.
 
-**The apply path does not key on these codes today, and this document assumed it did.** An
-earlier revision said §11's warnings key on the reason code. They do not: `pipeline.rs` writes
-four free string literals at lines 159, 164, 169 and 182, and `ApplyOutcome::Rejected` carries a
-`String`. So PR B either converts the apply path to `ReasonCode`, which makes the sentence true
-and gives an operator one vocabulary across the local log and the wire, or this document drops
-the claim and says the two vocabularies are separate on purpose. **The pilot decides**, and §20
-records it beside the other open code question.
+**The apply path does not key on these codes yet, and B1 converts it.** An earlier revision of
+this document said §11's warnings key on the reason code; they do not. `pipeline.rs` writes four
+free string literals at lines 159, 164, 169 and 182, and `ApplyOutcome::Rejected` carries a
+`String`. §19's ninth point settles it: those become `ReasonCode`, so the sentence above is true
+of the whole system rather than of the wire alone.
 
-**The set has no row for a store failure, and check 8 borrows `conflict` for one.**
-`check_view_conflict` (`locks.rs:91`) reads the store to learn which consumed contracts this
-participant holds. When that read fails it reports `conflict`, which says the request collided
-with another in flight. Nothing collided; the store broke. The mediator then aggregates a
-transport fault as a conflict, and an operator reading the verdict looks for a competing
-request that never existed. §20 carries the decision this needs.
+**The set has no row for a store failure, and it needs none.** `check_view_conflict`
+(`locks.rs:91`) reads the store to learn which consumed contracts this participant holds, and it
+reports `conflict` when that read fails. Nothing collided; the store broke. §19's eighth point
+settles it: a store failure stops the node instead, so no local fault reaches the wire and the
+set stays about the transaction.
 
 **The free text is never parsed.** It is attacker-influenced, and treating it as data would
 repeat the fault that logging's twelfth review round found on the submission path.
@@ -1733,6 +1730,48 @@ section still blocks implementation.
    **What it costs.** `FullView`'s five remaining fields renumber, from 2..6 down to 1..5. No code
    exists for the message yet, so nothing on the wire moves.
 
+7. **PR B ships as two pull requests, and the pilot chose this on 2026-09-04.** B1 wires the
+   recipient's eight checks and runs the mediator inside the synchronizer, and changes nothing on
+   the wire. B2 flips the protocol: the submitter sends view envelopes, the apply path goes
+   two-phase, the demo narrates verdicts, and §16's privacy test measures the result.
+
+   **The flip stays atomic, and that is the reason.** Issue #74 may not close without the
+   measurement that backs it, so the PR that stops the broadcast is the PR that proves it stopped.
+   Splitting those two apart would leave #74 closable on an assertion.
+
+   **Refused: three PRs, with the mediator as its own.** The mediator has no caller until the
+   wire flips, so that middle PR ships code nothing runs, and a reviewer cannot exercise it.
+
+8. **A store failure inside check 8 stops the node, and raises no reason code.** The pilot chose
+   this on 2026-09-04. A broken store is not a reason to reject a transaction: nothing conflicted,
+   and the participant cannot do its job. §11 already stops the apply loop on a failed write after
+   an approve, and this is the same fault at an earlier point.
+
+   **So §7.2's table stays closed as it is**, and it stays about the transaction rather than about
+   the node. `check_view_conflict`'s signature changes: a `StoreError` propagates rather than
+   becoming a `ViewRejection`, and `locks.rs:91`'s comment about borrowing `conflict` goes with it.
+
+   **Refused: a `store_error` row.** It puts a local fault on the wire, where the mediator would
+   aggregate it and a submitter would read it. Refused too: accepting the imprecision, because a
+   verdict that misnames its cause sends an operator looking for a competing request that never
+   existed.
+
+9. **The apply path converts to `ReasonCode`.** The pilot chose this on 2026-09-04.
+   `pipeline.rs`'s four free string literals and `ApplyOutcome::Rejected`'s `String` become the
+   closed set, so an operator reads one vocabulary across the local log and the wire, and §7.2's
+   rule that a code is added in one place becomes true rather than aspirational.
+
+   **B1 carries it**, because B1 already touches `altcanton-view` to wire the checks.
+
+10. **The root hash goes on `pipeline.rs`'s `Transaction` node alone.** The pilot chose this on
+    2026-09-04. `commit.rs:92` serves `altcanton-ledger`'s `validate_and_commit`, which runs no
+    confirmation and has no root hash to write.
+
+    **This leaves two `Transaction` node shapes in the schema, and that is deliberate.** The
+    participant's node carries a root hash; Layer 1 and 2's does not. Adding a nullable field to
+    the older path would put a field there that nothing can ever fill. `docs/demo-cypher.md`
+    records the schema, so it changes with B2.
+
 ---
 
 ## 20. What is still not decided
@@ -1767,18 +1806,6 @@ design is newly written and unbuilt.**
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
 
-- **A store failure inside check 8 has no reason code, and PR B must settle which way it goes.**
-  `check_view_conflict` reports `conflict` today, and its own comment records that the code is
-  wrong for the case. Two ways out, and the pilot picks.
-
-  **Add a row to §7.2's table.** A `store_error` code separates a local fault from a real
-  conflict, so the mediator aggregates the two apart and a verdict names the true cause. It
-  costs a wire-visible code, a §16 test proving it reachable, and the §7.2 edit that §7.2's own
-  rule demands.
-
-  **Or accept the imprecision and say so.** It costs nothing to build and it leaves a verdict
-  that misnames its cause. An accept is only worth taking with the reason written beside the
-  code, because the next reader of `locks.rs:91` otherwise reads the comment as an open defect.
-
-  **This is not a §9 change either way.** Check 8's algorithm is right; only the code it reports
-  under is wrong.
+- **A store failure inside check 8 is settled**, by §19's eighth point: it stops the node and
+  raises no reason code. Check 8's algorithm was never in question; only the code it reported
+  under, and now it reports none.
