@@ -1068,10 +1068,17 @@ informee tree to it and the mediator subscribes under it, so one misspelling bet
 sends every informee tree nowhere and every transaction to a timeout. §7.1 says why the
 identifier cannot be derived from the party map.
 
-**The map is one source of truth, expressed once.** Each participant also takes `--parties`,
-so a test fixture and the demo both derive the two from one declaration rather than writing
-it twice. A mismatch between them is a misconfiguration the synchronizer reports at startup,
-because §5's stopgap cannot detect it later.
+**The map is one source of truth, expressed once.** Each participant also takes `--parties`
+(`altcanton-participant/src/config.rs:53`), so a test fixture and the demo both derive the two
+from one declaration rather than writing it twice.
+
+**An earlier revision of this section said the synchronizer reports a mismatch at startup. It
+cannot, and the sentence is withdrawn.** The two processes exchange no configuration. A
+participant subscribes by identifier, and `SequencerHandle::subscribe` learns a name and nothing
+else, so the synchronizer never sees a participant's party map and has nothing to compare. **The
+guarantee is that one declaration feeds both, and no check enforces it.** Closing the gap needs a
+participant to declare its parties when it subscribes, which is a wire change and therefore B2 at
+the earliest. Deriving both from one declaration is what prevents the mismatch until then.
 
 ---
 

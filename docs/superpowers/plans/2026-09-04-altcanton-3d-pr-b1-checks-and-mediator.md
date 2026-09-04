@@ -13,7 +13,9 @@
 ## Global Constraints
 
 - **The pin is exact.** `rust-toolchain.toml` names `1.97.1`. Do not bump it.
-- **No new dependency** without asking the pilot first. B1 needs none.
+- **No new third-party dependency** without asking the pilot first. B1 needs none. It does add one
+  workspace path dependency — `altcanton-validation` to `altcanton-participant`, in Task 3 — which
+  moves `Cargo.lock` and pulls in no new code from outside the repo.
 - **`cargo fmt` is not a gate.** Never reformat an existing line. Write a new line in the style of the file it joins.
 - **The suite runs in six groups, never one command.** Four need Docker, and two Docker groups at once produce `WaitContainer(StartupTimeout)` failures that read like code faults:
 
@@ -36,7 +38,9 @@ just test-contracts
 
 CLAUDE.md forbids creating source modules without the pilot's approval. This plan creates **one**: `crates/altcanton-participant/src/confirm.rs`. **Get the pilot's yes before Task 3.** Test files under `tests/` need no approval.
 
-**It goes in `altcanton-participant` and not in `altcanton-view`, and the dependency graph is why.** The pipeline needs an `Interpreter` for check 3. `altcanton-view` depends on `altcanton-model`, `altcanton-validation` and `altcanton-store`, and **not** on `altcanton-execution`, so putting it there adds an inter-crate dependency and pulls the wasm host into the crate that owns the store. `altcanton-participant` already depends on both, for the submission service. B2's two-phase apply loop lives in that crate's `run.rs` too, so the caller and the callee stay together.
+**It goes in `altcanton-participant` and not in `altcanton-view`, and the dependency graph is why.** The pipeline needs an `Interpreter` for check 3. `altcanton-view` depends on `altcanton-model`, `altcanton-validation` and `altcanton-store`, and **not** on `altcanton-execution`, so putting it there adds an inter-crate dependency and pulls the wasm host into the crate that owns the store. `altcanton-participant` already depends on `altcanton-execution`, for the submission service. It
+does **not** depend on `altcanton-validation` yet, so Task 3 adds that path dependency; that is one
+manifest line against pulling the wasm host into the store's crate. B2's two-phase apply loop lives in that crate's `run.rs` too, so the caller and the callee stay together.
 
 ## File Structure
 
@@ -47,7 +51,8 @@ CLAUDE.md forbids creating source modules without the pilot's approval. This pla
 | `crates/altcanton-validation/src/checks.rs` | Modify: check 7 stops propagating a store error as `Informees` |
 | `crates/altcanton-view/src/pipeline.rs` | Modify: `ApplyOutcome::Rejected` carries `ViewRejection` |
 | `crates/altcanton-participant/src/confirm.rs` | Create: §9's eight checks, in §9's order, over one envelope |
-| `crates/altcanton-participant/src/main.rs` | Modify: declare the new module |
+| `crates/altcanton-participant/src/lib.rs` | Modify: declare the new module beside the four it already declares |
+| `crates/altcanton-participant/Cargo.toml` | Modify: add the `altcanton-validation` path dependency |
 | `crates/altcanton-sync/src/config.rs` | Modify: §13's four settings |
 | `crates/altcanton-sync/src/mediator.rs` | Modify: the `run` loop that drives `Aggregator` |
 | `crates/altcanton-sync/src/main.rs` | Modify: spawn the mediator beside the sequencer |
@@ -58,20 +63,24 @@ CLAUDE.md forbids creating source modules without the pilot's approval. This pla
 
 §19 point 8. `check_view_conflict` reads the store to learn which consumed contracts this participant holds, and reports `ReasonCode::Conflict` when that read fails. Nothing conflicted; the store broke. A local fault must not reach the wire as a verdict reason.
 
-**The defect is not check 8's alone, and §19 point 8 named only check 8.** The plan-verification pass found at least two more:
+**The defect is not check 8's alone, and §19 point 8 named only check 8.** The plan-verification pass found two more:
 
 - `grounding.rs:133` maps a `StoreError` into `ViewRejection::new(ReasonCode::Grounding, ...)`, so a broken store makes this participant tell the mediator that a party's authority is ungrounded.
 - `checks.rs:111` maps the error from `action_roles` into `ReasonCode::Informees`, and `action_roles` reads through a `LedgerStore`.
 
 **Both are worse than check 8's version**, because grounding and informee rejections read as real faults of the transaction rather than of the node, and §18's third accept rests on the informee check meaning what it says.
 
-**So Task 1 is a sweep, not two spot fixes.** Audit every one of the eight checks that takes a `&dyn LedgerStore` — checks 4, 6, 7 and 8 — and for each ask whether a `StoreError` can reach a `ViewRejection`. Note that `checks.rs:70` and `:80` map a `Rejection` rather than a `StoreError`, and those are genuine rejections that must stay. **Report what the audit found before changing anything**: if the count is larger than three, that is worth the pilot knowing, because §19 point 8 was decided on the belief that this was one function's local wart.
+**Check 4 carries the same defect one layer down, and B1 leaves it alone deliberately.** `checks.rs:70` maps a `Rejection` and not a `StoreError`, which reads as though check 4 were clean. It is not. `consistency.rs:73` has already turned the `StoreError` into `RejectionReason::Inconsistent` before check 4 sees it, so a broken store reads as an inconsistent transaction. That conversion sits in Layer 1 code, which `altcanton-ledger::validate_and_commit` also calls, so changing it is a separate decision rather than part of this sweep. **The real count is four, and this task fixes three.** §19 point 8 was decided on the belief that this was one function's local wart, so the pilot should hear the number before Task 1 runs. Issue #58 is the nearest neighbour.
+
+**The audit is done; do not repeat it.** Four checks take a `&dyn LedgerStore` — 4, 6, 7 and 8 — and those four are the whole population. `checks.rs:80` maps a `Rejection` from `check_root_authorization`, which reads no store and stays as it is.
 
 **Files:**
-- Modify: `crates/altcanton-validation/src/locks.rs:91-110`
-- Modify: `crates/altcanton-validation/src/grounding.rs:68-70` and `:133`
-- Modify: `crates/altcanton-validation/src/checks.rs:91-111`, and check 4 if the audit finds it
-- Test: `crates/altcanton-validation/tests/locks.rs`, `tests/grounding.rs`, `tests/checks.rs`
+- Modify: `crates/altcanton-validation/src/locks.rs:91-110` — check 8.
+- Modify: `crates/altcanton-validation/src/grounding.rs:68`, `:77`, `:85` and `:133` — check 6. All three functions in the recursion return the doubled `Result`.
+- Modify: `crates/altcanton-validation/src/checks.rs:91-111` — check 7.
+- Test: three existing tests are rewritten. `crates/altcanton-validation/src/locks.rs`'s own `mod tests`, `crates/altcanton-validation/tests/grounding.rs`, and `crates/altcanton-validation/tests/view_checks.rs`.
+
+**There is no `tests/locks.rs` and no `tests/checks.rs`.** Check 8's tests live in `src/locks.rs`'s `mod tests`, which defines its own `FailingStore` at `src/locks.rs:147`. Check 7's tests live in `tests/view_checks.rs`, whose `FailingStore` sits at `:102`. `tests/grounding.rs` holds check 6's, with its fake at `:23`. All three fakes answer `StoreError::Backend("the back was consulted")`, and the rewritten assertions keep that string.
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
@@ -80,37 +89,42 @@ CLAUDE.md forbids creating source modules without the pilot's approval. This pla
   - `check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>`
   - `check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>`
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Rewrite the three tests that assert the old behaviour**
 
-Add to `crates/altcanton-validation/tests/locks.rs`. `FailingStore` is local to the test file, per the crate's own precedent.
+**All three tests already exist, and each asserts the reason code this task retires.** Rewrite them. Do not add new ones, and do not create a new test file. The suite's total does not move.
+
+`src/locks.rs`, `a_store_failure_reaches_the_caller_through_check_eight`. Its doc comment records the imprecision as known and accepted, and §19 point 8 retires that acceptance, so the comment goes with it:
 
 ```rust
-struct FailingStore;
-
-impl LedgerStore for FailingStore {
-    fn contract_info(&self, _id: &ContractId) -> Result<ContractInfo, StoreError> {
-        Err(StoreError::Backend("neo4j is down".into()))
+    /// Ruling 17, as §19 point 8 revised it: a failing store's error reaches the
+    /// caller as a `StoreError` and stops the node, rather than reaching the
+    /// mediator as a conflict that never happened.
+    #[test]
+    fn a_store_failure_in_check_eight_is_a_store_error_and_not_a_conflict() {
+        let err = check_view_conflict(&view_consuming("t"), &LockRegistry::new(), h(1), &FailingStore)
+            .expect_err("a broken store must not be reported as a view rejection");
+        assert!(matches!(err, StoreError::Backend(ref m) if m == "the back was consulted"));
     }
-}
-
-#[test]
-fn a_store_failure_in_check_eight_is_a_store_error_and_not_a_conflict() {
-    let view = one_consuming_exercise();
-    let locks = LockRegistry::new();
-    let err = check_view_conflict(&view, &locks, Hash([7; 32]), &FailingStore)
-        .expect_err("a broken store must not be reported as a view rejection");
-    assert!(matches!(err, StoreError::Backend(ref m) if m == "neo4j is down"));
-}
 ```
 
-- [ ] **Step 2: Run it and watch it fail**
+`tests/grounding.rs`'s `a_store_failure_while_walking_an_ancestor_is_rejected_by_check_six` and
+`tests/view_checks.rs`'s `a_store_error_while_recomputing_roles_is_rejected_by_check_seven` change
+the same way. Rename each `_is_rejected_by_check_n` to `_is_a_store_error_and_not_a_<code>`, swap
+`.unwrap_err()` for `.expect_err(...)`, and assert the `StoreError` in place of `err.code` and
+`err.detail`. **Keep each test's fixture exactly as it stands.** `tests/grounding.rs`'s comment
+explains why bob is the submitter in that fixture, and that reasoning is unaffected.
 
-Run: `cargo test -p altcanton-validation --test locks a_store_failure_in_check_eight -- --exact`
-Expected: FAIL to compile — `expect_err` on a `Result<(), ViewRejection>` yields a `ViewRejection`, not a `StoreError`.
+- [ ] **Step 2: Run them and watch them fail**
 
-- [ ] **Step 3: Change the signature**
+Run: `cargo test -p altcanton-validation`
+Expected: FAIL to compile, in all three files. `expect_err` on a `Result<(), ViewRejection>` yields
+a `ViewRejection`, which does not match `StoreError::Backend`.
 
-Replace the body of `check_view_conflict`. Delete the four-line comment above the `map_err` that explains borrowing `conflict`; §19 point 8 retires the reason it recorded.
+- [ ] **Step 3: Change check 8's signature**
+
+Replace the body of `check_view_conflict`. Delete the five-line comment above the `map_err`, which
+recorded borrowing `Conflict` as the nearest available code; §19 point 8 retires the reason it
+gives.
 
 ```rust
 /// §9's check 8. Reject a view consuming a contract this participant has already
@@ -136,47 +150,60 @@ pub fn check_view_conflict(v: &View, locks: &LockRegistry, root: Hash, store: &d
 
 - [ ] **Step 4: Do the same for check 6**
 
-`check_envelope_grounding`, `check_top` and `check_view` in `grounding.rs` all return
-`Result<Result<(), ViewRejection>, StoreError>`. At line 133 the `map_err` that turns a
-`StoreError` into a `Grounding` rejection becomes a plain `?`. Add the mirror test to
-`crates/altcanton-validation/tests/grounding.rs`:
+`check_envelope_grounding` (`:68`), `check_top` (`:77`) and `check_view` (`:85`) all return
+`Result<Result<(), ViewRejection>, StoreError>`, because the recursion carries the error out. At
+`:133` the `map_err` that turns a `StoreError` into a `Grounding` rejection becomes a plain `?`.
+Every `return Err(...)` in the three becomes `return Ok(Err(...))`, and each `?` on a recursive
+call becomes an explicit `if let Err(r) = ...? { return Ok(Err(r)); }`. **The `map_err` at `:97`
+stays**: it converts a `ReassemblyError`, not a `StoreError`, and the self-review below carries the
+open question about which code it should use.
 
-```rust
-#[test]
-fn a_store_failure_in_check_six_is_a_store_error_and_not_a_grounding_rejection() {
-    let env = an_envelope_needing_a_store_read();
-    let err = check_envelope_grounding(&env, &hosted(&["alice"]), &FailingStore)
-        .expect_err("a broken store must not read as ungrounded authority");
-    assert!(matches!(err, StoreError::Backend(ref m) if m == "neo4j is down"));
-}
-```
+- [ ] **Step 5: Do the same for check 7**
 
-- [ ] **Step 5: Fix the existing callers in both test files**
+`check_view_informees` (`checks.rs:91`) takes the same shape. The `map_err` at `:111` becomes a
+plain `?`. Every `return Err(...)` becomes `return Ok(Err(...))`, the trailing `Ok(())` becomes
+`Ok(Ok(()))`, and the `computed.ok_or_else(...)` line becomes a `match`, because `?` on the outer
+`Result` now means a store failure rather than an empty core.
 
-Every existing `check_view_conflict(...)` and `check_envelope_grounding(...)` call in
-`crates/altcanton-validation/tests/` gains a `.expect("the fake store never fails")` before its
-current assertion. Do not change what those tests assert.
+- [ ] **Step 6: Fix the callers whose store never fails**
 
-- [ ] **Step 6: Run the group**
+Every *other* call of the three functions takes a `FakeStore` that always succeeds, and gains
+`.expect("the fake store never fails")` before its current assertion. An
+`assert_eq!(check_view_informees(...), Ok(()))` becomes
+`assert_eq!(check_view_informees(...).expect("the fake store never fails"), Ok(()))`.
+
+**Do not apply this to the three tests Step 1 rewrote.** Their store fails by design, so `.expect`
+there panics and the test proves the opposite of what it says. Find every call with
+`rg -n "check_view_conflict|check_envelope_grounding|check_view_informees" crates/altcanton-validation/`;
+`tests/view_checks.rs` and `tests/grounding.rs` hold most of them. Do not change what any of these
+tests assert.
+
+- [ ] **Step 7: Run the group**
 
 Run: `cargo test -p altcanton-validation`
-Expected: every test passes, two more than before.
+Expected: every test passes, and the count is **unchanged from the baseline**. Three tests were
+rewritten and none was added, so a count that moved means something else changed.
 
-- [ ] **Step 7: Prove every new test can fail, one at a time**
+- [ ] **Step 8: Prove every rewritten test can fail, one at a time**
 
-Restore each `map_err` in turn and run the whole group. **Each restored `map_err` must turn its
-own test red and no other.** A restored `map_err` that reddens two tests means one test is
-reaching a check it was not written for; a restored `map_err` that reddens none means that check
-has no test and the sweep missed it. This is the per-path discipline CLAUDE.md names: a test per
-outcome passes while a whole path writes nothing.
+Restore each of the three `map_err`s in turn and run the whole group. **Each restored `map_err`
+must turn its own test red and no other.** A restored `map_err` that reddens two tests means one
+test is reaching a check it was not written for; one that reddens none means that check has no test
+and the sweep missed it. This is the per-path discipline CLAUDE.md names: a test per outcome passes
+while a whole path writes nothing.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add crates/altcanton-validation/src/locks.rs crates/altcanton-validation/src/grounding.rs \
-        crates/altcanton-validation/tests/locks.rs crates/altcanton-validation/tests/grounding.rs
-git commit -m "Stop checks 6 and 8 reporting a broken store as a rejection"
+        crates/altcanton-validation/src/checks.rs \
+        crates/altcanton-validation/tests/grounding.rs \
+        crates/altcanton-validation/tests/view_checks.rs
+git commit -m "Stop checks 6, 7 and 8 reporting a broken store as a rejection"
 ```
+
+**Stage by name and read the list back.** `src/locks.rs` carries both the change and its test, so
+it appears once. `checks.rs` is the file an earlier revision of this task left out of every step.
 
 ---
 
@@ -264,7 +291,12 @@ And the duplicate-contract site:
 
 - [ ] **Step 5: Fix every reader**
 
-`rg -n "ApplyOutcome::Rejected" crates/` finds them. In `altcanton-participant/src/run.rs` and its tests, a match arm binding a `String` now binds a `ViewRejection`; `%r` still works because `ViewRejection` implements `Display` as `"{code}: {detail}"`. **That changes one logged string's shape**, so update any test asserting on the old text rather than loosening the assertion.
+`rg -n "ApplyOutcome::Rejected" crates/` finds four files: `altcanton-view/src/pipeline.rs`,
+`altcanton-view/tests/pipeline.rs`, `altcanton-participant/src/run.rs` and
+**`altcanton-participant/src/submission.rs`**. A match arm binding a `String` now binds a
+`ViewRejection`; `%r` still works, because `ViewRejection` implements `Display` as
+`"{code}: {detail}"`. **That changes one logged string's shape**, so update any test asserting on
+the old text rather than loosening the assertion.
 
 - [ ] **Step 6: Run both groups**
 
@@ -278,7 +310,8 @@ Change the `RootAuthorization` arm to `ReasonCode::Consistency`. Run the test. E
 - [ ] **Step 8: Commit**
 
 ```bash
-git add crates/altcanton-view/src/pipeline.rs crates/altcanton-view/tests/pipeline.rs crates/altcanton-participant/src/run.rs
+git add crates/altcanton-view/src/pipeline.rs crates/altcanton-view/tests/pipeline.rs \
+        crates/altcanton-participant/src/run.rs crates/altcanton-participant/src/submission.rs
 git commit -m "Key the apply path on ReasonCode, not free strings"
 ```
 
@@ -290,13 +323,62 @@ git commit -m "Key the apply path on ReasonCode, not free strings"
 
 §9 fixes an order and nothing enforces it. **`grounding.rs:60-67` states the requirement in its own words** and ends "Nothing here enforces the ordering": check 7 must have passed for every view in the envelope, because check 6 reads a held ancestor's *declared* informees and never recomputes them. Run check 6 first and a mis-declared informee list grounds a party the view's content never confirmed. This task is the enforcement that comment asks for.
 
+**BLOCKER — the verdict list is per top view, and the mediator awaits one per view.** A reviewer
+must settle this before Task 3 starts, because it decides the shape of `validate_envelope`'s
+return.
+
+`informee_tree` (`informee.rs:41`) says in its own words that **every view in the transaction
+appears**, and `push_view` recurses into `v.subviews`. `Aggregator::start` builds its `confirming`
+map from `tree.views`, so the mediator awaits a confirmation for every subview hash as well as
+every root's. The sketch below produces one `ViewVerdict` per entry in `env.tops` and none for a
+subview. A participant answering from that list would leave every subview hash unanswered, and
+every transaction carrying a subview would sit until the deadline and settle as a `Timeout` — a
+rejection naming the recipient's silence rather than anything about the transaction.
+
+**No test in this plan would catch it.** `a_two_view_envelope` builds two *top* views and
+Task 5's `a_one_party_view` builds one view with no subview at all. This is the fixture trap
+`CLAUDE.md` records: a message the fixture never builds is a path no round trip covers.
+
+**Check 7 has the same root cause.** `check_view_informees` does not recurse — `checks.rs` never
+mentions `subviews` — so calling it once per top leaves every subview's declared informee set and
+threshold unchecked. §9 says the eight checks run *per view*, and §18's third accept rests on
+check 7 meaning what it says.
+
+**The other checks are already whole-subtree, and must not be re-run per view.** `check_seeds_and_ids`
+recurses (`seeds.rs:58`), `check_view_conformance` compares against the subtree the view and its
+subviews reassemble into, checks 4 and 5 take `v.subtree()`, `check_envelope_grounding` recurses,
+and `check_view_conflict` recurses through `collect_consumed` (`locks.rs:86`). Running any of them
+again per view would report one failure many times.
+
+**Two ways out, and the pilot picks one:**
+
+1. **Walk the tree for the verdict list.** `validate_envelope` returns one `ViewVerdict` per view,
+   in `informee_tree`'s order, so the two lists agree by construction. Check 7 runs per view. Each
+   whole-subtree check runs once per top and its answer folds into every view in that subtree.
+   Recommended: the informee tree already exists and is tested, and §9 already says "per view".
+2. **Answer per top view and narrow the informee tree to match.** That changes §6 and §10 rather
+   than this task, and it gives up per-view verdicts, which §11 needs to keep a failed view's
+   passing siblings.
+
+**Task 3's fixtures must carry a subview either way**, or neither option is measurable.
+
 **Files:**
 - Create: `crates/altcanton-participant/src/confirm.rs`
-- Modify: `crates/altcanton-participant/src/main.rs`
+- Modify: `crates/altcanton-participant/src/lib.rs` — declare the module beside the four it already declares
+- Modify: `crates/altcanton-participant/Cargo.toml` — add the `altcanton-validation` path dependency
 - Test: `crates/altcanton-participant/tests/confirm.rs`
 
+**`altcanton-participant` does not depend on `altcanton-validation` today.** Its manifest names
+`altcanton-proto`, `altcanton-model`, `altcanton-view`, `altcanton-execution` and
+`altcanton-store`, and no file in the crate mentions `altcanton_validation`. This module imports it
+directly, so the manifest gains
+`altcanton-validation = { path = "../altcanton-validation" }` and `Cargo.lock` moves with it. It is
+a workspace path dependency and not a third-party crate, so the Global Constraint above does not
+apply.
+
 **Interfaces:**
-- Consumes: Task 1's `check_view_conflict` signature.
+- Consumes: all three of Task 1's signatures — `check_view_conflict`, `check_envelope_grounding`
+  and `check_view_informees` — each returning `Result<Result<(), ViewRejection>, StoreError>`.
 - Produces:
 
 ```rust
@@ -313,13 +395,56 @@ pub fn validate_envelope(
 
 B2's two-phase apply loop calls exactly this and answers the mediator from the `Vec<ViewVerdict>`.
 
-**This test file needs no Neo4j container.** It builds a local fake `LedgerStore`, the way `altcanton-validation`'s own tests do, so it stays out of the one-thread Docker constraint that `apply_loop.rs` imposes on this crate.
+**This test file needs no Neo4j container**, but it does need the wasm fixtures. It builds a local
+fake `LedgerStore`, the way `altcanton-validation`'s own tests do, so no test in it starts a
+container. **Check 3 runs an interpreter, so the file needs `just build-contracts` to have run**,
+and its envelope's code refs must name a component the registry holds. `apply_loop.rs:18` and
+`submission_events.rs:33` both load
+`../altcanton-execution/tests/fixtures/counter.wasm` through `ComponentRegistry::new`; follow
+them, and note in the file's header comment that it needs the fixtures, as
+`submission_events.rs` does.
+
+**The file is still run at one thread**, because `cargo test -p altcanton-participant` runs the
+whole crate and `apply_loop.rs` starts a Neo4j container per test. Being container-free makes this
+file fast, not independently parallel.
+
+**`Interpreter` is not `Send`** — `submission.rs:239` records why — so every test here is a plain
+`#[test]` and never a `#[tokio::test]`.
 
 - [ ] **Step 1: Write the failing tests**
 
-`crates/altcanton-participant/tests/confirm.rs`. Six tests, one per orderable property. `envelope_for` builds a real envelope, so no fixture is hand-rolled.
+`crates/altcanton-participant/tests/confirm.rs`. `envelope_for` builds a real envelope, so no
+fixture is hand-rolled. The first two tests below answer the blocker above and only make sense
+once the pilot has settled it; the rest are one per orderable property.
 
 ```rust
+/// **Every fixture here carries a subview**, per the blocker above: a flat
+/// envelope cannot show whether the verdict list matches what the mediator
+/// awaits, and cannot reach check 7's per-view recomputation.
+#[test]
+fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
+    let (env, interp, store) = a_two_view_envelope();
+    let tree = informee_tree(&env.tops.iter().map(|t| t.view.clone()).collect::<Vec<_>>(),
+        &env.submitters);
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    let answered: Vec<Hash> = out.iter().map(|v| v.view_hash).collect();
+    let awaited: Vec<Hash> = tree.views.iter().map(|v| v.view_hash).collect();
+    assert_eq!(answered, awaited, "a view the mediator awaits has no verdict");
+}
+
+#[test]
+fn a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone() {
+    let (mut env, interp, store) = a_two_view_envelope();
+    env.tops[0].view.subviews[0].view.informees.push(
+        Informee { party: p("mallory"), role: Role::Confirming });
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    let bad = &out[1];
+    assert_eq!(bad.outcome.as_ref().unwrap_err().code, ReasonCode::Informees);
+    assert!(out[0].outcome.is_ok(), "the parent view is not at fault");
+}
+
 #[test]
 fn a_whole_valid_envelope_passes_every_check() {
     let (env, interp, store) = a_two_view_envelope();
@@ -398,7 +523,7 @@ use altcanton_model::PartyId;
 use altcanton_validation::{check_envelope_grounding, check_inclusion, check_seeds_and_ids,
     check_view_conflict, check_view_consistency, check_view_informees,
     check_view_root_authorization, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
-    ViewEnvelope, ViewRejection};
+    View, ViewEnvelope, ViewRejection};
 use altcanton_validation::hash::view_hash;
 use std::collections::BTreeSet;
 
@@ -456,7 +581,11 @@ pub fn validate_envelope(
 }
 ```
 
-**Note for the implementer:** `check_envelope_grounding` returns `Result<(), ViewRejection>` today, one answer for the whole envelope. Task 3 needs it per view only if a plan reviewer decides a grounded envelope can have one bad view; §9 treats grounding as an envelope property, so fold the single answer into every view's outcome and say so in the comment.
+**Note for the implementer:** `check_envelope_grounding` answers once for the whole envelope, and
+Task 1 gives it the doubled `Result` this snippet calls with `?`. §9 treats grounding as an
+envelope property, so fold the single answer into every view's outcome and say so in the comment.
+It would need a per-view answer only if a reviewer decides a grounded envelope can hold one bad
+view, which the self-review below puts to the reviewer.
 
 - [ ] **Step 4: Write the per-view half**
 
@@ -492,28 +621,34 @@ fn up_to_check_seven(
     }
     // 7. Informees. Check 6 in the caller depends on this having passed for
     //    every view, which is what `grounding.rs`'s precondition comment asks.
-    if let Err(r) = check_view_informees(v, &subtree, store) { return Ok(Err(r)); }
+    //    The `?` is Task 1's: a store failure leaves, a rejection is the inner
+    //    `Result`.
+    if let Err(r) = check_view_informees(v, &subtree, store)? { return Ok(Err(r)); }
     Ok(Ok(()))
 }
 ```
 
-**`check_view_informees` and `check_view_consistency` take `&dyn LedgerStore` and may fail on a
-broken store.** Confirm what they do with a `StoreError` before writing this: if either maps one
-into a `ViewRejection`, it carries Task 1's defect too, and Task 1 grows again rather than this
-task working around it.
+**The two store-reading calls in this function look alike and are not.** Task 1 gives
+`check_view_informees` the doubled `Result`, so its call takes a `?` before the `if let`.
+`check_view_consistency` keeps `Result<(), ViewRejection>`, because Task 1 defers check 4 — its
+`StoreError` is converted a layer down in Layer 1 code, which `altcanton-ledger` also calls. So
+check 4's line has no `?` and a broken store still reads as an inconsistent transaction on that one
+path. **That is the deferred quarter of Task 1's sweep, and it is live here.** Do not "fix" it in
+this task by adding a `?`; the signature does not have one to give.
 
 - [ ] **Step 5: Declare the module**
 
-`altcanton-participant` is a binary crate, so add to `crates/altcanton-participant/src/main.rs`
-beside its existing `mod` lines:
+**The crate already has both targets.** `crates/altcanton-participant/src/lib.rs` declares
+`client`, `config`, `run` and `submission`, and `src/main.rs` holds no `mod` line at all — it
+`use`s the library. So the declaration goes in `lib.rs`, beside the other four:
 
 ```rust
 pub mod confirm;
 ```
 
-An integration test under `tests/` reaches it only through the crate's library target. **If this
-crate has no `[lib]`, add one** naming `src/lib.rs` that re-exports `confirm`, `run` and
-`submission` — and get the pilot's yes for that file first, under the same rule as `confirm.rs`.
+Declaring it in `main.rs` instead would put the module in the binary target alone, where
+`tests/confirm.rs` cannot reach it. No second source file is needed, and the "New source files"
+rule still counts one.
 
 - [ ] **Step 6: Run the group**
 
@@ -521,7 +656,32 @@ Run: `cargo test -p altcanton-participant -- --test-threads=1`
 Expected: all six new tests pass. One thread, because this crate's `apply_loop.rs` starts a Neo4j
 container per test.
 
-- [ ] **Step 7: Prove the ordering is load-bearing**
+- [ ] **Step 7: Prove every one of the eight checks is wired**
+
+**Step 1's six tests reach four checks: 1, 2, 6 and 8.** Nothing in them fails conformance,
+consistency, root authorization or informees, so deleting the line that calls check 3, 4, 5 or 7
+from `up_to_check_seven` leaves the whole file green. This task wires eight checks, and a test per
+*outcome* is not a test per *path* — the defect that recurred five times on 3d's first branch.
+
+Delete each of the eight call lines in turn and run
+`cargo test -p altcanton-participant --test confirm -- --test-threads=1`. **Each deletion must
+redden at least one test, and the task is not done until all eight do.** Restore the line, then add
+a test for each check whose deletion changed nothing. The four that need one today:
+
+- **check 3**, an envelope whose core action does not re-interpret to what it claims. Assert
+  `ReasonCode::Conformance`.
+- **check 4**, a view consuming a contract this participant's store already holds as archived.
+  Assert `ReasonCode::Consistency`.
+- **check 5**, a root view whose submitters do not authorize its root action. Assert
+  `ReasonCode::RootAuthorization`. Use a root view, since a non-root one skips this check by
+  design, and that skip deserves its own test too.
+- **check 7**, a view whose declared informee list disagrees with its core. Assert
+  `ReasonCode::Informees`.
+
+`tests/view_checks.rs` and `tests/grounding.rs` already build fixtures that fail checks 4, 5 and 7
+one at a time, so lift those rather than inventing new ones.
+
+- [ ] **Step 8: Prove the ordering is load-bearing**
 
 Move the grounding call above the per-view loop. Run
 `cargo test -p altcanton-participant --test confirm -- --test-threads=1`. **If nothing goes red,
@@ -529,10 +689,11 @@ the ordering has no test and this task is not done** — add one whose envelope 
 and assert it reports `informees`. That test is the whole reason this task exists, because
 `grounding.rs`'s comment says nothing else enforces it. Restore the order either way.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add crates/altcanton-participant/src/confirm.rs crates/altcanton-participant/src/main.rs \
+git add crates/altcanton-participant/src/confirm.rs crates/altcanton-participant/src/lib.rs \
+        crates/altcanton-participant/Cargo.toml Cargo.lock \
         crates/altcanton-participant/tests/confirm.rs
 git commit -m "Run section 9's eight checks in the order section 9 fixes"
 ```
@@ -546,7 +707,8 @@ git commit -m "Run section 9's eight checks in the order section 9 fixes"
 - Test: `crates/altcanton-sync/tests/config.rs`
 
 **Interfaces:**
-- Produces: `SyncConfig { listen: String, parties: Topology, deadline_offset: u64, deadline_backstop_ms: u64, mediator: String }`. Task 5 reads all but `listen`.
+- Produces: `SyncConfig { listen: String, parties: Topology, deadline_offset: u64, deadline_backstop_ms: u64, mediator: String }`.
+- Produces: `MediatorConfig { mediator: String, parties: Topology, deadline_offset: u64, deadline_backstop_ms: u64 }`, and `SyncConfig::mediator_config(&self) -> MediatorConfig`. **Task 5 consumes this type, and nothing defines it today.** `Aggregator::on_response` takes a `&Topology` and `Aggregator::start` takes the offset and the backstop, so the mediator's loop needs all four of these and none of `listen`. Deriving a second struct rather than passing `&SyncConfig` keeps the mediator ignorant of the listen address it must never bind.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -573,7 +735,20 @@ fn parties_are_required() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000"].map(String::from)).unwrap_err();
     assert!(err.contains("--parties"), "{err}");
 }
+
+/// §7.1 reserves `synchronizer` for the sequencer's own events. A mediator
+/// subscribing under it would receive the sequencer's traffic and the sequencer
+/// would answer to a name two actors hold.
+#[test]
+fn the_reserved_synchronizer_identifier_is_refused() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+        "--mediator", "synchronizer"].map(String::from)).unwrap_err();
+    assert!(err.contains("synchronizer"), "{err}");
+}
 ```
+
+**The reserved name is `SYNCHRONIZER` in `sequencer.rs:27`, whose value is the lowercase string
+`"synchronizer"`.** Compare against the constant, never against a literal spelled again here.
 
 - [ ] **Step 2: Run and watch them fail**
 
@@ -606,9 +781,13 @@ Parse `--parties alice=p1,bob=p2` into a `Topology`, `--deadline-offset` (defaul
 Run: `cargo test -p altcanton-sync`
 Expected: green.
 
-- [ ] **Step 5: Prove the collision guard can fail**
+- [ ] **Step 5: Prove each guard can fail, one at a time**
 
-Delete the collision check. Run the tests. Expected: `a_mediator_name_colliding_with_a_participant_is_refused` fails and nothing else does. Restore.
+Delete the participant-collision check. Expected:
+`a_mediator_name_colliding_with_a_participant_is_refused` fails and nothing else does. Restore.
+Then delete the reserved-name check. Expected: `the_reserved_synchronizer_identifier_is_refused`
+fails and nothing else does. Restore. **Two guards need two deletions**: one guard that rejects
+both names would leave the second test passing for the first guard's reason.
 
 - [ ] **Step 6: Commit**
 
@@ -691,19 +870,47 @@ Append to `mediator.rs`. Keep every existing item unchanged.
 pub async fn run(handle: SequencerHandle, cfg: MediatorConfig) {
     let mut inbox = handle.subscribe(cfg.mediator.clone()).await;
     let mut live: BTreeMap<Hash, Aggregator> = BTreeMap::new();
-    while let Some(msg) = inbox.recv().await {
-        // Every live aggregation sees every sequence, which is what makes §10's
-        // sequence deadline fire on a network that is still moving.
-        for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
-        for env in &msg.envelopes {
-            handle_payload(&handle, &cfg, &mut live, &msg, &env.payload).await;
+    // §13 names four settings and no tick, so the tick derives from the
+    // backstop rather than becoming a fifth one a deployment can mis-set.
+    let mut tick = tokio::time::interval(
+        Duration::from_millis((cfg.deadline_backstop_ms / 10).max(10)));
+    loop {
+        tokio::select! {
+            msg = inbox.recv() => {
+                let Some(msg) = msg else { break };
+                // Every live aggregation sees every sequence, which is what makes
+                // §10's sequence deadline fire on a network that is still moving.
+                for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
+                for env in &msg.envelopes {
+                    handle_payload(&handle, &cfg, &mut live, &msg, &env.payload).await;
+                }
+            }
+            // §13's wall-clock backstop. `on_sequence` cannot fire on a silent
+            // network, and a silent network is the only case the backstop is for.
+            _ = tick.tick() => {
+                let now = now_ms();
+                for agg in live.values_mut() { agg.on_clock(now); }
+            }
         }
         settle_finished(&handle, &mut live).await;
     }
 }
 ```
 
-`handle_payload` tries `decode_informee_tree_bytes` first and `decode_confirmation_response_bytes(payload, &msg.sender)` second. A tree runs `check_tree`; a failure submits a reject verdict at once and starts no aggregation. A response runs `on_response` and writes one warning per `Ignored`. **A payload that decodes as neither gets one warning and is dropped** — the mediator's inbox is addressed, but B1 cannot assume no other traffic reaches it.
+`handle_payload` tries `decode_informee_tree_bytes` first and `decode_confirmation_response_bytes(payload, &msg.sender)` second. A tree runs `check_tree`; a failure submits a reject verdict at once and starts no aggregation. A tree that passes calls `Aggregator::start(&cfg.mediator, tree, msg.sequence, cfg.deadline_offset, now_ms(), cfg.deadline_backstop_ms)`. A response runs `on_response(&r, &cfg.parties)` — **it needs the `Topology`, which is why `MediatorConfig` carries one** — and writes one warning per `Ignored`. **A payload that decodes as neither gets one warning and is dropped**: the mediator's inbox is addressed, but B1 cannot assume no other traffic reaches it.
+
+**The timer is new, and so is the clock.** `altcanton-sync` names no `SystemTime`, `Instant` or
+`tokio::time` anywhere today, and `Aggregator` takes `now` and `backstop` as opaque `u64`s that it
+only adds and compares. Task 4 configures `deadline_backstop_ms` in milliseconds, so `now_ms()`
+must read the same scale: `SystemTime::now().duration_since(UNIX_EPOCH)` as saturating
+milliseconds. Write it once in `mediator.rs` and call it from both places above, so `deadline_at`
+and the tick can never come from two different clocks.
+
+**Without the tick arm, `deadline_backstop_ms` has no consumer at all.** A loop that wakes only on
+`inbox.recv()` never calls `on_clock`, so the backstop cannot fire in exactly the case its own doc
+comment says it exists for, and Task 4 configures a setting nothing reads. **A reviewer should
+choose between the tick arm above and dropping `deadline_backstop_ms` from Task 4 until B2.**
+Shipping the setting without the timer is the one option that is wrong on its own terms.
 
 - [ ] **Step 4: Spawn it from `main`**
 
@@ -723,6 +930,12 @@ Expected: green, both new tests passing.
 
 Delete the `check_tree` call. Expected: `a_malformed_tree_is_rejected_without_waiting_for_a_response` goes red and the other does not. Restore. Then make `on_response` a no-op. Expected: the approve test times out or fails, and the malformed one does not. Restore.
 
+**Then delete the `tick.tick()` arm.** If nothing goes red, the backstop has no test. Add one that
+starts an aggregation, sends no response and sends no further traffic, then asserts a `Timeout`
+verdict arrives. Give that test a low `deadline_backstop_ms` so it does not wait thirty seconds. A
+test that advances the sequence instead proves `on_sequence`, which the first test already covers,
+and leaves the backstop unproven.
+
 - [ ] **Step 7: Commit**
 
 ```bash
@@ -741,7 +954,8 @@ No code. This is the evidence the repo's no-CI rule requires, and a PR without i
 - [ ] **Step 2: Sum with the whole-line pattern**
 
 Run: `grep -hoE '^test result: ok\. [0-9]+ passed' log*.txt | grep -oE '[0-9]+' | paste -sd+ - | bc`
-Record the total and each group's count. The `b791628` baseline is 556.
+Record the total and each group's count. The baseline is 556, measured at `b791628`. This branch is based on `1851322`, whose two
+extra commits add a permission list and documents and no test, so 556 still stands.
 
 - [ ] **Step 3: Check for an inflated sum**
 
@@ -760,7 +974,9 @@ B1 changes no participant decision, so its narration and outcomes must match a r
 
 - [ ] **Step 6: Regenerate the sabotage table**
 
-Run: `just sabotage`. B1 adds tests to `altcanton-view`, `altcanton-sync` and `altcanton-validation`, none of which calls `create_args` or `exercise_args`, so no cell should move. **Confirm that rather than assuming it**, and never edit a cell by hand. Do not run it while another session holds the checkout.
+Run: `just sabotage`. B1 adds tests to `altcanton-participant`, `altcanton-view` and
+`altcanton-sync`, and rewrites three in `altcanton-validation`. None of them calls `create_args` or
+`exercise_args`, so no cell should move. **Confirm that rather than assuming it**, and never edit a cell by hand. Do not run it while another session holds the checkout.
 
 - [ ] **Step 7: Write the PR body**
 
@@ -772,8 +988,22 @@ Cover what changed, why, how it was tested with the counts above, and the key de
 
 **Spec coverage.** B1 covers PR B items 2 (§9's order, Task 3), 4 (the mediator in the synchronizer, Task 5) and 8 (§13's settings, Task 4), plus §19 points 8 and 9 (Tasks 1 and 2). **B2 carries items 1, 3, 5, 6, 7, 9 and 10** — the submitter, the reason-code mapping for `InclusionError` and `SeedError`, the two-phase apply loop, `ApplyOutcome`'s partly-applied case, the root hash on the `Transaction` node, the demo's verdict narration, and §16's privacy test.
 
-**Two things a reviewer should push on.**
+**Three things a reviewer should push on.**
+
+Task 1's sweep is three of four. Check 4 turns a `StoreError` into an `Inconsistent` rejection at
+`consistency.rs:73`, a layer below the check itself, in Layer 1 code that
+`altcanton-ledger::validate_and_commit` also calls. §19 point 8 was decided believing check 8 was
+the only instance. The count is four. B1 fixes three and leaves check 4 for a decision that has to
+weigh Layer 1's callers, and Task 3's `up_to_check_seven` calls the unfixed one.
 
 `check_envelope_grounding` answers per envelope, and Task 3 folds one answer into every view. So one ungrounded party fails every view in the envelope, including views it has nothing to do with. §11 has a participant keep a failed view's passing siblings, and this coarse answer works against that. If a reviewer decides grounding must answer per view, that function's signature changes and Task 3 grows.
 
-`ReasonCode` has no row for a reassembly failure. Task 3 reports `ViewHash` for a `ReassemblyError`, which is the nearest existing code and is not exactly right. It is the same shape as the store-failure question §19 point 8 just settled, and it deserves the same treatment before B1 merges.
+`ReasonCode` has no row for a reassembly failure, **and the tree already answers the question two
+different ways.** `grounding.rs:97` maps a `ReassemblyError` to `ReasonCode::Conformance`, and
+Task 3's `up_to_check_seven` maps the same error to `ReasonCode::ViewHash`. One condition, two
+codes, in one pipeline: whichever check reaches the malformed view first decides what the mediator
+is told. Neither code is right — a view that does not reassemble failed neither its hash nor its
+conformance check, because neither ran. This is the same shape as the store-failure question §19
+point 8 settled, and it wants the same treatment before B1 merges: either both sites use one
+existing code, or §7.2 gains a row. **The pilot decides, and Task 3 cannot start until one of the
+two is chosen**, because the answer is the value one of its own tests asserts.
