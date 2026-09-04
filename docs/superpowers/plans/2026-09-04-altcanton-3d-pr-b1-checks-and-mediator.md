@@ -10,6 +10,27 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`. Read §3A first — it says what already landed. Then §9, §10, §11, §13 and §19 points 7 to 10.
 
+## Decisions the pilot owes before this plan runs
+
+Four, each raised by a verification round and each recorded where it bites. Nothing here is a
+wording question; every one changes what gets built.
+
+1. **The verdict list's shape, before Task 3.** The mediator awaits a confirmation for every view,
+   subviews included, and the sketched `validate_envelope` answers only for top views. Walk the
+   tree, or narrow the informee tree. Task 3 carries both options and recommends the walk.
+2. **The reason code for a view that does not reassemble, before Task 3.** `grounding.rs:97` says
+   `Conformance` and Task 3 says `ViewHash`, for one condition. Pick one, or add a §7.2 row. A
+   test asserts whichever value is chosen.
+3. **Whether the new module may be created, before Task 3.** `crates/altcanton-participant/src/confirm.rs`,
+   under CLAUDE.md's rule. No second source file is needed.
+4. **The wall-clock backstop, before Task 4.** Either Task 5's loop gains the tick that calls
+   `on_clock`, or Task 4 drops `deadline_backstop_ms` until B2. Configuring it without the tick
+   ships a setting nothing reads.
+
+**Task 1 also owes the pilot a number rather than a decision.** §19 point 8 was settled believing
+check 8 was the only place a `StoreError` becomes a rejection. It is four places. Task 1 fixes
+three and says why the fourth waits.
+
 ## Global Constraints
 
 - **The pin is exact.** `rust-toolchain.toml` names `1.97.1`. Do not bump it.
@@ -807,7 +828,14 @@ git commit -m "Give the synchronizer section 13's four settings"
 
 **Interfaces:**
 - Consumes: Task 4's `SyncConfig`.
-- Produces: `pub async fn run(handle: SequencerHandle, cfg: MediatorConfig)`, spawned by `main`.
+- Produces: `pub async fn run(handle: SequencerHandle, cfg: MediatorConfig, inbox: mpsc::Receiver<SequencedMessage>)`, spawned by `main` **after** the caller has subscribed.
+
+**The inbox is an argument, and that is not a style choice.** `run.rs:27` states the rule this
+crate already follows: a caller that must not miss a message subscribes first and spawns the loop
+second, because delivery is live-only and a message missed is a message gone. A `run` that
+subscribes inside the spawned future re-opens exactly that race — `tokio::spawn` returns before the
+future has run, so a submit that follows can be sequenced and delivered before the mediator is on
+the subscriber list. `apply_loop.rs:70` pins the same ordering for the participant.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -816,7 +844,11 @@ git commit -m "Give the synchronizer section 13's four settings"
 async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
     let handle = SequencerHandle::spawn(1024);
     let mut alice = handle.subscribe("p1".into()).await;
-    tokio::spawn(mediator::run(handle.clone(), test_config()));
+    // Subscribe, then spawn. `run.rs:27` says why: delivery is live-only, so a
+    // tree submitted before the mediator is on the list is a tree it never sees.
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
     let tree = informee_tree(&[a_one_party_view()], &[PartyId("alice".into())]);
     handle.submit("p1".into(),
@@ -837,7 +869,9 @@ async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
 async fn a_malformed_tree_is_rejected_without_waiting_for_a_response() {
     let handle = SequencerHandle::spawn(1024);
     let mut alice = handle.subscribe("p1".into()).await;
-    tokio::spawn(mediator::run(handle.clone(), test_config()));
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
     let mut tree = informee_tree(&[a_one_party_view()], &[PartyId("alice".into())]);
     tree.views[0].threshold += 1;
@@ -867,8 +901,9 @@ Append to `mediator.rs`. Keep every existing item unchanged.
 /// **The verdict broadcasts.** §7.1's addressed delivery narrows a confirmation
 /// request; a verdict is for everyone who held a view, and the mediator holds no
 /// recipient list. B2 may narrow it once the submitter's recipient set exists.
-pub async fn run(handle: SequencerHandle, cfg: MediatorConfig) {
-    let mut inbox = handle.subscribe(cfg.mediator.clone()).await;
+pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
+    mut inbox: mpsc::Receiver<SequencedMessage>)
+{
     let mut live: BTreeMap<Hash, Aggregator> = BTreeMap::new();
     // §13 names four settings and no tick, so the tick derives from the
     // backstop rather than becoming a fifth one a deployment can mis-set.
@@ -917,9 +952,14 @@ Shipping the setting without the timer is the one option that is wrong on its ow
 In `crates/altcanton-sync/src/main.rs`, after `let handle = SequencerHandle::spawn(1024);`:
 
 ```rust
-    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg.mediator_config()));
+    let mediator_cfg = cfg.mediator_config();
+    let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
 ```
+
+**The event comes after the subscription and before the spawn**, so a log line saying the mediator
+subscribed is written only once it has. The earlier order logged it before either had happened.
 
 - [ ] **Step 5: Run the group**
 
@@ -988,7 +1028,8 @@ Cover what changed, why, how it was tested with the counts above, and the key de
 
 **Spec coverage.** B1 covers PR B items 2 (§9's order, Task 3), 4 (the mediator in the synchronizer, Task 5) and 8 (§13's settings, Task 4), plus §19 points 8 and 9 (Tasks 1 and 2). **B2 carries items 1, 3, 5, 6, 7, 9 and 10** — the submitter, the reason-code mapping for `InclusionError` and `SeedError`, the two-phase apply loop, `ApplyOutcome`'s partly-applied case, the root hash on the `Transaction` node, the demo's verdict narration, and §16's privacy test.
 
-**Three things a reviewer should push on.**
+**Four decisions sit in "Decisions the pilot owes" above.** The three paragraphs here are the
+arguments behind two of them, plus the count Task 1 owes.
 
 Task 1's sweep is three of four. Check 4 turns a `StoreError` into an `Inconsistent` rejection at
 `consistency.rs:73`, a layer below the check itself, in Layer 1 code that
@@ -996,7 +1037,13 @@ Task 1's sweep is three of four. Check 4 turns a `StoreError` into an `Inconsist
 the only instance. The count is four. B1 fixes three and leaves check 4 for a decision that has to
 weigh Layer 1's callers, and Task 3's `up_to_check_seven` calls the unfixed one.
 
-`check_envelope_grounding` answers per envelope, and Task 3 folds one answer into every view. So one ungrounded party fails every view in the envelope, including views it has nothing to do with. §11 has a participant keep a failed view's passing siblings, and this coarse answer works against that. If a reviewer decides grounding must answer per view, that function's signature changes and Task 3 grows.
+`check_envelope_grounding` answers per envelope, and Task 3 folds one answer into every view. So
+one ungrounded party fails every view in the envelope, including views it has nothing to do with.
+§11 has a participant keep a failed view's passing siblings, and this coarse answer works against
+that. If a reviewer decides grounding must answer per view, that function's signature changes and
+Task 3 grows. **This is the same conversation as decision 1**: walking the tree for the verdict
+list makes the coarse grounding answer visible on every view it fails, where answering per top view
+hides it.
 
 `ReasonCode` has no row for a reassembly failure, **and the tree already answers the question two
 different ways.** `grounding.rs:97` maps a `ReassemblyError` to `ReasonCode::Conformance`, and
