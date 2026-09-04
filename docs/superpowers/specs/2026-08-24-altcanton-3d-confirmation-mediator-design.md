@@ -33,9 +33,11 @@ Four things follow from that one change, and 3d owes all four.
    verdict over partial views. §18 states the property 3d claims and the condition it holds
    under.
 
-**Issue #56 closes.** Today every participant receives the whole transaction, so privacy
-holds at the store and not on the wire. Addressed envelopes fix that, and §16 says what
-evidence closes the issue.
+**Issue #74 closes.** Today every participant receives the whole transaction, so privacy holds
+at the store and not on the wire. Addressed envelopes fix that, and §16 says what evidence
+closes the issue. **Issue #56 asked only that the gap be recorded, and the pilot closed it on
+2026-08-30**; #74 is the tracker for the gap itself, and it may not close without §16's
+measurement.
 
 ---
 
@@ -86,18 +88,19 @@ nothing yet.
 
 ## 3. What already exists
 
-Most of what 3d needs is in the tree. The new work is the view tree, the mediator, addressed
-delivery, and one change in Layer 1.
+Most of what 3d needs is in the tree. **This section was written on 2026-08-24, before any of 3d
+shipped, and it calls the view tree, the mediator, addressed delivery and the Layer 1 change
+"the new work". All four are built. §3A says what landed, and a plan reads that first.**
 
 | Piece | Where it lives |
 |---|---|
-| Per-action informee sets | `altcanton-validation`, `projection.rs:19`, `informees` |
-| The witness rule, ancestor-inclusive | `altcanton-validation`, `projection.rs:44`, `walk_indexed` |
+| Per-action informee sets | `altcanton-validation`, `projection.rs:20`, `informees` |
+| The witness rule, ancestor-inclusive | `altcanton-validation`, `projection.rs:45`, `walk_indexed` |
 | Tolerant consistency | `altcanton-validation`, `check_consistency_tolerant` |
 | Root authorization | `altcanton-validation`, `check_root_authorization` |
 | Conformance by re-interpretation | `altcanton-execution`, `conformance.rs`, `check_conformance` |
 | The interpreter | `altcanton-execution`, `interp.rs` |
-| Contract-id derivation | `altcanton-model`, `ids.rs:54`, `derive_contract_id` |
+| Contract-id derivation | `altcanton-model`, `ids.rs:58`, `derive_contract_id` |
 | The apply pipeline | `altcanton-view`, `pipeline.rs` |
 | The watermark guard | `altcanton-view`, `check_watermark` |
 | Total-ordered broadcast | `altcanton-sync`, `sequencer.rs` |
@@ -111,6 +114,43 @@ adds the target's observers. 3d reuses the function unchanged.
 **`walk_indexed` already implements the propagation rule.** Its `ancestor_witnessed` flag
 passes down the tree, so a party that is an informee of an action witnesses that action's
 whole subtree. §6.5 depends on exactly that.
+
+---
+
+## 3A. What 3d has already landed
+
+Four pull requests have merged since §3 was written. Every reader of this document after
+2026-09-03 should treat §3 as history and this table as the state.
+
+| Landed | Where it lives | PR |
+|---|---|---|
+| The node seed tree, and id derivation from it | `altcanton-model`, `ids.rs` | #65 |
+| The view tree and the split | `altcanton-validation`, `view.rs`, `decompose.rs`, `seeds.rs` | #67 |
+| One-core re-interpretation | `altcanton-execution`, `run_core`, `check_view_conformance` | #67 |
+| The wasm compilation cache | `altcanton-execution`, `host.rs` | #67 |
+| The canonical byte convention | `altcanton-model`, `canon.rs` | #70 |
+| The field hashes, the view hash and the root hash | `altcanton-validation`, `hash.rs` | #70 |
+| The spine, grounding, the view checks and the locks | `altcanton-validation`, `spine.rs`, `grounding.rs`, `checks.rs`, `locks.rs` | #70 |
+| The informee tree, the closed reason-code set | `altcanton-validation`, `informee.rs`, `reason.rs` | #70 |
+| The mediator's checks, aggregation, deadlines and verdict | `altcanton-sync`, `mediator.rs` | #70 |
+| Addressed envelopes on the sequencer | `altcanton-sync`, `sequencer.rs` | #73 |
+| `confirmation.proto` and its codec | `altcanton-proto` | #73 |
+
+**All eight of §9's checks have an implementation.** Check 1 is `check_inclusion`
+(`spine.rs:109`), check 2 `check_seeds_and_ids` (`seeds.rs:36`), check 3
+`check_view_conformance` (`conformance.rs:94`), check 4 `check_view_consistency`
+(`checks.rs:66`), check 5 `check_view_root_authorization` (`checks.rs:76`), check 6
+`check_envelope_grounding` (`grounding.rs:68`), check 7 `check_view_informees`
+(`checks.rs:91`) and check 8 `check_view_conflict` (`locks.rs:91`).
+
+**None of the eight has a caller outside its own crate's tests.** So PR B's second item is a
+wiring problem and not a missing-algorithm one. §9 fixes the order a recipient runs them in, and
+that order is neither a type nor a runtime guard today: nothing stops a caller running check 6
+before check 3, or starting an aggregation before `check_tree`.
+
+**Nothing sends a view envelope yet.** The submission service still broadcasts one envelope
+carrying the whole `Transaction`, so every participant still receives every action in plaintext.
+Issue #74 tracks that gap, and §16's privacy test is what closes it.
 
 ---
 
@@ -330,7 +370,8 @@ inside the same core.
 `crates/altcanton-execution/src/builder.rs` are the authority on what landed.
 
 **A contract id is not re-derivable inside a view today.** `derive_contract_id`
-(`ids.rs:54`) hashes the transaction seed together with a `create_index`, and
+(`ids.rs:54`, the line before PR #65) hashes the transaction seed together with a
+`create_index`, and
 `PartialTx::record_create` (`builder.rs:35`) assigns that index from a counter running over
 the whole transaction. A participant seeing a subset does not know the global index, so it
 cannot check an id it was handed.
@@ -360,7 +401,7 @@ byte-format test, and that pin is updated rather than suppressed.
 ### 6.5 Who receives what
 
 **A party that is an informee of a view receives that view and every subview below it.**
-`walk_indexed` (`projection.rs:44`) already computes exactly this set, through its
+`walk_indexed` (`projection.rs:45`) already computes exactly this set, through its
 `ancestor_witnessed` flag.
 
 **An envelope for participant P carries the maximal views whose informees meet P's parties.**
@@ -385,7 +426,7 @@ price for the same reason.
 
 ```
 view_hash = H(DS ‖ H(core) ‖ H(inputs) ‖ H(informees ‖ threshold) ‖ H(anchors)
-            ‖ subview_hashes)
+            ‖ n ‖ subview_hash_1 ‖ … ‖ subview_hash_n)
 
 H(core)    = H(DS_core    ‖ canonical(core, each action with its node seed and parent anchor))
 H(inputs)  = H(DS_inputs  ‖ canonical(inputs))
@@ -414,7 +455,9 @@ hashes and the informee data, and the informee data was always its input.
 field being inside the hash.
 
 **The hash covers the subview hashes**, so the tree is a Merkle tree and nobody can graft a
-subview onto a different parent.
+subview onto a different parent. **`n` is the subview count, and it is part of the preimage.**
+`view_hash_from_parts` writes it, the root hash below writes its own count for the same reason,
+and a reimplementation that drops it computes a different view hash from the same view.
 
 **Each field hash takes its own domain separator.** Without one, a core and an input list that
 serialize alike would hash alike, and a submitter could move bytes between fields.
@@ -422,13 +465,12 @@ serialize alike would hash alike, and a submitter could move bytes between field
 **The domain separator follows the convention `derive_contract_id` already uses**, documented
 at `ids.rs:49`.
 
-**`canonical` is not yet defined for an action, and the plan must define it.** `canonical_bytes`
-(`fieldmap.rs:44`) canonicalises a `FieldMap` and nothing canonicalises an action. `ids.rs`
-sets the convention the definition follows: length-prefixed fields concatenated in a fixed
-order, with `canonical_bytes` for any field map inside. **Two implementations that disagree here
-compute different view hashes**, and every participant then rejects every view. So this is a
-consensus-breaking hole rather than a stylistic one, and it is the first thing the view-tree
-branch settles. The same definition serves `H(core)`, `H(inputs)` and `H(anchors)`.
+**`canonical` is defined, and PR #70 defined it.** `altcanton-model`'s `canon` module holds the
+length-prefixed writers — `put_str`, `put_bytes`, `put_parties`, `put_field_map` and the rest —
+and `hash.rs`'s `put_core_action` composes them into one action's bytes. **Two implementations
+that disagree here compute different view hashes**, and every participant then rejects every
+view. That is why the convention sits in one module and every hash in the project goes through
+it. The same definition serves `H(core)`, `H(inputs)` and `H(anchors)`.
 
 **The root hash is the transaction's global identity, and it is a flat list over the root views.**
 3b §5 deferred that question here and this answers it. §11 puts the root hash on the `Transaction`
@@ -473,8 +515,11 @@ atomic sequenced event, or two recipients could see its parts in different order
 
 **It delivers every sequence to every subscriber, carrying only that subscriber's envelopes.**
 A subscriber that is party to nothing in a sequence receives the message with an empty envelope
-list. Filtering the envelopes is what closes issue #56. Delivering the sequence anyway is what
-keeps `check_watermark` meaning what it means today, and §11 says why that matters.
+list. Filtering the envelopes is the mechanism issue #74 needs, and PR #73 built it. **It does
+not close #74 on its own**, because the submission service still broadcasts one envelope holding
+the whole transaction: the filter has nothing narrower to filter yet. Delivering the sequence
+anyway is what keeps `check_watermark` meaning what it means today, and §11 says why that
+matters.
 
 **An empty recipient list reaches every subscriber.** 3a's messages are broadcasts, and its
 tests keep their meaning. The fan-out carries one documented special case.
@@ -488,7 +533,7 @@ can become a public key later.
 
 **Every subscriber therefore learns how many transactions the network carries.** That is a
 metadata leak, and it is the price of the decision in §19's first point. No party's data
-travels in it, which is why §16's privacy test still closes issue #56.
+travels in it, which is why §16's privacy test still closes issue #74.
 
 **`SequencedMessage` is final.** §19's first point rejected a per-subscriber counter, so no
 further field is coming.
@@ -534,19 +579,36 @@ message Subview      { uint32 anchor_core_index = 1; uint32 anchor_position = 2;
 // An action without its consequences. A transaction.Action nests them, and a view's
 // unfolded children are subviews rather than consequences.
 // Each core action carries its own node seed, because a merged core holds several
-// original tree nodes. CoreCreate and CoreExercise mirror transaction.Create and
-// transaction.Exercise with the consequences removed; the plan defines both.
-// parent_index and parent_position give the core's own tree shape, which §6.1's
-// fold takes away. The core's topmost action sets has_parent false. §6.3 item 8.
+// original tree nodes. parent_index and parent_position give the core's own tree
+// shape, which §6.1's fold takes away. The core's topmost action sets has_parent
+// false. §6.3 item 8.
+//
+// create and fetch name transaction.Create and transaction.Fetch rather than
+// core-local copies, because neither carries consequences already. Only the
+// exercise needs one. An earlier draft asked for a CoreCreate; it would have been
+// field-for-field identical to transaction.Create, and a duplicate that must stay
+// identical is a duplicate that will drift. PR A settled this.
 message CoreAction   { bytes node_seed = 1;
                        bool has_parent = 5; uint32 parent_index = 6; uint32 parent_position = 7;
-                       oneof kind { CoreCreate create = 2; CoreExercise exercise = 3;
+                       oneof kind { altcanton.transaction.Create create = 2;
+                                    CoreExercise exercise = 3;
                                     altcanton.transaction.Fetch fetch = 4; } }
+
+// An exercise with the consequences removed. transaction.Exercise carries them in
+// field 7; a core's children are subviews or later core actions instead.
+message CoreExercise { string target = 1; string choice = 2;
+                       repeated string actors = 3; repeated string choice_observers = 4;
+                       repeated altcanton.transaction.FieldEntry argument = 5;
+                       bool consuming = 6; }
 
 message InputContract { string contract_id = 1; altcanton.transaction.CodeRef code_ref = 2;
                         repeated string signatories = 3; repeated string observers = 4;
                         repeated altcanton.transaction.FieldEntry arguments = 5; }
 
+// A response batches every view a participant answers at once. The sender is not a
+// field: the sequencer's SequencedMessage carries it, and a second copy inside the
+// body could disagree with it. decode_confirmation_response takes it as an
+// argument instead, and every mediator warning names it from there.
 message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views = 2; }
 message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
                                bool approve = 3; RejectReason reason = 4; }
@@ -575,7 +637,7 @@ does and does not detect.
 
 **A rejection carries a code and free text.** The code is a closed set, so the mediator can
 aggregate on it. **The set is closed and therefore it is written down here.** Four literals
-exist today at `pipeline.rs:159-182`, and 3d adds nine.
+exist today at `pipeline.rs:159-182`, and 3d adds eleven.
 
 | Code | Raised by | New |
 |---|---|---|
@@ -596,10 +658,25 @@ exist today at `pipeline.rs:159-182`, and 3d adds nine.
 | `duplicate_request` | §11's pending-key collision | yes |
 
 **A code is added by editing this table and nowhere else.** A reason code that reaches the wire
-without a row here is a bug, because §11's warnings and the mediator's aggregation both key on
-it. **The free
-text is never parsed.** It is attacker-influenced, and treating it as data would repeat the
-fault that logging's twelfth review round found on the submission path.
+without a row here is a bug, because the mediator's aggregation keys on it.
+
+**The apply path does not key on these codes today, and this document assumed it did.** An
+earlier revision said §11's warnings key on the reason code. They do not: `pipeline.rs` writes
+four free string literals at lines 159, 164, 169 and 182, and `ApplyOutcome::Rejected` carries a
+`String`. So PR B either converts the apply path to `ReasonCode`, which makes the sentence true
+and gives an operator one vocabulary across the local log and the wire, or this document drops
+the claim and says the two vocabularies are separate on purpose. **The pilot decides**, and §20
+records it beside the other open code question.
+
+**The set has no row for a store failure, and check 8 borrows `conflict` for one.**
+`check_view_conflict` (`locks.rs:91`) reads the store to learn which consumed contracts this
+participant holds. When that read fails it reports `conflict`, which says the request collided
+with another in flight. Nothing collided; the store broke. The mediator then aggregates a
+transport fault as a conflict, and an operator reading the verdict looks for a competing
+request that never existed. §20 carries the decision this needs.
+
+**The free text is never parsed.** It is attacker-influenced, and treating it as data would
+repeat the fault that logging's twelfth review round found on the submission path.
 
 ### 7.3 The submission response
 
@@ -624,9 +701,11 @@ repository consumes the interface, so the change is an ordinary edit.
 7. Each recipient validates every view it received, per §9. It then locks the contracts
    consumed by the views it would apply, and that it holds.
 8. Each recipient that hosts a confirming party sends one batched response to the mediator,
-   through the sequencer, with an entry per view it confirms. A recipient that confirms nothing
-   sends nothing. Routing responses through the sequencer gives the mediator a total order and
-   needs no second transport.
+   through the sequencer, with an entry per view it confirms. **A recipient hosting no confirming
+   party for any view it received sends nothing.** That is not the same as a recipient whose
+   views all failed its checks: that one hosts a confirming party and sends a reject, per §11.
+   Routing responses through the sequencer gives the mediator a total order and needs no second
+   transport.
 9. The mediator aggregates per view, per §10.
 10. The verdict goes through the sequencer, which delivers it like any other sequence.
 11. Each participant checks the verdict against its counted responses, per §11. On approve it
@@ -734,7 +813,7 @@ parties this participant does not host, on views it holds by divulgence. Such a 
 here, and the participant that does host it runs the check with the ancestor in hand.
 
 **A recipient resolves a target's stakeholders from the view's inputs first, then its own
-store.** `informees` (`projection.rs:19`) reads target signatories through a `LedgerStore`, and
+store.** `informees` (`projection.rs:20`) reads target signatories through a `LedgerStore`, and
 a recipient recomputing a view's informee set is often not a stakeholder of that target. The
 view's input contracts are what make the recomputation possible, and §18's third accept
 depends on it succeeding.
@@ -745,11 +824,12 @@ anything it has not itself checked. The pilot chose this on 2026-08-24 over the 
 of checking only what it confirms. **§11 makes the sentence exact**, by discarding a view this
 participant rejected rather than writing it.
 
-**One new interface in `altcanton-execution`.** `Interpreter::reinterpret` (`interp.rs:292`)
-runs a whole transaction's roots as commands, and a view core is not a transaction's roots.
-Views need an entry point that runs one core, with the core's node seeds and its input
-contracts. That is new code rather than a rename, and `check_conformance` gains a sibling
-that takes a view.
+**That interface exists, and PR #67 added it.** `Interpreter::reinterpret` (`interp.rs:301`)
+runs a whole transaction's roots as commands, and a view core is not a transaction's roots. So
+the crate gained `Interpreter::run_core` (`interp.rs:326`), which runs one core with that core's
+node seed and its input contracts, and `check_view_conformance` (`conformance.rs:94`) beside
+`check_conformance`. **Check 3 needs no new code in `altcanton-execution`.** It needs a caller,
+which is PR B's work and not this crate's.
 
 ---
 
@@ -772,11 +852,13 @@ whole preimage. A tree whose informee data does not produce the `view_hash` besi
 rejected. **This is what stops a submitter declaring one confirming set to the mediator and
 another to the recipients**, and §18.2's unanimity rests on it.
 
-**It checks the tree's shape next.** Every parent hash must commit to its children's hashes,
-and the `root_hash` the tree declares must equal the one those hashes compute to. A malformed
-tree is rejected at once, so no participant spends interpretation work on it. **A declared root
-that does not match its own tree would otherwise pass**, and every response would then name a
-view the mediator does not know.
+**It checks the tree's shape next.** A tree with no views is rejected first: an empty tree's
+root hash verifies, and the aggregation would then settle an approve on zero confirmations.
+No view hash may repeat. Every parent hash must commit to its children's hashes, no subview may
+be claimed by two parents, and the `root_hash` the tree declares must equal the one those hashes
+compute to. A malformed tree is rejected at once, so no participant spends interpretation work
+on it. **A declared root that does not match its own tree would otherwise pass**, and every
+response would then name a view the mediator does not know.
 
 **It then checks that every view can be answered.** The mediator rejects a view with no
 confirming party. It also rejects a view whose threshold is not the count of its confirming
@@ -816,10 +898,11 @@ memory**, since §11 keeps pending state and locks in memory and a restart clear
 recovery is operational rather than protocol-level: restart the participant. §17 records that
 durable catch-up, which would make this worse, stays out of scope.
 
-**Three response entries it ignores, each with a warning event.** A duplicate. One naming a
+**Four response entries it ignores, each with a warning event.** A duplicate. One naming a
 view it does not know. One naming a party the sender may not answer for — a party the view
-gives no confirming role, or a party topology says the sender does not host. Each is a fault
-worth reporting, and none may change a verdict.
+gives no confirming role, or a party topology says the sender does not host. And one naming
+another transaction's root hash, which a real inbox produces. Each is a fault worth reporting,
+and none may change a verdict.
 
 **The third fires on a partly ignorable entry too.** A sender may name one confirming party it
 hosts and one it does not. The mediator counts the party it hosts. It also warns about the
@@ -828,9 +911,11 @@ warning the mediator drops that vote in silence, and the transaction then times 
 nothing saying why. The warning is one per entry and not one per party, because a sender
 chooses how many parties it names.
 
-**The rule applies per entry, not per batch.** §7.2 batches a participant's answers, so one
-bad entry must not discard the good ones beside it. A batch that a participant sends twice is
-a duplicate of every entry it holds.
+**The rule applies per entry, not per batch, for three of the four.** §7.2 batches a
+participant's answers, so one bad entry must not discard the good ones beside it. A batch that a
+participant sends twice is a duplicate of every entry it holds. **The wrong root hash is the
+exception**, because it condemns the batch rather than an entry inside it: a response for
+another transaction names nothing this aggregation knows.
 
 ---
 
@@ -876,7 +961,7 @@ in part is neither applied whole nor skipped, so the outcome names that case and
 reports how many views the participant discarded.
 
 **`check_watermark` keeps its meaning, because §7.1 keeps delivering every sequence.** The
-guard at `pipeline.rs:208` treats `seq > applied + 1` as a fatal gap. It is right to do so,
+guard at `pipeline.rs:220` treats `seq > applied + 1` as a fatal gap. It is right to do so,
 because delivery is live-only and a hole means this node missed a message it can never recover.
 **Addressed envelopes would have ended that** if the sequencer had stopped delivering the
 sequences a participant is not party to. A participant would then see sequence 10 and then
@@ -964,9 +1049,11 @@ request, and the submission service gets the same cut.
 price against caching. The measurement answers it.
 
 **It also avoids falsifying a written safety argument.** Sharing one interpreter across tasks
-would need `Arc` in `InterpCtx`. The `unsafe impl Send for HostState` at `host.rs:37` rests
-on the words "never moved to, shared with, or cloned across another OS thread". 3d does not
-touch that argument.
+would need `Arc` in `InterpCtx`. The `unsafe impl Send for HostState` at `host.rs:39` rests
+on the words "never moved to, shared with, or cloned across another OS thread". **3d amends
+that argument once and no further.** PR #67 recorded the compilation cache's worker thread,
+spawned by `Cache::new`, as the one exception: it runs on the compilation side and touches no
+`HostState` or `InterpCtx`, so it does not bear on the claim.
 
 **Two caveats the plan must handle.** The cache directory is shared across concurrently
 running tests. Wasmtime builds its cache for concurrent access, and the plan verifies that
@@ -1050,14 +1137,19 @@ moved to a different position derives a different id.
 
 **The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
 subscribe under, asserted to reach a timeout reject rather than a stall, which is the failure
-§13's fourth setting exists to make impossible in configuration. One sequence per batch. A recipient receives only its own envelopes. A
-subscriber that is party to nothing in a sequence still receives that sequence, with an empty
-envelope list. An empty recipient list reaches every subscriber.
+§13's fourth setting exists to make impossible in configuration. **The four delivery tests
+below already exist**, added by PR #73 in `altcanton-sync/tests/sequencer_core.rs`: one sequence
+per batch (`one_sequence_covers_a_whole_batch`), a recipient receives only its own envelopes
+(`a_subscriber_receives_only_the_envelopes_addressed_to_it`), a subscriber that is party to
+nothing in a sequence still receives that sequence with an empty envelope list
+(`a_subscriber_addressed_nothing_still_receives_the_sequence`), and an empty recipient list
+reaches every subscriber (`an_empty_recipient_list_reaches_every_subscriber`).
 
 **The watermark against addressed delivery.** A participant that receives empty deliveries for
 a run of sequences keeps applying, and does not stop. Its watermark advances across them, so a
 later real delivery is not read as a gap. This is the test that would have caught the defect
-§11 records, and §19's first point is what makes it the right test.
+§11 records, and §19's first point is what makes it the right test. **It exists**, as
+`empty_deliveries_do_not_read_as_a_gap` in `altcanton-participant/tests/apply_loop.rs`.
 
 **Informees, and the conflict check.** A view whose declared informee set omits a party the
 core implies, asserted rejected by check 7 at a confirming participant. A view whose declared
@@ -1141,18 +1233,22 @@ contract in a warning, which is §19's fifth point.
 
 **Privacy, on the wire.** A test captures what the sequencer delivers to each participant and
 asserts that a party's data appears in no envelope addressed elsewhere. **That is the
-evidence that closes issue #56**, because the issue is about the wire and not the store. It
-needs an observation seam on delivery, which the sequencer does not expose today.
+evidence that closes issue #74**, because the issue is about the wire and not the store. **The
+observation seam exists.** `Sequencer::subscribe` hands back the delivery channel, and
+`a_subscriber_receives_only_the_envelopes_addressed_to_it` already reads it. What is missing is
+content worth measuring: nothing puts a view envelope on the wire until PR B addresses one, so
+the submission service still broadcasts one envelope holding the whole transaction.
 
 **Every assertion is proved able to fail before it is trusted**, and each must turn its own
 assertion red rather than a neighbouring one. That discipline found the tenth review round's
 bug on the logging branch, where a test had been arranged so the defect could not show.
 
-**Every reason code in §7.2's table has a test above, and one relies on an older one.**
+**Every reason code in §7.2's table has a test above, and four rely on older ones.**
 `root_authorization` is raised by §9's check 5, which calls `check_root_authorization`
-(`partial.rs:14`) unchanged, and Layer 1 already tests that function. **`payload` and
-`duplicate_contract` are likewise older gates** the logging work pinned. The other twelve are
-new here and each is named above. A code with no test is a code nothing proves reachable.
+(`partial.rs:14`) unchanged, and Layer 1 already tests that function. **`consistency`,
+`payload` and `duplicate_contract` are likewise older gates** the logging work pinned. The
+other eleven are new here and each is named above. A code with no test is a code nothing
+proves reachable.
 
 **`just sabotage` is regenerated**, and no cell is edited by hand.
 
@@ -1562,7 +1658,7 @@ section still blocks implementation.
 
    **The cost is a metadata leak, and §7.1 names it.** Every subscriber learns how many
    transactions the network carries. No party's data travels in an empty delivery, so §16's
-   privacy test still closes issue #56.
+   privacy test still closes issue #74.
 
 2. **The seed tree ships ahead of 3d, in its own pull request.** It changes `altcanton-model`
    and `altcanton-execution`, which are Layer 1 and Layer 2 surfaces, and it moves every derived
@@ -1573,17 +1669,21 @@ section still blocks implementation.
    see that nothing else did. On its own the change is independently reviewable and it gives 3d
    a stable base, which §6.4 already observed.
 
-3. **3d then ships as three branches, not one.** The order is the one §19 named on 2026-08-24:
-   conformance and the new one-core entry point; then the mediator and the verdict; then views
-   on the wire.
+3. **3d ships as four branches, not the three this point first named.** The order was
+   conformance and the new one-core entry point (#67); then the mediator and the verdict (#70);
+   then views on the wire. **The third split in two.** PR #73 took the sequencer's addressed
+   envelopes and the confirmation codec, and changed no participant decision. The remaining
+   branch — PR B — carries the submitter, the recipient's pipeline, the mediator in the
+   synchronizer, and the two-phase apply path.
 
    **The reason is that this repository has no CI, so every quality claim rests on a local run
    somebody reads.** A single branch carrying the view tree, the mediator, addressed delivery
    and a Layer 1 id change would be unreviewable at that standard. The logging work took twelve
    review rounds and PR #43 took nine, both on far smaller diffs.
 
-   **Issue #56 closes on the third branch and not before**, because privacy on the wire is what
-   the third branch builds.
+   **Issue #74 closes on the last branch and not before**, because privacy on the wire needs a
+   view envelope actually sent, which is PR B's first item, and the measurement in §16, which is
+   its tenth.
 
 4. **3d precedes issue #30 and issue #50.** The queue that put #50 behind #30 and 3d behind
    both was `HANDOVER.md`'s, and that file is rewritten per piece of work. 3d touches no fixture, so nothing in that queue is a real dependency. The seed tree
@@ -1657,12 +1757,28 @@ design is newly written and unbuilt.**
   Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
   the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
   hypothesis that no proof reaches.
-- **The §6.6 redesign of 2026-08-29 closed four gaps and is not yet built.** The field-wise view
+- **The §6.6 redesign of 2026-08-29 closed four gaps, and PR #70 built it.** The field-wise view
   hash, the per-view inclusion spine, and the core's parent anchors were added to the design
-  after nine review rounds found that one hash design caused four separate defects. **No code
-  exists for any of it**, and it changes §6.3, §6.5, §6.6, §7.2, §9 and §10. It is the largest
-  single piece the view-tree branch carries.
+  after nine review rounds found that one hash design caused four separate defects. `hash.rs`
+  and `spine.rs` carry it, and §3A gives the rest. This entry stays because the argument it
+  records is what a reviewer of PR B checks the wire against, not because the code is missing.
 
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
+
+- **A store failure inside check 8 has no reason code, and PR B must settle which way it goes.**
+  `check_view_conflict` reports `conflict` today, and its own comment records that the code is
+  wrong for the case. Two ways out, and the pilot picks.
+
+  **Add a row to §7.2's table.** A `store_error` code separates a local fault from a real
+  conflict, so the mediator aggregates the two apart and a verdict names the true cause. It
+  costs a wire-visible code, a §16 test proving it reachable, and the §7.2 edit that §7.2's own
+  rule demands.
+
+  **Or accept the imprecision and say so.** It costs nothing to build and it leaves a verdict
+  that misnames its cause. An accept is only worth taking with the reason written beside the
+  code, because the next reader of `locks.rs:91` otherwise reads the comment as an open defect.
+
+  **This is not a §9 change either way.** Check 8's algorithm is right; only the code it reports
+  under is wrong.
