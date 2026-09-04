@@ -4,7 +4,7 @@
 
 **Goal:** Wire §9's eight checks into one recipient pipeline that enforces their order, run the mediator inside the synchronizer binary, and move the apply path onto `ReasonCode` — without changing one byte on the wire.
 
-**Architecture:** Every piece B1 needs already exists and has tests; none of it has a caller. B1 supplies the callers. A new `altcanton-participant::confirm` module runs the eight checks over a `ViewEnvelope` in the order §9 fixes. `altcanton-sync::mediator` gains a `run` loop that subscribes under §13's reserved identifier, calls `check_tree`, drives an `Aggregator` per transaction, and submits the verdict. Nothing sends a `ViewEnvelope` yet — the submission service still broadcasts a whole `Transaction` — so B1's tests construct requests directly, and B2 makes the participant produce them.
+**Architecture:** Every piece B1 needs already exists and has tests; none of it has a caller. B1 supplies the callers. A new `altcanton-participant::confirm` module runs the eight checks over a `ViewEnvelope` in the order §9 fixes, and answers **once per view** — the mediator awaits a confirmation for every subview hash, per §19 point 11. `altcanton-sync::mediator` gains a `run` loop that subscribes under §13's reserved identifier, calls `check_tree`, drives an `Aggregator` per transaction, and submits the verdict. Nothing sends a `ViewEnvelope` yet — the submission service still broadcasts a whole `Transaction` — so B1's tests construct requests directly, and B2 makes the participant produce them.
 
 **Tech Stack:** Rust 1.97.1 (pinned), tokio, tonic, prost, neo4rs, testcontainers.
 
@@ -240,7 +240,8 @@ the test in `tests/grounding.rs` that asserts the old code. **Read that test's n
 Run the group. Then change `grounding.rs:97` back to `Conformance`. Expected: exactly the test
 above goes red. Restore. **A new reason code nothing raises is a row in a table**, and §7.2 says a
 code that reaches the wire without a row is a bug — the converse, a row nothing raises, is how the
-four unraised codes §19 point 3 names came to exist.
+four unraised codes PR B's third item names came to exist — `view_hash`, `contract_id`, `payload`
+and `verdict_evidence`, of which B2 raises the first two.
 
 - [ ] **Step 11: Commit**
 
@@ -430,7 +431,9 @@ pub fn validate_envelope(
 ) -> Result<Vec<ViewVerdict>, StoreError>
 ```
 
-B2's two-phase apply loop calls exactly this and answers the mediator from the `Vec<ViewVerdict>`.
+**One entry per view, in `informee_tree`'s order** — parent before its own subviews, tops in
+`env.tops` order. B2's two-phase apply loop answers the mediator straight from that vector, so the
+two orders agreeing is what makes the answer addressable.
 
 **This test file needs no Neo4j container**, but it does need the wasm fixtures. It builds a local
 fake `LedgerStore`, the way `altcanton-validation`'s own tests do, so no test in it starts a
