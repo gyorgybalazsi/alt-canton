@@ -136,8 +136,10 @@ carries both ends — four fails, five passes — so the count is pinned rather 
 check inherits check 4's `StoreError` conversion, so issue #78 covers one more path; that is
 recorded on the issue.
 
-**585 tests in six groups** (477, 52, 18, 24, 6, 8). Two more than the second round: the two-top
-test and the tightened control. Every new test was proved to fail against a break of the line it
+**Measured at `93cb4f4`: 585 tests in six groups** (477, 52, 18, 24, 6, 8). Two more than the
+second round: the two-top test and the tightened control. `just sabotage` reproduced the table
+below byte-identical, confirmed by diffing it: the round's new tests reach neither `create_args`
+nor `exercise_args`. Every new test was proved to fail against a break of the line it
 names.
 
 **Docker failed twice in this session, both times on tests this branch does not touch.** The
