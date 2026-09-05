@@ -97,7 +97,8 @@ wiring. Issue #89 carries it. Everything else the section above claims about the
 **The mediator runs and receives nothing, and that is B1's shape rather than a fault.** Every
 production sender broadcasts: `submission.rs`, `participant/src/main.rs`, and the mediator's own
 verdict. Nothing addresses the mediator by name, because addressing the informee tree to it is B2's
-work. So a real synchronizer run writes `mediator subscribed` and then nothing more from that node.
+work. So the mediator node writes nothing at all in a real run. The `mediator subscribed` line comes
+from `main.rs` under `node = SYNCHRONIZER`, which is the sequencer's identifier, not the mediator's.
 `mediator_service.rs` drives the loop over a real sequencer, which is where the loop's coverage
 comes from.
 

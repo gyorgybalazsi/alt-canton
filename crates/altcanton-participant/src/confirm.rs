@@ -9,10 +9,10 @@
 //! resting on unchecked informee data.
 //!
 //! **Check 6 runs per top, and only for a top that passed.** `passing` below is
-//! the gate. It covers every case the precondition needs — check 7 failed for
-//! one of the top's views, or never ran there — and it skips on other rejections
-//! too, which is broader than the precondition needs. Issue #90 carries what
-//! that costs. The call site says the rest.
+//! the gate. `check_top_grounding` states the exact precondition — check 7 must
+//! have passed for every view of the top that has a subview — and the gate
+//! covers every way that can fail, plus rejections it does not need to cover.
+//! Issue #90 carries what the extra coverage costs. The call site says the rest.
 //!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
@@ -106,18 +106,17 @@ pub fn validate_envelope(
         //
         // **The gate is not tidiness, it is the precondition.**
         // `check_top_grounding` reads a held ancestor's declared informees
-        // without recomputing them, and check 7 is what makes reading them
-        // safe. Two ways a top loses that guarantee: check 7 failed for one of
-        // its views, or check 7 never ran, because `whole_subtree_checks` failed
-        // and `continue`s above the walk. Grounding a party either way would
-        // answer `Ok` for a descendant view on the strength of a list this
+        // without recomputing them, and check 7 is what makes reading them safe.
+        // Two ways a top loses that guarantee: check 7 failed for a view with a
+        // subview, or check 7 never ran at all, because `whole_subtree_checks`
+        // failed and `continue`s above the walk. Grounding a party either way
+        // would answer `Ok` for a descendant view on the strength of a list this
         // participant has just contradicted.
         //
         // **The gate is broader than that, and issue #90 carries the cost.** It
-        // fires on any rejection, so a check-8 conflict suppresses check 6 as
-        // well, and a conflict says nothing about an informee list. The extra
-        // suppression loses diagnosis and never safety: the top is rejected
-        // either way.
+        // fires on any rejection — a check-8 conflict, or a check 7 that failed
+        // on a leaf, whose informees ground nothing. The extra suppression loses
+        // diagnosis and never safety: the top is rejected either way.
         //
         // **Per top, not per envelope.** `check_view` extends its ancestor chain
         // only with views below the same top, so no top's answer reads another's
