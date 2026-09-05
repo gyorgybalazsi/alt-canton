@@ -1,7 +1,7 @@
 //! §10's shape and answerability checks, which run before the mediator waits.
 
 use altcanton_model::transaction::Create;
-use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_sync::mediator::check_tree;
 use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
     FieldHashes, Hash};
@@ -12,6 +12,15 @@ use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Inf
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+/// The fixtures' two parties, each hosted somewhere. §10 reads topology as of
+/// the request's sequence, so every call below passes one.
+fn topo() -> Topology {
+    Topology::from_pairs([
+        (p("alice"), "participant-a".to_string()),
+        (p("bob"), "participant-b".to_string()),
+    ])
+}
 
 fn create(id: &str) -> CoreKind {
     CoreKind::Create(Create {
@@ -50,7 +59,7 @@ fn tree_views() -> Vec<View> {
 
 #[test]
 fn a_well_formed_tree_passes_every_check() {
-    assert_eq!(check_tree(&informee_tree(&tree_views(), &[p("alice")])), Ok(()));
+    assert_eq!(check_tree(&informee_tree(&tree_views(), &[p("alice")]), &topo(), 7), Ok(()));
 }
 
 /// §16's test for §18.2's unanimity. The tree declares a smaller confirming set
@@ -63,7 +72,7 @@ fn a_well_formed_tree_passes_every_check() {
 fn a_tree_declaring_a_smaller_confirming_set_than_its_view_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
     tree.views[0].informees[0].role = Role::Plain;
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
 }
 
@@ -86,7 +95,7 @@ fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
         },
         &tree.views[0].subview_hashes,
     );
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     assert!(err.detail.contains("names subview"), "got: {}", err.detail);
 }
@@ -96,7 +105,7 @@ fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
 fn a_declared_root_hash_that_does_not_match_its_tree_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
     tree.root_hash = Hash([9u8; 32]);
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
 }
 
@@ -112,7 +121,7 @@ fn a_declared_root_that_a_parent_claims_is_rejected() {
     // check 3b's root-hash comparison catches the tampering first, and check
     // 3a's set-equality guard — the one this test names — is never reached.
     tree.root_hash = root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash);
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     assert!(err.detail.contains("the declared root views are not the views nobody claims"),
         "got: {}", err.detail);
@@ -136,7 +145,7 @@ fn a_view_claimed_by_two_parents_is_rejected() {
     let child = tree.views[1].view_hash;
     let dup = tree.views.iter().rposition(|v| v.view_hash == child).unwrap();
     tree.views.remove(dup);
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     // Both faults raise MalformedTree, so the code alone does not say which
     // guard fired. Without this line the test goes green on the wrong one.
@@ -150,7 +159,7 @@ fn a_tree_listing_one_view_twice_is_rejected() {
     let mut tree = informee_tree(&tree_views(), &[p("alice")]);
     let child = tree.views[1].clone();
     tree.views.push(child);
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     assert!(err.detail.contains("repeats"), "got: {}", err.detail);
 }
@@ -162,7 +171,7 @@ fn a_view_with_no_confirming_party_is_rejected() {
     let mut views = tree_views();
     views[0].informees[0].role = Role::Plain;
     views[0].threshold = 0;
-    let err = check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err();
+    let err = check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::UnanswerableView);
 }
 
@@ -173,7 +182,7 @@ fn a_view_with_no_confirming_party_is_rejected() {
 fn a_threshold_that_is_not_the_confirmer_count_is_rejected() {
     let mut views = tree_views();
     views[0].threshold = 2;
-    let err = check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err();
+    let err = check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::UnanswerableView);
 }
 
@@ -186,8 +195,8 @@ fn a_malformed_tree_and_an_unanswerable_view_report_different_codes() {
     shape.root_hash = Hash([9u8; 32]);
     let mut views = tree_views();
     views[0].threshold = 2;
-    assert_ne!(check_tree(&shape).unwrap_err().code,
-               check_tree(&informee_tree(&views, &[p("alice")])).unwrap_err().code);
+    assert_ne!(check_tree(&shape, &topo(), 7).unwrap_err().code,
+               check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err().code);
 }
 
 /// A tree with no views has nothing to confirm. Without this guard, `declared`
@@ -199,7 +208,55 @@ fn a_malformed_tree_and_an_unanswerable_view_report_different_codes() {
 #[test]
 fn a_tree_with_no_views_is_rejected() {
     let tree = informee_tree(&[], &[p("alice")]);
-    let err = check_tree(&tree).unwrap_err();
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     assert!(err.detail.contains("nothing to confirm"), "got: {}", err.detail);
+}
+
+/// Check 4 counts a view's confirming parties, and the count alone does not say
+/// that anyone can answer. A party topology does not resolve leaves `awaited`
+/// holding a name `on_response` can never match, because that method requires
+/// `hosts(p, seq)` to equal the sender. The root then stays live until §13's
+/// wall-clock backstop fires, and the verdict blames silence rather than the
+/// tree that caused it.
+///
+/// The mediator holds the party map, so the check costs nothing it does not
+/// already have. §10 fixes topology as of the request's own sequence, which is
+/// the sequence passed here.
+#[test]
+fn a_confirming_party_no_participant_hosts_is_rejected() {
+    let mut views = tree_views();
+    views[0].subviews[0].view.informees =
+        vec![Informee { party: p("carol"), role: Role::Confirming }];
+    let tree = informee_tree(&views, &[p("alice")]);
+    let err = check_tree(&tree, &topo(), 7).unwrap_err();
+    assert_eq!(err.code, ReasonCode::UnanswerableView);
+    assert!(err.detail.contains("carol"), "got: {}", err.detail);
+}
+
+/// The check takes the request's own sequence, and reports the one it was
+/// given. A later versioned topology must be asked the same question at that
+/// sequence, and a test that passed none would not notice.
+///
+/// **The two `Ok`s alone prove nothing**, so read them as a control rather than
+/// the assertion. They hold for a check that reads no topology at all. The
+/// rejection below is what fails in that case, and its detail is what fails for
+/// a check that reports a constant instead of its argument.
+///
+/// **What no test here can pin is which sequence reaches `hosts`.**
+/// `Topology::hosts` ignores the argument, so nothing outside `check_tree` can
+/// observe it. A versioned topology makes the call observable, and that is the
+/// test to write then.
+#[test]
+fn a_hosted_confirming_party_passes_at_the_requests_own_sequence() {
+    let tree = informee_tree(&tree_views(), &[p("alice")]);
+    assert_eq!(check_tree(&tree, &topo(), 7), Ok(()));
+    assert_eq!(check_tree(&tree, &topo(), 9_001), Ok(()));
+
+    let mut views = tree_views();
+    views[0].subviews[0].view.informees =
+        vec![Informee { party: p("carol"), role: Role::Confirming }];
+    let unhosted = informee_tree(&views, &[p("alice")]);
+    let err = check_tree(&unhosted, &topo(), 9_001).unwrap_err();
+    assert!(err.detail.contains("sequence 9001"), "got: {}", err.detail);
 }
