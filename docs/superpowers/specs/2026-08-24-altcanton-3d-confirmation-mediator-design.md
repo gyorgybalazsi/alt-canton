@@ -890,12 +890,31 @@ response would then name a view the mediator does not know.
 
 **It then checks that every view can be answered.** The mediator rejects a view with no
 confirming party. It also rejects a view whose threshold is not the count of its confirming
-parties, because §6.2 gives 3d no weights and no lower threshold.
+parties, because §6.2 gives 3d no weights and no lower threshold. **It counts each party once**,
+and rejects a view naming one party twice in its informee list. `Aggregator::start` builds the
+awaited set from that same list as a set, so a count that admitted a repeat would await fewer
+parties than the threshold it just approved.
 
-**That check runs against declared data, and that is why it exists.** §6.2 guarantees a
-confirming party from a view's true content, and §4 keeps the mediator away from content. So
-the mediator sees only what a submitter declares. A view that nobody must answer for is a view
-that nobody checks, and §18's theorem loses its coverage at exactly that view.
+**The counts run against declared data, and that is why they exist.** §6.2 guarantees a
+confirming party from a view's true content, and §4 keeps the mediator away from content. A view
+that nobody must answer for is a view that nobody checks, and §18's theorem loses its coverage at
+exactly that view.
+
+**A count is not answerability, so the mediator also asks who hosts each confirming party.** It
+rejects a view naming a confirming party the topology does not resolve, as of the request's own
+sequence. §5 makes the party map the mediator's own, so this reads the mediator's state rather
+than anything the tree declares, and §4's fourth rule still holds: topology is not view content.
+
+**Without that check the tree costs a deadline.** §10 counts a vote only from the participant the
+topology names, so no response can ever cover a party it does not resolve. The awaited set keeps
+that name and never empties, the root stays live until §13's wall-clock backstop fires, and the
+verdict then blames the recipients' silence rather than the tree that caused it. It fails closed,
+so the cost is a wasted deadline rather than a wrong commit.
+
+**No rejection the mediator returns here may name a party.** §7.1 delivers a verdict to every
+subscriber, not to the transaction's informees, so a detail naming a party makes the mediator an
+oracle for topology: a sender names P, reads the broadcast, and learns whether anyone hosts P.
+Every detail names the view index and the sequence, both of which the subscriber already has.
 
 **A view approves when every confirming party has approved.** The transaction approves when
 every view approves.
@@ -1251,8 +1270,14 @@ it is attacker-influenced. Approve when every confirming party approves. Reject 
 rejection. A sequence timeout. A clock timeout. Each of the three responses it must ignore,
 each asserted to leave the verdict unchanged and to write its warning. A declared view with
 no confirming party, rejected before any participant interprets it. A declared view whose
-threshold is not the count of its confirming parties, rejected the same way. A batch carrying
-one ignorable entry beside valid ones, asserted to keep the valid ones and to warn once.
+threshold is not the count of its confirming parties, rejected the same way. A declared view
+naming a confirming party no participant hosts, rejected the same way, because the count alone
+leaves a name the awaited set can never drop. A declared view naming one party twice in its
+informee list, rejected the same way, because the count and the awaited set would otherwise
+disagree. **Every arm of that check together, asserted to name no party in its detail**, since
+the verdict broadcasts and a detail naming a party answers a topology question one probe at a
+time — an arm's own test pins only that arm. A batch carrying one ignorable entry beside valid
+ones, asserted to keep the valid ones and to warn once.
 
 **The participant.** A second request touching a locked contract is rejected. A plain informee
 that rejects a view discards it, applies the views that passed, and warns once per discarded

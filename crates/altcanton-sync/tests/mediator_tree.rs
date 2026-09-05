@@ -231,7 +231,64 @@ fn a_confirming_party_no_participant_hosts_is_rejected() {
     let tree = informee_tree(&views, &[p("alice")]);
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::UnanswerableView);
-    assert!(err.detail.contains("carol"), "got: {}", err.detail);
+    assert!(err.detail.contains("view 1"), "got: {}", err.detail);
+    assert!(!err.detail.contains("carol"), "the detail broadcasts; got: {}", err.detail);
+}
+
+/// **No rejection `check_tree` returns may name a party.** `handle_payload`
+/// puts the rejection in a `Verdict`, and §7.1 delivers a verdict to every
+/// subscriber, not only to the transaction's informees.
+///
+/// A detail naming the party makes the mediator an oracle for topology. Send a
+/// tree naming party P and read the broadcast: a rejection saying P is unhosted
+/// answers "does anyone host P", and silence answers it the other way. §5 makes
+/// the party map the mediator's own, and nothing gives a subscriber a right to
+/// read it one probe at a time.
+///
+/// The view index and the sequence stay, because both are already in the
+/// envelope the subscriber received.
+///
+/// **This covers every arm of check 4 together**, because a single arm's test
+/// pins only the arm it names. `grounding.rs` raises the same class of detail
+/// on the recipient side, and issue #74 carries it.
+#[test]
+fn no_check_tree_rejection_names_a_party() {
+    let unhosted = {
+        let mut views = tree_views();
+        views[0].subviews[0].view.informees =
+            vec![Informee { party: p("carol"), role: Role::Confirming }];
+        informee_tree(&views, &[p("alice")])
+    };
+    let duplicated = {
+        let mut views = tree_views();
+        views[0].informees = vec![
+            Informee { party: p("alice"), role: Role::Confirming },
+            Informee { party: p("alice"), role: Role::Confirming },
+        ];
+        views[0].threshold = 2;
+        informee_tree(&views, &[p("alice")])
+    };
+    let no_confirmer = {
+        let mut views = tree_views();
+        views[0].informees = vec![Informee { party: p("alice"), role: Role::Plain }];
+        views[0].threshold = 0;
+        informee_tree(&views, &[p("alice")])
+    };
+    let bad_threshold = {
+        let mut views = tree_views();
+        views[0].threshold = 2;
+        informee_tree(&views, &[p("alice")])
+    };
+
+    for (name, tree) in [("unhosted", unhosted), ("duplicated", duplicated),
+        ("no_confirmer", no_confirmer), ("bad_threshold", bad_threshold)]
+    {
+        let err = check_tree(&tree, &topo(), 7).unwrap_err();
+        for party in ["alice", "bob", "carol"] {
+            assert!(!err.detail.contains(party),
+                "{name} names {party}; the detail broadcasts. got: {}", err.detail);
+        }
+    }
 }
 
 /// The check takes the request's own sequence, and reports the one it was
@@ -259,4 +316,28 @@ fn a_hosted_confirming_party_passes_at_the_requests_own_sequence() {
     let unhosted = informee_tree(&views, &[p("alice")]);
     let err = check_tree(&unhosted, &topo(), 9_001).unwrap_err();
     assert!(err.detail.contains("sequence 9001"), "got: {}", err.detail);
+}
+
+/// **`check_tree` and `Aggregator::start` must count one party once.**
+///
+/// A view naming alice twice as `Confirming` used to satisfy a threshold of 2,
+/// because check 4 counted a `Vec`. `Aggregator::start` builds its awaited set
+/// with a `BTreeSet`, so it awaits alice alone, and alice's single approve then
+/// settles a view that declared it needed two parties.
+///
+/// Check 7 rejects a duplicated informee list recipient-side
+/// (`checks.rs:186`), so no honest tree reaches here with one. That is what
+/// kept this off the approve path; it is not a reason for the mediator's own
+/// count to disagree with the set it is about to await.
+#[test]
+fn a_view_naming_one_confirming_party_twice_is_rejected() {
+    let mut views = tree_views();
+    views[0].informees = vec![
+        Informee { party: p("alice"), role: Role::Confirming },
+        Informee { party: p("alice"), role: Role::Confirming },
+    ];
+    views[0].threshold = 2;
+    let err = check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err();
+    assert_eq!(err.code, ReasonCode::MalformedTree, "got: {}", err.detail);
+    assert!(err.detail.contains("twice"), "got: {}", err.detail);
 }
