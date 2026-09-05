@@ -214,6 +214,70 @@ async fn a_broadcast_envelope_is_ignored_and_an_addressed_one_is_not() {
     assert!(second.is_err(), "the broadcast produced a verdict of its own: {second:?}");
 }
 
+/// **`handle_payload`'s two warn-only arms, and that neither wedges the loop.**
+/// A response naming no live aggregation and a payload that decodes as neither a
+/// tree nor a response both end in a warning and nothing else. The risk is not
+/// the warning: it is that either arm leaves the loop unable to serve the next
+/// real tree.
+///
+/// So the assertion is the verdict at the end. Both junk messages go first, a
+/// real tree and its response follow, and the approve verdict says the loop
+/// survived both. A test that only checked "no verdict yet" would pass for a
+/// mediator that had stopped reading its inbox altogether.
+#[tokio::test]
+async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    // A response for a root no aggregation knows. `informee_tree` over a
+    // different view gives a root hash this mediator has never seen.
+    let mut other = one_party_view();
+    other.threshold = 1;
+    other.informees = vec![Informee { party: p("bob"), role: Role::Confirming }];
+    let unknown = informee_tree(&[other], &[p("bob")]);
+    let orphan = ConfirmationResponse {
+        sender: "p1".into(),
+        root_hash: unknown.root_hash,
+        views: vec![ViewResponse {
+            view_hash: unknown.views[0].view_hash,
+            parties: vec![p("alice")],
+            approve: true,
+            reason: None,
+        }],
+    };
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_confirmation_response_bytes(&orphan))]).await;
+
+    // Bytes that decode as neither. One byte is enough: a tree needs a 32-byte
+    // root hash and a response needs one too.
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], vec![0xff])]).await;
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await;
+    let response = ConfirmationResponse {
+        sender: "p1".into(),
+        root_hash: tree.root_hash,
+        views: vec![ViewResponse {
+            view_hash: tree.views[0].view_hash,
+            parties: vec![p("alice")],
+            approve: true,
+            reason: None,
+        }],
+    };
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_confirmation_response_bytes(&response))]).await;
+
+    let verdict = read_verdict(&mut alice).await;
+    assert!(verdict.approve, "{verdict:?}");
+    assert_eq!(verdict.root_hash, tree.root_hash);
+    // The orphan response named a different root, so it must not have counted.
+    assert_eq!(verdict.counted.len(), 1);
+}
+
 /// §13's wall-clock backstop, which is the only deadline that can fire on a
 /// network with no further traffic. A test that advanced the sequence instead
 /// would prove `on_sequence`, which the first test already exercises, and would

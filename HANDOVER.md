@@ -137,7 +137,8 @@ check inherits check 4's `StoreError` conversion, so issue #78 covers one more p
 recorded on the issue.
 
 **Measured at `93cb4f4`: 585 tests in six groups** (477, 52, 18, 24, 6, 8). Two more than the
-second round: the two-top test and the tightened control. `just sabotage` reproduced the table
+second round: the two-top test and the tightened control. A fourth round then added one more, for
+`handle_payload`'s two warn-only arms, taking the workspace group to 478 and the total to 586. `just sabotage` reproduced the table
 below byte-identical, confirmed by diffing it: the round's new tests reach neither `create_args`
 nor `exercise_args`. Every new test was proved to fail against a break of the line it
 names.
