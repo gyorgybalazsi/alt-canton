@@ -1,0 +1,365 @@
+//! §9's eight checks over one delivered envelope, and the order they run in.
+//!
+//! Needs the WASM fixtures (`just build-contracts`): check 3 re-interprets every
+//! view against the real `counter` guest, so a hand-built view could never pass
+//! this file. It needs **no** Neo4j container — the store here is a fake — but
+//! the crate still runs at one thread, because `apply_loop.rs` starts one per
+//! test.
+//!
+//! **Every fixture carries a subview.** A flat envelope cannot show whether the
+//! verdict list matches what the mediator awaits, and cannot reach check 7's
+//! per-view recomputation.
+
+use altcanton_execution::interp::Interpreter;
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
+use altcanton_participant::confirm::validate_envelope;
+use altcanton_testkit::FakeStore;
+use altcanton_validation::store::{ContractInfo, LedgerStore, StoreError};
+use altcanton_validation::view::{ContractIndex, CoreKind, Informee, InputContract, Role, View};
+use altcanton_validation::{decompose, envelope_for, informee_tree, Hash, LockRegistry, ReasonCode,
+    ViewEnvelope};
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+/// Anchored to the manifest rather than the working directory, as
+/// `submission_events.rs` is and for the same reason: a bare relative path
+/// breaks when the binary runs straight from `target/debug/deps/`.
+const COUNTER_WASM: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn hosted(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
+fn counter_args(owner: &str, count: i64) -> FieldMap { fm!{"owner" => owner, "count" => count} }
+
+fn interp() -> Interpreter {
+    Interpreter::new(vec![("counter".into(), COUNTER_WASM.into())]).unwrap()
+}
+
+fn input(id: &str, owner: &str, count: i64) -> InputContract {
+    InputContract {
+        contract_id: ContractId(id.into()),
+        code_ref: CodeRef::new("counter", "Counter"),
+        signatories: vec![p(owner)], observers: vec![],
+        arguments: counter_args(owner, count),
+    }
+}
+
+/// alice's counter 5#0 carries `IncrementOther` at bob's counter 6#0. The outer
+/// exercise informs alice alone; the inner one and its create inform bob alone.
+/// So the transaction splits into one root view with one subview below it — two
+/// views, produced by the interpreter rather than by hand, which is what lets
+/// check 3 pass on both of them.
+///
+/// Lifted from `altcanton-execution/tests/view_conformance.rs`, whose
+/// `an_outer_view_conforms_and_reaches_its_subviews_inputs` and
+/// `a_nested_core_reinterprets_with_no_ancestor` are what say check 3 accepts
+/// each of the two.
+fn two_views() -> Vec<View> {
+    let mut own = InMemoryContracts::new();
+    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
+    let tx = interp().with_reader(Rc::new(own))
+        .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
+            fm!{"other" => "6#0"}).unwrap();
+    let mut ix = ContractIndex::new();
+    ix.insert(input("5#0", "alice", 0));
+    ix.insert(input("6#0", "bob", 40));
+    decompose(&tx, &ix).unwrap()
+}
+
+/// Both input contracts, active. Check 8 needs them: `consumed_and_held` keeps
+/// only what this participant holds, so a store that has never heard of 6#0
+/// locks nothing and check 8 becomes vacuous.
+fn sound_store() -> FakeStore {
+    let mut s = FakeStore::new();
+    s.insert_active("5#0", &["alice"], &[]);
+    s.insert_active("6#0", &["bob"], &[]);
+    s
+}
+
+/// The envelope alice's participant receives. The outer view informs alice, so
+/// `collect_tops` selects it whole — one top, an empty spine, and the subview
+/// inside it.
+fn a_two_view_envelope() -> (ViewEnvelope, Interpreter, FakeStore) {
+    let env = envelope_for(&two_views(), &[p("alice")], &hosted(&["alice"]));
+    (env, interp(), sound_store())
+}
+
+/// The contract the inner view's exercise consumes.
+fn the_consumed_contract() -> ContractId { ContractId("6#0".into()) }
+
+/// The only create in the fixture sits in the inner view's core, folded under
+/// the exercise that produced it. A `panic` rather than a silent no-op, so a
+/// change to the fixture's shape shows up here instead of as a test that stopped
+/// testing anything.
+fn corrupt_first_create_id(views: &mut [View]) {
+    match &mut views[0].subviews[0].view.core[1].kind {
+        CoreKind::Create(c) => c.contract_id = ContractId("not-derived-from-any-seed".into()),
+        other => panic!("the fixture's inner core holds a create at index 1, not {other:?}"),
+    }
+}
+
+/// A store that fails every lookup, from the first.
+struct FailingStore;
+
+impl LedgerStore for FailingStore {
+    fn contract_info(&self, _id: &ContractId) -> Result<ContractInfo, StoreError> {
+        Err(StoreError::Backend("the store is broken".into()))
+    }
+}
+
+/// A store that answers `remaining` lookups and fails every one after that —
+/// the Neo4j connection dropping partway through one envelope.
+///
+/// **It exists because check 4 reads the store first and converts a failure.**
+/// `check_view_consistency` still returns a plain `Result<(), ViewRejection>`,
+/// so a store broken from the first lookup never reaches a check that would
+/// propagate one. Every consumed contract in this fixture is also an exercise
+/// target check 4 reads, so no envelope built here can reach check 8's lookup
+/// with a store that was already broken.
+struct StoreThatBreaksAfter { remaining: Cell<usize>, sound: FakeStore }
+
+impl StoreThatBreaksAfter {
+    fn new(lookups: usize) -> Self {
+        StoreThatBreaksAfter { remaining: Cell::new(lookups), sound: sound_store() }
+    }
+}
+
+impl LedgerStore for StoreThatBreaksAfter {
+    fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
+        match self.remaining.get() {
+            0 => Err(StoreError::Backend("the store broke mid-envelope".into())),
+            n => { self.remaining.set(n - 1); self.sound.contract_info(id) }
+        }
+    }
+}
+
+fn code_of(v: &altcanton_participant::confirm::ViewVerdict) -> ReasonCode {
+    v.outcome.as_ref().unwrap_err().code
+}
+
+// ---- the verdict list ----
+
+#[test]
+fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
+    let (env, interp, store) = a_two_view_envelope();
+    let tops: Vec<View> = env.tops.iter().map(|t| t.view.clone()).collect();
+    let tree = informee_tree(&tops, &env.submitters);
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    let answered: Vec<Hash> = out.iter().map(|v| v.view_hash).collect();
+    let awaited: Vec<Hash> = tree.views.iter().map(|v| v.view_hash).collect();
+    assert_eq!(answered, awaited, "a view the mediator awaits has no verdict");
+    // Without this the assertion above holds for a flat envelope too, and the
+    // subview the whole decision turns on would go untested.
+    assert_eq!(answered.len(), 2, "the fixture carries a subview");
+}
+
+/// A check 1 failure answers every view as well, and not one entry per top. The
+/// mediator awaits a confirmation for each subview hash whichever way the
+/// envelope goes, so a short list leaves those unanswered and settles the
+/// transaction as a timeout.
+#[test]
+fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
+    let (mut env, interp, store) = a_two_view_envelope();
+    env.tops[0].view.threshold += 1;
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|v| v.outcome.as_ref().unwrap_err().code == ReasonCode::ViewHash));
+}
+
+// ---- one test per check ----
+
+/// Check 1. The threshold is inside `informee_hash`, so raising it after the
+/// envelope was built moves the view hash away from the root hash the envelope
+/// declares. Every later check would still pass on this view, which is what
+/// makes the answer check 1's alone.
+#[test]
+fn a_tampered_view_fails_check_one_before_any_other() {
+    let (mut env, interp, store) = a_two_view_envelope();
+    env.tops[0].view.threshold += 1;
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::ViewHash);
+}
+
+/// Check 2. The corruption happens before `envelope_for`, so every hash in the
+/// envelope commits to it and check 1 passes. Check 3 would reject it too — the
+/// point of the assertion is that check 2 answers first.
+#[test]
+fn a_bad_contract_id_reports_contract_id() {
+    let mut views = two_views();
+    corrupt_first_create_id(&mut views);
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::ContractId);
+}
+
+/// Check 3. The inner exercise is recorded as non-consuming; re-interpreting the
+/// outer core runs the whole subtree and produces the consuming one it really
+/// is. Check 2 never looks at an exercise, so this reaches conformance.
+#[test]
+fn a_core_that_does_not_reinterpret_reports_conformance() {
+    let mut views = two_views();
+    match &mut views[0].subviews[0].view.core[0].kind {
+        CoreKind::Exercise(ex) => ex.consuming = false,
+        other => panic!("the fixture's inner core opens with an exercise, not {other:?}"),
+    }
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Conformance);
+}
+
+/// Check 4, against this participant's own store: 6#0 is one it holds, and holds
+/// archived. Lifted from `view_checks.rs`'s
+/// `a_view_consuming_an_archived_contract_is_rejected_by_check_four`.
+#[test]
+fn a_view_consuming_an_archived_contract_reports_consistency() {
+    let (env, interp, mut store) = a_two_view_envelope();
+    store.archive("6#0");
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Consistency);
+}
+
+/// Check 5, at a root view. The root exercise's actor is alice and the envelope
+/// declares mallory as its only submitter, so the base case fails. Lifted from
+/// `view_checks.rs`'s
+/// `a_root_action_whose_actor_is_not_a_submitter_is_rejected_by_check_five`.
+///
+/// Check 6 would also reject this envelope — alice is grounded by nothing once
+/// she is not a submitter — so the assertion is about which of the two answers.
+#[test]
+fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
+    let env = envelope_for(&two_views(), &[p("mallory")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization);
+}
+
+/// The other side of check 5's guard. Addressed to bob, the inner view is the
+/// top and its spine is not empty, so §9's base case does not apply to it: its
+/// actor bob is not a submitter, and check 5 would reject it if it ran.
+///
+/// What answers instead is check 6, because bob's grounding ancestor is the
+/// outer view and bob's participant does not hold it. §18.6 concedes that only
+/// for a party the participant does *not* host, and this one hosts bob.
+#[test]
+fn a_non_root_top_view_skips_check_five() {
+    let env = envelope_for(&two_views(), &[p("alice")], &hosted(&["bob"]));
+    assert!(!env.tops[0].spine.is_empty(), "the inner view is addressed with a spine");
+    let out = validate_envelope(&env, &interp(), &hosted(&["bob"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
+}
+
+/// Check 6. The same envelope as the passing one, judged by a participant that
+/// hosts bob: bob actors the inner exercise, is not a submitter, and no ancestor
+/// view this participant holds confirms bob. §18.6's concession is what makes
+/// the same envelope pass for alice alone.
+#[test]
+fn an_ungrounded_authorizer_reports_grounding() {
+    let (env, interp, store) = a_two_view_envelope();
+    let out = validate_envelope(&env, &interp, &hosted(&["alice", "bob"]), &LockRegistry::new(),
+        &store).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
+}
+
+/// Check 7, and deliberately on a *subview*: that is the call the per-view walk
+/// adds, since `check_view_informees` does not recurse. The extra informee goes
+/// in before `envelope_for`, so the envelope's hashes commit to it and check 1
+/// passes.
+#[test]
+fn a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone() {
+    let mut views = two_views();
+    views[0].subviews[0].view.informees.push(
+        Informee { party: p("mallory"), role: Role::Confirming });
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[1]), ReasonCode::Informees);
+    assert!(out[0].outcome.is_ok(), "the parent view is not at fault");
+}
+
+/// Check 8, and not check 4: the store holds 6#0 active, so consistency passes
+/// on the very view the lock registry rejects.
+#[test]
+fn a_locked_contract_reports_conflict_and_not_consistency() {
+    let (env, interp, store) = a_two_view_envelope();
+    let mut locks = LockRegistry::new();
+    locks.take(Hash([9; 32]), vec![the_consumed_contract()]).expect("a fresh registry");
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &locks, &store)
+        .expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Conflict);
+}
+
+// ---- the whole envelope, and the order ----
+
+#[test]
+fn a_whole_valid_envelope_passes_every_check() {
+    let (env, interp, store) = a_two_view_envelope();
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
+}
+
+/// **The ordering `grounding.rs` asks for, and the reason this module exists.**
+/// This envelope fails check 6 and check 7 at once: the subview declares an
+/// informee its content never produces, and bob is ungrounded for a participant
+/// that hosts bob. Check 7 runs per view before check 6 is computed, so the
+/// subview reports what is wrong with the subview. Compute grounding first and
+/// the whole envelope reports `grounding` instead, and the mis-declared informee
+/// list is never contradicted.
+#[test]
+fn a_view_failing_both_check_six_and_check_seven_reports_informees() {
+    let mut views = two_views();
+    views[0].subviews[0].view.informees.push(
+        Informee { party: p("mallory"), role: Role::Confirming });
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice", "bob"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[1]), ReasonCode::Informees);
+    assert_eq!(code_of(&out[0]), ReasonCode::Grounding, "the parent has its own fault");
+}
+
+// ---- a broken store ----
+
+/// §19's eighth point, on the path where it holds. Check 4 reads 5#0 and 6#0 and
+/// check 8 reads 6#0 again, so a store that answers two lookups and then breaks
+/// fails inside check 8, which propagates.
+///
+/// The control is the second half: three lookups is one more than the whole
+/// envelope needs, so the same store answers everything. Without it the `2` is a
+/// magic number and a change in how often a check reads the store would move
+/// this test to a different check in silence.
+#[test]
+fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
+    let (env, interp, _) = a_two_view_envelope();
+    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(2)).expect_err("a broken store stops the node");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
+        "got {err:?}");
+
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(3)).expect("three lookups is the whole envelope");
+    assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
+}
+
+/// The quarter of §19's eighth point that is still open, pinned rather than
+/// hidden. `check_view_consistency` keeps a plain `Result<(), ViewRejection>` —
+/// its `StoreError` is converted a layer down, in Layer 1 code `altcanton-ledger`
+/// also calls — so a participant whose store is broken from the first lookup
+/// tells the mediator the transaction is inconsistent. Nothing here is a
+/// transaction fault.
+#[test]
+fn a_store_that_fails_from_the_first_lookup_reads_as_an_inconsistent_transaction() {
+    let (env, interp, _) = a_two_view_envelope();
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &FailingStore).expect("check 4 converts the failure rather than propagating it");
+    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
+}

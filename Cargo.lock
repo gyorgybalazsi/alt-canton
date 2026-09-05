@@ -100,6 +100,7 @@ dependencies = [
  "altcanton-proto",
  "altcanton-store",
  "altcanton-sync",
+ "altcanton-testkit",
  "altcanton-validation",
  "altcanton-view",
  "anyhow",
