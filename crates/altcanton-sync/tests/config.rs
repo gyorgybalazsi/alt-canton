@@ -29,6 +29,37 @@ fn the_four_settings_parse_with_their_defaults() {
     assert_eq!(cfg.parties.hosts(&PartyId("alice".into()), 0), Some("p1"));
 }
 
+/// **Every setting carries a value that is not its default, and no two are
+/// equal.** The test above asserts the defaults, and a default is exactly what a
+/// broken parse arm produces: with `--deadline-offset` assigning to
+/// `deadline_backstop_ms`, all of this file's other tests stayed green. Distinct
+/// non-default values are what tell the two flags apart.
+#[test]
+fn each_setting_takes_the_value_its_own_flag_carries() {
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+        "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
+        .map(String::from)).unwrap();
+    assert_eq!(cfg.deadline_offset, 7);
+    assert_eq!(cfg.deadline_backstop_ms, 1234);
+    assert_eq!(cfg.mediator, "m0");
+    assert_eq!(cfg.listen, "127.0.0.1:9000");
+}
+
+/// The mediator's own view drops `listen` and carries the other four unchanged.
+/// Without this, `mediator_config` could return the defaults and every test
+/// above would still pass, because none of them reads it.
+#[test]
+fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+        "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
+        .map(String::from)).unwrap();
+    let m = cfg.mediator_config();
+    assert_eq!(m.deadline_offset, 7);
+    assert_eq!(m.deadline_backstop_ms, 1234);
+    assert_eq!(m.mediator, "m0");
+    assert_eq!(m.parties.hosts(&PartyId("alice".into()), 0), Some("p1"));
+}
+
 #[test]
 fn a_mediator_name_colliding_with_a_participant_is_refused() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
@@ -42,9 +73,11 @@ fn parties_are_required() {
     assert!(err.contains("--parties"), "{err}");
 }
 
-/// §7.1 reserves `synchronizer` for the sequencer's own events. A mediator
-/// subscribing under it would receive the sequencer's traffic and the sequencer
-/// would answer to a name two actors hold.
+/// `sequencer.rs`'s `SYNCHRONIZER` constant is the `node` field every sequencer
+/// event carries. A mediator configured under the same string would write its
+/// own events under that name, so a reader of one stream could not tell the two
+/// apart. Nothing subscribes under `synchronizer`, so this guard is about the
+/// event stream and not about delivery.
 #[test]
 fn the_reserved_synchronizer_identifier_is_refused() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",

@@ -1,15 +1,18 @@
 //! §9's eight checks over one delivered envelope, in the order §9 fixes.
 //!
 //! **The order is the point.** Every check here already existed and had tests;
-//! none had a caller, so nothing enforced their sequence. Checks 3 and 7 run
-//! before check 6, because check 6 grounds a party against ancestor views whose
-//! informee sets those two have already validated. A caller that reorders them
-//! gets a grounding answer resting on unchecked informee data.
+//! none had a caller, so nothing enforced their sequence. Check 7 runs before
+//! check 6, because check 6 grounds a party against ancestor views whose
+//! *declared* informee sets it never recomputes, and check 7 is the only check
+//! that recomputes them. A caller that reorders the two gets a grounding answer
+//! resting on unchecked informee data.
 //!
-//! **Check 8 runs before check 6, for the same reason in reverse.** Check 6
-//! cannot run until check 7 has passed for every view in the envelope, not
-//! just one — so it necessarily runs last, after check 8's per-top pass, even
-//! though §9 numbers 6 before 8.
+//! **Check 6 runs last, per top, and only for a top that passed.** It cannot
+//! run until check 7 has passed for every view of that top, so it follows
+//! check 8's per-top pass even though §9 numbers 6 before 8. `passing` below is
+//! the gate: a top carrying any rejection already has its answer, and running
+//! check 6 over it would read exactly the informee list the rejection says is
+//! wrong.
 //!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
@@ -18,7 +21,7 @@ use altcanton_execution::conformance::check_view_conformance;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
 use altcanton_validation::hash::view_hash;
-use altcanton_validation::{check_envelope_grounding, check_inclusion, check_seeds_and_ids,
+use altcanton_validation::{check_inclusion, check_seeds_and_ids, check_top_grounding,
     check_view_conflict, check_view_consistency, check_view_informees,
     check_view_root_authorization, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
     View, ViewEnvelope, ViewRejection};
@@ -51,22 +54,17 @@ pub fn validate_envelope(
         return Ok(out);
     }
 
-    // Check 6 is per envelope, and `grounding.rs` documents why it cannot run
-    // until check 7 has passed for every view: it reads a held ancestor's
-    // *declared* informees and never recomputes them. So every view runs checks
-    // 2, 3, 4, 5 and 7 first, and only then is grounding computed and folded
-    // into each view's answer.
-    //
     // A `StoreError` leaves through `?`, per §19's eighth point. The inner
     // `Result` is the rejection.
     //
     // One verdict per view, in `informee_tree`'s order, per §19 point 11: the
     // mediator awaits a confirmation for every subview hash too, so a list keyed
     // on tops alone would leave those unanswered. The walk order here is a
-    // convenience, not the guarantee: `Aggregator` keys its `awaited` and
-    // `confirming` maps by `view_hash` (`altcanton-sync/src/mediator.rs:143-150`),
+    // convenience, not the guarantee: `Aggregator`'s `awaited` and `confirming`
+    // fields (`altcanton-sync/src/mediator.rs`) are both keyed by `view_hash`,
     // so a verdict is addressable by hash regardless of what order this function
-    // visits views in.
+    // visits views in. Named rather than cited by line, because a line number in
+    // another crate goes stale without anything failing.
     let mut out = Vec::new();
     for top in &env.tops {
         // `first` is where this subtree's verdicts begin, so a whole-subtree
@@ -84,7 +82,7 @@ pub fn validate_envelope(
             // Unreachable once check 3 has passed for this top, which reassembles
             // the whole subtree. Rejected rather than unwrapped all the same,
             // because this reads attacker-influenced data — the same reason
-            // `grounding.rs:97` gives for its own arm.
+            // `grounding.rs`'s `check_view` gives for its own arm.
             let subtree = match v.subtree() {
                 Ok(sub) => sub,
                 Err(e) => {
@@ -104,20 +102,25 @@ pub fn validate_envelope(
                 if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
             }
         }
-    }
-
-    // Check 6 is a per-top property, not an envelope property:
-    // `check_envelope_grounding` loops over each top and returns on the first
-    // one that fails. It still runs once, last, after check 7 has passed for
-    // every view across every top — `grounding.rs`'s own comment asks for that
-    // ordering. The failure below folds across the whole `out` vector, not into
-    // just the failing top's slice the way check 8 above does, so a failure
-    // under one top would also reject a different top's views. No fixture today
-    // builds an envelope with two tops, so this asymmetry is a known coarse
-    // edge, not an oversight, and unreached in practice.
-    if let Err(r) = check_envelope_grounding(env, hosted, store)? {
-        for verdict in &mut out {
-            if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
+        // Check 6, last, and only for a top every earlier check passed.
+        //
+        // **The gate is not tidiness, it is the precondition.**
+        // `check_top_grounding` reads a held ancestor's declared informees
+        // without recomputing them, and check 7 is what makes reading them
+        // safe. A top carrying any rejection has either skipped check 7 —
+        // `whole_subtree_checks` failing `continue`s above, before the walk that
+        // runs it — or failed it. Grounding a party on that data would answer
+        // `Ok` for a descendant view on the strength of a list this participant
+        // has just contradicted.
+        //
+        // **Per top, not per envelope.** `check_view` extends its ancestor chain
+        // only with views below the same top, so no top's answer reads another's
+        // informees. Folding into `out[first..]` is what check 8 above already
+        // does, and it is what §19 point 11 asks for: a failure applies to every
+        // view below it, not to every view in the envelope.
+        let passing = out[first..].iter().all(|v| v.outcome.is_ok());
+        if passing && let Err(r) = check_top_grounding(top, &env.submitters, hosted, store)? {
+            for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
         }
     }
     Ok(out)
@@ -126,7 +129,7 @@ pub fn validate_envelope(
 /// Checks 2, 3, 4 and 5 over one top view and everything below it. Each of them
 /// already covers the whole subtree, so each runs once and its answer belongs to
 /// every view in that subtree. Check 7 does not recurse and runs in the caller's
-/// walk; checks 6 and 8 run there too.
+/// walk; checks 6 and 8 run there too, check 6 last and only for a passing top.
 fn whole_subtree_checks(
     v: &View,
     is_root: bool,

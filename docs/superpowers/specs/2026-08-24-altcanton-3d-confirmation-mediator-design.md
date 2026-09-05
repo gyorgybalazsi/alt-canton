@@ -659,8 +659,8 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `duplicate_request` | §11's pending-key collision | yes |
 | `reassembly` | a view whose core does not reassemble into a subtree | yes |
 
-**`reassembly` is the row the pilot added on 2026-09-04**, and §19's eleventh point carries the
-decision. Two places raise it and they disagreed before: `grounding.rs:97` reported `conformance`
+**`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
+decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
 and B1's recipient pipeline reported `view_hash`, for one condition. Neither is honest. A view that
 does not reassemble failed neither check, because neither ran — the hash checked out, which is how
 the view reached this far, and the conformance check needs a subtree it has not got. So the set

@@ -119,8 +119,13 @@ async fn creates_then_archives_in_sequence() {
     assert!(matches!(apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Applied));
     // seq 1: archive c0 -> applied, c0 now archived
     assert!(matches!(apply_sequenced(&store, 1, &archive_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Applied));
-    // seq 2: archive c0 again -> rejected (already archived): first-sequenced-wins
-    assert!(matches!(apply_sequenced(&store, 2, &archive_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Rejected(_)));
+    // seq 2: archive c0 again -> rejected (already archived): first-sequenced-wins.
+    // The code, not just the variant: §7.2's set has four codes reachable from this
+    // function and a matches!(Rejected(_)) cannot tell them apart.
+    match apply_sequenced(&store, 2, &archive_tx("c0", "alice"), &alice).await.unwrap() {
+        ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::Consistency),
+        other => panic!("expected a rejection, got {other:?}"),
+    }
     assert_eq!(store.applied_seq().await.unwrap(), 2);
 }
 
@@ -489,8 +494,10 @@ async fn an_empty_field_name_is_rejected_by_the_view_too() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("cx", "alice", fm!{"" => 1i64});
-    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
-    assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
+    match apply_sequenced(&store, 0, &tx, &alice).await {
+        Ok(ApplyOutcome::Rejected(r)) => assert_eq!(r.code, ReasonCode::Payload),
+        other => panic!("expected a rejection, got {other:?}"),
+    }
     assert_eq!(count_label(&store, "Created").await, 0);
 }
 
@@ -519,10 +526,10 @@ async fn a_contract_id_this_store_already_holds_is_rejected() {
         apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap(),
         ApplyOutcome::Applied
     ));
-    assert!(matches!(
-        apply_sequenced(&store, 1, &create_tx("c0", "alice"), &alice).await.unwrap(),
-        ApplyOutcome::Rejected(_)
-    ));
+    match apply_sequenced(&store, 1, &create_tx("c0", "alice"), &alice).await.unwrap() {
+        ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::DuplicateContract),
+        other => panic!("expected a rejection, got {other:?}"),
+    }
     assert_eq!(count_label(&store, "Created").await, 1);
 }
 

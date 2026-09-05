@@ -68,6 +68,47 @@ crates/altcanton-execution/tests/fixtures/` restored them and `git status` came 
 `altcanton-validation`; none of them calls `create_args` or `exercise_args`, and the diff against
 the pre-run table confirmed no cell moved.
 
+## The second review round — 2026-09-05
+
+**Four reviewers ran against the branch, and the round changed three behaviours.** Each finding
+below was verified against the code before it was acted on.
+
+**Check 6 ran on informee data check 7 had never validated.** `grounding.rs` states its
+precondition as "check 7 must already have passed for every view", and `validate_envelope` broke it
+twice. A top whose `whole_subtree_checks` failed skipped check 7 entirely and still had check 6 run
+over it. A view whose check 7 failed still grounded its descendants on its declared informees. The
+module header called that exact reordering the defect it exists to prevent. Check 6 now runs inside
+the per-top loop, through a new `check_top_grounding`, and only for a top every earlier check
+passed. Issue #82 closes with it; issue #90 carries what the per-top gate still costs.
+
+**Any sender could settle a live transaction as rejected.** The mediator broadcast a malformed-tree
+reject before it checked whether that root was already aggregating. A tree naming a live root with
+no views was enough. Issue #84 named the arm and rated it low, while its own last paragraph named
+this harm. The live check now runs first, and #84 is re-scoped to the order this leaves open.
+
+**The mediator warned once per legitimate transaction.** §7.1 delivers a broadcast to every
+subscriber, B1 broadcasts every transaction, and a `Transaction` decodes as neither a tree nor a
+response — measured. The loop now acts only on an envelope that names the mediator.
+
+**The demo is not evidence for the mediator.** `demo_layer3.rs` builds its own sequencer in process
+and never runs `altcanton-sync`'s binary, so `just demo-layer3-up` executes none of Task 5's
+wiring. Issue #89 carries it. Everything else the section above claims about the demo stands.
+
+**Measured after the round: 584 tests in six groups** (477, 51, 18, 24, 6, 8), up from 579 by the
+five tests the round added. Each of the five was proved to fail against a sabotage of the
+production line it names, and each sabotage was restored. `just lint` exits 0 at the same seven
+pre-existing warning locations, and `cargo clippy -p altcanton-sync -- -D warnings` exits 0 with
+none. The inflated-sum check came back empty on all six logs.
+
+**Nine comments asserted something the code contradicted.** One of them was the sixth
+self-contradiction in `confirm.rs`, and it survived the commit whose whole subject was fixing the
+fifth. Re-reading a fix is not the same as re-reading the file the fix lives in.
+
+**Filed rather than fixed:** #86 (junk traffic burns the sequence deadline), #87 (zero deadlines
+and duplicate parties are accepted), #88 (a response entry drops a non-confirming party silently),
+#89 (the demo never starts the mediator), #90 (check 6's gate is per top), #91 (two structural
+faults report different codes).
+
 ## Where things stood — 2026-09-04
 
 **The 3d spec now matches the code, and PR B1 has a plan.** This branch changes documents only.

@@ -16,7 +16,8 @@ use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
 use altcanton_participant::confirm::validate_envelope;
 use altcanton_testkit::FakeStore;
 use altcanton_validation::store::{ContractInfo, LedgerStore, StoreError};
-use altcanton_validation::view::{ContractIndex, CoreKind, Informee, InputContract, Role, View};
+use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, Informee, InputContract, Role,
+    View};
 use altcanton_validation::{decompose, envelope_for, informee_tree, Hash, LockRegistry, ReasonCode,
     ViewEnvelope};
 use std::cell::Cell;
@@ -181,8 +182,12 @@ fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
 
 /// Check 1. The threshold is inside `informee_hash`, so raising it after the
 /// envelope was built moves the view hash away from the root hash the envelope
-/// declares. Every later check would still pass on this view, which is what
-/// makes the answer check 1's alone.
+/// declares.
+///
+/// **Check 7 would reject this view too**, because the raised threshold no
+/// longer equals the confirmer count — measured by disabling check 1, which
+/// leaves the envelope reporting `informees`. So the assertion says which of the
+/// two answers first, not that check 1 is the only one that could.
 #[test]
 fn a_tampered_view_fails_check_one_before_any_other() {
     let (mut env, interp, store) = a_two_view_envelope();
@@ -304,6 +309,25 @@ fn a_locked_contract_reports_conflict_and_not_consistency() {
     assert_eq!(code_of(&out[0]), ReasonCode::Conflict);
 }
 
+/// §19 point 12's own code, at the only site that reaches it. A core action
+/// anchored to itself makes `View::subtree` fail, and `whole_subtree_checks`
+/// runs that reassembly before check 2, so the answer is `reassembly` and not
+/// `contract_id` or `conformance` — neither of which ran.
+///
+/// The anchor goes in before `envelope_for`, so every hash commits to it and
+/// check 1 passes. Without this test the branch's sixteenth reason code is
+/// raised by nothing any test reaches: swapping this arm to `Conformance` left
+/// all fifteen other tests in this file green.
+#[test]
+fn a_view_that_does_not_reassemble_reports_reassembly() {
+    let mut views = two_views();
+    views[0].core[0].parent = Some(Anchor { core_index: 0, position: 0 });
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+        &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Reassembly);
+}
+
 // ---- the whole envelope, and the order ----
 
 #[test]
@@ -314,15 +338,25 @@ fn a_whole_valid_envelope_passes_every_check() {
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
 
-/// **The ordering `grounding.rs` asks for, and the reason this module exists.**
-/// This envelope fails check 6 and check 7 at once: the subview declares an
-/// informee its content never produces, and bob is ungrounded for a participant
-/// that hosts bob. Check 7 runs per view before check 6 is computed, so the
-/// subview reports what is wrong with the subview. Compute grounding first and
-/// the whole envelope reports `grounding` instead, and the mis-declared informee
-/// list is never contradicted.
+/// **The gate on check 6, and the reason this module exists.** This envelope
+/// fails check 6 and check 7 at once: the subview declares an informee its
+/// content never produces, and bob is ungrounded for a participant that hosts
+/// bob. Check 7 runs per view first and rejects the subview, so the top is no
+/// longer passing and check 6 never runs over it.
+///
+/// **That is the precondition, not tidiness.** `check_top_grounding` reads a
+/// held ancestor's *declared* informees without recomputing them, and check 7 is
+/// the check that recomputes them. Run check 6 here anyway and it answers from
+/// the very list check 7 has just contradicted.
+///
+/// **What the gate costs, stated rather than hidden.** The parent view really is
+/// ungrounded, and this envelope no longer says so: `out[0]` comes back `Ok`.
+/// The transaction is still rejected, because `out[1]` carries `informees` and
+/// one rejection settles a verdict. The loss is diagnosis, and it is per top —
+/// a finer gate would ask, per view, whether check 7 passed for that view's own
+/// ancestors.
 #[test]
-fn a_view_failing_both_check_six_and_check_seven_reports_informees() {
+fn a_top_failing_check_seven_does_not_run_check_six() {
     let mut views = two_views();
     views[0].subviews[0].view.informees.push(
         Informee { party: p("mallory"), role: Role::Confirming });
@@ -330,7 +364,16 @@ fn a_view_failing_both_check_six_and_check_seven_reports_informees() {
     let out = validate_envelope(&env, &interp(), &hosted(&["alice", "bob"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[1]), ReasonCode::Informees);
-    assert_eq!(code_of(&out[0]), ReasonCode::Grounding, "the parent has its own fault");
+    assert!(out[0].outcome.is_ok(), "check 6 must not read a contradicted informee list");
+
+    // The control. The same participant, the same fixture, with the informee
+    // list left alone: check 7 passes, the gate opens, and check 6 answers.
+    // Without this the assertion above holds for a check 6 that never fires at
+    // all, and the gate would be indistinguishable from deleting the check.
+    let sound = envelope_for(&two_views(), &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&sound, &interp(), &hosted(&["alice", "bob"]),
+        &LockRegistry::new(), &sound_store()).expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 
 // ---- a broken store ----
@@ -339,10 +382,10 @@ fn a_view_failing_both_check_six_and_check_seven_reports_informees() {
 /// check 8 reads 6#0 again, so a store that answers two lookups and then breaks
 /// fails inside check 8, which propagates.
 ///
-/// The control is the second half: three lookups is one more than the whole
-/// envelope needs, so the same store answers everything. Without it the `2` is a
-/// magic number and a change in how often a check reads the store would move
-/// this test to a different check in silence.
+/// The control is the second half: three lookups is exactly what the whole
+/// envelope needs, so the same store answers every one of them and no view is
+/// rejected. Without it the `2` is a magic number, and a change in how often a
+/// check reads the store would move this test to a different check in silence.
 #[test]
 fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
     let (env, interp, _) = a_two_view_envelope();
