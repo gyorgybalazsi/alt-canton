@@ -177,7 +177,19 @@ the cross-top spend. Round 4 found no defect. That is where a gap-finding pass c
 
 **A measurement of my own collided with a reviewer's sabotage**, and two tests failed for a change
 neither of us had made. The checkout is shared. Do not measure while a reviewer is editing it —
-[[altcanton-sabotage-runs-must-not-overlap]] says the same thing about `just sabotage`.
+`just sabotage` carries the same rule.
+
+**Final measurement at `08d84e9`: 586 tests in six groups** (478, 52, 18, 24, 6, 8), each group run
+on its own. `just lint` exits 0 at the same seven pre-existing warning locations, and
+`cargo clippy -p altcanton-sync -- -D warnings` returns none. The inflated-sum check is empty on all
+six logs.
+
+**A third environment failure, and this one is filed rather than dismissed.** Running the groups
+back to back, `a_rejection_names_the_gate_that_fired` captured zero `rejecting` events while its own
+outcome assertion still saw a rejection — a shape that should be unreachable, since every rejection
+site writes that event before returning. It passed alone immediately afterwards. Issue #96 carries
+the observation and the two candidate mechanisms. A test that can silently capture nothing is worse
+than one that fails, because the same mechanism would let it pass while measuring nothing.
 
 ## Where things stood — 2026-09-04
 
