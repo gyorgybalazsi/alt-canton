@@ -94,6 +94,13 @@ response — measured. The loop now acts only on an envelope that names the medi
 and never runs `altcanton-sync`'s binary, so `just demo-layer3-up` executes none of Task 5's
 wiring. Issue #89 carries it. Everything else the section above claims about the demo stands.
 
+**The mediator runs and receives nothing, and that is B1's shape rather than a fault.** Every
+production sender broadcasts: `submission.rs`, `participant/src/main.rs`, and the mediator's own
+verdict. Nothing addresses the mediator by name, because addressing the informee tree to it is B2's
+work. So a real synchronizer run writes `mediator subscribed` and then nothing more from that node.
+`mediator_service.rs` drives the loop over a real sequencer, which is where the loop's coverage
+comes from.
+
 **Measured after the round: 584 tests in six groups** (477, 51, 18, 24, 6, 8), up from 579 by the
 five tests the round added. Each of the five was proved to fail against a sabotage of the
 production line it names, and each sabotage was restored. `just lint` exits 0 at the same seven

@@ -315,9 +315,9 @@ fn a_locked_contract_reports_conflict_and_not_consistency() {
 /// `contract_id` or `conformance` — neither of which ran.
 ///
 /// The anchor goes in before `envelope_for`, so every hash commits to it and
-/// check 1 passes. Without this test the branch's sixteenth reason code is
-/// raised by nothing any test reaches: swapping this arm to `Conformance` left
-/// all fifteen other tests in this file green.
+/// check 1 passes. `grounding.rs`'s own tests already assert `Reassembly` at
+/// check 6's arm; this file's site had nothing: swapping it to `Conformance`
+/// left every other test here green.
 #[test]
 fn a_view_that_does_not_reassemble_reports_reassembly() {
     let mut views = two_views();

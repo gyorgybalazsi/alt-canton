@@ -140,7 +140,7 @@ Four pull requests have merged since §3 was written. Every reader of this docum
 (`spine.rs:109`), check 2 `check_seeds_and_ids` (`seeds.rs:36`), check 3
 `check_view_conformance` (`conformance.rs:94`), check 4 `check_view_consistency`
 (`checks.rs:66`), check 5 `check_view_root_authorization` (`checks.rs:76`), check 6
-`check_envelope_grounding` (`grounding.rs:68`), check 7 `check_view_informees`
+`check_envelope_grounding` (`grounding.rs`), check 7 `check_view_informees`
 (`checks.rs:91`) and check 8 `check_view_conflict` (`locks.rs:91`).
 
 **None of the eight has a caller outside its own crate's tests.** So PR B's second item is a
@@ -1811,7 +1811,7 @@ section still blocks implementation.
     siblings.
 
 12. **`reassembly` joins §7.2's closed set.** The pilot chose this on 2026-09-04. §7.2's table
-    carries the row and the reason. `grounding.rs:97` changes from `conformance` to it, so one
+    carries the row and the reason. `grounding.rs`'s `check_view` changes from `conformance` to it, so one
     condition has one code wherever it is raised.
 
 13. **The mediator's loop calls `on_clock` on a timer.** The pilot chose this on 2026-09-04.

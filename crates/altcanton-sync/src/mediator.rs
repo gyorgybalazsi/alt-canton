@@ -372,10 +372,10 @@ pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
                 // other traffic, and a mediator that excluded them would read a
                 // busy network as a silent one.
                 for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
-                // A verdict broadcasts, so it comes back on this subscription.
-                // It is neither a tree nor a response, and warning once per
-                // verdict would make the mediator the loudest thing in its own
-                // log for doing exactly what it is supposed to do.
+                // The mediator never acts on its own message. Its verdicts
+                // broadcast, so the envelope filter below already drops those;
+                // this check is what still holds if B2 addresses a message the
+                // mediator sends.
                 if msg.sender != cfg.mediator {
                     for env in &msg.envelopes {
                         // **Only an envelope that names the mediator.** §7.1

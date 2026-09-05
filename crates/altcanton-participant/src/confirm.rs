@@ -1,4 +1,5 @@
-//! §9's eight checks over one delivered envelope, in the order §9 fixes.
+//! §9's eight checks over one delivered envelope. They run in §9's order with
+//! one exception: check 6 runs last, after 7 and 8.
 //!
 //! **The order is the point.** Every check here already existed and had tests;
 //! none had a caller, so nothing enforced their sequence. Check 7 runs before
@@ -7,12 +8,12 @@
 //! that recomputes them. A caller that reorders the two gets a grounding answer
 //! resting on unchecked informee data.
 //!
-//! **Check 6 runs last, per top, and only for a top that passed.** It cannot
-//! run until check 7 has passed for every view of that top, so it follows
-//! check 8's per-top pass even though §9 numbers 6 before 8. `passing` below is
-//! the gate: a top carrying any rejection already has its answer, and running
-//! check 6 over it would read exactly the informee list the rejection says is
-//! wrong.
+//! **Check 6 runs per top, and only for a top that passed.** `passing` below is
+//! the gate. It skips check 6 exactly when the precondition may not hold: check
+//! 7 failed for one of the top's views, or never ran there. It also skips on
+//! rejections that say nothing about an informee list, which is broader than the
+//! precondition needs; issue #90 carries what that costs. The call site says the
+//! rest.
 //!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
@@ -107,11 +108,17 @@ pub fn validate_envelope(
         // **The gate is not tidiness, it is the precondition.**
         // `check_top_grounding` reads a held ancestor's declared informees
         // without recomputing them, and check 7 is what makes reading them
-        // safe. A top carrying any rejection has either skipped check 7 —
-        // `whole_subtree_checks` failing `continue`s above, before the walk that
-        // runs it — or failed it. Grounding a party on that data would answer
-        // `Ok` for a descendant view on the strength of a list this participant
-        // has just contradicted.
+        // safe. Two ways a top loses that guarantee: check 7 failed for one of
+        // its views, or check 7 never ran, because `whole_subtree_checks` failed
+        // and `continue`s above the walk. Grounding a party either way would
+        // answer `Ok` for a descendant view on the strength of a list this
+        // participant has just contradicted.
+        //
+        // **The gate is broader than that, and issue #90 carries the cost.** It
+        // fires on any rejection, so a check-8 conflict suppresses check 6 as
+        // well, and a conflict says nothing about an informee list. The extra
+        // suppression loses diagnosis and never safety: the top is rejected
+        // either way.
         //
         // **Per top, not per envelope.** `check_view` extends its ancestor chain
         // only with views below the same top, so no top's answer reads another's
@@ -120,7 +127,13 @@ pub fn validate_envelope(
         // view below it, not to every view in the envelope.
         let passing = out[first..].iter().all(|v| v.outcome.is_ok());
         if passing && let Err(r) = check_top_grounding(top, &env.submitters, hosted, store)? {
-            for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
+            // The same `is_ok` guard check 8 uses above. It is a no-op while
+            // `passing` holds, and it is here for the day #90 narrows the gate:
+            // a per-view gate lets check 6 run beside a check-7 rejection, and
+            // without the guard grounding would overwrite it.
+            for verdict in &mut out[first..] {
+                if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
+            }
         }
     }
     Ok(out)

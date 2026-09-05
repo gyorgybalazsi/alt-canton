@@ -31,9 +31,10 @@ fn the_four_settings_parse_with_their_defaults() {
 
 /// **Every setting carries a value that is not its default, and no two are
 /// equal.** The test above asserts the defaults, and a default is exactly what a
-/// broken parse arm produces: with `--deadline-offset` assigning to
-/// `deadline_backstop_ms`, all of this file's other tests stayed green. Distinct
-/// non-default values are what tell the two flags apart.
+/// broken parse arm produces. Measured: with `--deadline-offset` assigning to
+/// `deadline_backstop_ms`, the seven tests that predate this one all stayed
+/// green, and this one and its sibling below both failed. Distinct non-default
+/// values are what tell the two flags apart.
 #[test]
 fn each_setting_takes_the_value_its_own_flag_carries() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",

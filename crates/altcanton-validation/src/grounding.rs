@@ -67,9 +67,15 @@ pub fn scope_increment(action: &Action, store: &dyn LedgerStore, locals: &LocalI
 /// view's own content never actually confirmed. Nothing here enforces the
 /// ordering.
 ///
+/// That is the stronger form, stated here because a whole envelope is the unit.
+/// [`check_top_grounding`] states the exact one.
+///
 /// **A caller that answers per view calls [`check_top_grounding`] instead.**
 /// This one returns on the first top that fails, so its single answer cannot
 /// say which top failed, and a caller folding that answer rejects every top.
+/// The recipient pipeline calls the per-top entry for exactly that reason, so
+/// this one has no caller outside `tests/grounding.rs` today. The tests there
+/// that call it cover the per-top entry as well, through this thin loop.
 pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
     store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>
 {
@@ -87,9 +93,14 @@ pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
 /// on another's.
 ///
 /// # Preconditions
-/// Check 7 must already have passed for every view of **this** top. That is the
-/// precondition the envelope-wide entry above states over every top, narrowed
-/// to what this function actually reads.
+/// Check 7 must already have passed for every view of this top that **has a
+/// subview**. `check_view` reads a view's informees only through the
+/// `held_ancestors` chain it hands down, so a leaf's own informees are read by
+/// nobody, and a leaf's check 7 grounds nothing.
+///
+/// A caller that cannot tell the two apart passes the stronger condition —
+/// check 7 passed for every view of the top — and loses only diagnosis. Issue
+/// #90 carries that.
 pub fn check_top_grounding(top: &TopView, submitters: &[PartyId],
     hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore)
     -> Result<Result<(), ViewRejection>, StoreError>
@@ -103,13 +114,13 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
     hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore)
     -> Result<Result<(), ViewRejection>, StoreError>
 {
-    // Unreachable through `validate_envelope`, and the gate is what makes that
-    // true: it runs check 6 for a top only once every verdict under that top is
-    // still `Ok`, and `whole_subtree_checks` reassembles the top before any of
-    // them can be. `View::subtree` reassembles the subviews too, so a top that
-    // reassembled leaves nothing here to fail. An earlier revision claimed the
-    // order alone was enough; it was not, because the caller then folded a
-    // reassembly failure into that top and ran check 6 over it anyway.
+    // Unreachable through `validate_envelope`, and its gate is what makes that
+    // true rather than §9's order alone: it runs check 6 for a top only once
+    // every verdict under that top is still `Ok`, and `whole_subtree_checks`
+    // reassembles the top before any of them can be. `View::subtree` reassembles
+    // the subviews too, so a top that reassembled leaves nothing here to fail.
+    // A caller without that gate reaches this arm.
+    //
     // §7.2's `Reassembly` row (decision 2) is what this arm
     // reports rather than `Conformance` — a view that fails to reassemble here
     // is a structural fault in its own right, not check 3's fault under a

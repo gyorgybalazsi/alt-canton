@@ -184,10 +184,12 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
 /// B1's submission path broadcasts every transaction, so a mediator reading
 /// broadcasts reads a whole transaction per submission and warns about each.
 ///
-/// The A/B is what makes this measure anything. The same malformed tree goes out
-/// twice: broadcast first, and no verdict follows within the window; addressed
-/// second, and the reject verdict arrives. A test with only the negative half
-/// would pass for a mediator that had stopped reading anything at all.
+/// **The count is the assertion, not a silence.** The same malformed tree goes
+/// out twice, broadcast first and addressed second, and each one the mediator
+/// reads produces its own reject verdict. So a mediator that filters answers
+/// once and one that does not answers twice. Counting beats waiting: the second
+/// window opens only after the first verdict has already arrived, which is what
+/// says the loop is alive rather than merely slow.
 #[tokio::test]
 async fn a_broadcast_envelope_is_ignored_and_an_addressed_one_is_not() {
     let handle = SequencerHandle::spawn(1024);
@@ -201,13 +203,14 @@ async fn a_broadcast_envelope_is_ignored_and_an_addressed_one_is_not() {
     let payload = encode_informee_tree_bytes(&tree);
 
     handle.submit("p1".into(), vec![Envelope::broadcast(payload.clone())]).await;
-    let quiet = tokio::time::timeout(Duration::from_millis(300), read_verdict(&mut alice)).await;
-    assert!(quiet.is_err(), "a broadcast envelope produced a verdict: {quiet:?}");
-
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], payload)]).await;
+
     let verdict = read_verdict(&mut alice).await;
     assert!(!verdict.approve, "{verdict:?}");
     assert_eq!(verdict.reason.as_ref().unwrap().code, ReasonCode::MalformedTree);
+
+    let second = tokio::time::timeout(Duration::from_millis(300), read_verdict(&mut alice)).await;
+    assert!(second.is_err(), "the broadcast produced a verdict of its own: {second:?}");
 }
 
 /// §13's wall-clock backstop, which is the only deadline that can fire on a
