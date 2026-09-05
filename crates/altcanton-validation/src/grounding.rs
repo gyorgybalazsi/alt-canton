@@ -90,16 +90,16 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
 {
     // Unreachable today when §9's eight checks run in order: check 3 already
     // reassembles this view and rejects one that does not reassemble, before
-    // check 6 ever runs. `Conformance` is deliberate here rather than a new
-    // code of check 6's own — a view that fails to reassemble is check 3's
-    // fault whoever notices it, and §7.2 has no other row for a structural
-    // fault. The arm stays a `ViewRejection` rather than an `.expect()`
-    // because this function reads attacker-influenced data, and a graceful
-    // rejection is worth more than a panic if a caller ever reaches check 6
-    // before check 3.
+    // check 6 ever runs. §7.2's `Reassembly` row (decision 2) is what this arm
+    // reports rather than `Conformance` — a view that fails to reassemble here
+    // is a structural fault in its own right, not check 3's fault under a
+    // borrowed code. The arm stays a `ViewRejection` rather than an
+    // `.expect()` because this function reads attacker-influenced data, and a
+    // graceful rejection is worth more than a panic if a caller ever reaches
+    // check 6 before check 3.
     let subtree = match v.subtree() {
         Ok(s) => s,
-        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
+        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Reassembly, format!("{e:?}")))),
     };
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }

@@ -298,9 +298,9 @@ fn a_store_failure_while_walking_an_ancestor_is_a_store_error_and_not_a_groundin
 /// eight checks run in order, and nothing enforces the order — this pins what
 /// check 6 does when a caller reaches it without check 3.
 ///
-/// The code is `Conformance`, which is check 3's, and not one of check 6's own:
-/// a view that fails to reassemble is check 3's fault whoever notices it, and
-/// §7.2 has no other row for a structural fault.
+/// The code is §7.2's `Reassembly` row (decision 2), not `Conformance`: a view
+/// that fails to reassemble here is a structural fault of its own, not check
+/// 3's fault under a borrowed code.
 #[test]
 fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
     let mut roots = nested();
@@ -310,5 +310,5 @@ fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
-    assert_eq!(err.code, ReasonCode::Conformance);
+    assert_eq!(err.code, ReasonCode::Reassembly);
 }
