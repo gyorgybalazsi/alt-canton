@@ -89,7 +89,7 @@ pub fn check_view_root_authorization(subtree: &Action, submitters: &[PartyId])
 /// third accept mean anything, because a condition on a check nobody runs is not
 /// a condition.
 pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
-    -> Result<(), ViewRejection>
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
@@ -107,37 +107,39 @@ pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
 
     let mut computed: Option<BTreeMap<PartyId, Role>> = None;
     for (i, a) in v.core.iter().enumerate() {
-        let roles = action_roles(&a.kind.as_bare_action(), &layered, &locals)
-            .map_err(|e| ViewRejection::new(ReasonCode::Informees, e.to_string()))?;
+        let roles = action_roles(&a.kind.as_bare_action(), &layered, &locals)?;
         match &computed {
             None => computed = Some(roles),
             // §6.1 folds a child into its parent's core only when the two role
             // maps are equal. A core whose actions disagree was never a legal
             // fold, and no informee list describes it.
-            Some(first) if *first != roles => return Err(ViewRejection::new(
+            Some(first) if *first != roles => return Ok(Err(ViewRejection::new(
                 ReasonCode::Informees,
                 format!("core action {i} has a different informee role map from the core's first"),
-            )),
+            ))),
             Some(_) => {}
         }
     }
-    let computed = computed.ok_or_else(|| ViewRejection::new(
-        ReasonCode::Informees, "a view with an empty core has no informee set".to_string()))?;
+    let computed = match computed {
+        Some(c) => c,
+        None => return Ok(Err(ViewRejection::new(
+            ReasonCode::Informees, "a view with an empty core has no informee set".to_string()))),
+    };
 
     let declared: BTreeMap<PartyId, Role> =
         v.informees.iter().map(|i| (i.party.clone(), i.role)).collect();
     if declared.len() != v.informees.len() {
-        return Err(ViewRejection::new(
-            ReasonCode::Informees, "the declared informee list names one party twice".to_string()));
+        return Ok(Err(ViewRejection::new(
+            ReasonCode::Informees, "the declared informee list names one party twice".to_string())));
     }
     if declared != computed {
-        return Err(ViewRejection::new(ReasonCode::Informees,
-            format!("declared {declared:?}, recomputed {computed:?}")));
+        return Ok(Err(ViewRejection::new(ReasonCode::Informees,
+            format!("declared {declared:?}, recomputed {computed:?}"))));
     }
     let confirmers = computed.values().filter(|r| **r == Role::Confirming).count();
     if v.threshold != confirmers {
-        return Err(ViewRejection::new(ReasonCode::Informees,
-            format!("threshold {} is not the confirmer count {confirmers}", v.threshold)));
+        return Ok(Err(ViewRejection::new(ReasonCode::Informees,
+            format!("threshold {} is not the confirmer count {confirmers}", v.threshold))));
     }
-    Ok(())
+    Ok(Ok(()))
 }

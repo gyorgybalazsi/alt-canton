@@ -66,16 +66,18 @@ pub fn scope_increment(action: &Action, store: &dyn LedgerStore, locals: &LocalI
 /// 7 lets a mis-declared informee list ground a party that the view's own
 /// content never actually confirmed. Nothing here enforces the ordering.
 pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
-    store: &dyn LedgerStore) -> Result<(), ViewRejection>
+    store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>
 {
     for top in &env.tops {
-        check_top(top, &env.submitters, hosted, store)?;
+        if let Err(r) = check_top(top, &env.submitters, hosted, store)? {
+            return Ok(Err(r));
+        }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 fn check_top(top: &TopView, submitters: &[PartyId], hosted: &BTreeSet<PartyId>,
-    store: &dyn LedgerStore) -> Result<(), ViewRejection>
+    store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>
 {
     // A top view's ancestors sit outside this participant, so the chain starts
     // empty. Every view below it inherits a chain that is held in full.
@@ -83,7 +85,8 @@ fn check_top(top: &TopView, submitters: &[PartyId], hosted: &BTreeSet<PartyId>,
 }
 
 fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
-    hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<(), ViewRejection>
+    hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore)
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
     // Unreachable today when §9's eight checks run in order: check 3 already
     // reassembles this view and rejects one that does not reassemble, before
@@ -94,8 +97,10 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
     // because this function reads attacker-influenced data, and a graceful
     // rejection is worth more than a panic if a caller ever reaches check 6
     // before check 3.
-    let subtree = v.subtree().map_err(|e| ViewRejection::new(
-        ReasonCode::Conformance, format!("{e:?}")))?;
+    let subtree = match v.subtree() {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
+    };
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
     let layered = crate::checks::LayeredStore { inputs: &index, store };
@@ -125,12 +130,13 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
             // data, and a graceful rejection is worth more than a panic. It
             // becomes live the day a caller reaches this loop without having
             // reassembled the view first.
-            let parent = v.core.get(anchor.core_index).ok_or_else(|| ViewRejection::new(
-                ReasonCode::Conformance,
-                format!("core action {i} anchors to {} which this view does not hold",
-                    anchor.core_index)))?;
-            for p in action_confirmers(&parent.kind.as_bare_action(), &layered, &locals)
-                .map_err(|e| ViewRejection::new(ReasonCode::Grounding, e.to_string()))? {
+            let parent = match v.core.get(anchor.core_index) {
+                Some(parent) => parent,
+                None => return Ok(Err(ViewRejection::new(ReasonCode::Conformance,
+                    format!("core action {i} anchors to {} which this view does not hold",
+                        anchor.core_index)))),
+            };
+            for p in action_confirmers(&parent.kind.as_bare_action(), &layered, &locals)? {
                 from_core.insert(p);
             }
             at = parent.parent;
@@ -145,16 +151,18 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
             // does host it. Nothing here can see that view, and nothing here
             // votes for that party either.
             if !hosted.contains(&q) { continue; }
-            return Err(ViewRejection::new(ReasonCode::Grounding, format!(
+            return Ok(Err(ViewRejection::new(ReasonCode::Grounding, format!(
                 "core action {i} needs authority from {}, which is neither a submitter nor a \
-                 confirmer of any ancestor this participant holds", q.0)));
+                 confirmer of any ancestor this participant holds", q.0))));
         }
     }
 
     let mut below = held_ancestors.to_vec();
     below.push(v);
     for s in &v.subviews {
-        check_view(&s.view, &below, submitters, hosted, store)?;
+        if let Err(r) = check_view(&s.view, &below, submitters, hosted, store)? {
+            return Ok(Err(r));
+        }
     }
-    Ok(())
+    Ok(Ok(()))
 }
