@@ -458,23 +458,29 @@ fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view(
 
     // Four is one short, and it pins the five above: without this, deleting a
     // whole check would leave `new(5)` passing and the control would measure
-    // nothing. The answer is a `Consistency` rejection rather than a
-    // `StoreError`, which is issue #78's conversion seen from here.
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(4)).expect("check 4's arm converts rather than propagating");
-    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
+    // nothing. It lands inside check 4, which propagated a `Consistency`
+    // rejection until issue #78 closed and now stops the node like every other
+    // check.
+    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(4)).expect_err("check 4 stops the node too");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
+        "got {err:?}");
 }
 
-/// The quarter of §19's eighth point that is still open, pinned rather than
-/// hidden. `check_view_consistency` keeps a plain `Result<(), ViewRejection>` —
-/// its `StoreError` is converted a layer down, in Layer 1 code `altcanton-ledger`
-/// also calls — so a participant whose store is broken from the first lookup
-/// tells the mediator the transaction is inconsistent. Nothing here is a
-/// transaction fault.
+/// **The last quarter of §19's eighth point, closed by issue #78.** Check 4 runs
+/// first and reads the raw store, so a store broken from the very first lookup
+/// is the likeliest failure of all — and it used to answer `consistency` for
+/// every view. Nothing about the transaction is wrong; the node cannot do its
+/// job, and an operator reading that verdict hunts a conflict that never
+/// happened.
+///
+/// This is the case `LayeredStore` cannot mask: checks 6 and 7 often read a
+/// view's own declared inputs and never reach the store at all, which is why the
+/// first-lookup failure is the one worth pinning.
 #[test]
-fn a_store_that_fails_from_the_first_lookup_reads_as_an_inconsistent_transaction() {
+fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
     let (env, interp, _) = a_two_view_envelope();
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &FailingStore).expect("check 4 converts the failure rather than propagating it");
-    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
+    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &FailingStore).expect_err("a broken store stops the node");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the store is broken"), "got {err:?}");
 }

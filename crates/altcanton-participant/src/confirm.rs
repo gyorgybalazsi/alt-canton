@@ -160,7 +160,7 @@ pub fn validate_envelope(
     // It folds across the whole `out` vector, unlike check 6 above, and that is
     // the honest shape: the fault belongs to no single top. Only tops that
     // passed contribute, because a top already rejected has its answer.
-    if let Err(r) = check_envelope_consistency(&passed_subtrees, store) {
+    if let Err(r) = check_envelope_consistency(&passed_subtrees, store)? {
         for verdict in &mut out {
             if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
         }
@@ -195,13 +195,12 @@ fn whole_subtree_checks(
     }
     // 4. Consistency, against this participant's own store.
     //
-    // **No `?`, and deliberately.** Check 4 keeps `Result<(), ViewRejection>`:
-    // its `StoreError` is converted a layer down, in Layer 1 code that
-    // `altcanton-ledger` also calls, and §19's eighth point left that quarter of
-    // the sweep undone. So a broken store still reads as an inconsistent
-    // transaction on this one path. `a_store_that_fails_from_the_first_lookup_
-    // reads_as_an_inconsistent_transaction` pins the gap rather than hiding it.
-    if let Err(r) = check_view_consistency(&subtree, store) { return Ok(Err(r)); }
+    // **The `?` closes §19's eighth point.** Check 4 was the last of the four
+    // that turned a `StoreError` into a rejection, and it is the one that
+    // mattered most: it runs first and reads the raw store, where checks 6 and 7
+    // often answer from a view's own declared inputs and never reach the store.
+    // `a_store_that_fails_from_the_first_lookup_stops_the_node` pins it.
+    if let Err(r) = check_view_consistency(&subtree, store)? { return Ok(Err(r)); }
     // 5. Authorization, at a root view only. §9 makes this the base case and
     //    check 6 the inductive one, so a non-root view skips it.
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {

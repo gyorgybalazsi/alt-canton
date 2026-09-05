@@ -76,7 +76,8 @@ fn a_package_creates_another_packages_template() {
     // And the tree the interpreter built is one Layer 1 accepts. Without this the suite could not
     // tell a routable transaction from a committable one, which is how an unauthorized create
     // survived review three times.
-    validate(&tx, &facts()).expect("the create direction must produce a valid Layer 1 transaction");
+    validate(&tx, &facts()).expect("the fact store never fails")
+        .expect("the create direction must produce a valid Layer 1 transaction");
 }
 
 /// Registering two components under one module id fails at startup.
@@ -202,7 +203,7 @@ fn a_package_exercises_another_packages_choice() {
     assert_eq!(moved.signatories.to_vec(), vec![PartyId("acme".into())]);
     assert_eq!(moved.observers, vec![PartyId("bob".into())]);
 
-    validate(&tx, &facts())
+    validate(&tx, &facts()).expect("the fact store never fails")
         .expect("the exercise direction must produce a valid Layer 1 transaction");
 }
 

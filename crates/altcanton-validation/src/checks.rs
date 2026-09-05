@@ -66,11 +66,15 @@ pub(crate) fn shell(subtree: &Action, submitters: &[PartyId]) -> Transaction {
 /// contracts.** `check_consistency_tolerant` passes a contract the store does
 /// not hold, so a non-stakeholder actor's consistency check always succeeds.
 /// A passing check 4 does not mean this recipient covered consistency.
+///
+/// **A store failure is not a rejection**, per §19's eighth point. Issue #78
+/// closed the last quarter of it here: the `StoreError` leaves through `?` and
+/// stops the node, where it used to become a `Consistency` rejection.
 pub fn check_view_consistency(subtree: &Action, store: &dyn LedgerStore)
-    -> Result<(), ViewRejection>
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
-    check_consistency_tolerant(&shell(subtree, &[]), store)
-        .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string()))
+    Ok(check_consistency_tolerant(&shell(subtree, &[]), store)?
+        .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string())))
 }
 
 /// Check 4 again, once over every top the recipient holds together.
@@ -110,18 +114,16 @@ pub fn check_view_consistency(subtree: &Action, store: &dyn LedgerStore)
 /// way — a false rejection, never a false approval — and B2 is where an envelope
 /// stops being one this participant built.
 ///
-/// **It inherits check 4's conversion, and that widens issue #78.** The
-/// `StoreError` becomes a `Consistency` rejection here for the same reason it
-/// does in `check_view_consistency`: `check_consistency_tolerant` is Layer 1
-/// code `altcanton-ledger` also calls. So a broken store now reads as an
-/// inconsistent transaction on one more path than before.
+/// **It inherits check 4's store handling**, which issue #78 settled: a
+/// `StoreError` leaves as itself and stops the node rather than reading as an
+/// inconsistent transaction.
 pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
-    -> Result<(), ViewRejection>
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
     let tx = Transaction {
         seed: Seed::ZERO, submitters: Vec::new(), roots: subtrees.to_vec() };
-    check_consistency_tolerant(&tx, store)
-        .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string()))
+    Ok(check_consistency_tolerant(&tx, store)?
+        .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string())))
 }
 
 /// §9's check 5, for a root view. A caller runs it only where the view's spine

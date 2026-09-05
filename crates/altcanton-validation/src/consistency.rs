@@ -1,5 +1,5 @@
 use crate::error::{Rejection, RejectionReason};
-use crate::store::{ContractStatus, LedgerStore};
+use crate::store::{ContractStatus, LedgerStore, StoreError};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::ContractId;
 use std::collections::HashSet;
@@ -11,7 +11,12 @@ fn reject(msg: impl Into<String>) -> Rejection {
 /// Consistency against a given committed state (§7.1). Walks the transaction in
 /// preorder, tracking contracts created and consumed *within* this transaction,
 /// and consulting the store for pre-existing contracts.
-pub fn check_consistency(tx: &Transaction, store: &dyn LedgerStore) -> Result<(), Rejection> {
+/// **A store failure is not a rejection**, per §19's eighth point. It leaves as a
+/// `StoreError` and stops the node: nothing about the transaction is
+/// inconsistent, and a participant whose store is broken cannot judge it at all.
+pub fn check_consistency(tx: &Transaction, store: &dyn LedgerStore)
+    -> Result<Result<(), Rejection>, StoreError>
+{
     check_consistency_inner(tx, store, false)
 }
 
@@ -20,7 +25,9 @@ pub fn check_consistency(tx: &Transaction, store: &dyn LedgerStore) -> Result<()
 /// witnesses divulged actions on contracts it is not a stakeholder of. `Active`
 /// and `Archived` keep their strict meaning, so a contract the participant does
 /// hold is still enforced.
-pub fn check_consistency_tolerant(tx: &Transaction, store: &dyn LedgerStore) -> Result<(), Rejection> {
+pub fn check_consistency_tolerant(tx: &Transaction, store: &dyn LedgerStore)
+    -> Result<Result<(), Rejection>, StoreError>
+{
     check_consistency_inner(tx, store, true)
 }
 
@@ -28,7 +35,7 @@ fn check_consistency_inner(
     tx: &Transaction,
     store: &dyn LedgerStore,
     tolerate_unknown: bool,
-) -> Result<(), Rejection> {
+) -> Result<Result<(), Rejection>, StoreError> {
     // Contract ids created so far in preorder, and everything consumed so far. Ids
     // are global (content-addressed), so one consumed set covers in-tx and existing.
     let mut created_in_tx: HashSet<String> = HashSet::new();
@@ -38,21 +45,29 @@ fn check_consistency_inner(
         match action {
             Action::Create(c) => {
                 if !created_in_tx.insert(c.contract_id.0.clone()) {
-                    return Err(reject(format!("duplicate contract id {}", c.contract_id.0)));
+                    return Ok(Err(reject(format!("duplicate contract id {}", c.contract_id.0))));
                 }
             }
             Action::Exercise(ex) => {
-                check_target_active(&ex.target, store, &created_in_tx, &consumed_in_tx, tolerate_unknown)?;
+                if let Err(r) = check_target_active(
+                    &ex.target, store, &created_in_tx, &consumed_in_tx, tolerate_unknown)?
+                {
+                    return Ok(Err(r));
+                }
                 if ex.consuming {
                     consumed_in_tx.insert(ex.target.0.clone());
                 }
             }
             Action::Fetch(f) => {
-                check_target_active(&f.target, store, &created_in_tx, &consumed_in_tx, tolerate_unknown)?;
+                if let Err(r) = check_target_active(
+                    &f.target, store, &created_in_tx, &consumed_in_tx, tolerate_unknown)?
+                {
+                    return Ok(Err(r));
+                }
             }
         }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 fn check_target_active(
@@ -61,23 +76,26 @@ fn check_target_active(
     created_in_tx: &HashSet<String>,
     consumed_in_tx: &HashSet<String>,
     tolerate_unknown: bool,
-) -> Result<(), Rejection> {
+) -> Result<Result<(), Rejection>, StoreError> {
     if consumed_in_tx.contains(&target.0) {
-        return Err(reject(format!("contract {} consumed earlier in this transaction", target.0)));
+        return Ok(Err(reject(
+            format!("contract {} consumed earlier in this transaction", target.0))));
     }
     // An in-tx create at an earlier preorder position is active (it's in the set
     // precisely because it was created before this point).
     if created_in_tx.contains(&target.0) {
-        return Ok(());
+        return Ok(Ok(()));
     }
-    let info = store.contract_info(target).map_err(|e| reject(e.to_string()))?;
-    match info.status {
+    // The `?` is the whole point of issue #78: a broken store leaves here as a
+    // `StoreError` rather than becoming an `Inconsistent` rejection.
+    let info = store.contract_info(target)?;
+    Ok(match info.status {
         ContractStatus::Active => Ok(()),
         ContractStatus::Archived => Err(reject(format!("contract {} is archived", target.0))),
         ContractStatus::Unknown => {
             if tolerate_unknown { Ok(()) } else { Err(reject(format!("contract {} does not exist", target.0))) }
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -130,7 +148,7 @@ mod tests {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![ex_consuming(ContractId("c1".into()))] };
-        assert!(check_consistency(&tx, &store).is_ok());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_ok());
     }
 
     #[test]
@@ -139,7 +157,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![ex_consuming(ContractId("missing".into()))] };
         assert!(matches!(check_consistency(&tx, &store),
-            Err(Rejection { reason: RejectionReason::Inconsistent(_) })));
+            Ok(Err(Rejection { reason: RejectionReason::Inconsistent(_) }))));
     }
 
     #[test]
@@ -147,7 +165,7 @@ mod tests {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Archived)]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![ex_consuming(ContractId("c1".into()))] };
-        assert!(check_consistency(&tx, &store).is_err());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_err());
     }
 
     #[test]
@@ -157,7 +175,7 @@ mod tests {
             ex_consuming(ContractId("c1".into())),
             ex_consuming(ContractId("c1".into())),
         ] };
-        assert!(check_consistency(&tx, &store).is_err());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_err());
     }
 
     #[test]
@@ -167,7 +185,7 @@ mod tests {
             create(0),
             ex_consuming(ContractId("c0".into())),
         ] };
-        assert!(check_consistency(&tx, &store).is_ok());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_ok());
     }
 
     #[test]
@@ -177,7 +195,7 @@ mod tests {
             ex_consuming(ContractId("c5".into())), // references a create that does not precede it
             create(5),
         ] };
-        assert!(check_consistency(&tx, &store).is_err());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_err());
     }
 
     // A fetch targets a contract via a TARGET edge (§5), so like an exercise it
@@ -187,7 +205,7 @@ mod tests {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Active)]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![fetch(ContractId("c1".into()))] };
-        assert!(check_consistency(&tx, &store).is_ok());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_ok());
     }
 
     #[test]
@@ -195,7 +213,7 @@ mod tests {
         let store = MapStore(HashMap::from([("c1".into(), ContractStatus::Archived)]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![fetch(ContractId("c1".into()))] };
-        assert!(check_consistency(&tx, &store).is_err());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_err());
     }
 
     #[test]
@@ -203,7 +221,7 @@ mod tests {
         let store = MapStore(HashMap::new());
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("a".into())],
             roots: vec![fetch(ContractId("missing".into()))] };
-        assert!(check_consistency(&tx, &store).is_err());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_err());
     }
 
     // A fetch does not consume, so a fetch followed by a consuming exercise on the
@@ -215,6 +233,6 @@ mod tests {
             fetch(ContractId("c1".into())),
             ex_consuming(ContractId("c1".into())),
         ] };
-        assert!(check_consistency(&tx, &store).is_ok());
+        assert!(check_consistency(&tx, &store).expect("the fake store never fails").is_ok());
     }
 }
