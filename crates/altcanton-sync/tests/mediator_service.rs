@@ -50,9 +50,10 @@ fn test_config() -> MediatorConfig {
     }
 }
 
-/// The first verdict this subscriber sees. No helper like this exists: every
-/// other mediator test reads `Aggregator::verdict()` directly, and none of them
-/// puts a message on the wire.
+/// The next verdict this subscriber sees. It consumes from `rx`, so a second
+/// call reads the one after, which is what lets a test count verdicts. No helper
+/// like this exists: every other mediator test reads `Aggregator::verdict()`
+/// directly, and none of them puts a message on the wire.
 ///
 /// **The timeout is not decoration.** A loop that stops answering must fail this
 /// test rather than stall the whole suite behind a `recv` that never returns.

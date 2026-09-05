@@ -9,11 +9,10 @@
 //! resting on unchecked informee data.
 //!
 //! **Check 6 runs per top, and only for a top that passed.** `passing` below is
-//! the gate. It skips check 6 exactly when the precondition may not hold: check
-//! 7 failed for one of the top's views, or never ran there. It also skips on
-//! rejections that say nothing about an informee list, which is broader than the
-//! precondition needs; issue #90 carries what that costs. The call site says the
-//! rest.
+//! the gate. It covers every case the precondition needs — check 7 failed for
+//! one of the top's views, or never ran there — and it skips on other rejections
+//! too, which is broader than the precondition needs. Issue #90 carries what
+//! that costs. The call site says the rest.
 //!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
