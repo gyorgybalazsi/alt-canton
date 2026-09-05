@@ -91,6 +91,25 @@ pub fn check_view_consistency(subtree: &Action, store: &dyn LedgerStore)
 /// rest of the transaction does, and a subset that consumes X once says nothing
 /// either way.
 ///
+/// **The order the tops arrive in cannot produce a false rejection.**
+/// `check_consistency_tolerant` walks the roots in the order given, and it
+/// rejects a target already in `consumed_in_tx` — a set, so whichever consume
+/// comes second raises it whatever the order. A target created in a top that
+/// sorts later, or in one this recipient does not hold, is absent from
+/// `created_in_tx` and falls through to the store as `Unknown`, which the
+/// tolerant form passes.
+///
+/// **It assumes the subtrees are pairwise disjoint, and nothing here checks
+/// that.** `collect_tops` builds disjoint tops, but that is a property of the
+/// submitter's builder rather than of an envelope read off the wire, and
+/// `check_inclusion` accepts a top together with its own descendant. Such an
+/// envelope has one action counted twice, so a consume or a create in the
+/// repeated part reads as a duplicate and the envelope is rejected for
+/// something that happened once. A repeat holding only fetches is not rejected,
+/// because a fetch consumes and creates nothing. The direction is safe either
+/// way — a false rejection, never a false approval — and B2 is where an envelope
+/// stops being one this participant built.
+///
 /// **It inherits check 4's conversion, and that widens issue #78.** The
 /// `StoreError` becomes a `Consistency` rejection here for the same reason it
 /// does in `check_view_consistency`: `check_consistency_tolerant` is Layer 1

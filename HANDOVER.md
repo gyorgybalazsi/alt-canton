@@ -152,7 +152,31 @@ groups at once; running them in immediate succession is close enough to reproduc
 **Filed rather than fixed:** #86 (junk traffic burns the sequence deadline), #87 (zero deadlines
 and duplicate parties are accepted), #88 (a response entry drops a non-confirming party silently),
 #89 (the demo never starts the mediator), #90 (check 6's gate is per top), #91 (two structural
-faults report different codes).
+faults report different codes), #92 (a fabricated spine suppresses check 5), #93 (a reason code
+reaches the log flattened), #94 (`check_tree` accepts a tree nobody can answer), #95 (the
+mediator's live map has no cap).
+
+## The fourth round found nothing blocking — 2026-09-05
+
+**A fresh reviewer, briefed on nothing, returned three fail-closed nits and no defect.** It named
+every property a recipient must establish, found each one established by a check with a caller, and
+re-ran three of this branch's sabotages itself rather than trusting the reports. #94 and #95 are
+its two new issues; the third finding was a false sentence in the ninth check's own doc comment,
+fixed rather than filed.
+
+**That sentence is the lesson of the round.** It said `collect_tops` returns disjoint subtrees, so
+no action is counted twice. `collect_tops` does — and it is the *submitter's* builder. An envelope
+B2 reads off the wire is not one this participant built, and `check_inclusion` accepts a top
+together with its own descendant. **A true sentence about the wrong subject reads exactly like a
+true sentence.** The doc now names the assumption instead of borrowing a guarantee from elsewhere.
+
+**Four rounds, and the finds changed character twice.** Round 1 found two soundness defects. Round
+2 found only claims, one of them written by round 1's own fix. Round 3 found a soundness gap again,
+the cross-top spend. Round 4 found no defect. That is where a gap-finding pass converges.
+
+**A measurement of my own collided with a reviewer's sabotage**, and two tests failed for a change
+neither of us had made. The checkout is shared. Do not measure while a reviewer is editing it —
+[[altcanton-sabotage-runs-must-not-overlap]] says the same thing about `just sabotage`.
 
 ## Where things stood — 2026-09-04
 
