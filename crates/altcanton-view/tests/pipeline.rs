@@ -1,6 +1,7 @@
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_validation::ReasonCode;
 use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
@@ -139,6 +140,21 @@ async fn root_unauthorized_is_rejected() {
     let mut tx = create_tx("c0", "alice");
     tx.submitters = vec![PartyId("bob".into())];
     assert!(matches!(apply_sequenced(&store, 0, &tx, &alice).await.unwrap(), ApplyOutcome::Rejected(_)));
+}
+
+/// The same rejection as above, asserting the code rather than the variant. §7.2's
+/// rule that a code is added in one place is only true if the apply path's rejections
+/// key on `ReasonCode`, not a free string a reader has to pattern-match by hand.
+#[tokio::test]
+async fn a_rejection_names_its_reason_code_and_not_a_free_string() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let mut tx = create_tx("c0", "alice");
+    tx.submitters = vec![PartyId("bob".into())];
+    match apply_sequenced(&store, 0, &tx, &alice).await.unwrap() {
+        ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::RootAuthorization),
+        other => panic!("expected a rejection, got {other:?}"),
+    }
 }
 
 #[tokio::test]

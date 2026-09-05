@@ -21,7 +21,8 @@ use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, PartyId};
 use altcanton_validation::projection::projection_for;
 use altcanton_validation::{
-    check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, StoreError,
+    check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, ReasonCode,
+    StoreError, ViewRejection,
 };
 use neo4rs::query;
 use std::collections::BTreeSet;
@@ -30,7 +31,9 @@ use std::collections::BTreeSet;
 pub enum ApplyOutcome {
     Applied,
     Skipped,
-    Rejected(String),
+    /// The reason code and its free text, per §7.2. The code is the closed set
+    /// the wire carries; §19's ninth point is why the log carries it too.
+    Rejected(ViewRejection),
 }
 
 /// Structural (store-free) set of contract ids the tx references but does not
@@ -158,17 +161,19 @@ pub async fn apply_sequenced(
     if let Err(r) = check_root_authorization(tx) {
         tracing::debug!(node = %store.node, seq, gate = "root_authorization", reason = %r, "rejecting");
         set_applied(store, seq).await?;
-        return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+        return Ok(ApplyOutcome::Rejected(
+            ViewRejection::new(ReasonCode::RootAuthorization, format!("{}", r))));
     }
     if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
         tracing::debug!(node = %store.node, seq, gate = "consistency", reason = %r, "rejecting");
         set_applied(store, seq).await?;
-        return Ok(ApplyOutcome::Rejected(format!("{}", r)));
+        return Ok(ApplyOutcome::Rejected(
+            ViewRejection::new(ReasonCode::Consistency, format!("{}", r))));
     }
     if let Err(r) = check_payloads(tx, &witnessed) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
         set_applied(store, seq).await?;
-        return Ok(ApplyOutcome::Rejected(r));
+        return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
     }
     // Contract ids arrive from the wire as arbitrary strings, and nothing
     // re-derives them here — that is conformance work, deferred to 3d. An id
@@ -181,7 +186,8 @@ pub async fn apply_sequenced(
             let reason = format!("contract {} already exists in this store", cid.0);
             tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
             set_applied(store, seq).await?;
-            return Ok(ApplyOutcome::Rejected(reason));
+            return Ok(ApplyOutcome::Rejected(
+                ViewRejection::new(ReasonCode::DuplicateContract, reason)));
         }
     }
 
