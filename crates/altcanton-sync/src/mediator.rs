@@ -25,7 +25,13 @@ use tokio::sync::mpsc;
 /// work on it. An unanswerable view is rejected for a different reason: a view
 /// that nobody must answer for is a view that nobody checks, and §18's theorem
 /// loses its coverage at exactly that view.
-pub fn check_tree(tree: &InformeeTree) -> Result<(), ViewRejection> {
+///
+/// `topo` and `seq` serve answerability alone. §10 reads topology as of the
+/// request's own sequence, so the caller passes the sequence the sequencer
+/// assigned this tree, never the current one.
+pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
+    -> Result<(), ViewRejection>
+{
     // 0. A tree with no views has nothing to confirm. Without this guard,
     //    `declared` and `unclaimed` are both empty below, the empty root hash
     //    verifies, and `Aggregator::start` would build an empty `awaited` map
@@ -86,19 +92,37 @@ pub fn check_tree(tree: &InformeeTree) -> Result<(), ViewRejection> {
             format!("the tree declares root {} and computes {computed}", tree.root_hash)));
     }
 
-    // 4. Answerability. This runs against declared data, and that is why it
-    //    exists: §6.2 guarantees a confirming party from a view's true content,
-    //    and §4 keeps the mediator away from content.
+    // 4. Answerability, in two parts. The counts run against declared data,
+    //    and that is why they exist: §6.2 guarantees a confirming party from a
+    //    view's true content, and §4 keeps the mediator away from content. The
+    //    hosting check below reads topology instead, which §5 makes the
+    //    mediator's own map rather than anything the tree declares.
     for (i, v) in tree.views.iter().enumerate() {
-        let confirming = v.informees.iter().filter(|inf| inf.role == Role::Confirming).count();
-        if confirming == 0 {
+        let confirming: Vec<&PartyId> = v.informees.iter()
+            .filter(|inf| inf.role == Role::Confirming).map(|inf| &inf.party).collect();
+        if confirming.is_empty() {
             return Err(ViewRejection::new(ReasonCode::UnanswerableView,
                 format!("view {i} declares no confirming party")));
         }
-        if v.threshold != confirming {
+        if v.threshold != confirming.len() {
             return Err(ViewRejection::new(ReasonCode::UnanswerableView, format!(
-                "view {i} declares threshold {} against {confirming} confirming parties",
-                v.threshold)));
+                "view {i} declares threshold {} against {} confirming parties",
+                v.threshold, confirming.len())));
+        }
+        // A count is not answerability. `on_response` counts a vote only from
+        // the participant `hosts` names, so a party topology does not resolve
+        // is one no response can ever cover: `awaited` keeps that name and
+        // never empties. §13's backstop then settles the root, and its verdict
+        // blames silence rather than the tree that caused it.
+        //
+        // This is the one place check 4 reads something other than the tree,
+        // and topology is not view content: §4's fourth rule still holds.
+        for party in &confirming {
+            if topo.hosts(party, seq).is_none() {
+                return Err(ViewRejection::new(ReasonCode::UnanswerableView, format!(
+                    "view {i} names confirming party {} that no participant hosts at \
+                     sequence {seq}", party.0)));
+            }
         }
     }
     Ok(())
@@ -162,12 +186,14 @@ impl Aggregator {
     /// interpretation work on it.
     ///
     /// # Preconditions
-    /// `check_tree(tree)` must already have returned `Ok`. Nothing here
-    /// enforces that: a tree with no views builds an `awaited` map that is
-    /// empty rather than merely satisfied, and while `on_response`'s own
-    /// end-of-loop check refuses to read that as a settled approve, skipping
-    /// `check_tree` still means every other shape guard it runs — parent
-    /// commitments, root membership, answerability — never ran either.
+    /// `check_tree(tree, topo, seq)` must already have returned `Ok`, at the
+    /// same `seq` passed here. Nothing here enforces that: a tree with no views
+    /// builds an `awaited` map that is empty rather than merely satisfied, and
+    /// while `on_response`'s own end-of-loop check refuses to read that as a
+    /// settled approve, skipping `check_tree` still means every other shape
+    /// guard it runs — parent commitments, root membership, answerability —
+    /// never ran either. Answerability includes the hosting check, so skipping
+    /// it also admits an `awaited` party no response can ever remove.
     pub fn start(node: impl Into<String>, tree: &InformeeTree, seq: u64, offset: u64,
         now: u64, backstop: u64) -> Aggregator
     {
@@ -443,7 +469,7 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
                 root_hash = %tree.root_hash, "tree repeats a root already aggregating");
             return;
         }
-        if let Err(rejection) = check_tree(&tree) {
+        if let Err(rejection) = check_tree(&tree, &cfg.parties, msg.sequence) {
             tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                 root_hash = %tree.root_hash, code = rejection.code.as_str(),
                 detail = %rejection.detail, "rejecting a tree");
