@@ -117,6 +117,36 @@ branch does not touch.
 self-contradiction in `confirm.rs`, and it survived the commit whose whole subject was fixing the
 fifth. Re-reading a fix is not the same as re-reading the file the fix lives in.
 
+## The third round found a ninth check — 2026-09-05
+
+**Two tops of one envelope could consume the same contract, and every check passed.** §9's eight
+checks are per view, so none compares one top against another. Check 4 judges one subtree at a time
+and the store said the contract was active for each. Check 8 exempts the envelope's own root hash.
+So every recipient would have approved a transaction that spends one contract twice.
+
+**It was latent in B1 and the fix lands before B2 makes it live.** The submitter still broadcasts
+the whole transaction, so `apply_sequenced` runs Layer 1's consistency over all of it and catches
+the double spend at apply time. B2 removes that second reading. `check_envelope_consistency`
+(`altcanton-validation::checks`) is check 4 run once over every top together, and §9 now records it
+as the ninth check with the reason it sits outside the eight.
+
+**The fix moved a measured number, and a test caught that.** The two-view fixture needed three
+store lookups before and needs five now. `a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view`
+carries both ends — four fails, five passes — so the count is pinned rather than assumed. The new
+check inherits check 4's `StoreError` conversion, so issue #78 covers one more path; that is
+recorded on the issue.
+
+**585 tests in six groups** (477, 52, 18, 24, 6, 8). Two more than the second round: the two-top
+test and the tightened control. Every new test was proved to fail against a break of the line it
+names.
+
+**Docker failed twice in this session, both times on tests this branch does not touch.** The
+participant group hit testcontainers' `PortNotExposed`, and the view group's
+`two_participants_build_different_views_of_one_ordered_stream` hung for ten minutes with both
+containers up and started. Each time the trigger was running the Docker groups back to back in one
+shell, and each time the group passed when run alone. CLAUDE.md warns against running two Docker
+groups at once; running them in immediate succession is close enough to reproduce it.
+
 **Filed rather than fixed:** #86 (junk traffic burns the sequence deadline), #87 (zero deadlines
 and duplicate parties are accepted), #88 (a response entry drops a non-confirming party silently),
 #89 (the demo never starts the mediator), #90 (check 6's gate is per top), #91 (two structural

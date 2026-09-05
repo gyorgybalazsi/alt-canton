@@ -21,10 +21,11 @@ use altcanton_execution::conformance::check_view_conformance;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
 use altcanton_validation::hash::view_hash;
-use altcanton_validation::{check_inclusion, check_seeds_and_ids, check_top_grounding,
-    check_view_conflict, check_view_consistency, check_view_informees,
+use altcanton_validation::{check_envelope_consistency, check_inclusion, check_seeds_and_ids,
+    check_top_grounding, check_view_conflict, check_view_consistency, check_view_informees,
     check_view_root_authorization, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
     View, ViewEnvelope, ViewRejection};
+use altcanton_model::transaction::Action;
 use std::collections::BTreeSet;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -66,6 +67,9 @@ pub fn validate_envelope(
     // visits views in. Named rather than cited by line, because a line number in
     // another crate goes stale without anything failing.
     let mut out = Vec::new();
+    // Every top that passed its own checks, reassembled. The envelope-wide
+    // consistency check below reads them together.
+    let mut passed_subtrees: Vec<Action> = Vec::new();
     for top in &env.tops {
         // `first` is where this subtree's verdicts begin, so a whole-subtree
         // failure below can fold into exactly this top's views and no others.
@@ -132,6 +136,33 @@ pub fn validate_envelope(
             for verdict in &mut out[first..] {
                 if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
             }
+        }
+        if out[first..].iter().all(|v| v.outcome.is_ok())
+            && let Ok(subtree) = top.view.subtree()
+        {
+            passed_subtrees.push(subtree);
+        }
+    }
+
+    // **Check 4 again, over every top together, and §9 does not list it.** §9's
+    // eight checks are per view, so none of them compares one top against
+    // another. Two tops of one transaction can each consume contract X: check 4
+    // judges one subtree at a time and the store says X is active for both, and
+    // check 8 exempts the envelope's own root hash. Every recipient would
+    // approve a transaction that spends X twice.
+    //
+    // **Latent in B1, and this closes it before B2 makes it live.** The
+    // submitter still broadcasts the whole transaction today, so
+    // `altcanton_view::apply_sequenced` runs Layer 1's consistency over all of
+    // it and catches the double spend at apply time. B2 sends per-recipient view
+    // envelopes and that second reading goes away.
+    //
+    // It folds across the whole `out` vector, unlike check 6 above, and that is
+    // the honest shape: the fault belongs to no single top. Only tops that
+    // passed contribute, because a top already rejected has its answer.
+    if let Err(r) = check_envelope_consistency(&passed_subtrees, store) {
+        for verdict in &mut out {
+            if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
         }
     }
     Ok(out)

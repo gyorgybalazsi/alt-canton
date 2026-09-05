@@ -10,7 +10,7 @@
 //! verdict list matches what the mediator awaits, and cannot reach check 7's
 //! per-view recomputation.
 
-use altcanton_execution::interp::Interpreter;
+use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
 use altcanton_participant::confirm::validate_envelope;
@@ -376,16 +376,74 @@ fn a_top_failing_check_seven_does_not_run_check_six() {
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 
+/// **Two tops of one envelope, and the same contract consumed by both.** alice
+/// owns 5#0 and this transaction exercises the consuming `Increment` on it
+/// twice, as two root actions. `decompose` gives two root views, alice informs
+/// both, so `collect_tops` selects two tops with empty spines.
+///
+/// **Every per-view check passes on it.** Check 4 judges one top's subtree at a
+/// time and this participant's store says 5#0 is active for each. Check 5 passes
+/// because alice actors both roots and submits. Check 8 exempts the envelope's
+/// own root hash. Only the envelope-wide reading of check 4 sees 5#0 consumed
+/// twice.
+///
+/// The control below is the same shape over two different contracts. Without it
+/// this test passes for a check that rejects every two-top envelope, which is
+/// the opposite of what it is for.
+#[test]
+fn two_tops_consuming_one_contract_report_consistency() {
+    let (env, store) = two_tops_consuming(&["5#0", "5#0"]);
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    assert_eq!(out.len(), 2, "the fixture carries two tops");
+    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
+
+    let (env, store) = two_tops_consuming(&["5#0", "6#0"]);
+    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store)
+        .expect("the store is sound");
+    assert_eq!(out.len(), 2, "the control carries two tops too");
+    assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
+}
+
+/// One transaction whose roots are a consuming `Increment` on each named
+/// contract. Both are alice's, so both root views inform her and both arrive as
+/// tops.
+fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
+    let mut own = InMemoryContracts::new();
+    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("alice", 7), &["alice"], &[]);
+    let commands: Vec<Command> = targets.iter().map(|t| Command::Exercise {
+        target: (*t).to_string(), code_ref: None, choice: "Increment".into(), arg: fm!{},
+    }).collect();
+    let tx = interp().with_reader(Rc::new(own))
+        .run_commands(vec![p("alice")], Seed([11u8; 32]), &commands).unwrap();
+    let mut ix = ContractIndex::new();
+    ix.insert(input("5#0", "alice", 0));
+    ix.insert(input("6#0", "alice", 7));
+    let views = decompose(&tx, &ix).unwrap();
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let mut store = FakeStore::new();
+    store.insert_active("5#0", &["alice"], &[]);
+    store.insert_active("6#0", &["alice"], &[]);
+    (env, store)
+}
+
 // ---- a broken store ----
 
 /// §19's eighth point, on the path where it holds. Check 4 reads 5#0 and 6#0 and
 /// check 8 reads 6#0 again, so a store that answers two lookups and then breaks
 /// fails inside check 8, which propagates.
 ///
-/// The control is the second half: three lookups is exactly what the whole
+/// The control is the second half: five lookups is exactly what the whole
 /// envelope needs, so the same store answers every one of them and no view is
 /// rejected. Without it the `2` is a magic number, and a change in how often a
 /// check reads the store would move this test to a different check in silence.
+///
+/// **Both numbers were measured, not reasoned.** The count rose from three to
+/// five when the envelope-wide consistency check landed, and this test is what
+/// caught that. Breaking after three or four lands inside a check that converts
+/// a `StoreError` into a `Consistency` rejection, which is issue #78's gap on
+/// one more path than it had before.
 #[test]
 fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
     let (env, interp, _) = a_two_view_envelope();
@@ -395,8 +453,16 @@ fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view(
         "got {err:?}");
 
     let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(3)).expect("three lookups is the whole envelope");
+        &StoreThatBreaksAfter::new(5)).expect("five lookups is the whole envelope");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
+
+    // Four is one short, and it pins the five above: without this, deleting a
+    // whole check would leave `new(5)` passing and the control would measure
+    // nothing. The answer is a `Consistency` rejection rather than a
+    // `StoreError`, which is issue #78's conversion seen from here.
+    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(4)).expect("check 4's arm converts rather than propagating");
+    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
 }
 
 /// The quarter of §19's eighth point that is still open, pinned rather than

@@ -16,7 +16,8 @@ pub mod spine;
 pub mod store;
 pub mod view;
 
-pub use checks::{check_view_consistency, check_view_informees, check_view_root_authorization,
+pub use checks::{check_envelope_consistency, check_view_consistency, check_view_informees,
+    check_view_root_authorization,
     LayeredStore};
 pub use confirmation::{ConfirmationResponse, CountedResponse, Verdict, ViewResponse};
 pub use consistency::{check_consistency, check_consistency_tolerant};

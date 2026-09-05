@@ -1,8 +1,11 @@
-//! §9's checks 4, 5 and 7, for one view.
+//! §9's checks 4, 5 and 7 for one view, and check 4 again for a whole envelope.
 //!
 //! Each takes the reassembled subtree rather than the view alone, because
 //! `View::subtree` is fallible and §9's check 3 already runs it. Repeating it
 //! here would need a reason code for a failure check 3 owns.
+//!
+//! **`check_envelope_consistency` is not one of §9's eight**, and §9 §"Check 4
+//! across the tops" says why it exists beside them.
 
 use crate::projection::{action_roles, index_local_stakeholders};
 use crate::reason::{ReasonCode, ViewRejection};
@@ -67,6 +70,38 @@ pub fn check_view_consistency(subtree: &Action, store: &dyn LedgerStore)
     -> Result<(), ViewRejection>
 {
     check_consistency_tolerant(&shell(subtree, &[]), store)
+        .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string()))
+}
+
+/// Check 4 again, once over every top the recipient holds together.
+///
+/// **§9's checks are per view, and that leaves one gap this closes.** Check 4
+/// judges one top's subtree at a time, so two tops of the same transaction can
+/// each consume contract X and each pass: the store says X is active when either
+/// is judged alone. Check 8 does not catch it either — it compares against
+/// *other* requests in flight, and `check_view_conflict` exempts the envelope's
+/// own root hash by design.
+///
+/// `check_consistency_tolerant` already refuses a transaction that consumes one
+/// contract twice, so handing it every top at once is the whole fix. It also
+/// catches two tops creating one contract id, for the same reason.
+///
+/// **A recipient holding a strict subset of the tops still gets a sound
+/// answer.** Consuming X twice inside the subset is a contradiction whatever the
+/// rest of the transaction does, and a subset that consumes X once says nothing
+/// either way.
+///
+/// **It inherits check 4's conversion, and that widens issue #78.** The
+/// `StoreError` becomes a `Consistency` rejection here for the same reason it
+/// does in `check_view_consistency`: `check_consistency_tolerant` is Layer 1
+/// code `altcanton-ledger` also calls. So a broken store now reads as an
+/// inconsistent transaction on one more path than before.
+pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
+    -> Result<(), ViewRejection>
+{
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: Vec::new(), roots: subtrees.to_vec() };
+    check_consistency_tolerant(&tx, store)
         .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string()))
 }
 

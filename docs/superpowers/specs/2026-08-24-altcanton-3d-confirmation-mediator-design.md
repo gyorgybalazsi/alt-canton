@@ -759,6 +759,27 @@ Per view, it runs eight checks.
    another request in flight, under its own reason code. §11 owns the lock, and this is the
    check that reads it.
 
+**Check 4 runs once more, across the tops.** The eight checks above are per view, so none of
+them compares one top of an envelope against another. Two tops of one transaction can each
+consume contract X and each pass check 4: it judges one subtree at a time, and the recipient's
+store says X is active when either is judged alone. Check 8 does not close it, because it
+compares against *other* requests in flight and exempts the envelope's own root hash. So a
+recipient would approve a transaction that spends X twice.
+
+**The ninth check is check 4 over every top the recipient holds, together.**
+`check_consistency_tolerant` already refuses a transaction consuming one contract twice, so
+handing it every top at once is the whole fix; it catches two tops creating one contract id for
+the same reason. It runs last, after the per-top pass, so a fault belonging to one top still
+answers under that top. Its failure applies to every view, because the fault belongs to no
+single one. A recipient holding a strict subset of the tops still gets a sound answer:
+consuming X twice inside the subset is a contradiction whatever the rest of the transaction
+does.
+
+**PR B1 added it, and it was latent until then.** The submitter broadcast the whole transaction,
+so `altcanton_view::apply_sequenced` ran Layer 1's consistency over all of it and caught the
+double spend at apply time. B2 sends per-recipient view envelopes and that second reading goes
+away. **It inherits check 4's `StoreError` conversion**, so issue #78 now covers one more path.
+
 **Checks 7 and 8 were implicit until now.** §18's third accept rests on the informee
 recomputation, and §18.1 lists informee-set correctness among the properties the theorem claims.
 §11 rejects a second request touching a locked contract. Neither appeared in this list, so
