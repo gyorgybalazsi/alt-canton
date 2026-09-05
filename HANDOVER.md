@@ -7,7 +7,58 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where this stands right now — 2026-09-03
+## Where this stands right now — 2026-09-04
+
+**The 3d spec now matches the code, and PR B1 has a plan.** This branch changes documents only.
+It adds no code and no test, so the six-group suite and the sabotage table stand exactly as PR
+#73 left them, at 556 passed.
+
+**The check-and-fix loop ran five rounds over the spec's PR-B sections, and it converged.** Round
+1 found stale citations. Round 2 found arithmetic contradictions. Round 3 found staleness in §19
+and §20. Round 4 found one ambiguity. Round 5 found a gap the code concedes and the spec never
+disposed of. The finds changed character, so the loop stopped.
+
+**Round 1 asserted one thing that was false, and round 2 caught it by opening the file.** Round 1
+claimed §9's check 3 had no implementation. `altcanton-execution/src/conformance.rs:94` holds
+`check_view_conformance`, and `interp.rs:326` holds `Interpreter::run_core`. Both landed in PR
+#67. **All eight of §9's checks exist, and none has a caller outside its own crate's tests.** So
+B1 wires code rather than writing algorithms.
+
+**Verifying the plan against the tree changed it three times.** The recipient's pipeline moved
+from `altcanton-view` to `altcanton-participant`, because `altcanton-view` does not depend on
+`altcanton-execution` and check 3 needs an interpreter. A folded grounding result cannot use `?`
+on a `ViewRejection`. And the store-failure defect that §19 point 8 settled for check 8 recurs in
+checks 6 and 7, so B1's first task is a sweep of all four store-reading checks.
+
+**A second loop then ran five rounds over the plan itself, and found about thirty defects.** The
+first loop read the spec; none of its rounds read the plan back against the tree. Round 1 found
+blockers: Task 1 named a test file that does not exist, told the implementer to add three tests
+that already exist asserting the opposite, and had no step for one of the three checks its own
+heading named. Round 2 found stale rationale. Round 3 read the plan against §9 and §13. Round 4
+found a race. Round 5 found nothing new against the code.
+
+**Round 3's find is the one to remember.** `informee_tree` says every view appears, and
+`push_view` recurses, so the mediator awaits a confirmation for every subview hash.
+`validate_envelope` answered only for top views, and `check_view_informees` does not recurse. Any
+transaction carrying a subview would have timed out, and **no fixture in the plan had a subview**,
+so nothing would have caught it. That is the fixture trap `CLAUDE.md` records, in a plan rather
+than in a codec.
+
+**Round 3 also withdrew a §13 sentence the architecture cannot support.** It said the synchronizer
+reports a party-map mismatch at startup. The two processes exchange no configuration, so it has
+nothing to compare.
+
+**The pilot took all four decisions on 2026-09-04**, and §19 gains points 11 to 13. A recipient
+answers **per view**, so `validate_envelope` walks the view tree and check 7 runs per view. §7.2
+gains a `reassembly` row, so `reason.rs` goes from fifteen codes to sixteen and `grounding.rs:97`
+moves onto it. The mediator's loop calls `on_clock` on a timer, and `altcanton-sync` gains its
+first clock. `confirm.rs` is approved.
+
+**Task 1 owes the pilot a number, not a decision.** §19 point 8 was settled believing check 8 was
+the only place a `StoreError` becomes a rejection. It is four places, and B1 fixes three: check 4's
+conversion sits in Layer 1 code `altcanton-ledger::validate_and_commit` also calls.
+
+## Where things stood — 2026-09-03
 
 **PR #73 is merged.** It squashed to `main` at `b791628`. The paragraphs below describe the branch
 as it stood before the merge, and their commit citations are pre-squash.
@@ -45,9 +96,6 @@ class: `git worktree add <path> -b <branch> origin/main`.
 allow list covering this repo's toolchain. `pkill -f` was in its first draft and is not in the
 merged file. It kills by pattern match, and it is what killed both sabotage runs above. `rm`,
 `git push` and `git reset` are absent, so they still prompt.
-
-**What is next.** PR B, whose ten items the plan document lists under "What PR B carries". Issue
-#74 tracks the wire-privacy gap, which items 1 and 10 close together.
 
 ## Where things stand — 2026-08-31
 
@@ -136,33 +184,32 @@ PR B.
 
 ## What is next
 
-**PR B carries ten items, all named in the plan's "What PR B carries" section:**
+**PR B ships as two pull requests.** The pilot chose the split on 2026-09-04, and §19 point 7
+records it.
 
-1. The submitter builds the request — `decompose`, `informee_tree`, one `envelope_for` per
-   recipient participant, one addressed batch.
-2. The recipient runs §9's eight checks in the order §9 fixes — check 3 and check 7 before check
-   6, `check_tree` before any `Aggregator::start`. Neither ordering is a type or a runtime guard
-   today; the pipeline PR B writes is what has to enforce them.
-3. The reason-code mapping: an `InclusionError` becomes `ReasonCode::ViewHash`, a `SeedError`
-   becomes `ReasonCode::ContractId`. Those two, plus `payload` and `verdict_evidence`, are the four
-   reason codes nothing raises yet.
-4. The mediator runs inside the synchronizer, subscribing and submitting through the in-process
-   `SequencerHandle` under §13's reserved identifier.
-5. The participant's two-phase loop: locks, pending state keyed by root hash, the verdict audit,
-   the local filter keeping a failed view's passing subviews, and the warning naming every
-   contract `check_consistency_tolerant` tolerated.
-6. `ApplyOutcome` loses `Skipped`'s "did not witness it" cause and gains a partly-applied case.
-7. The `Transaction` node gains the root hash. §11 cites `commit.rs:92`, and the confirmation path
-   never runs that line — `altcanton-view::pipeline::write_projection` writes the participant's
-   own `Transaction` node with its own Cypher. PR B's plan must say whether `commit.rs` changes
-   too.
-8. §13's four synchronizer settings, and the `--host` flag the pilot chose on 2026-08-30.
-9. The demo's verdict narration, and `SubmitCommandsResponse` gaining the root hash and the
-   verdict's sequence.
-10. §16's privacy test on delivered envelopes. **Items 1 and 10 together close issue #74.** Item 1
-    stops the broadcast and addresses real views. Item 10 measures it. #74 says outright that it
-    must not close without item 10, because #56's own complaint was that the guarantee was
-    asserted rather than measured.
+**B1 wires the checks and runs the mediator, and it changes no byte on the wire.** Its six tasks
+live in `docs/superpowers/plans/2026-09-04-altcanton-3d-pr-b1-checks-and-mediator.md`. Read that
+plan before writing any B1 code.
+
+1. Task 1 sweeps the store-failure defect out of every check that reads the store. A `StoreError`
+   stops the node and raises no reason code.
+2. Task 2 moves the apply path onto `ReasonCode`, so `pipeline.rs` stops writing free strings.
+3. Task 3 builds `altcanton-participant::confirm`, which runs §9's eight checks in §9's order.
+4. Task 4 gives the synchronizer §13's four settings.
+5. Task 5 runs the mediator inside the synchronizer, under §13's reserved identifier.
+6. Task 6 measures the branch.
+
+**Task 3 creates one source module, and CLAUDE.md says the pilot approves that first.** The file
+is `crates/altcanton-participant/src/confirm.rs`. Ask before Task 3 runs.
+
+**B2 flips the protocol and measures it.** It carries the seven PR B items B1 leaves: the
+submitter that builds the request, the reason-code mapping for `InclusionError` and `SeedError`,
+the two-phase apply loop, `ApplyOutcome`'s partly-applied case, the root hash on the `Transaction`
+node, the demo's verdict narration, and §16's privacy test.
+
+**Issue #74 closes in B2, not in B1.** Its first item stops the broadcast, and its last one
+measures that the broadcast stopped. #74 says outright that it must not close without the
+measurement, because #56's complaint was that the guarantee was asserted rather than measured.
 
 **Open issues carry the rest:** #74, #71, #68, #63, #62, #61, #59, #58, #55, #54, #50, #47, #41,
 #39, #38, #37, #30, #16.
