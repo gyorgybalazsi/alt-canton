@@ -9,145 +9,140 @@ this file is short.
 
 ## Where this stands right now — 2026-09-05
 
-**`main` is at `4aebf46`. PR #98 is open and fixes issue #94.** Sub-project 3d's PR B1 merged
-earlier today. B2 is next, and it is the wire: it sends per-recipient view envelopes and measures
-that the plaintext broadcast stopped.
+**`main` is at `617d3f5`. No pull request is open, and 33 issues are.** Three PRs merged this
+session: #98, #99 and #100. **B2 is next, and it is the wire:** it sends per-recipient view
+envelopes and measures that the plaintext broadcast stopped.
 
 ## What this session did
 
-- `4aebf46` — "Record that PR B1 merged, and cut the handover back (#97)". The file described a
-  branch in progress after that branch had merged. The rewrite cut 368 lines to 110.
-- `8bcadb3` — "Reject a tree naming a confirming party nobody hosts". This is PR #98, on branch
-  `fix/mediator-unhosted-confirming-party`. It is not merged.
-- A second commit on that same branch carries this file and `CHANGELOG.md`'s entry for the fix.
-  The code commit shipped without one, and every merged PR in this repository has one.
-- A third commit carries a code review's fixes. **The review found that one of the two new tests
-  could not fail.** `a_hosted_confirming_party_passes_at_the_requests_own_sequence` asserted two
-  `Ok`s and nothing else, and both hold for a check that reads no topology at all. Its own doc
-  comment claimed it pinned the call, and `CHANGELOG.md` repeated that claim. The test now also
-  asserts that a rejection's detail names the sequence `check_tree` was given, which is the part
-  that can fail. The review also made the hosting loop iterate by value.
+- `c15498f` — **PR #98**, "Reject a tree naming a confirming party nobody hosts". Closes #94.
+- `5352155` — **PR #99**, "Count each confirming party once, and name none in a verdict".
+- `617d3f5` — **PR #100**, "Settle issues 80 and 84 in the 3d design". Closes #80. Spec only.
 
-The session also deleted one stash and confirmed one deletion.
+**Each PR found the previous one's defects.** #98 shipped a test that could not fail. #99 fixed
+that and two more faults, and its own first draft reintroduced the leak #99 exists to close. Read
+the three as one piece of work, not three.
 
-- **Stash `48a9f67` is dropped.** It held partial edits to `checks.rs`, `grounding.rs` and
-  `locks.rs`. Those are checks 6, 7 and 8, and PR #85 landed all three in a cleaner form. Deleting
-  a branch does not drop its stashes, which is why this one outlived `feature/3d-pr-b1`.
-- **The branch `feature/3d-pr-b1` and the worktree `/Users/gyorgybalazsi/alt-canton-b1` are gone.**
-  Both were deleted while this session ran. Their tree matched `main`'s before removal.
+## What the three PRs changed
 
-## What PR #98 changes
+**#98: the mediator now asks who hosts a confirming party.** Check 4 counted them and compared
+the count against the threshold. It never asked whether any participant hosts them. A party the
+topology does not resolve entered `awaited` and never left, because `on_response` counts a vote
+only from the participant `hosts` names. The root stayed live until §13's backstop fired, and the
+verdict blamed silence rather than the tree. It fails closed, so it cost a deadline.
 
-The mediator's check 4 counted a view's confirming parties against the declared threshold. It
-never asked whether any participant hosts them.
+**#99: three faults a review of #98 raised.**
 
-A party topology does not resolve entered `awaited` and stayed there. `on_response` counts a vote
-only from the participant `hosts` names, so no response could ever remove that party. The root
-stayed live until §13's wall-clock backstop fired, and the verdict blamed silence rather than the
-tree. This fails closed, so it cost a deadline rather than a wrong commit.
+- **A count is not a set.** `check_tree` counted confirming parties in a `Vec` while
+  `Aggregator::start` built a `BTreeSet`. A view naming one party twice satisfied a threshold of
+  2 and awaited 1, so one approve settled it. `check_tree` now rejects the shape.
+- **A rejection may not name a party.** `handle_payload` puts it in a `Verdict`, and §7.1
+  broadcasts a verdict to every subscriber. **That made the mediator an oracle for topology:**
+  name P, read the broadcast, learn whether anyone hosts P. Details now carry the view index and
+  the sequence only. The cost is local diagnosis, and `check_tree`'s doc comment says so.
+- **§10 still taught the defect #98 had just fixed.** It said the mediator "sees only what a
+  submitter declares", which the hosting check makes false.
 
-`check_tree` now takes the topology and the request's own sequence. It rejects such a party as
-`UnanswerableView`. §10 already fixes topology as of that sequence, so both arguments were
-available at the one production call site.
+**#100: two decisions that were the pilot's, delegated and settled.**
+
+- **#80 is closed.** §11 and §19 point 11 contradicted each other on discarded subviews. §11 now
+  states Canton's rule as the target and the fold as a **conservative approximation** of it: the
+  fold never keeps a view the participant's own checks rejected, so it loses completeness, not
+  soundness. Check 7 is the carve-out, because it answers per view and folds nothing.
+- **#84 stays open, re-scoped.** §10 now records why the contradictory-verdict hole is
+  unreachable today, and what would make it reachable.
 
 ## Current measured state
 
-Measured 2026-09-05, at `8bcadb3`.
+Measured 2026-09-05, at `db85e90`, which is `5352155`'s tree.
 
-- **588 tests pass in six groups: 480, 52, 18, 24, 6, 8.** Zero failures. Each group ran in its own
-  command. The previous total was 586, so the rise is exactly PR #98's two new tests.
-- The failing test came first. `a_confirming_party_no_participant_hosts_is_rejected` was run
-  against the unfixed code and failed with `called Result::unwrap_err() on an Ok value: ()`. That
-  is the defect itself: the tree passed when it had to be rejected.
-
-The review's commit re-measured group 1 alone, because its changes reach no other group. **Group 1
-still reads 480 over 60 result lines, exit 0, and the inflated-sum check came back empty.** The
-count cannot move: the review strengthened an existing test rather than adding one. The
-strengthened assertion was proved to fail — replacing `{seq}` with a literal `0` in the rejection
-detail reddened it and **only** it, 12 of 13 still passing, which is what says the two `Ok`s pinned
-nothing. `cargo clippy -p altcanton-sync -- -D warnings` exits 0 after the change.
-- `just lint` exits 0, at the same seven pre-existing warning locations. None is in
-  `altcanton-sync`.
-- `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
+- **590 tests pass in six groups: 482, 52, 18, 24, 6, 8.** Zero failures. Each group ran in its
+  own command. The previous total was 588, so the rise is exactly #99's two new tests.
+- **Group 4 failed once and was re-run alone.** `a_rejection_names_the_gate_that_fired` failed on
+  the first pass — issue #96, an `altcanton-view` flake the branch does not touch. Alone the group
+  read 24 with zero failures, and that is the number quoted.
 - The inflated-sum check came back empty on all six logs.
-- `just sabotage` was not re-run. PR #98 adds two tests to `altcanton-sync`, and neither calls
-  `create_args` or `exercise_args`, so no cell in the table below can move.
-
-Measured 2026-09-05, on GitHub: 35 issues are open, and PR #98 is the only open pull request.
+- `just lint` exits 0 at the same **seven** warning locations, counted as distinct `--> path:line`
+  entries. None is in `altcanton-sync`. `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
+- `just sabotage` was not re-run, and no cell can move: `altcanton-sync` names neither
+  `create_args` nor `exercise_args`.
+- **#100 changed no code**, so it needed no re-measurement and no `CHANGELOG` entry. PR #77 set
+  that precedent for a spec-only change.
 
 ## Open decisions
 
-**Four. Gyorgy owns all of them.**
+**Two, and both are Gyorgy's.**
 
-1. **Merge PR #98?** It closes #94 through its commit message.
-2. **Issue #80: which spec section changes, §11 or §19 point 11?** They contradict each other on
-   discarded subviews. B1 implements §19 point 11. B2's apply path is written from §11. Two
-   developers reading the two sections build different filters.
-3. **Issue #84: remember settled roots, or declare a verdict advisory?** A malformed tree naming a
-   root that is not yet live makes the mediator broadcast a reject. A valid tree for that root then
-   aggregates and broadcasts a second, contradictory verdict. Remembering settled roots needs state
-   with no eviction rule today.
-4. **Issue #78: does the fix reach the second caller?** Check 4 turns a `StoreError` into an
+1. **Issue #78: does the fix reach the second caller?** Check 4 turns a `StoreError` into an
    `Inconsistent` rejection. `altcanton-ledger::validate_and_commit` calls the same Layer 1 code,
-   so fixing it changes behaviour for a caller outside 3d.
-
-Two smaller ones carried over and neither blocks anything.
-
-5. **Should `CLAUDE.md` absorb the Docker finding below?** It refines a rule that file states. It
-   needs its own PR.
-6. **Delete the remote branch `fix/3d-spec-stale-claims`?** PR #77 merged it on 2026-09-04, and its
-   tree equals `main`'s at `65e2d41`.
+   so fixing it changes behaviour for a caller outside 3d. **It runs first and is due before B2.**
+2. **Should `CLAUDE.md` absorb the Docker finding below?** It refines a rule that file states, and
+   it needs its own PR.
 
 ## Loose ends
 
-- **`.claude/settings.json` has an uncommitted change this session did not make.** It removes two
-  blank lines and adds `"enabledPlugins": {"bitsafe@bitsafe": false}`. That disables the bitsafe
-  plugin for this project. Decide whether to commit it.
-- **Two merged branches survive on the remote:** `fix/handover-post-b1-merge` and
-  `fix/3d-spec-stale-claims`. Both merged. Neither blocks anything.
-- **Issue #96 has no owner.** A test recorded none of the events it counts while its own outcome
-  check still saw the rejection those events describe. It passed alone straight afterwards. It is
-  filed because a test that can silently record nothing is worse than one that fails.
-- **`validate_envelope` still has no caller outside its tests.** That was B1's stated scope. B2
-  gives it one, which is what makes #78 due first.
-- **The next build in this repo is cold.** Deleting the worktree freed 26 GB of shared build
-  artefacts. One crate's `cargo test` took 6m01s afterwards.
+- **`.claude/settings.json` is still uncommitted, and no session made it.** It removes two blank
+  lines and adds `"enabledPlugins": {"bitsafe@bitsafe": false}`, disabling the bitsafe plugin for
+  this project. It survived a stash and a rebase this session untouched. Decide whether to commit
+  it.
+- **One merged branch survives on the remote:** `fix/3d-spec-stale-claims`, from PR #77.
+- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** #99
+  fixed the mediator's own details and left this one, because the class needs a redaction design
+  rather than two format strings. **Issue #74 carries it.**
+- **Issue #96 has no owner**, and it fired again this session. See the measured state above.
+- **`validate_envelope` still has no caller outside its tests.** B2 gives it one, which is what
+  makes #78 due first.
+- **`LockRegistry::release` has no production caller** — grep finds only tests. **B2 must not wire
+  lock release solely to a verdict**, because §10 now has trees that draw no verdict at all.
 
 ## What not to relearn
 
-**Never count a log a background command is still writing.** One grep of the group-1 log read 45
-result lines and summed to 330. The finished log read 60 lines and summed to 480. Both look like
-plausible totals, and nothing errors: `cargo test` runs its targets in sequence, so a partial log
-holds whole, well-formed result lines for the targets that already ran. Wait for the exit code,
-then count. Counting the result lines as well as summing them is the cheap check.
+**A test whose every assertion is a passing call pins nothing.** #98 shipped
+`a_hosted_confirming_party_passes_at_the_requests_own_sequence` asserting two `Ok`s. Both hold for
+a check that reads no topology at all. Its doc comment claimed it pinned the call, and the
+`CHANGELOG` repeated the claim. **Two passing calls are a control, not an assertion** — the
+failable half has to be a rejection whose content can be wrong.
 
-**A true sentence about the wrong subject reads exactly like a true one.** PR B1's fourth review
-round found a comment saying a helper returns non-overlapping parts, so no action is counted twice.
-The helper does. It is the *sender's* code, and an envelope B2 reads off the network is not one
-this participant built. Re-read the whole file a fix lives in, not only the lines it changed.
+**Ask what a fixture reaches, not only what it is named.** #99's
+`no_check_tree_rejection_names_a_party` walks four arms, and an arm that tripped an earlier guard
+would be vacuous while still passing. Instrumenting the loop to print each rejection showed four
+distinct guards. **A named arm is a claim about control flow, so measure it.**
 
-**The container-backed test groups fail when run back to back, not only when run at the same time.**
-Three failures on 2026-09-05, all on tests the branch never touched, all green when the group ran
-alone. One failed an assertion about the code rather than a container API, which is what makes it
-dangerous. Run each Docker group in its own command, and never quote a count from a chained run.
+**A fix can reintroduce the bug it ships beside.** #99's duplicate-party guard was drafted with a
+detail naming the party — exactly the leak the same PR exists to close. The no-party test caught
+it. **Write the rule as a test over every arm, not as care.**
 
-**Nothing may edit the shared checkout while you measure.** A reviewer agent proving a test can fail
-edits `crates/` exactly as `just sabotage` does. A measurement run against a mid-flight sabotage
-produced two failures nobody had caused. Wait for the agents to go idle. And never restore a file
-with `git checkout --` when it holds uncommitted work: that took a whole fix with it.
+**A cited section can measure the wrong thing.** An agent justified #80's divergence on cost,
+citing §12 as measuring interpretation as dominant. §12 measures *compiling* the six fixtures and
+says one interpreter serves every view in a request. **Read the section, not the citation.**
+
+**Never count a log a background command is still writing.** One grep of a partial group-1 log read
+45 result lines and summed to 330; the finished log read 60 and summed to 480. Both look plausible,
+and nothing errors. Wait for the exit code, then count, and count the result lines too.
+
+**The container-backed test groups fail when run back to back, not only concurrently.** Measured
+again this session: group 4 failed on a test the branch never touched and passed alone. Run each
+Docker group in its own command, and never quote a count from a chained run.
+
+**Nothing may edit the shared checkout while you measure.** A reviewer agent proving a test fails
+edits `crates/` exactly as `just sabotage` does. Restore from a scratchpad backup and verify with
+`shasum`; **never `git checkout --`** when the tree holds uncommitted work.
+
+**A subagent that stops reporting has still done the work.** `review-99` ran 15 minutes without a
+verdict. Stopping it and checking its highest-value question directly took two minutes.
 
 ## What is next
 
 **PR B2 flips the protocol and measures it.** It carries the submitter that builds the request, the
 reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery, the
 two-phase apply path, and the demo's verdict narration. **Issue #74 stays open until B2 measures
-that the plaintext broadcast stopped.** #74 says outright that it must not close without the
-measurement, because #56's complaint was that the guarantee was asserted rather than measured.
+that the plaintext broadcast stopped**, because #56's complaint was that the guarantee was asserted
+rather than measured.
 
-**Land these before B2:** #78, #80 and #84. #94 is fixed in PR #98 and closes when that merges.
+**Land #78 before B2.** #80 is closed, #84 is re-scoped and does not block, and #94 closed with #98.
 
-**Open issues carry the rest:** #86, #87, #88, #89, #90, #91, #92, #93, #95, #96, #83, #81, #79,
-#71, #68, #63, #62, #61, #59, #58, #55, #54, #50, #47, #41, #39, #38, #37, #30, #16.
+**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
+#62, #63, #68, #71, #74, #78, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.
 
 ## Evidence the tests can fail
 
