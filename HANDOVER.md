@@ -9,100 +9,114 @@ this file is short.
 
 ## Where this stands right now — 2026-09-05
 
-**PR #85 is merged. Sub-project 3d's PR B1 is done, and PR B2 is next.** B2 is the wire: it sends
-per-recipient view envelopes and measures that the plaintext broadcast stopped.
+**`main` is at `4aebf46`. PR #98 is open and fixes issue #94.** Sub-project 3d's PR B1 merged
+earlier today. B2 is next, and it is the wire: it sends per-recipient view envelopes and measures
+that the plaintext broadcast stopped.
 
 ## What this session did
 
-The session reviewed PR #85 to convergence, fixed what the review found, and merged it.
+- `4aebf46` — "Record that PR B1 merged, and cut the handover back (#97)". The file described a
+  branch in progress after that branch had merged. The rewrite cut 368 lines to 110.
+- `8bcadb3` — "Reject a tree naming a confirming party nobody hosts". This is PR #98, on branch
+  `fix/mediator-unhosted-confirming-party`. It is not merged.
+- A second commit on that same branch carries this file and `CHANGELOG.md`'s entry for the fix.
+  The code commit shipped without one, and every merged PR in this repository has one.
 
-- `dbe6d7c` — the squash that landed on `main`. "Wire section 9's recipient checks, and run the
-  mediator in-process (#85)".
+The session also deleted one stash and confirmed one deletion.
 
-Ten commits went into that squash from this session's review. **The branch and its worktree are
-now deleted**, so these hashes are unreachable; they are listed for the record, not for checkout.
+- **Stash `48a9f67` is dropped.** It held partial edits to `checks.rs`, `grounding.rs` and
+  `locks.rs`. Those are checks 6, 7 and 8, and PR #85 landed all three in a cleaner form. Deleting
+  a branch does not drop its stashes, which is why this one outlived `feature/3d-pr-b1`.
+- **The branch `feature/3d-pr-b1` and the worktree `/Users/gyorgybalazsi/alt-canton-b1` are gone.**
+  Both were deleted while this session ran. Their tree matched `main`'s before removal.
 
-- `e13a0d4` — gate check 6, guard the mediator, and address its inbox.
-- `5f8894f` — correct the fix's own claims, and sharpen two guards.
-- `0d73151` — name the commit the 584-test measurement was taken at.
-- `f615771` — drop two words that overstate what the code does.
-- `5e1ad81` — align three claims with what the code and the log say.
-- `93cb4f4` — check consistency across an envelope's tops, not only within one.
-- `400ae4d` — name the commit the 585-test measurement was taken at.
-- `f931021` — state what the ninth check assumes, rather than borrowing it.
-- `08d84e9` — test that junk addressed to the mediator does not stop it.
-- `1560f57` — record the final measurement and a third container failure.
+## What PR #98 changes
 
-**Four review rounds ran. The finds changed character twice: defect, then claims, then defect,
-then none.** Round 4 read the branch with no briefing and returned no defect. That is where the
-review stopped.
+The mediator's check 4 counted a view's confirming parties against the declared threshold. It
+never asked whether any participant hosts them.
 
-**Four behaviours changed.** Check 6 was reading informee data that check 7 had never validated,
-and now runs per top, gated on that top passing. The mediator broadcast a malformed-tree rejection
-before checking whether that root was already aggregating, which let any sender settle someone
-else's transaction. The mediator read every broadcast envelope, so it warned once per legitimate
-transaction. And nothing compared consumption across the tops of one envelope, so two tops could
-each spend the same contract with every check passing.
+A party topology does not resolve entered `awaited` and stayed there. `on_response` counts a vote
+only from the participant `hosts` names, so no response could ever remove that party. The root
+stayed live until §13's wall-clock backstop fired, and the verdict blamed silence rather than the
+tree. This fails closed, so it cost a deadline rather than a wrong commit.
 
-**Section 9 of the 3d design gained a ninth check.** `check_envelope_consistency` is check 4 run
-once over every top together. The design records why it sits beside the eight rather than among
-them.
+`check_tree` now takes the topology and the request's own sequence. It rejects such a party as
+`UnanswerableView`. §10 already fixes topology as of that sequence, so both arguments were
+available at the one production call site.
 
 ## Current measured state
 
-Measured 2026-09-05, at `08d84e9`, whose tree is byte-identical to `dbe6d7c` on `main`.
+Measured 2026-09-05, at `8bcadb3`.
 
-- **586 tests pass in six groups: 478, 52, 18, 24, 6, 8.** Zero failures. Each group was run in its
-  own command.
-- The previous total was 556. The eight new tests came from the review rounds. Each was run against
-  a deliberate break of the production line it names and confirmed to fail.
-- `just lint` exits 0, at the same seven pre-existing warning locations.
-- `cargo clippy -p altcanton-sync -- -D warnings` and the same for `altcanton-validation` both
-  return zero warnings.
-- `just sabotage` reproduced the table below byte-identical, confirmed by diffing the file.
+- **588 tests pass in six groups: 480, 52, 18, 24, 6, 8.** Zero failures. Each group ran in its own
+  command. The previous total was 586, so the rise is exactly PR #98's two new tests.
+- The failing test came first. `a_confirming_party_no_participant_hosts_is_rejected` was run
+  against the unfixed code and failed with `called Result::unwrap_err() on an Ok value: ()`. That
+  is the defect itself: the tree passed when it had to be rejected.
+- `just lint` exits 0, at the same seven pre-existing warning locations. None is in
+  `altcanton-sync`.
+- `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
 - The inflated-sum check came back empty on all six logs.
+- `just sabotage` was not re-run. PR #98 adds two tests to `altcanton-sync`, and neither calls
+  `create_args` or `exercise_args`, so no cell in the table below can move.
 
-Measured 2026-09-05, on GitHub: 35 issues are open. Seventeen were opened or touched today.
+Measured 2026-09-05, on GitHub: 35 issues are open, and PR #98 is the only open pull request.
 
 ## Open decisions
 
-**Two, both small, both left for Gyorgy.**
+**Four. Gyorgy owns all of them.**
 
-1. **Should `CLAUDE.md` absorb the Docker finding below?** It refines a rule that file already
-   states. It needs its own PR.
-2. **Delete the remote branch `fix/3d-spec-stale-claims`?** It is the branch behind PR #77, which
-   merged on 2026-09-04. Measured 2026-09-05: its tree equals `main`'s tree at `65e2d41`, the commit
-   that landed it, so all of its content is on `main`. Nothing was done to it, because nothing asked
-   for it.
+1. **Merge PR #98?** It closes #94 through its commit message.
+2. **Issue #80: which spec section changes, §11 or §19 point 11?** They contradict each other on
+   discarded subviews. B1 implements §19 point 11. B2's apply path is written from §11. Two
+   developers reading the two sections build different filters.
+3. **Issue #84: remember settled roots, or declare a verdict advisory?** A malformed tree naming a
+   root that is not yet live makes the mediator broadcast a reject. A valid tree for that root then
+   aggregates and broadcasts a second, contradictory verdict. Remembering settled roots needs state
+   with no eviction rule today.
+4. **Issue #78: does the fix reach the second caller?** Check 4 turns a `StoreError` into an
+   `Inconsistent` rejection. `altcanton-ledger::validate_and_commit` calls the same Layer 1 code,
+   so fixing it changes behaviour for a caller outside 3d.
+
+Two smaller ones carried over and neither blocks anything.
+
+5. **Should `CLAUDE.md` absorb the Docker finding below?** It refines a rule that file states. It
+   needs its own PR.
+6. **Delete the remote branch `fix/3d-spec-stale-claims`?** PR #77 merged it on 2026-09-04, and its
+   tree equals `main`'s at `65e2d41`.
 
 ## Loose ends
 
-- **The branch and worktree are gone**, deleted 2026-09-05 after their tree was confirmed identical
-  to `main`'s. Removing the worktree also freed 26 GB of build artefacts, so the next build in this
-  repo is cold.
+- **`.claude/settings.json` has an uncommitted change this session did not make.** It removes two
+  blank lines and adds `"enabledPlugins": {"bitsafe@bitsafe": false}`. That disables the bitsafe
+  plugin for this project. Decide whether to commit it.
+- **Two merged branches survive on the remote:** `fix/handover-post-b1-merge` and
+  `fix/3d-spec-stale-claims`. Both merged. Neither blocks anything.
 - **Issue #96 has no owner.** A test recorded none of the events it counts while its own outcome
-  check still saw the rejection those events describe. It passed alone straight afterwards. It
-  blocks nothing, and it is filed because a test that can silently record nothing is worse than one
-  that fails.
-- **Eleven follow-up issues came out of the review: #86 through #96.** Four are owed before B2:
-  #78, #80, #84 and #94. The rest can wait.
-- **`validate_envelope` still has no caller outside its tests.** That is B1's stated scope. B2 gives
-  it one, which is what makes #78 due first.
+  check still saw the rejection those events describe. It passed alone straight afterwards. It is
+  filed because a test that can silently record nothing is worse than one that fails.
+- **`validate_envelope` still has no caller outside its tests.** That was B1's stated scope. B2
+  gives it one, which is what makes #78 due first.
+- **The next build in this repo is cold.** Deleting the worktree freed 26 GB of shared build
+  artefacts. One crate's `cargo test` took 6m01s afterwards.
 
 ## What not to relearn
 
-**A true sentence about the wrong subject reads exactly like a true one.** The fourth round's only
-find was a comment saying a helper returns non-overlapping parts, so no action is counted twice.
-The helper does. It is the *sender's* code, and an envelope B2 reads off the network is not one this
-participant built. Twenty sentences on this branch named something and then described it wrongly,
-and three of those were written by the commits that fixed earlier ones. Re-read the whole file a fix
-lives in, not only the lines it changed.
+**Never count a log a background command is still writing.** One grep of the group-1 log read 45
+result lines and summed to 330. The finished log read 60 lines and summed to 480. Both look like
+plausible totals, and nothing errors: `cargo test` runs its targets in sequence, so a partial log
+holds whole, well-formed result lines for the targets that already ran. Wait for the exit code,
+then count. Counting the result lines as well as summing them is the cheap check.
+
+**A true sentence about the wrong subject reads exactly like a true one.** PR B1's fourth review
+round found a comment saying a helper returns non-overlapping parts, so no action is counted twice.
+The helper does. It is the *sender's* code, and an envelope B2 reads off the network is not one
+this participant built. Re-read the whole file a fix lives in, not only the lines it changed.
 
 **The container-backed test groups fail when run back to back, not only when run at the same time.**
-Three failures in this session, all on tests the branch never touched, all green when the group ran
-alone. One of them failed an assertion about the code rather than a container API, which is what
-makes it dangerous. Run each Docker group in its own command, and never quote a count from a chained
-run.
+Three failures on 2026-09-05, all on tests the branch never touched, all green when the group ran
+alone. One failed an assertion about the code rather than a container API, which is what makes it
+dangerous. Run each Docker group in its own command, and never quote a count from a chained run.
 
 **Nothing may edit the shared checkout while you measure.** A reviewer agent proving a test can fail
 edits `crates/` exactly as `just sabotage` does. A measurement run against a mid-flight sabotage
@@ -117,10 +131,7 @@ two-phase apply path, and the demo's verdict narration. **Issue #74 stays open u
 that the plaintext broadcast stopped.** #74 says outright that it must not close without the
 measurement, because #56's complaint was that the guarantee was asserted rather than measured.
 
-**Land these before B2:** #78 (check 4 still converts a store error, and a fifth site now inherits
-that conversion), #80 (§11 and §19 point 11 contradict each other on discarded subviews), #84 (a
-malformed tree can still contradict a verdict when it arrives first), #94 (`check_tree` accepts a
-tree no participant can answer).
+**Land these before B2:** #78, #80 and #84. #94 is fixed in PR #98 and closes when that merges.
 
 **Open issues carry the rest:** #86, #87, #88, #89, #90, #91, #92, #93, #95, #96, #83, #81, #79,
 #71, #68, #63, #62, #61, #59, #58, #55, #54, #50, #47, #41, #39, #38, #37, #30, #16.
