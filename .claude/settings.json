@@ -33,7 +33,6 @@
       "Bash(ps:*)",
       "Bash(pgrep:*)",
       "Bash(timeout:*)",
-
       "Bash(just:*)",
       "Bash(cargo:*)",
       "Bash(rustup:*)",
@@ -42,7 +41,6 @@
       "Bash(wasmtime:*)",
       "Bash(docker:*)",
       "Bash(python3:*)",
-
       "Bash(git status:*)",
       "Bash(git diff:*)",
       "Bash(git log:*)",
@@ -57,5 +55,8 @@
       "Bash(git remote:*)",
       "Bash(git config --get:*)"
     ]
+  },
+  "enabledPlugins": {
+    "bitsafe@bitsafe": false
   }
 }
