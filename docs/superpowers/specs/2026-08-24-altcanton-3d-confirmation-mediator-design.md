@@ -59,7 +59,10 @@ threat model is not, and §4 says exactly what that costs.
 is this repository, so deriving logic from it is permitted. The rule is that a derivation names
 its origin. Each one states the Canton file, the symbol, and the date the source was read, in
 the section that adopts it. §11 does this for the valid-subtransaction rule, and the repository
-root carries a `NOTICE` naming Canton.
+root carries a `NOTICE` naming Canton. **Naming an origin also covers departing from it.** §11
+takes Canton's valid-subtransaction rule as the target and implements a conservative
+approximation of it, so it states the Canton symbol, the reading date, what 3d does instead, and
+what the difference costs.
 
 **A ported pipeline would import Canton's engineering rather than its model.**
 `TransactionProcessingSteps` runs to 1735 lines of phase machinery, and this project is twelve
@@ -888,6 +891,33 @@ compute to. A malformed tree is rejected at once, so no participant spends inter
 on it. **A declared root that does not match its own tree would otherwise pass**, and every
 response would then name a view the mediator does not know.
 
+**A tree naming a root already aggregating is dropped, and that check runs before the shape
+checks.** The order is the guard. Reject first, and any sender ends a live transaction
+negatively for everyone by naming its root in a tree that fails a shape check; an empty view
+list is enough.
+
+**A verdict is advisory until a mediator signs one, and issue #84 carries the reason.** A
+malformed tree naming a root that is *not* yet live still draws a reject verdict for that root.
+A valid tree for the same root could then aggregate and produce a second, contradictory verdict.
+
+**Total sequencer order is what makes that unreachable today, and it is the whole argument.**
+The mediator reads one ordered inbox, so a tree naming root R can only precede the honest tree
+for R if its sender knew R first. R is a hash over the root view hashes and the submitters
+hash, so knowing it means holding the honest tree already — and that tree is then sequenced
+first, which the live check catches. An attacker cannot get ahead of a hash of the thing it is
+trying to forge.
+
+**One honest path would reach it, and no code takes that path yet.** A submitter whose tree is
+corrupted in transit draws the reject, then retries the same transaction. The retry carries the
+same R, because R commits to the views and the submitters rather than to the attempt. **So a
+retry path must not reuse a root the mediator has already rejected.** §17 lists retry among the
+non-goals and issue #54 holds it, so the constraint is recorded here for whoever builds it.
+
+**Closing #84 outright needs the mediator to remember settled roots**, which is state with no
+eviction rule today. It buys nothing against the ordering argument above, and it becomes
+necessary the day `Topology::hosts` reads its sequence argument: the same tree replayed at two
+sequences straddling a hosting change would then answer differently for one R.
+
 **It then checks that every view can be answered.** The mediator rejects a view with no
 confirming party. It also rejects a view whose threshold is not the count of its confirming
 parties, because §6.2 gives 3d no weights and no lower threshold. **It counts each party once**,
@@ -1020,15 +1050,45 @@ records the decision and the metadata it costs.
 
 **A participant that rejects a view discards it and applies the rest.** It writes one warning
 per discarded view, naming that view's failed gate, then applies the views that passed. One
-warning per transaction would hide how much of it went. This is Canton's rule: an approved
+warning per transaction would hide how much of it went. **A descendant discarded by the fold
+below names the gate it inherited**, which is its ancestor's, because no check ran against the
+descendant on its own. This is Canton's rule: an approved
 request may carry bogus views, and each participant filters out the bogus views it can see. So
 a participant never writes what its own checks rejected, which is what §9 already claims.
 
-**A discarded view does not take its subviews with it.** Canton descends into a failed view's
-subviews and keeps the ones that pass. Its `ModelConformanceChecker.findValidSubtransactions`
-does this, and it calls the result the valid subtransaction. So a participant keeps the maximal
-set of views that passed its own checks, and a bogus parent costs it no valid child. **This was
-read in Canton's source on 2026-08-29**, not inferred from the prose.
+**A discarded view takes its subviews with it, for six of the eight checks.** This is a
+deliberate, bounded divergence from Canton, and §19's eleventh point carries the decision.
+
+**Canton's rule is the one 3d aims at.** Canton descends into a failed view's subviews and keeps
+the ones that pass. Its `ModelConformanceChecker.findValidSubtransactions` does this, and it
+calls the result the valid subtransaction. So Canton keeps the maximal set of views that passed,
+and a bogus parent costs it no valid child. **This was read in Canton's source on 2026-08-29**,
+not inferred from the prose.
+
+**3d implements a conservative approximation of it.** Checks 2, 3, 4, 5, 6 and 8 each answer for
+a whole subtree, so `validate_envelope` runs each once per top view and folds one answer into
+every view below it. A parent that fails one of them therefore discards its descendants too, and
+this participant's store holds less than Canton's would.
+
+**The approximation is sound and incomplete, in that order.** It never keeps a view this
+participant's own checks rejected, so §18.1's local soundness holds and is in fact strengthened.
+It loses only completeness: a child that would have passed alone is discarded with its parent.
+
+**Asking the Canton question needs work 3d does not do.** "Did this subview pass check 3 on its
+own" means re-running a subtree check with that subview as its own root, which is a different
+run against a different core, not a filter over an answer already computed. Reporting one
+subtree's failure per view instead would report one failure many times, which §19's eleventh
+point refused for that reason.
+
+**Check 7 is the carve-out, and Canton's sentence stays literally true of it.** Check 7 answers
+per view and folds nothing, so a subview failing its own informee check leaves its descendants
+untouched.
+
+**What the divergence costs.** The two rules differ only where the mediator approved *and* this
+participant discarded a parent whose children would have passed alone. §18.1's contrapositive
+makes any discard an alarm rather than routine, and §18's first accept already concedes that an
+honest participant's store can hold less than the approved transaction. An honest run folds
+nothing, so global agreement is untouched.
 
 **A confirming participant holding no valid view rejects instead.** Canton gives the reason in
 one line: no participant will commit a subtransaction, so a rejection violates no transparency.
@@ -1760,8 +1820,9 @@ section still blocks implementation.
 
    **Refused (b), close the filter over dependencies.** It keeps a participant's store
    self-contained, and it discards more than Canton does. §11's filter was wrong in exactly this
-   direction once already, and a second divergence from Canton needs a stronger reason than
-   tidiness.
+   direction once already — an error, not the deliberate approximation §11 now records, which is
+   bounded, argued sound, and reversible — and a second divergence from Canton needs a stronger
+   reason than tidiness.
 
    **What the accepted option costs.** A participant's store can hold an exercise without its
    create, and the same absence strands every later transaction touching that contract. The
@@ -1852,9 +1913,22 @@ section still blocks implementation.
     cover a whole subtree — 2, 3, 4, 5, 6 and 8 — run once and fold their answer into every view
     below, because running them per view would report one failure many times.
 
+    **The fold is what makes §11 a conservative approximation of Canton's rule, and issue #80 is
+    where that was settled.** §11 read from Canton, whose `findValidSubtransactions` keeps a
+    failed view's passing children. The fold discards them instead. The two sections contradicted
+    each other until 2026-09-05, and §11 now carries the divergence, its soundness argument, and
+    check 7's carve-out.
+
+    **The verdict list is the only per-view data an apply path has.** `validate_envelope` returns
+    one `ViewVerdict` per view and nothing re-derives a per-view answer, so an apply path written
+    from Canton's rule would have to re-run the subtree checks with each subview as its own root.
+    That is a different run against a different core, not a filter, and it is what closing the gap
+    would cost.
+
     **Refused: narrowing the informee tree to top views.** It would change §6 and §10 rather than
-    the recipient, and it gives up the per-view verdicts §11 reads to keep a failed view's passing
-    siblings.
+    the recipient, and it gives up the per-view verdicts §11 reads. Those verdicts keep a failed
+    view's passing *siblings*, which survive the fold because it writes only within one top view;
+    a failed view's own descendants do not survive it.
 
 12. **`reassembly` joins §7.2's closed set.** The pilot chose this on 2026-09-04. §7.2's table
     carries the row and the reason. `grounding.rs`'s `check_view` changes from `conformance` to it, so one
