@@ -6,10 +6,10 @@
 //! informee sets those two have already validated. A caller that reorders them
 //! gets a grounding answer resting on unchecked informee data.
 //!
-//! **Check 8 runs before check 6, for the same reason in reverse.** Check 6 is
-//! an envelope-wide property, and it cannot run until check 7 has passed for
-//! every view in the envelope, not just one — so it necessarily runs last, after
-//! check 8's per-top pass, even though §9 numbers 6 before 8.
+//! **Check 8 runs before check 6, for the same reason in reverse.** Check 6
+//! cannot run until check 7 has passed for every view in the envelope, not
+//! just one — so it necessarily runs last, after check 8's per-top pass, even
+//! though §9 numbers 6 before 8.
 //!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
@@ -64,7 +64,7 @@ pub fn validate_envelope(
     // mediator awaits a confirmation for every subview hash too, so a list keyed
     // on tops alone would leave those unanswered. The walk order here is a
     // convenience, not the guarantee: `Aggregator` keys its `awaited` and
-    // `confirming` maps by `view_hash` (`altcanton-sync/src/mediator.rs:143-149`),
+    // `confirming` maps by `view_hash` (`altcanton-sync/src/mediator.rs:143-150`),
     // so a verdict is addressable by hash regardless of what order this function
     // visits views in.
     let mut out = Vec::new();
