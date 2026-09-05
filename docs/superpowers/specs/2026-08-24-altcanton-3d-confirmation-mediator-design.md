@@ -140,7 +140,7 @@ Four pull requests have merged since §3 was written. Every reader of this docum
 (`spine.rs:109`), check 2 `check_seeds_and_ids` (`seeds.rs:36`), check 3
 `check_view_conformance` (`conformance.rs:94`), check 4 `check_view_consistency`
 (`checks.rs:66`), check 5 `check_view_root_authorization` (`checks.rs:76`), check 6
-`check_envelope_grounding` (`grounding.rs:68`), check 7 `check_view_informees`
+`check_envelope_grounding` (`grounding.rs`), check 7 `check_view_informees`
 (`checks.rs:91`) and check 8 `check_view_conflict` (`locks.rs:91`).
 
 **None of the eight has a caller outside its own crate's tests.** So PR B's second item is a
@@ -659,8 +659,8 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `duplicate_request` | §11's pending-key collision | yes |
 | `reassembly` | a view whose core does not reassemble into a subtree | yes |
 
-**`reassembly` is the row the pilot added on 2026-09-04**, and §19's eleventh point carries the
-decision. Two places raise it and they disagreed before: `grounding.rs:97` reported `conformance`
+**`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
+decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
 and B1's recipient pipeline reported `view_hash`, for one condition. Neither is honest. A view that
 does not reassemble failed neither check, because neither ran — the hash checked out, which is how
 the view reached this far, and the conformance check needs a subtree it has not got. So the set
@@ -758,6 +758,27 @@ Per view, it runs eight checks.
 8. **Conflict.** Reject a view consuming a contract this participant has already locked for
    another request in flight, under its own reason code. §11 owns the lock, and this is the
    check that reads it.
+
+**Check 4 runs once more, across the tops.** The eight checks above are per view, so none of
+them compares one top of an envelope against another. Two tops of one transaction can each
+consume contract X and each pass check 4: it judges one subtree at a time, and the recipient's
+store says X is active when either is judged alone. Check 8 does not close it, because it
+compares against *other* requests in flight and exempts the envelope's own root hash. So a
+recipient would approve a transaction that spends X twice.
+
+**The ninth check is check 4 over every top the recipient holds, together.**
+`check_consistency_tolerant` already refuses a transaction consuming one contract twice, so
+handing it every top at once is the whole fix; it catches two tops creating one contract id for
+the same reason. It runs last, after the per-top pass, so a fault belonging to one top still
+answers under that top. Its failure applies to every view, because the fault belongs to no
+single one. A recipient holding a strict subset of the tops still gets a sound answer:
+consuming X twice inside the subset is a contradiction whatever the rest of the transaction
+does.
+
+**PR B1 added it, and it was latent until then.** The submitter broadcast the whole transaction,
+so `altcanton_view::apply_sequenced` ran Layer 1's consistency over all of it and caught the
+double spend at apply time. B2 sends per-recipient view envelopes and that second reading goes
+away. **It inherits check 4's `StoreError` conversion**, so issue #78 now covers one more path.
 
 **Checks 7 and 8 were implicit until now.** §18's third accept rests on the informee
 recomputation, and §18.1 lists informee-set correctness among the properties the theorem claims.
@@ -1811,7 +1832,7 @@ section still blocks implementation.
     siblings.
 
 12. **`reassembly` joins §7.2's closed set.** The pilot chose this on 2026-09-04. §7.2's table
-    carries the row and the reason. `grounding.rs:97` changes from `conformance` to it, so one
+    carries the row and the reason. `grounding.rs`'s `check_view` changes from `conformance` to it, so one
     condition has one code wherever it is raised.
 
 13. **The mediator's loop calls `on_clock` on a timer.** The pilot chose this on 2026-09-04.

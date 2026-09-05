@@ -1,16 +1,23 @@
-//! §10's mediator. It runs inside the synchronizer binary as a second service,
-//! and nothing wires it into one yet — branch three does that.
+//! §10's mediator. It runs inside the synchronizer binary as a second service:
+//! `run` at the foot of this file is the loop `main` spawns beside the sequencer.
 //!
 //! It reads hashes and the informee data, and never view content. §4's fourth
 //! rule is what that preserves, and the informee data was always its input.
 
+use crate::config::MediatorConfig;
+use crate::sequencer::SequencerHandle;
 use altcanton_model::{PartyId, Topology};
+use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
+    decode_informee_tree_bytes, encode_verdict_bytes};
+use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
     FieldHashes, Hash};
 use altcanton_validation::informee::{InformeeTree, InformeeView};
 use altcanton_validation::reason::{ReasonCode, ViewRejection};
 use altcanton_validation::view::Role;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
 
 /// §10's first two checks, run before the mediator waits for any response.
 ///
@@ -317,5 +324,181 @@ impl Aggregator {
                 node = %self.node, sender = %sender, view_hash = %view_hash, party = %party.0,
                 "duplicate response entry"),
         }
+    }
+}
+
+/// Milliseconds since the epoch, which is the scale §13's `deadline_backstop_ms`
+/// is configured in.
+///
+/// One function, read at both call sites — `handle_payload`, which passes it to
+/// `Aggregator::start`, and the tick that fires the deadline: `deadline_at` and
+/// the clock it is compared against must never come from two different readings
+/// of time. A clock set before the epoch reads as 0.
+/// `Aggregator::start` then sets `deadline_at` to that same 0 plus the backstop,
+/// so `on_clock`'s `now >= deadline_at` check compares 0 against a positive
+/// backstop and stays false forever: the backstop fires never, not at once. That
+/// is the unsafe direction for a deadline whose whole job is to stop a
+/// transaction waiting forever, and it is a known limit, not a considered choice.
+fn now_ms() -> u64 {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// §10's mediator as a running service. It subscribes under §13's configured
+/// identifier, and every message it acts on arrives through the sequencer, so
+/// its view of the order is the network's.
+///
+/// **The inbox is an argument.** Delivery is live-only, and `tokio::spawn`
+/// returns before the future has run, so a `run` that subscribed inside itself
+/// would let a tree be sequenced and delivered before the mediator was on the
+/// subscriber list. The caller subscribes first and spawns second, which is the
+/// rule `altcanton_participant::run::subscribe` already states.
+pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
+    mut inbox: mpsc::Receiver<SequencedMessage>)
+{
+    let mut live: BTreeMap<Hash, Aggregator> = BTreeMap::new();
+    // §13 names four settings and no tick, so the tick derives from the backstop
+    // rather than becoming a fifth one a deployment can mis-set. The floor keeps
+    // a small backstop from spinning the loop.
+    let mut tick = tokio::time::interval(
+        Duration::from_millis((cfg.deadline_backstop_ms / 10).max(10)));
+    loop {
+        tokio::select! {
+            msg = inbox.recv() => {
+                let Some(msg) = msg else { break };
+                // Every live aggregation sees every sequence, which is what makes
+                // §10's sequence deadline fire on a network that is still moving.
+                // Its own verdicts count: they are sequence progress like any
+                // other traffic, and a mediator that excluded them would read a
+                // busy network as a silent one.
+                for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
+                // The mediator never acts on its own message. Its verdicts
+                // broadcast, so the envelope filter below already drops those;
+                // this check is what still holds if B2 addresses a message the
+                // mediator sends.
+                if msg.sender != cfg.mediator {
+                    for env in &msg.envelopes {
+                        // **Only an envelope that names the mediator.** §7.1
+                        // delivers an empty recipient list to every subscriber,
+                        // and B1's submission path broadcasts every transaction,
+                        // so without this the mediator reads a whole `Transaction`
+                        // per submission. It decodes as neither a tree nor a
+                        // response — measured — so `handle_payload` would write
+                        // its warning once per legitimate transaction, and the
+                        // warning would then mean nothing. §13 has a submitter
+                        // address the tree to this identifier, which is what
+                        // makes the filter the right one rather than a mute.
+                        if env.recipients.iter().any(|r| r == &cfg.mediator) {
+                            handle_payload(&handle, &cfg, &mut live, &msg, &env.payload).await;
+                        }
+                    }
+                }
+            }
+            // §13's wall-clock backstop. `on_sequence` cannot fire on a silent
+            // network, and a silent network is the only case the backstop is for.
+            _ = tick.tick() => {
+                let now = now_ms();
+                for agg in live.values_mut() { agg.on_clock(now); }
+            }
+        }
+        settle_finished(&handle, &cfg, &mut live).await;
+    }
+}
+
+/// One envelope's payload: a tree, a response, or neither.
+///
+/// **A tree is tried first, and no encoded response reaches the tree arm.**
+/// Field 2 of a response is a `ViewResponse` where a tree carries
+/// `submitters_hash`, and `encode_confirmation_response` always writes a
+/// 32-byte `view_hash` into that message, so every `ViewResponse` runs to at
+/// least 34 bytes and `hash_of` rejects it with `CodecError::BadHashLength`. A
+/// response with no entries omits field 2 and fails the same way, on a length
+/// of zero.
+///
+/// **The order decides nothing for raw bytes, and it does not need to.** A
+/// sender writes what it likes and can reach either arm, so no guard here rests
+/// on the order. `check_tree` and the live check below are what actually judge a
+/// tree.
+///
+/// **A payload that decodes as neither is dropped with one warning.** The caller
+/// hands this only an envelope addressed to the mediator, so the warning names
+/// traffic that was sent here on purpose and arrived unreadable.
+async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
+    live: &mut BTreeMap<Hash, Aggregator>, msg: &SequencedMessage, payload: &[u8])
+{
+    if let Ok(tree) = decode_informee_tree_bytes(payload) {
+        // **The live check comes before `check_tree`, and the order is the
+        // whole guard.** A root already aggregating has its verdict coming, and
+        // nothing a later tree says about that root may change it. Reject first
+        // and any sender settles a live transaction negatively for everyone, by
+        // sending a tree that names the live root and fails a shape check — an
+        // empty view list is enough. §6.6's root hash covers the views and the
+        // submitters, so a second tree for the same root is the same
+        // transaction, whether it is well formed or not. Issue #84 carries what
+        // this still leaves open: a malformed tree arriving *before* the valid
+        // one broadcasts a reject, and the valid one then settles the same root
+        // again.
+        if live.contains_key(&tree.root_hash) {
+            tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
+                root_hash = %tree.root_hash, "tree repeats a root already aggregating");
+            return;
+        }
+        if let Err(rejection) = check_tree(&tree) {
+            tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
+                root_hash = %tree.root_hash, code = rejection.code.as_str(),
+                detail = %rejection.detail, "rejecting a tree");
+            // No aggregation starts, and no response is waited for: §10 rejects a
+            // malformed tree before any participant spends interpretation work.
+            submit_verdict(handle, cfg, &Verdict { root_hash: tree.root_hash, approve: false,
+                reason: Some(rejection), counted: Vec::new() }).await;
+            return;
+        }
+        tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
+            root_hash = %tree.root_hash, views = tree.views.len(), "aggregating");
+        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree, msg.sequence,
+            cfg.deadline_offset, now_ms(), cfg.deadline_backstop_ms));
+        return;
+    }
+    match decode_confirmation_response_bytes(payload, &msg.sender) {
+        Ok(response) => match live.get_mut(&response.root_hash) {
+            // `on_response` writes its own warning per `Ignored`, so the return
+            // value is the caller's to use and this caller has no use for it.
+            Some(agg) => { agg.on_response(&response, &cfg.parties); }
+            // Not `Ignored::WrongRoot`: that one names a live aggregation the
+            // response does not match. This response matches nothing at all —
+            // a settled transaction, or one this mediator never saw.
+            None => tracing::warn!(node = %cfg.mediator, sender = %msg.sender,
+                seq = msg.sequence, root_hash = %response.root_hash,
+                "response names no live aggregation"),
+        },
+        Err(error) => tracing::warn!(node = %cfg.mediator, sender = %msg.sender,
+            seq = msg.sequence, bytes = payload.len(), error = ?error,
+            "payload is neither a tree nor a response"),
+    }
+}
+
+/// **The verdict broadcasts.** §7.1's addressed delivery narrows a confirmation
+/// request; a verdict is for everyone who held a view, and the mediator holds no
+/// recipient list. B2 may narrow it once the submitter's recipient set exists.
+async fn submit_verdict(handle: &SequencerHandle, cfg: &MediatorConfig, verdict: &Verdict) {
+    tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
+        approve = verdict.approve, counted = verdict.counted.len(), "verdict");
+    handle.submit(cfg.mediator.clone(),
+        vec![Envelope::broadcast(encode_verdict_bytes(verdict))]).await;
+}
+
+/// Every aggregation that has settled: its verdict goes out and it stops being
+/// live. Run after both arms of the loop, because a response, a sequence and the
+/// clock each settle one, and a single exit is what keeps the three paths from
+/// each needing their own copy of this.
+async fn settle_finished(handle: &SequencerHandle, cfg: &MediatorConfig,
+    live: &mut BTreeMap<Hash, Aggregator>)
+{
+    let settled: Vec<Hash> =
+        live.iter().filter(|(_, a)| a.verdict().is_some()).map(|(h, _)| *h).collect();
+    for root_hash in settled {
+        let agg = live.remove(&root_hash).expect("just listed from this map");
+        let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
+        submit_verdict(handle, cfg, &verdict).await;
     }
 }

@@ -16,13 +16,15 @@ pub mod spine;
 pub mod store;
 pub mod view;
 
-pub use checks::{check_view_consistency, check_view_informees, check_view_root_authorization,
+pub use checks::{check_envelope_consistency, check_view_consistency, check_view_informees,
+    check_view_root_authorization,
     LayeredStore};
 pub use confirmation::{ConfirmationResponse, CountedResponse, Verdict, ViewResponse};
 pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use decompose::{decompose, DecomposeError};
 pub use error::{Rejection, RejectionReason};
-pub use grounding::{check_envelope_grounding, required_authorizers, scope_increment};
+pub use grounding::{check_envelope_grounding, check_top_grounding, required_authorizers,
+    scope_increment};
 pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, submitters_hash,
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
 pub use informee::{informee_tree, InformeeTree, InformeeView};

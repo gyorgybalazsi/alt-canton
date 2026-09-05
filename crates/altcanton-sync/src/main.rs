@@ -48,6 +48,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = SyncConfig::parse(std::env::args().skip(1))?;
     let addr = cfg.listen.parse()?;
     let handle = SequencerHandle::spawn(1024);
+    // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
+    // inside its own spawned future could miss a tree submitted meanwhile: the
+    // rule `altcanton_participant::run::subscribe` states, applied here. The event
+    // sits between the two, so a line saying the mediator subscribed is written
+    // only once it has.
+    let mediator_cfg = cfg.mediator_config();
+    let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
+    tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
     let svc = SequencerService::new(handle);
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.

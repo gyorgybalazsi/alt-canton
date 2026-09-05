@@ -162,7 +162,7 @@ fn one_exercise_view() -> View {
 fn check_seven_resolves_a_target_from_the_views_inputs() {
     let v = one_exercise_view();
     let subtree = v.subtree().unwrap();
-    assert_eq!(check_view_informees(&v, &subtree, &FakeStore::new()), Ok(()));
+    assert_eq!(check_view_informees(&v, &subtree, &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
 
 /// §16: a view whose declared informee set omits a party the core implies.
@@ -174,7 +174,8 @@ fn a_declared_informee_set_missing_a_party_is_rejected_by_check_seven() {
     let mut v = one_exercise_view();
     v.informees.retain(|i| i.party != p("carol"));
     let subtree = v.subtree().unwrap();
-    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new())
+        .expect("the fake store never fails").unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
     // The recomputed set still names carol (as `Plain`, from her choice-observer
     // role); the declared set this test built no longer names her at all. Only
@@ -192,7 +193,8 @@ fn a_declared_role_that_differs_from_the_recomputed_one_is_rejected_by_check_sev
     let mut v = one_exercise_view();
     v.informees[2].role = Role::Confirming;
     let subtree = v.subtree().unwrap();
-    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new())
+        .expect("the fake store never fails").unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
     // Carol appears on both sides of the message, with two different roles —
     // unlike the missing-party test above, where she is absent from the
@@ -209,7 +211,8 @@ fn a_threshold_that_is_not_the_confirmer_count_is_rejected_by_check_seven() {
     let mut v = one_exercise_view();
     v.threshold = 1;
     let subtree = v.subtree().unwrap();
-    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new())
+        .expect("the fake store never fails").unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
     assert!(err.detail.contains("threshold 1 is not the confirmer count 2"), "got: {}", err.detail);
 }
@@ -225,7 +228,8 @@ fn a_core_whose_actions_disagree_about_their_roles_is_rejected_by_check_seven() 
         kind: match create_action("c0", "carol") {
             Action::Create(c) => CoreKind::Create(c), _ => unreachable!() } });
     let subtree = v.subtree().unwrap();
-    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new())
+        .expect("the fake store never fails").unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
     assert!(err.detail.contains("core action 1 has a different informee role map from the core's first"),
         "got: {}", err.detail);
@@ -236,7 +240,7 @@ fn a_core_whose_actions_disagree_about_their_roles_is_rejected_by_check_seven() 
 /// `inputs` do not carry, so the layered store misses at the front and the
 /// back — here a `FailingStore` — is consulted and errors.
 #[test]
-fn a_store_error_while_recomputing_roles_is_rejected_by_check_seven() {
+fn a_store_error_while_recomputing_roles_is_a_store_error_and_not_an_informees() {
     let v = View {
         core: vec![CoreAction { node_seed: seed(1), parent: None,
             kind: CoreKind::Exercise(CoreExercise {
@@ -249,9 +253,9 @@ fn a_store_error_while_recomputing_roles_is_rejected_by_check_seven() {
         subviews: vec![],
     };
     let subtree = v.subtree().unwrap();
-    let err = check_view_informees(&v, &subtree, &FailingStore).unwrap_err();
-    assert_eq!(err.code, ReasonCode::Informees);
-    assert!(err.detail.contains("the back was consulted"), "got: {}", err.detail);
+    let err = check_view_informees(&v, &subtree, &FailingStore)
+        .expect_err("a broken store must not be reported as a view rejection");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the back was consulted"));
 }
 
 /// §16: a view whose core is empty has no informee set to recompute, and is
@@ -262,7 +266,8 @@ fn a_store_error_while_recomputing_roles_is_rejected_by_check_seven() {
 fn a_view_with_an_empty_core_is_rejected_by_check_seven() {
     let v = View { core: vec![], inputs: vec![], informees: vec![], threshold: 0, subviews: vec![] };
     let subtree = exercise_action("t", "alice");
-    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new())
+        .expect("the fake store never fails").unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
     assert!(err.detail.contains("a view with an empty core has no informee set"), "got: {}", err.detail);
 }
@@ -276,7 +281,8 @@ fn a_declared_informee_list_naming_one_party_twice_is_rejected_by_check_seven() 
     let mut v = one_exercise_view();
     v.informees.push(Informee { party: p("alice"), role: Role::Confirming });
     let subtree = v.subtree().unwrap();
-    let err = check_view_informees(&v, &subtree, &FakeStore::new()).unwrap_err();
+    let err = check_view_informees(&v, &subtree, &FakeStore::new())
+        .expect("the fake store never fails").unwrap_err();
     assert_eq!(err.code, ReasonCode::Informees);
     assert!(err.detail.contains("the declared informee list names one party twice"),
         "got: {}", err.detail);

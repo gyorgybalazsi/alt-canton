@@ -60,22 +60,50 @@ pub fn scope_increment(action: &Action, store: &dyn LedgerStore, locals: &LocalI
 ///
 /// # Preconditions
 /// Check 7 (`check_view_informees`, in `checks.rs`) must already have passed
-/// for every view in `env`. This check reads a held ancestor's *declared*
-/// informees (`v.informees`) as if they already equal that view's recomputed
-/// informee set — it never recomputes them itself. Running this before check
-/// 7 lets a mis-declared informee list ground a party that the view's own
-/// content never actually confirmed. Nothing here enforces the ordering.
+/// for every view of every top in `env`. This check reads a held ancestor's
+/// *declared* informees (`v.informees`) as if they already equal that view's
+/// recomputed informee set — it never recomputes them itself. Running this
+/// before check 7 lets a mis-declared informee list ground a party that the
+/// view's own content never actually confirmed. Nothing here enforces the
+/// ordering.
+///
+/// That is the stronger form, stated here because a whole envelope is the unit.
+/// [`check_top_grounding`] states the exact one.
+///
+/// **A caller that answers per view calls [`check_top_grounding`] instead.**
+/// This one returns on the first top that fails, so its single answer cannot
+/// say which top failed, and a caller folding that answer rejects every top.
+/// The recipient pipeline calls the per-top entry for exactly that reason, so
+/// this one has no caller outside `tests/grounding.rs` today. The tests there
+/// that call it cover the per-top entry as well, through this thin loop.
 pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
-    store: &dyn LedgerStore) -> Result<(), ViewRejection>
+    store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>
 {
     for top in &env.tops {
-        check_top(top, &env.submitters, hosted, store)?;
+        if let Err(r) = check_top_grounding(top, &env.submitters, hosted, store)? {
+            return Ok(Err(r));
+        }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
-fn check_top(top: &TopView, submitters: &[PartyId], hosted: &BTreeSet<PartyId>,
-    store: &dyn LedgerStore) -> Result<(), ViewRejection>
+/// §9's check 6 over one top view and its subviews, which is the whole unit the
+/// check reads: `check_view` starts a top with an empty ancestor chain and
+/// extends it only with views below that same top, so no top's answer depends
+/// on another's.
+///
+/// # Preconditions
+/// Check 7 must already have passed for every view of this top that **has a
+/// subview**. `check_view` reads a view's informees only through the
+/// `held_ancestors` chain it hands down, so a leaf's own informees are read by
+/// nobody, and a leaf's check 7 grounds nothing.
+///
+/// A caller that cannot tell the two apart passes the stronger condition —
+/// check 7 passed for every view of the top — and loses only diagnosis. Issue
+/// #90 carries that.
+pub fn check_top_grounding(top: &TopView, submitters: &[PartyId],
+    hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore)
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
     // A top view's ancestors sit outside this participant, so the chain starts
     // empty. Every view below it inherits a chain that is held in full.
@@ -83,19 +111,27 @@ fn check_top(top: &TopView, submitters: &[PartyId], hosted: &BTreeSet<PartyId>,
 }
 
 fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
-    hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<(), ViewRejection>
+    hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore)
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
-    // Unreachable today when §9's eight checks run in order: check 3 already
-    // reassembles this view and rejects one that does not reassemble, before
-    // check 6 ever runs. `Conformance` is deliberate here rather than a new
-    // code of check 6's own — a view that fails to reassemble is check 3's
-    // fault whoever notices it, and §7.2 has no other row for a structural
-    // fault. The arm stays a `ViewRejection` rather than an `.expect()`
-    // because this function reads attacker-influenced data, and a graceful
-    // rejection is worth more than a panic if a caller ever reaches check 6
-    // before check 3.
-    let subtree = v.subtree().map_err(|e| ViewRejection::new(
-        ReasonCode::Conformance, format!("{e:?}")))?;
+    // Unreachable through `validate_envelope`, and its gate is what makes that
+    // true rather than §9's order alone: it runs check 6 for a top only once
+    // every verdict under that top is still `Ok`, and `whole_subtree_checks`
+    // reassembles the top before any of them can be. `View::subtree` reassembles
+    // the subviews too, so a top that reassembled leaves nothing here to fail.
+    // A caller without that gate reaches this arm.
+    //
+    // §7.2's `Reassembly` row (decision 2) is what this arm
+    // reports rather than `Conformance` — a view that fails to reassemble here
+    // is a structural fault in its own right, not check 3's fault under a
+    // borrowed code. The arm stays a `ViewRejection` rather than an
+    // `.expect()` because this function reads attacker-influenced data, and a
+    // graceful rejection is worth more than a panic if a caller ever reaches
+    // check 6 before check 3.
+    let subtree = match v.subtree() {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Reassembly, format!("{e:?}")))),
+    };
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
     let layered = crate::checks::LayeredStore { inputs: &index, store };
@@ -125,12 +161,13 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
             // data, and a graceful rejection is worth more than a panic. It
             // becomes live the day a caller reaches this loop without having
             // reassembled the view first.
-            let parent = v.core.get(anchor.core_index).ok_or_else(|| ViewRejection::new(
-                ReasonCode::Conformance,
-                format!("core action {i} anchors to {} which this view does not hold",
-                    anchor.core_index)))?;
-            for p in action_confirmers(&parent.kind.as_bare_action(), &layered, &locals)
-                .map_err(|e| ViewRejection::new(ReasonCode::Grounding, e.to_string()))? {
+            let parent = match v.core.get(anchor.core_index) {
+                Some(parent) => parent,
+                None => return Ok(Err(ViewRejection::new(ReasonCode::Conformance,
+                    format!("core action {i} anchors to {} which this view does not hold",
+                        anchor.core_index)))),
+            };
+            for p in action_confirmers(&parent.kind.as_bare_action(), &layered, &locals)? {
                 from_core.insert(p);
             }
             at = parent.parent;
@@ -145,16 +182,18 @@ fn check_view(v: &View, held_ancestors: &[&View], submitters: &[PartyId],
             // does host it. Nothing here can see that view, and nothing here
             // votes for that party either.
             if !hosted.contains(&q) { continue; }
-            return Err(ViewRejection::new(ReasonCode::Grounding, format!(
+            return Ok(Err(ViewRejection::new(ReasonCode::Grounding, format!(
                 "core action {i} needs authority from {}, which is neither a submitter nor a \
-                 confirmer of any ancestor this participant holds", q.0)));
+                 confirmer of any ancestor this participant holds", q.0))));
         }
     }
 
     let mut below = held_ancestors.to_vec();
     below.push(v);
     for s in &v.subviews {
-        check_view(&s.view, &below, submitters, hosted, store)?;
+        if let Err(r) = check_view(&s.view, &below, submitters, hosted, store)? {
+            return Ok(Err(r));
+        }
     }
-    Ok(())
+    Ok(Ok(()))
 }

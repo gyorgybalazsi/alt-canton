@@ -90,7 +90,7 @@ fn a_nested_action_grounded_by_its_ancestor_view_is_accepted() {
     roots[0].threshold = 2;
     let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
     assert_eq!(check_inclusion(&env), Ok(()));
-    assert_eq!(check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new()), Ok(()));
+    assert_eq!(check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
 
 /// §16: a party ungrounded at the view it is asked to confirm. Bob signs the
@@ -100,6 +100,7 @@ fn a_nested_action_grounded_by_its_ancestor_view_is_accepted() {
 fn a_nested_create_by_a_non_submitter_is_rejected_when_ungrounded() {
     let env = envelope_for(&nested(), &[p("alice")], &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
+        .expect("the fake store never fails")
         .unwrap_err();
     assert_eq!(err.code, ReasonCode::Grounding);
 }
@@ -110,7 +111,7 @@ fn a_nested_create_by_a_non_submitter_is_rejected_when_ungrounded() {
 #[test]
 fn an_ungrounded_party_this_participant_does_not_host_is_conceded() {
     let env = envelope_for(&nested(), &[p("alice")], &set(&["alice"]));
-    assert_eq!(check_envelope_grounding(&env, &set(&["alice"]), &FakeStore::new()), Ok(()));
+    assert_eq!(check_envelope_grounding(&env, &set(&["alice"]), &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
 
 /// A submitter needs no ancestor at all. This is check 5's base case, seen from
@@ -118,7 +119,7 @@ fn an_ungrounded_party_this_participant_does_not_host_is_conceded() {
 #[test]
 fn a_required_authorizer_that_is_a_submitter_is_grounded() {
     let env = envelope_for(&nested(), &[p("alice"), p("bob")], &set(&["alice", "bob"]));
-    assert_eq!(check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new()), Ok(()));
+    assert_eq!(check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
 
 /// **Fixture B.** One view whose core holds two actions: alice's exercise on
@@ -149,7 +150,7 @@ fn folded() -> Vec<View> {
 #[test]
 fn a_witness_folded_into_the_same_core_grounds_the_action_below_it() {
     let env = envelope_for(&folded(), &[p("bob")], &set(&["bob", "carol"]));
-    assert_eq!(check_envelope_grounding(&env, &set(&["bob", "carol"]), &FakeStore::new()), Ok(()));
+    assert_eq!(check_envelope_grounding(&env, &set(&["bob", "carol"]), &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
 
 /// The same fixture with the target's signatory changed, so carol confirms
@@ -161,6 +162,7 @@ fn a_core_whose_ancestor_does_not_confirm_the_party_below_it_is_rejected() {
     roots[0].inputs = vec![input("t", "dave")];
     let env = envelope_for(&roots, &[p("bob")], &set(&["bob", "carol"]));
     let err = check_envelope_grounding(&env, &set(&["bob", "carol"]), &FakeStore::new())
+        .expect("the fake store never fails")
         .unwrap_err();
     assert_eq!(err.code, ReasonCode::Grounding);
 }
@@ -189,6 +191,7 @@ fn a_sibling_branch_does_not_ground_a_party() {
     });
     let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
+        .expect("the fake store never fails")
         .unwrap_err();
     assert_eq!(err.code, ReasonCode::Grounding);
 }
@@ -281,14 +284,13 @@ fn a_fetchs_scope_increment_is_empty() {
 /// return `Grounding` from the wrong line and the test would pass for the wrong
 /// reason. The detail assertion is the second guard on that.
 #[test]
-fn a_store_failure_while_walking_an_ancestor_is_rejected_by_check_six() {
+fn a_store_failure_while_walking_an_ancestor_is_a_store_error_and_not_a_grounding() {
     let mut roots = folded();
     roots[0].inputs = vec![];
     let env = envelope_for(&roots, &[p("bob")], &set(&["bob", "carol"]));
     let err = check_envelope_grounding(&env, &set(&["bob", "carol"]), &FailingStore)
-        .unwrap_err();
-    assert_eq!(err.code, ReasonCode::Grounding);
-    assert!(err.detail.contains("the back was consulted"), "got: {}", err.detail);
+        .expect_err("a broken store must not be reported as a view rejection");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the back was consulted"));
 }
 
 /// Check 6 reads attacker-influenced data, so a view that does not reassemble
@@ -296,9 +298,9 @@ fn a_store_failure_while_walking_an_ancestor_is_rejected_by_check_six() {
 /// eight checks run in order, and nothing enforces the order — this pins what
 /// check 6 does when a caller reaches it without check 3.
 ///
-/// The code is `Conformance`, which is check 3's, and not one of check 6's own:
-/// a view that fails to reassemble is check 3's fault whoever notices it, and
-/// §7.2 has no other row for a structural fault.
+/// The code is §7.2's `Reassembly` row (decision 2), not `Conformance`: a view
+/// that fails to reassemble here is a structural fault of its own, not check
+/// 3's fault under a borrowed code.
 #[test]
 fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
     let mut roots = nested();
@@ -306,6 +308,7 @@ fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
     roots[0].core[0].parent = Some(Anchor { core_index: 0, position: 0 });
     let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
+        .expect("the fake store never fails")
         .unwrap_err();
-    assert_eq!(err.code, ReasonCode::Conformance);
+    assert_eq!(err.code, ReasonCode::Reassembly);
 }

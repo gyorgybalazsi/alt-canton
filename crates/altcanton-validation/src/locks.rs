@@ -88,24 +88,22 @@ fn collect_consumed(v: &View, out: &mut Vec<ContractId>) {
 
 /// §9's check 8. Reject a view consuming a contract this participant has already
 /// locked for another request in flight, under its own reason code.
+///
+/// **A store failure is not a rejection**, per §19's eighth point. It leaves as a
+/// `StoreError` and stops the node: nothing conflicted, and a participant whose
+/// store is broken cannot judge the request at all.
 pub fn check_view_conflict(v: &View, locks: &LockRegistry, root: Hash, store: &dyn LedgerStore)
-    -> Result<(), ViewRejection>
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
-    // §7.2's closed set has no row for "the store failed" — `Conflict` is the
-    // nearest one available, and it is imprecise here: the request did not
-    // conflict with anything, the store broke while this check was reading it.
-    // Adding a code for it is a §7.2 table edit, a design change, not a fix to
-    // make locally in this function.
-    for id in consumed_and_held(v, store)
-        .map_err(|e| ViewRejection::new(ReasonCode::Conflict, e.to_string()))?
-    {
-        match locks.holder(&id) {
-            Some(other) if other != root => return Err(ViewRejection::new(ReasonCode::Conflict,
-                format!("contract {} is locked by root {other}", id.0))),
-            _ => {}
+    for id in consumed_and_held(v, store)? {
+        if let Some(other) = locks.holder(&id)
+            && other != root
+        {
+            return Ok(Err(ViewRejection::new(ReasonCode::Conflict,
+                format!("contract {} is locked by root {other}", id.0))));
         }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 #[cfg(test)]
@@ -182,7 +180,8 @@ mod tests {
         let store = store_with(&["t"]);
         let mut locks = LockRegistry::new();
         locks.take(h(1), vec![cid("t")]).unwrap();
-        let err = check_view_conflict(&view_consuming("t"), &locks, h(2), &store).unwrap_err();
+        let err = check_view_conflict(&view_consuming("t"), &locks, h(2), &store)
+            .expect("the fake store never fails").unwrap_err();
         assert_eq!(err.code, ReasonCode::Conflict);
     }
 
@@ -198,7 +197,8 @@ mod tests {
         assert_eq!(check_view_consistency(&subtree, &store), Ok(()));
         let mut locks = LockRegistry::new();
         locks.take(h(1), vec![cid("t")]).unwrap();
-        assert!(check_view_conflict(&v, &locks, h(2), &store).is_err());
+        assert!(check_view_conflict(&v, &locks, h(2), &store)
+            .expect("the fake store never fails").is_err());
     }
 
     /// A request does not conflict with its own locks. Without this the check
@@ -208,7 +208,8 @@ mod tests {
         let store = store_with(&["t"]);
         let mut locks = LockRegistry::new();
         locks.take(h(1), vec![cid("t")]).unwrap();
-        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, h(1), &store), Ok(()));
+        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, h(1), &store)
+            .expect("the fake store never fails"), Ok(()));
     }
 
     /// §16: a contract locked only by a view this participant rejected is free
@@ -220,7 +221,8 @@ mod tests {
         let mut locks = LockRegistry::new();
         // The first request kept only the view consuming `t`.
         locks.take(h(1), vec![cid("t")]).unwrap();
-        assert_eq!(check_view_conflict(&view_consuming("u"), &locks, h(2), &store), Ok(()));
+        assert_eq!(check_view_conflict(&view_consuming("u"), &locks, h(2), &store)
+            .expect("the fake store never fails"), Ok(()));
     }
 
     #[test]
@@ -231,7 +233,8 @@ mod tests {
         locks.release(h(1));
         assert_eq!(locks.holder(&cid("t")), None);
         assert!(!locks.is_pending(h(1)));
-        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, h(2), &store), Ok(()));
+        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, h(2), &store)
+            .expect("the fake store never fails"), Ok(()));
     }
 
     /// §11's pending-key collision, under its own reason code.
@@ -326,20 +329,13 @@ mod tests {
         assert_eq!(consumed_and_held(&v, &store).unwrap(), Vec::new());
     }
 
-    /// Ruling 17: a failing store's error reaches the caller through check 8,
-    /// rather than being swallowed into a false "no conflict".
-    ///
-    /// §7.2's closed set has no row for "the store failed" — `Conflict` is the
-    /// nearest one the plan gives this path, and it is imprecise: an operator
-    /// reading `conflict` here is told the request conflicted with another,
-    /// when what actually happened is that the store broke. Known and accepted
-    /// for this task (a new code is a §7.2 table edit, out of scope here);
-    /// recorded for the branch's final review.
+    /// Ruling 17, as §19 point 8 revised it: a failing store's error reaches the
+    /// caller as a `StoreError` and stops the node, rather than reaching the
+    /// mediator as a conflict that never happened.
     #[test]
-    fn a_store_failure_reaches_the_caller_through_check_eight() {
+    fn a_store_failure_in_check_eight_is_a_store_error_and_not_a_conflict() {
         let err = check_view_conflict(&view_consuming("t"), &LockRegistry::new(), h(1), &FailingStore)
-            .unwrap_err();
-        assert_eq!(err.code, ReasonCode::Conflict);
-        assert!(err.detail.contains("the back was consulted"));
+            .expect_err("a broken store must not be reported as a view rejection");
+        assert!(matches!(err, StoreError::Backend(ref m) if m == "the back was consulted"));
     }
 }

@@ -1,8 +1,11 @@
-//! §9's checks 4, 5 and 7, for one view.
+//! §9's checks 4, 5 and 7 for one view, and check 4 again for a whole envelope.
 //!
 //! Each takes the reassembled subtree rather than the view alone, because
 //! `View::subtree` is fallible and §9's check 3 already runs it. Repeating it
 //! here would need a reason code for a failure check 3 owns.
+//!
+//! **`check_envelope_consistency` is not one of §9's eight**, and §9 §"Check 4
+//! across the tops" says why it exists beside them.
 
 use crate::projection::{action_roles, index_local_stakeholders};
 use crate::reason::{ReasonCode, ViewRejection};
@@ -70,6 +73,57 @@ pub fn check_view_consistency(subtree: &Action, store: &dyn LedgerStore)
         .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string()))
 }
 
+/// Check 4 again, once over every top the recipient holds together.
+///
+/// **§9's checks are per view, and that leaves one gap this closes.** Check 4
+/// judges one top's subtree at a time, so two tops of the same transaction can
+/// each consume contract X and each pass: the store says X is active when either
+/// is judged alone. Check 8 does not catch it either — it compares against
+/// *other* requests in flight, and `check_view_conflict` exempts the envelope's
+/// own root hash by design.
+///
+/// `check_consistency_tolerant` already refuses a transaction that consumes one
+/// contract twice, so handing it every top at once is the whole fix. It also
+/// catches two tops creating one contract id, for the same reason.
+///
+/// **A recipient holding a strict subset of the tops still gets a sound
+/// answer.** Consuming X twice inside the subset is a contradiction whatever the
+/// rest of the transaction does, and a subset that consumes X once says nothing
+/// either way.
+///
+/// **The order the tops arrive in cannot produce a false rejection.**
+/// `check_consistency_tolerant` walks the roots in the order given, and it
+/// rejects a target already in `consumed_in_tx` — a set, so whichever consume
+/// comes second raises it whatever the order. A target created in a top that
+/// sorts later, or in one this recipient does not hold, is absent from
+/// `created_in_tx` and falls through to the store as `Unknown`, which the
+/// tolerant form passes.
+///
+/// **It assumes the subtrees are pairwise disjoint, and nothing here checks
+/// that.** `collect_tops` builds disjoint tops, but that is a property of the
+/// submitter's builder rather than of an envelope read off the wire, and
+/// `check_inclusion` accepts a top together with its own descendant. Such an
+/// envelope has one action counted twice, so a consume or a create in the
+/// repeated part reads as a duplicate and the envelope is rejected for
+/// something that happened once. A repeat holding only fetches is not rejected,
+/// because a fetch consumes and creates nothing. The direction is safe either
+/// way — a false rejection, never a false approval — and B2 is where an envelope
+/// stops being one this participant built.
+///
+/// **It inherits check 4's conversion, and that widens issue #78.** The
+/// `StoreError` becomes a `Consistency` rejection here for the same reason it
+/// does in `check_view_consistency`: `check_consistency_tolerant` is Layer 1
+/// code `altcanton-ledger` also calls. So a broken store now reads as an
+/// inconsistent transaction on one more path than before.
+pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
+    -> Result<(), ViewRejection>
+{
+    let tx = Transaction {
+        seed: Seed::ZERO, submitters: Vec::new(), roots: subtrees.to_vec() };
+    check_consistency_tolerant(&tx, store)
+        .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string()))
+}
+
 /// §9's check 5, for a root view. A caller runs it only where the view's spine
 /// is empty, because a nested action's authority comes from its ancestors and
 /// check 6 is what judges that.
@@ -89,7 +143,7 @@ pub fn check_view_root_authorization(subtree: &Action, submitters: &[PartyId])
 /// third accept mean anything, because a condition on a check nobody runs is not
 /// a condition.
 pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
-    -> Result<(), ViewRejection>
+    -> Result<Result<(), ViewRejection>, StoreError>
 {
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
@@ -107,37 +161,39 @@ pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
 
     let mut computed: Option<BTreeMap<PartyId, Role>> = None;
     for (i, a) in v.core.iter().enumerate() {
-        let roles = action_roles(&a.kind.as_bare_action(), &layered, &locals)
-            .map_err(|e| ViewRejection::new(ReasonCode::Informees, e.to_string()))?;
+        let roles = action_roles(&a.kind.as_bare_action(), &layered, &locals)?;
         match &computed {
             None => computed = Some(roles),
             // §6.1 folds a child into its parent's core only when the two role
             // maps are equal. A core whose actions disagree was never a legal
             // fold, and no informee list describes it.
-            Some(first) if *first != roles => return Err(ViewRejection::new(
+            Some(first) if *first != roles => return Ok(Err(ViewRejection::new(
                 ReasonCode::Informees,
                 format!("core action {i} has a different informee role map from the core's first"),
-            )),
+            ))),
             Some(_) => {}
         }
     }
-    let computed = computed.ok_or_else(|| ViewRejection::new(
-        ReasonCode::Informees, "a view with an empty core has no informee set".to_string()))?;
+    let computed = match computed {
+        Some(c) => c,
+        None => return Ok(Err(ViewRejection::new(
+            ReasonCode::Informees, "a view with an empty core has no informee set".to_string()))),
+    };
 
     let declared: BTreeMap<PartyId, Role> =
         v.informees.iter().map(|i| (i.party.clone(), i.role)).collect();
     if declared.len() != v.informees.len() {
-        return Err(ViewRejection::new(
-            ReasonCode::Informees, "the declared informee list names one party twice".to_string()));
+        return Ok(Err(ViewRejection::new(
+            ReasonCode::Informees, "the declared informee list names one party twice".to_string())));
     }
     if declared != computed {
-        return Err(ViewRejection::new(ReasonCode::Informees,
-            format!("declared {declared:?}, recomputed {computed:?}")));
+        return Ok(Err(ViewRejection::new(ReasonCode::Informees,
+            format!("declared {declared:?}, recomputed {computed:?}"))));
     }
     let confirmers = computed.values().filter(|r| **r == Role::Confirming).count();
     if v.threshold != confirmers {
-        return Err(ViewRejection::new(ReasonCode::Informees,
-            format!("threshold {} is not the confirmer count {confirmers}", v.threshold)));
+        return Ok(Err(ViewRejection::new(ReasonCode::Informees,
+            format!("threshold {} is not the confirmer count {confirmers}", v.threshold))));
     }
-    Ok(())
+    Ok(Ok(()))
 }

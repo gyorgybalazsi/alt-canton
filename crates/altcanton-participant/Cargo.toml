@@ -8,6 +8,9 @@ rust-version.workspace = true
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-view = { path = "../altcanton-view" }
+# From 3d the participant runs §9's eight checks over a delivered envelope
+# (`confirm`), and every one of them lives here.
+altcanton-validation = { path = "../altcanton-validation" }
 # From 3c the binary links the interpreter and names Neo4jStore: the submission
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
@@ -22,6 +25,9 @@ tracing-subscriber = { workspace = true }
 # very types the `disclosure` component compiles instead of writing the package and choice names as
 # strings. An example is compiled by `cargo test`, so a dev-dependency reaches it.
 altcanton-contract = { path = "../altcanton-contract" }
+# A fake `LedgerStore` for `tests/confirm.rs`, the way `altcanton-validation`'s
+# own `tests/view_checks.rs` and `tests/grounding.rs` use it.
+altcanton-testkit = { path = "../altcanton-testkit" }
 # For constructing an ExErr::Trap in the submission service's status-mapping tests.
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }

@@ -140,7 +140,7 @@ fn response_of(sequence: u64, outcome: ApplyOutcome) -> SubmitCommandsResponse {
     let (o, reason) = match outcome {
         ApplyOutcome::Applied => (Outcome::Applied, String::new()),
         ApplyOutcome::Skipped => (Outcome::Skipped, String::new()),
-        ApplyOutcome::Rejected(r) => (Outcome::Rejected, r),
+        ApplyOutcome::Rejected(r) => (Outcome::Rejected, r.to_string()),
     };
     SubmitCommandsResponse { sequence, outcome: o as i32, reason }
 }
@@ -340,13 +340,14 @@ impl Submission for SubmissionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use altcanton_validation::{ReasonCode, ViewRejection};
     use tokio::sync::broadcast;
 
     #[tokio::test]
     async fn returns_the_outcome_for_its_own_sequence_and_ignores_the_rest() {
         let (tx, mut rx) = broadcast::channel(16);
         tx.send((1, ApplyOutcome::Skipped)).unwrap();
-        tx.send((2, ApplyOutcome::Rejected("nope".into()))).unwrap();
+        tx.send((2, ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, "nope")))).unwrap();
         tx.send((3, ApplyOutcome::Applied)).unwrap();
         assert_eq!(wait_for_outcome(&mut rx, 3).await.unwrap(), ApplyOutcome::Applied);
     }
