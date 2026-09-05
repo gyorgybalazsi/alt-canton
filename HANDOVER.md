@@ -7,7 +7,68 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where this stands right now — 2026-09-04
+## Where this stands right now — 2026-09-05
+
+**PR B1 is done: §9's eight checks have a caller, and the mediator runs inside a process.** Five
+tasks landed on `feature/3d-pr-b1`, based on `1851322`, and this section (Task 6) is the
+measurement the repo's no-CI rule requires before a merge. **It changes no byte on the
+confirmation wire.** The submission service still broadcasts one envelope holding a whole
+`Transaction` in plaintext; issue #74 stays open until PR B2 sends a real view envelope and §16's
+privacy test measures that the broadcast stopped.
+
+**Task 1 swept the store-failure defect out of checks 6, 7 and 8.** A `StoreError` reaching any
+of the three used to read as a rejection of the transaction. All three now stop the node instead
+and raise no reason code, per the pilot's decision of 2026-09-04 (§19 point 8). Check 4's own
+conversion, in Layer 1's `consistency.rs`, is a fourth instance of the same defect and is
+deliberately untouched: `altcanton-ledger::validate_and_commit` calls the same code, so fixing it
+is a decision this branch leaves standing rather than one it can make alone. `reason.rs` also
+gains a sixteenth code, `reassembly` (§19 point 12), so `grounding.rs`'s cross-view failure stops
+borrowing `conformance`'s code.
+
+**Task 2 moved the apply path onto `ReasonCode`** (§19 point 9): `pipeline.rs`'s four free
+string literals and `ApplyOutcome::Rejected`'s `String` are now the closed set, so an operator
+reads one vocabulary across the local log and the wire.
+
+**Task 3 built `crates/altcanton-participant/src/confirm.rs`**, the first caller any of §9's
+eight checks has had outside their own crate's tests. `validate_envelope` walks the view tree and
+answers **per view**, in `informee_tree`'s own order (§19 point 11) — a plan-verification round
+found the mediator's awaited set and the recipient's verdict list disagreed before any of this
+code existed, because `check_view_informees` does not recurse and a subview's declared informees
+would otherwise never be rechecked. Check 7 now runs per view; checks 2 through 6 and 8 cover a
+whole subtree already and run once, folding one answer into every view below it — including views
+an ungrounded party has nothing to do with. §19 point 11 accepts that coarseness on purpose; a
+reviewer who wants a per-view grounding answer changes `check_envelope_grounding`'s signature
+next, and Task 3 grows.
+
+**Task 4 gave the synchronizer §13's four settings, and Task 5 ran the mediator inside it**,
+under §13's reserved identifier. The mediator's loop now calls `on_clock` on a timer as well as
+on `inbox.recv()` (§19 point 13), because §13's wall-clock backstop needs a clock that ticks with
+no further network traffic to wake it — `altcanton-sync` gains its first clock, one `now_ms()`
+feeding both `Aggregator::start` and the tick.
+
+**Measured at `7a8dcb1`.** The six-group suite reads 473, 50, 18, 24, 6, 8: **579 passed, 0
+failed**, up from the 556 baseline at `b791628` by exactly the branch's own additions (+7
+`altcanton-sync`, +15 `altcanton-participant`, +1 `altcanton-view`, none in `altcanton-store`,
+`altcanton-ledger`, or the contracts). The inflated-sum check came back empty on all six logs.
+`just lint` and `cargo clippy -p altcanton-sync -- -D warnings` both exit 0, at the same seven
+pre-existing warning locations this file has carried since `1906c31` — none of them this branch's.
+
+**The demo ran end to end, and one line changed on purpose.** `just demo-layer3-up` produced the
+same five sequences, the same divergent stores, and the same rejected double-archive as every
+prior run, except that the archive-replay rejection now reads `consistency: inconsistent: contract
+b40229b5a5a7e3d90a9e69dc80780bd52c19ff4829c80a00c8c35fc75035f141 is archived` rather than the bare
+`inconsistent: …` text. Task 2 made `ApplyOutcome::Rejected` carry a `ViewRejection`, whose
+`Display` is `"{code}: {detail}"`, and `submission.rs` puts that string into the gRPC response
+`demo_layer3.rs` prints verbatim — an operator now reads a reason code, which is the point of the
+change. The demo rebuilt the six wasm fixtures as always; `git checkout --
+crates/altcanton-execution/tests/fixtures/` restored them and `git status` came back clean.
+
+**`just sabotage` reproduced the table below byte-identical.** This branch adds tests to
+`altcanton-participant`, `altcanton-view` and `altcanton-sync`, and rewrites three in
+`altcanton-validation`; none of them calls `create_args` or `exercise_args`, and the diff against
+the pre-run table confirmed no cell moved.
+
+## Where things stood — 2026-09-04
 
 **The 3d spec now matches the code, and PR B1 has a plan.** This branch changes documents only.
 It adds no code and no test, so the six-group suite and the sabotage table stand exactly as PR
@@ -185,22 +246,7 @@ PR B.
 ## What is next
 
 **PR B ships as two pull requests.** The pilot chose the split on 2026-09-04, and §19 point 7
-records it.
-
-**B1 wires the checks and runs the mediator, and it changes no byte on the wire.** Its six tasks
-live in `docs/superpowers/plans/2026-09-04-altcanton-3d-pr-b1-checks-and-mediator.md`. Read that
-plan before writing any B1 code.
-
-1. Task 1 sweeps the store-failure defect out of every check that reads the store. A `StoreError`
-   stops the node and raises no reason code.
-2. Task 2 moves the apply path onto `ReasonCode`, so `pipeline.rs` stops writing free strings.
-3. Task 3 builds `altcanton-participant::confirm`, which runs §9's eight checks in §9's order.
-4. Task 4 gives the synchronizer §13's four settings.
-5. Task 5 runs the mediator inside the synchronizer, under §13's reserved identifier.
-6. Task 6 measures the branch.
-
-**Task 3 creates one source module, and CLAUDE.md says the pilot approves that first.** The file
-is `crates/altcanton-participant/src/confirm.rs`. Ask before Task 3 runs.
+records it. **B1 is done** — this file's top section carries the measurement — and B2 is next.
 
 **B2 flips the protocol and measures it.** It carries the seven PR B items B1 leaves: the
 submitter that builds the request, the reason-code mapping for `InclusionError` and `SeedError`,
