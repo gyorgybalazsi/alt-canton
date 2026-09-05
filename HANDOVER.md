@@ -101,11 +101,16 @@ work. So a real synchronizer run writes `mediator subscribed` and then nothing m
 `mediator_service.rs` drives the loop over a real sequencer, which is where the loop's coverage
 comes from.
 
-**Measured after the round: 584 tests in six groups** (477, 51, 18, 24, 6, 8), up from 579 by the
+**Measured at `5f8894f`: 584 tests in six groups** (477, 51, 18, 24, 6, 8), up from 579 by the
 five tests the round added. Each of the five was proved to fail against a sabotage of the
 production line it names, and each sabotage was restored. `just lint` exits 0 at the same seven
 pre-existing warning locations, and `cargo clippy -p altcanton-sync -- -D warnings` exits 0 with
 none. The inflated-sum check came back empty on all six logs.
+
+**One Docker flake, named rather than hidden.** Running the six groups back to back failed
+`a_stopped_apply_loop_aborts_the_request` with testcontainers' `PortNotExposed`, not an assertion.
+`docker container prune` and a re-run of that group alone came back 51 green. The test is one this
+branch does not touch.
 
 **Nine comments asserted something the code contradicted.** One of them was the sixth
 self-contradiction in `confirm.rs`, and it survived the commit whose whole subject was fixing the
