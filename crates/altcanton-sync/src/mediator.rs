@@ -29,6 +29,21 @@ use tokio::sync::mpsc;
 /// `topo` and `seq` serve answerability alone. §10 reads topology as of the
 /// request's own sequence, so the caller passes the sequence the sequencer
 /// assigned this tree, never the current one.
+///
+/// # No rejection here may name a party
+///
+/// `handle_payload` puts the rejection this returns into a `Verdict`, and §7.1
+/// delivers a verdict to every subscriber rather than to the transaction's
+/// informees. A detail naming a party makes the mediator an oracle for
+/// topology: send a tree naming P, read the broadcast, and learn whether
+/// anyone hosts P. §5 makes the party map the mediator's own.
+///
+/// So every detail below names the view index and the sequence, both of which
+/// the subscriber already has, and nothing else. **The cost is local
+/// diagnosis:** the mediator's own warning carries the same detail, so an
+/// operator recovers the party from the tree at that index rather than from the
+/// log line. `no_check_tree_rejection_names_a_party` pins the rule over every
+/// arm together, because an arm's own test pins only that arm.
 pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
     -> Result<(), ViewRejection>
 {
@@ -57,6 +72,23 @@ pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
         if by_hash.insert(v.view_hash, v).is_some() {
             return Err(ViewRejection::new(ReasonCode::MalformedTree,
                 format!("view {i} repeats a view hash already in the tree")));
+        }
+        // A party may appear once in a view's informee list. Check 4 below
+        // counts the confirming parties against the declared threshold, and
+        // `Aggregator::start` builds the awaited set from the same list with a
+        // `BTreeSet`. Without this guard the two disagree: a list naming one
+        // party twice counts 2 against the threshold and awaits 1, so that
+        // party's single approve settles a view declaring it needed two.
+        //
+        // Check 7 rejects the same shape recipient-side (`checks.rs`), which is
+        // why no honest tree arrives with one. That is not a reason for the
+        // mediator's own count to disagree with the set it is about to await.
+        let mut seen: BTreeSet<&PartyId> = BTreeSet::new();
+        for inf in &v.informees {
+            if !seen.insert(&inf.party) {
+                return Err(ViewRejection::new(ReasonCode::MalformedTree,
+                    format!("view {i} names one party twice in its informee list")));
+            }
         }
     }
 
@@ -120,8 +152,8 @@ pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
         for party in confirming {
             if topo.hosts(party, seq).is_none() {
                 return Err(ViewRejection::new(ReasonCode::UnanswerableView, format!(
-                    "view {i} names confirming party {} that no participant hosts at \
-                     sequence {seq}", party.0)));
+                    "view {i} names a confirming party that no participant hosts at \
+                     sequence {seq}")));
             }
         }
     }
