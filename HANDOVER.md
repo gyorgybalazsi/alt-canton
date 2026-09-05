@@ -21,6 +21,12 @@ that the plaintext broadcast stopped.
   `fix/mediator-unhosted-confirming-party`. It is not merged.
 - A second commit on that same branch carries this file and `CHANGELOG.md`'s entry for the fix.
   The code commit shipped without one, and every merged PR in this repository has one.
+- A third commit carries a code review's fixes. **The review found that one of the two new tests
+  could not fail.** `a_hosted_confirming_party_passes_at_the_requests_own_sequence` asserted two
+  `Ok`s and nothing else, and both hold for a check that reads no topology at all. Its own doc
+  comment claimed it pinned the call, and `CHANGELOG.md` repeated that claim. The test now also
+  asserts that a rejection's detail names the sequence `check_tree` was given, which is the part
+  that can fail. The review also made the hosting loop iterate by value.
 
 The session also deleted one stash and confirmed one deletion.
 
@@ -53,6 +59,13 @@ Measured 2026-09-05, at `8bcadb3`.
 - The failing test came first. `a_confirming_party_no_participant_hosts_is_rejected` was run
   against the unfixed code and failed with `called Result::unwrap_err() on an Ok value: ()`. That
   is the defect itself: the tree passed when it had to be rejected.
+
+The review's commit re-measured group 1 alone, because its changes reach no other group. **Group 1
+still reads 480 over 60 result lines, exit 0, and the inflated-sum check came back empty.** The
+count cannot move: the review strengthened an existing test rather than adding one. The
+strengthened assertion was proved to fail — replacing `{seq}` with a literal `0` in the rejection
+detail reddened it and **only** it, 12 of 13 still passing, which is what says the two `Ok`s pinned
+nothing. `cargo clippy -p altcanton-sync -- -D warnings` exits 0 after the change.
 - `just lint` exits 0, at the same seven pre-existing warning locations. None is in
   `altcanton-sync`.
 - `cargo clippy -p altcanton-sync -- -D warnings` exits 0.

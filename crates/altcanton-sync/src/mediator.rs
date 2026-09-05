@@ -117,7 +117,7 @@ pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
         //
         // This is the one place check 4 reads something other than the tree,
         // and topology is not view content: §4's fourth rule still holds.
-        for party in &confirming {
+        for party in confirming {
             if topo.hosts(party, seq).is_none() {
                 return Err(ViewRejection::new(ReasonCode::UnanswerableView, format!(
                     "view {i} names confirming party {} that no participant hosts at \

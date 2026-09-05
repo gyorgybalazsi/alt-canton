@@ -234,13 +234,29 @@ fn a_confirming_party_no_participant_hosts_is_rejected() {
     assert!(err.detail.contains("carol"), "got: {}", err.detail);
 }
 
-/// The check reads topology as of the request's sequence, not as of any other.
-/// `hosts` ignores its argument today, so this pins the call rather than the
-/// answer: a later versioned topology must be asked the same question at the
-/// same sequence, and a test that passed no sequence would not notice.
+/// The check takes the request's own sequence, and reports the one it was
+/// given. A later versioned topology must be asked the same question at that
+/// sequence, and a test that passed none would not notice.
+///
+/// **The two `Ok`s alone prove nothing**, so read them as a control rather than
+/// the assertion. They hold for a check that reads no topology at all. The
+/// rejection below is what fails in that case, and its detail is what fails for
+/// a check that reports a constant instead of its argument.
+///
+/// **What no test here can pin is which sequence reaches `hosts`.**
+/// `Topology::hosts` ignores the argument, so nothing outside `check_tree` can
+/// observe it. A versioned topology makes the call observable, and that is the
+/// test to write then.
 #[test]
 fn a_hosted_confirming_party_passes_at_the_requests_own_sequence() {
     let tree = informee_tree(&tree_views(), &[p("alice")]);
     assert_eq!(check_tree(&tree, &topo(), 7), Ok(()));
     assert_eq!(check_tree(&tree, &topo(), 9_001), Ok(()));
+
+    let mut views = tree_views();
+    views[0].subviews[0].view.informees =
+        vec![Informee { party: p("carol"), role: Role::Confirming }];
+    let unhosted = informee_tree(&views, &[p("alice")]);
+    let err = check_tree(&unhosted, &topo(), 9_001).unwrap_err();
+    assert!(err.detail.contains("sequence 9001"), "got: {}", err.detail);
 }
