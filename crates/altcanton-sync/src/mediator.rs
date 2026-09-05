@@ -332,9 +332,12 @@ impl Aggregator {
 ///
 /// One function, called from both `Aggregator::start` below and the tick that
 /// fires it: `deadline_at` and the clock it is compared against must never come
-/// from two different readings of time. A clock set before the epoch reads as 0,
-/// which fires every backstop at once rather than never — the safe direction for
-/// a deadline whose whole job is to stop a transaction waiting forever.
+/// from two different readings of time. A clock set before the epoch reads as 0.
+/// `Aggregator::start` then sets `deadline_at` to that same 0 plus the backstop,
+/// so `on_clock`'s `now >= deadline_at` check compares 0 against a positive
+/// backstop and stays false forever: the backstop fires never, not at once. That
+/// is the unsafe direction for a deadline whose whole job is to stop a
+/// transaction waiting forever, and it is a known limit, not a considered choice.
 fn now_ms() -> u64 {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)

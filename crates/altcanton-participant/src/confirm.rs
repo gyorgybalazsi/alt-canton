@@ -6,6 +6,11 @@
 //! informee sets those two have already validated. A caller that reorders them
 //! gets a grounding answer resting on unchecked informee data.
 //!
+//! **Check 8 runs before check 6, for the same reason in reverse.** Check 6 is
+//! an envelope-wide property, and it cannot run until check 7 has passed for
+//! every view in the envelope, not just one — so it necessarily runs last, after
+//! check 8's per-top pass, even though §9 numbers 6 before 8.
+//!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
 

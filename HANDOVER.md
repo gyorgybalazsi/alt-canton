@@ -10,7 +10,7 @@ this file is short.
 ## Where this stands right now — 2026-09-05
 
 **PR B1 is done: §9's eight checks have a caller, and the mediator runs inside a process.** Five
-tasks landed on `feature/3d-pr-b1`, based on `1851322`, and this section (Task 6) is the
+tasks landed on `feature/3d-pr-b1`, based on `65e2d41`, and this section (Task 6) is the
 measurement the repo's no-CI rule requires before a merge. **It changes no byte on the
 confirmation wire.** The submission service still broadcasts one envelope holding a whole
 `Transaction` in plaintext; issue #74 stays open until PR B2 sends a real view envelope and §16's
