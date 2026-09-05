@@ -142,6 +142,12 @@ fn code_of(v: &altcanton_participant::confirm::ViewVerdict) -> ReasonCode {
 
 // ---- the verdict list ----
 
+/// Builds its tree from `env.tops` — the recipient's own tops — not from a
+/// submitter-side transaction's roots. So this only checks that this crate's
+/// walk (`views_in_order`) and `informee_tree`'s own walk (`push_view`) agree
+/// with each other; it cannot catch a disagreement between a real submitter's
+/// tree and a recipient holding a strict subset of it. PR B2 needs a test that
+/// builds the tree from the transaction roots for a partial holder.
 #[test]
 fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
     let (env, interp, store) = a_two_view_envelope();

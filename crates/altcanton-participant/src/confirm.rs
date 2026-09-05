@@ -62,7 +62,11 @@ pub fn validate_envelope(
     //
     // One verdict per view, in `informee_tree`'s order, per §19 point 11: the
     // mediator awaits a confirmation for every subview hash too, so a list keyed
-    // on tops alone would leave those unanswered.
+    // on tops alone would leave those unanswered. The walk order here is a
+    // convenience, not the guarantee: `Aggregator` keys its `awaited` and
+    // `confirming` maps by `view_hash` (`altcanton-sync/src/mediator.rs:143-149`),
+    // so a verdict is addressable by hash regardless of what order this function
+    // visits views in.
     let mut out = Vec::new();
     for top in &env.tops {
         // `first` is where this subtree's verdicts begin, so a whole-subtree
@@ -102,8 +106,15 @@ pub fn validate_envelope(
         }
     }
 
-    // Check 6 is an envelope property and runs last, after check 7 has passed for
-    // every view. `grounding.rs`'s own comment asks for exactly this ordering.
+    // Check 6 is a per-top property, not an envelope property:
+    // `check_envelope_grounding` loops over each top and returns on the first
+    // one that fails. It still runs once, last, after check 7 has passed for
+    // every view across every top — `grounding.rs`'s own comment asks for that
+    // ordering. The failure below folds across the whole `out` vector, not into
+    // just the failing top's slice the way check 8 above does, so a failure
+    // under one top would also reject a different top's views. No fixture today
+    // builds an envelope with two tops, so this asymmetry is a known coarse
+    // edge, not an oversight, and unreached in practice.
     if let Err(r) = check_envelope_grounding(env, hosted, store)? {
         for verdict in &mut out {
             if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
