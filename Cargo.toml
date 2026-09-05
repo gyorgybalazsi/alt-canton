@@ -19,7 +19,10 @@ proptest = "1"
 neo4rs = "0.8"
 testcontainers = "0.23"
 testcontainers-modules = { version = "0.11", features = ["neo4j"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net"] }
+# `time` is declared rather than inherited. It already resolves through tonic and
+# hyper-util, so `tokio::time` compiles today without it; the mediator's backstop
+# timer is this workspace's own use of it, and a crate declares what it uses.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
 wasmtime = "45"
 anyhow = "1"
 wasmtime-wasi = "45"
