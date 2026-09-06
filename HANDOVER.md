@@ -7,129 +7,154 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where this stands right now — 2026-09-05
+## Where this stands right now — 2026-09-06
 
-**`main` is at `617d3f5`. No pull request is open, and 33 issues are.** Three PRs merged this
-session: #98, #99 and #100. **B2 is next, and it is the wire:** it sends per-recipient view
-envelopes and measures that the plaintext broadcast stopped.
+**`main` is at `c0b418f`. One pull request is open: #104. 33 issues are open.** Both counts come
+from `gh` on 2026-09-06. **#104 is the last item owed before B2.** GitHub reports it `MERGEABLE`.
+
+**This session added no behaviour.** It reviewed PR #104 twice, fixed what the reviews found,
+reworded the first commit's subject, and scoped a company tool out of this machine's private repos.
 
 ## What this session did
 
-- `c15498f` — **PR #98**, "Reject a tree naming a confirming party nobody hosts". Closes #94.
-- `5352155` — **PR #99**, "Count each confirming party once, and name none in a verdict".
-- `617d3f5` — **PR #100**, "Settle issues 80 and 84 in the 3d design". Closes #80. Spec only.
+The branch is `fix/store-error-in-check-4`, tip `010765a`, in sync with the remote.
 
-**Each PR found the previous one's defects.** #98 shipped a test that could not fail. #99 fixed
-that and two more faults, and its own first draft reintroduced the leak #99 exists to close. Read
-the three as one piece of work, not three.
+- `34610bb` — the reworded `f9b16ae`. Same tree, new subject. See "Open decisions" for the reason.
+- `9bde5cd` — two vacuous assertions closed, plus a test for `check_authorization`'s store arm.
+- `010765a` — three doc passages corrected to name the check each one actually reaches.
 
-## What the three PRs changed
+**The history was rewritten and force-pushed with `--force-with-lease`.** `git diff
+backup/pre-reword-104 HEAD` came back empty, so the tree is byte-identical to the pre-rewrite
+branch. All three commits kept their trailers. The PR title on GitHub was changed to match.
 
-**#98: the mediator now asks who hosts a confirming party.** Check 4 counted them and compared
-the count against the threshold. It never asked whether any participant hosts them. A party the
-topology does not resolve entered `awaited` and never left, because `on_response` counts a vote
-only from the participant `hosts` names. The root stayed live until §13's backstop fired, and the
-verdict blamed silence rather than the tree. It fails closed, so it cost a deadline.
+## What the two review rounds found
 
-**#99: three faults a review of #98 raised.**
+**Round one, `/code-review high --fix`: nine findings, eight fixed.**
 
-- **A count is not a set.** `check_tree` counted confirming parties in a `Vec` while
-  `Aggregator::start` built a `BTreeSet`. A view naming one party twice satisfied a threshold of
-  2 and awaited 1, so one approve settled it. `check_tree` now rejects the shape.
-- **A rejection may not name a party.** `handle_payload` puts it in a `Verdict`, and §7.1
-  broadcasts a verdict to every subscriber. **That made the mediator an oracle for topology:**
-  name P, read the broadcast, learn whether anyone hosts P. Details now carry the view index and
-  the sequence only. The cost is local diagnosis, and `check_tree`'s doc comment says so.
-- **§10 still taught the defect #98 had just fixed.** It said the mediator "sees only what a
-  submitter declares", which the hosting check makes false.
+- **Two assertions were vacuous.** The nested-`Result` refactor moved each verdict inward, and
+  `authorization.rs:122` and `consistency.rs:143` still read `.is_ok()` on the outer layer. No fake
+  store returns `Err`, so neither could go red. Each was proved green under sabotage before the fix
+  and red under the same sabotage after it.
+- **The authorization half of #78's fix had no test.** Restoring the `map_err` that `f9b16ae`
+  removed reddened nothing across `altcanton-validation`, `altcanton-testkit` and
+  `altcanton-participant`. Every store those suites pass answers rather than failing.
+  `a_broken_store_stops_the_node_rather_than_reading_as_unauthorized` now covers it.
+- **Three doc passages still taught the removed defect**, and the `CHANGELOG` tally read 20 where
+  the real figure is 37.
 
-**#100: two decisions that were the pilot's, delegated and settled.**
+**Round two, `/code-review high`: four findings, three fixed.** The production code came back
+clean. Every call site of the six widened functions reads the inner `Result`, and no
+`StoreError → Rejection` conversion survives anywhere.
 
-- **#80 is closed.** §11 and §19 point 11 contradicted each other on discarded subviews. §11 now
-  states Canton's rule as the target and the fold as a **conservative approximation** of it: the
-  fold never keeps a view the participant's own checks rejected, so it loses completeness, not
-  soundness. Check 7 is the carve-out, because it answers per view and folds nothing.
-- **#84 stays open, re-scoped.** §10 now records why the contradictory-verdict hole is
-  unreachable today, and what would make it reachable.
+- **Round one's own rewrite was false.** It wrote that the `StoreThatBreaksAfter::new(4)` arm lands
+  in check 4. It does not.
+- **`StoreThatBreaksAfter`'s doc claimed the count names which check failed.** That held before #78
+  closed. All three checks now answer with the same `StoreError`, so `new(2)` and `new(4)` assert
+  an identical value.
+- **§19's eighth point described check 8 alone**, and the rule now reaches every check that reads a
+  store.
 
 ## Current measured state
 
-Measured 2026-09-05, at `db85e90`, which is `5352155`'s tree.
+Each number below names the day it was taken and the command that produced it.
 
-- **590 tests pass in six groups: 482, 52, 18, 24, 6, 8.** Zero failures. Each group ran in its
-  own command. The previous total was 588, so the rise is exactly #99's two new tests.
-- **Group 4 failed once and was re-run alone.** `a_rejection_names_the_gate_that_fired` failed on
-  the first pass — issue #96, an `altcanton-view` flake the branch does not touch. Alone the group
-  read 24 with zero failures, and that is the number quoted.
-- The inflated-sum check came back empty on all six logs.
-- `just lint` exits 0 at the same **seven** warning locations, counted as distinct `--> path:line`
-  entries. None is in `altcanton-sync`. `cargo clippy -p altcanton-sync -- -D warnings` exits 0.
-- `just sabotage` was not re-run, and no cell can move: `altcanton-sync` names neither
-  `create_args` nor `exercise_args`.
-- **#100 changed no code**, so it needed no re-measurement and no `CHANGELOG` entry. PR #77 set
-  that precedent for a spec-only change.
+- **591 tests in six groups: 483, 52, 18, 24, 6, 8.** The **483 is measured**, on 2026-09-06, with
+  `echo "CARGO_EXIT=$?"` immediately after cargo and nothing after it. The inflated-sum check came
+  back empty. **The other five carry from `f9b16ae`**, measured earlier the same day, because
+  nothing below group 1 changed but doc comments and one assertion message.
+- **`cargo test -p altcanton-participant --test confirm`: exit 0, 17 passed**, on 2026-09-06. That
+  is the only part of group 2 this session re-ran, and the only part it changed.
+- **The tree is clean and the branch is in sync with the remote**, on 2026-09-06.
+- `just lint` was not re-run. This session changed comments, one assertion message, one new test and
+  three documents.
+
+**A caveat worth stating.** Groups 2 to 6 were not re-run at the tip. Re-run all six before merging
+if you want a number measured at one commit.
 
 ## Open decisions
 
-**Two, and both are Gyorgy's.**
+**One. Gyorgy owns it.**
 
-1. **Issue #78: does the fix reach the second caller?** Check 4 turns a `StoreError` into an
-   `Inconsistent` rejection. `altcanton-ledger::validate_and_commit` calls the same Layer 1 code,
-   so fixing it changes behaviour for a caller outside 3d. **It runs first and is due before B2.**
-2. **Should `CLAUDE.md` absorb the Docker finding below?** It refines a rule that file states, and
-   it needs its own PR.
+1. **Merge PR #104?** It closes #78, the last item owed before B2. GitHub reports it `MERGEABLE`.
+
+**One decision already taken, recorded because it broke a standing rule.** `CLAUDE.md` forbids
+`git commit --amend` after pushing. Gyorgy asked for the subject of `f9b16ae` to be reworded
+anyway, because it named §9's check 5, which reads no store and which the PR does not touch. The
+new subject is "Stop a broken store reading as a rejection in every check that reads one". The
+commit body was left alone: its "20 assertions" and "590 tests" were true of its own tree.
 
 ## Loose ends
 
-- **`.claude/settings.json` is still uncommitted, and no session made it.** It removes two blank
-  lines and adds `"enabledPlugins": {"bitsafe@bitsafe": false}`, disabling the bitsafe plugin for
-  this project. It survived a stash and a rebase this session untouched. Decide whether to commit
-  it.
-- **One merged branch survives on the remote:** `fix/3d-spec-stale-claims`, from PR #77.
-- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** #99
-  fixed the mediator's own details and left this one, because the class needs a redaction design
-  rather than two format strings. **Issue #74 carries it.**
-- **Issue #96 has no owner**, and it fired again this session. See the measured state above.
-- **`validate_envelope` still has no caller outside its tests.** B2 gives it one, which is what
-  makes #78 due first.
+None of these blocks B2.
+
+- **`backup/pre-reword-104` still exists locally.** It is the pre-rewrite branch, kept as the proof
+  the trees match. Delete it once #104 merges.
+- **Three heads exist on the remote**, measured 2026-09-06: `main`, `fix/store-error-in-check-4`
+  which is #104 and still needed, and `fix/3d-spec-stale-claims` which PR #77 merged on 2026-09-04.
+- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** #99 fixed
+  the mediator's own details and left this one, because the class needs a redaction design rather
+  than two format strings. **Issue #74 carries it.**
 - **`LockRegistry::release` has no production caller** — grep finds only tests. **B2 must not wire
   lock release solely to a verdict**, because §10 now has trees that draw no verdict at all.
+- **Issue #84 is open and re-scoped.** §10 records why it is unreachable under total sequencer
+  order.
+- **Issue #96 has no owner.**
+- **`validate_envelope` discards verdicts already computed for earlier tops** when a later top hits
+  a store error. §19.8 asks for exactly that, and no production caller exists yet. **B2 should
+  decide deliberately** whether the mediator sees nothing or sees the earlier tops' answers.
+- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
+  survived every kill. Run heavy commands with nothing else in flight.
 
 ## What not to relearn
 
+**A `--fix` review pass writes new prose, and nothing checks it.** Round one replaced a false doc
+claim with a different false claim. Round two caught it. **Always run a plain review after a
+`--fix` review**, and read the sentences the fix pass wrote rather than only the code it changed.
+
+**Measure which check a test reaches; do not reason it out.** A recording `LedgerStore` plus
+`std::backtrace::Backtrace::force_capture()` at each read gives the order and the caller in about
+five minutes. Over `a_two_view_envelope()` the five reads are `5#0`, `6#0`, `6#0`, `5#0`, `6#0`:
+reads 1 and 2 are per-view check 4, one per top; read 3 is check 8, which reads once because only
+the second top's lookup reaches the store; reads 4 and 5 are the envelope-wide consistency check.
+
 **A test whose every assertion is a passing call pins nothing.** #98 shipped
 `a_hosted_confirming_party_passes_at_the_requests_own_sequence` asserting two `Ok`s. Both hold for
-a check that reads no topology at all. Its doc comment claimed it pinned the call, and the
-`CHANGELOG` repeated the claim. **Two passing calls are a control, not an assertion** — the
-failable half has to be a rejection whose content can be wrong.
+a check that reads no topology at all. Ask what edit makes a test red before writing it.
 
-**Ask what a fixture reaches, not only what it is named.** #99's
-`no_check_tree_rejection_names_a_party` walks four arms, and an arm that tripped an earlier guard
-would be vacuous while still passing. Instrumenting the loop to print each rejection showed four
-distinct guards. **A named arm is a claim about control flow, so measure it.**
+**Widening a `Result` leaves call sites that still compile and read the wrong layer.** #104 changed
+`Result<T, E1>` to `Result<Result<T, E1>, E2>`. Every call site failed to compile and named itself
+— except `altcanton-view/pipeline.rs`, where `if let Err(r)` then bound the `StoreError` and never
+read the rejection. **Every inconsistent transaction would have applied.** Separately, `.is_ok()`
+on the outer `Result` is vacuously true for a store that cannot fail, and 37 assertions needed
+unwrapping. **Reading found none of the misses**, across two review rounds. Sabotage found them.
 
-**A fix can reintroduce the bug it ships beside.** #99's duplicate-party guard was drafted with a
-detail naming the party — exactly the leak the same PR exists to close. The no-party test caught
-it. **Write the rule as a test over every arm, not as care.**
+**A "second caller" is only a constraint if its arguments reach the changed line.** #78 sat open
+across two PRs because `altcanton-ledger::validate_and_commit` calls the same Layer 1 code. It
+passes a `SnapshotStore`, whose `contract_info` never returns `Err`.
 
-**A cited section can measure the wrong thing.** An agent justified #80's divergence on cost,
-citing §12 as measuring interpretation as dominant. §12 measures *compiling* the six fixtures and
-says one interpreter serves every view in a request. **Read the section, not the citation.**
+**A compound command reports its last command's exit code, not cargo's.** Put
+`echo "CARGO_EXIT=$?"` immediately after cargo and nothing after it.
 
-**Never count a log a background command is still writing.** One grep of a partial group-1 log read
-45 result lines and summed to 330; the finished log read 60 and summed to 480. Both look plausible,
-and nothing errors. Wait for the exit code, then count, and count the result lines too.
+**Nothing may edit the shared checkout while you measure.** Copy the file to the scratchpad first,
+restore with `cp`, and verify with `shasum`. **Never `git checkout --`** when the tree holds
+uncommitted work. This session instrumented `confirm.rs` twice and restored it byte-identically
+both times.
 
-**The container-backed test groups fail when run back to back, not only concurrently.** Measured
-again this session: group 4 failed on a test the branch never touched and passed alone. Run each
-Docker group in its own command, and never quote a count from a chained run.
+## Not in this repository, but it changed how pushes work here
 
-**Nothing may edit the shared checkout while you measure.** A reviewer agent proving a test fails
-edits `crates/` exactly as `just sabotage` does. Restore from a scratchpad backup and verify with
-`shasum`; **never `git checkout --`** when the tree holds uncommitted work.
+**Nanoclaw's git hooks no longer run in this repo, as of 2026-09-06.** `~/.gitconfig` set
+`core.hooksPath` globally, so a company `pre-push` wrapper ran in every private repo on this
+machine. It had displaced alt-canton's own main-push guard and discarded its exit code, so the
+guard printed its refusal and exited 0 from 2026-09-04.
 
-**A subagent that stops reporting has still done the work.** `review-99` ran 15 minutes without a
-verdict. Stopping it and checking its highest-value question directly took two minutes.
+The hooks are now split by owner. `~/.config/git/hooks-personal` is the default and holds the
+alt-canton guard. Nanoclaw's chain stays in `~/.config/git/hooks`, reached only through
+`[includeIf "gitdir:~/nanoclaw-work/"]`. Measured after the change, feeding one ref-update line on
+stdin from inside alt-canton: `refs/heads/main` exits **1**, `refs/heads/fix/x` exits **0**, and
+`git push --dry-run` prints no warnings.
+
+**GitHub still protects nothing here**, because the repo is private on a free plan. This hook is
+the only gate.
 
 ## What is next
 
@@ -139,7 +164,7 @@ two-phase apply path, and the demo's verdict narration. **Issue #74 stays open u
 that the plaintext broadcast stopped**, because #56's complaint was that the guarantee was asserted
 rather than measured.
 
-**Land #78 before B2.** #80 is closed, #84 is re-scoped and does not block, and #94 closed with #98.
+**Merge #104 first.** After that nothing is owed before B2.
 
 **Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
 #62, #63, #68, #71, #74, #78, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.

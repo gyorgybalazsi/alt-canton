@@ -194,7 +194,7 @@ mod tests {
         let store = store_with(&["t"]);
         let v = view_consuming("t");
         let subtree = v.subtree().unwrap();
-        assert_eq!(check_view_consistency(&subtree, &store), Ok(()));
+        assert_eq!(check_view_consistency(&subtree, &store).expect("the store answers"), Ok(()));
         let mut locks = LockRegistry::new();
         locks.take(h(1), vec![cid("t")]).unwrap();
         assert!(check_view_conflict(&v, &locks, h(2), &store)

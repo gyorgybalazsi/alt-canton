@@ -42,7 +42,8 @@ fn store_with(id: &str, sigs: &[&str]) -> FakeStore {
 fn a_view_consuming_an_archived_contract_is_rejected_by_check_four() {
     let mut store = store_with("t", &["alice"]);
     store.archive("t");
-    let err = check_view_consistency(&exercise_action("t", "alice"), &store).unwrap_err();
+    let err = check_view_consistency(&exercise_action("t", "alice"), &store)
+        .expect("the store answers").unwrap_err();
     assert_eq!(err.code, ReasonCode::Consistency);
 }
 
@@ -52,7 +53,8 @@ fn a_view_consuming_an_archived_contract_is_rejected_by_check_four() {
 #[test]
 fn a_view_consuming_a_contract_this_participant_does_not_hold_passes_check_four() {
     let store = FakeStore::new();
-    assert_eq!(check_view_consistency(&exercise_action("t", "alice"), &store), Ok(()));
+    assert_eq!(check_view_consistency(&exercise_action("t", "alice"), &store)
+        .expect("the store answers"), Ok(()));
 }
 
 /// The shell transaction carries `Seed::ZERO`, and this is what says the callee
@@ -62,8 +64,8 @@ fn check_consistency_tolerant_gives_one_answer_for_two_seeds() {
     let store = store_with("t", &["alice"]);
     let mk = |s: Seed| Transaction {
         seed: s, submitters: vec![p("alice")], roots: vec![exercise_action("t", "alice")] };
-    assert_eq!(check_consistency_tolerant(&mk(Seed::ZERO), &store),
-               check_consistency_tolerant(&mk(seed(9)), &store));
+    assert_eq!(check_consistency_tolerant(&mk(Seed::ZERO), &store).expect("the store answers"),
+               check_consistency_tolerant(&mk(seed(9)), &store).expect("the store answers"));
 }
 
 /// The shell hands check 4 an empty submitter list, and this says that is safe.
@@ -72,8 +74,8 @@ fn check_consistency_tolerant_gives_one_answer_for_two_submitter_lists() {
     let store = store_with("t", &["alice"]);
     let mk = |subs: Vec<PartyId>| Transaction {
         seed: Seed::ZERO, submitters: subs, roots: vec![exercise_action("t", "alice")] };
-    assert_eq!(check_consistency_tolerant(&mk(vec![]), &store),
-               check_consistency_tolerant(&mk(vec![p("bob")]), &store));
+    assert_eq!(check_consistency_tolerant(&mk(vec![]), &store).expect("the store answers"),
+               check_consistency_tolerant(&mk(vec![p("bob")]), &store).expect("the store answers"));
 }
 
 // ---- check 5 ----

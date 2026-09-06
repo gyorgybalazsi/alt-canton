@@ -17,5 +17,6 @@ fn counter_increment_validates() {
     let tx = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
         .with_reader(Rc::new(r2))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "7#0", "Increment", fm!{}).unwrap();
-    validate(&tx, &store).expect("interpreter output must be a valid Layer 1 transaction");
+    validate(&tx, &store).expect("the store never fails")
+        .expect("interpreter output must be a valid Layer 1 transaction");
 }

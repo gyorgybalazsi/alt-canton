@@ -63,5 +63,6 @@ fn fetching_the_expected_template_still_reads_its_fields() {
     // A tree of the right shape is not a tree the ledger accepts. This repo learned that
     // the hard way: four review rounds passed over a flagship example that built an
     // unauthorized transaction, because every test asserted shape and none ran `validate`.
-    validate(&tx, &reader()).expect("the fetch path must produce a transaction Layer 1 accepts");
+    validate(&tx, &reader()).expect("the reader never fails")
+        .expect("the fetch path must produce a transaction Layer 1 accepts");
 }

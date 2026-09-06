@@ -166,7 +166,8 @@ mod props {
                     arguments: fm!{},
                 })],
             };
-            prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
+            prop_assert!(altcanton_validation::validate(&tx, &store)
+                .expect("FakeStore never fails").is_ok());
         }
 
         // §11 #1: a generated well-formed transaction satisfies both ledger-model
@@ -174,9 +175,15 @@ mod props {
         #[test]
         fn generated_transactions_preserve_validity_invariants(tx in arb_valid_transaction()) {
             let store = FakeStore::new();
-            prop_assert!(altcanton_validation::consistency::check_consistency(&tx, &store).is_ok());
-            prop_assert!(altcanton_validation::authorization::check_authorization(&tx, &store).is_ok());
-            prop_assert!(altcanton_validation::validate(&tx, &store).is_ok());
+            // `.expect` unwraps the store layer, so `is_ok` still asks about the
+            // verdict. Asserting on the outer `Result` would pass for a rejected
+            // transaction, because `FakeStore` never fails.
+            prop_assert!(altcanton_validation::consistency::check_consistency(&tx, &store)
+                .expect("FakeStore never fails").is_ok());
+            prop_assert!(altcanton_validation::authorization::check_authorization(&tx, &store)
+                .expect("FakeStore never fails").is_ok());
+            prop_assert!(altcanton_validation::validate(&tx, &store)
+                .expect("FakeStore never fails").is_ok());
         }
     }
 
@@ -187,14 +194,17 @@ mod props {
         #[test]
         fn valid_examples_are_accepted() {
             for (name, tx, store) in fixtures::valid_examples() {
-                assert!(validate(&tx, &store).is_ok(), "{name} should be valid");
+                assert!(validate(&tx, &store).expect("the fixture store never fails").is_ok(),
+                    "{name} should be valid");
             }
         }
 
         #[test]
         fn invalid_examples_are_rejected_with_expected_reason() {
             for (name, tx, store, kind) in fixtures::invalid_examples() {
-                let err = validate(&tx, &store).expect_err(&format!("{name} should be rejected"));
+                let err = validate(&tx, &store)
+                    .expect("the fixture store never fails")
+                    .expect_err(&format!("{name} should be rejected"));
                 let got = match err.reason {
                     RejectionReason::Inconsistent(_) => RejectionKind::Inconsistent,
                     RejectionReason::Unauthorized(_) => RejectionKind::Unauthorized,

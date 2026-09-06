@@ -37,7 +37,8 @@ fn exercise_on(cid: &str, actor: &str) -> Transaction {
 fn tolerant_consistency_allows_unknown_target() {
     // Exercise on a contract the store does not know -> Unknown -> tolerated.
     let store = FakeStore::new();
-    assert!(check_consistency_tolerant(&exercise_on("absent", "alice"), &store).is_ok());
+    assert!(check_consistency_tolerant(&exercise_on("absent", "alice"), &store)
+        .expect("FakeStore never fails").is_ok());
 }
 
 #[test]
@@ -45,14 +46,16 @@ fn tolerant_consistency_still_rejects_archived_target() {
     let mut store = FakeStore::new();
     store.insert_active("c0", &["alice"], &[]);
     store.archive("c0");
-    assert!(check_consistency_tolerant(&exercise_on("c0", "alice"), &store).is_err());
+    assert!(check_consistency_tolerant(&exercise_on("c0", "alice"), &store)
+        .expect("FakeStore never fails").is_err());
 }
 
 #[test]
 fn tolerant_consistency_allows_active_target() {
     let mut store = FakeStore::new();
     store.insert_active("c0", &["alice"], &[]);
-    assert!(check_consistency_tolerant(&exercise_on("c0", "alice"), &store).is_ok());
+    assert!(check_consistency_tolerant(&exercise_on("c0", "alice"), &store)
+        .expect("FakeStore never fails").is_ok());
 }
 
 #[test]

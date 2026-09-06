@@ -114,12 +114,23 @@ impl LedgerStore for FailingStore {
 /// A store that answers `remaining` lookups and fails every one after that —
 /// the Neo4j connection dropping partway through one envelope.
 ///
-/// **It exists because check 4 reads the store first and converts a failure.**
-/// `check_view_consistency` still returns a plain `Result<(), ViewRejection>`,
-/// so a store broken from the first lookup never reaches a check that would
-/// propagate one. Every consumed contract in this fixture is also an exercise
-/// target check 4 reads, so no envelope built here can reach check 8's lookup
-/// with a store that was already broken.
+/// **It exists to break the store at a chosen depth rather than at the first
+/// lookup.** Check 4 reads the store first, so `FailingStore` above can only
+/// ever pin check 4; this one answers a measured number of lookups and fails
+/// deeper in.
+///
+/// **The count chooses the lookup, and nothing else here does.** Measured over
+/// `a_two_view_envelope()` with a recording store, the five reads are `5#0`,
+/// `6#0`, `6#0`, `5#0`, `6#0`. The first two are per-view check 4, one per top.
+/// The third is check 8, and it reads once rather than twice: only the second
+/// top's lookup reaches the store. The last two are the envelope-wide
+/// consistency check, which runs after the per-top loop.
+///
+/// **Since issue #78 closed, no arm's assertion names a check.** All three of
+/// those checks now answer with the same `StoreError::Backend`, so `new(2)` and
+/// `new(4)` assert an identical value and neither one distinguishes a check.
+/// What the arms still pin is that a failure at each depth stops the node, and
+/// `new(5)` pins the total.
 struct StoreThatBreaksAfter { remaining: Cell<usize>, sound: FakeStore }
 
 impl StoreThatBreaksAfter {
@@ -441,9 +452,9 @@ fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
 ///
 /// **Both numbers were measured, not reasoned.** The count rose from three to
 /// five when the envelope-wide consistency check landed, and this test is what
-/// caught that. Breaking after three or four lands inside a check that converts
-/// a `StoreError` into a `Consistency` rejection, which is issue #78's gap on
-/// one more path than it had before.
+/// caught that. Breaking after four lands inside that same envelope-wide check,
+/// which since issue #78 closed stops the node like every other check — the
+/// third arm below pins it.
 #[test]
 fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
     let (env, interp, _) = a_two_view_envelope();
@@ -458,23 +469,30 @@ fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view(
 
     // Four is one short, and it pins the five above: without this, deleting a
     // whole check would leave `new(5)` passing and the control would measure
-    // nothing. The answer is a `Consistency` rejection rather than a
-    // `StoreError`, which is issue #78's conversion seen from here.
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(4)).expect("check 4's arm converts rather than propagating");
-    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
+    // nothing. It fails on the fifth read, which is the envelope-wide
+    // consistency check's second one, per the read order measured on
+    // `StoreThatBreaksAfter`. Per-view check 4 is pinned by `FailingStore` in
+    // the test below, not here.
+    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(4)).expect_err("the envelope-wide check stops the node too");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
+        "got {err:?}");
 }
 
-/// The quarter of §19's eighth point that is still open, pinned rather than
-/// hidden. `check_view_consistency` keeps a plain `Result<(), ViewRejection>` —
-/// its `StoreError` is converted a layer down, in Layer 1 code `altcanton-ledger`
-/// also calls — so a participant whose store is broken from the first lookup
-/// tells the mediator the transaction is inconsistent. Nothing here is a
-/// transaction fault.
+/// **The last quarter of §19's eighth point, closed by issue #78.** Check 4 runs
+/// first and reads the raw store, so a store broken from the very first lookup
+/// is the likeliest failure of all — and it used to answer `consistency` for
+/// every view. Nothing about the transaction is wrong; the node cannot do its
+/// job, and an operator reading that verdict hunts a conflict that never
+/// happened.
+///
+/// This is the case `LayeredStore` cannot mask: checks 6 and 7 often read a
+/// view's own declared inputs and never reach the store at all, which is why the
+/// first-lookup failure is the one worth pinning.
 #[test]
-fn a_store_that_fails_from_the_first_lookup_reads_as_an_inconsistent_transaction() {
+fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
     let (env, interp, _) = a_two_view_envelope();
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &FailingStore).expect("check 4 converts the failure rather than propagating it");
-    assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
+    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &FailingStore).expect_err("a broken store stops the node");
+    assert!(matches!(err, StoreError::Backend(ref m) if m == "the store is broken"), "got {err:?}");
 }

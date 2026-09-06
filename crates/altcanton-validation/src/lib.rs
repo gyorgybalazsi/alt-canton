@@ -41,8 +41,13 @@ use altcanton_model::transaction::Transaction;
 
 /// The Layer 1 validity checks: consistency + authorization (§7).
 /// Projection is computed separately (projection module) and is NOT a gate.
-pub fn validate(tx: &Transaction, store: &dyn LedgerStore) -> Result<(), Rejection> {
-    consistency::check_consistency(tx, store)?;
-    authorization::check_authorization(tx, store)?;
-    Ok(())
+///
+/// **A store failure is not a rejection**, per §19's eighth point, so it leaves
+/// as a `StoreError` rather than as an `Inconsistent` or `Unauthorized` verdict.
+pub fn validate(tx: &Transaction, store: &dyn LedgerStore)
+    -> Result<Result<(), Rejection>, StoreError>
+{
+    if let Err(r) = consistency::check_consistency(tx, store)? { return Ok(Err(r)); }
+    if let Err(r) = authorization::check_authorization(tx, store)? { return Ok(Err(r)); }
+    Ok(Ok(()))
 }

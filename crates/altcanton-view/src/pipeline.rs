@@ -164,7 +164,11 @@ pub async fn apply_sequenced(
         return Ok(ApplyOutcome::Rejected(
             ViewRejection::new(ReasonCode::RootAuthorization, format!("{}", r))));
     }
-    if let Err(r) = check_consistency_tolerant(tx, &snapshot) {
+    // The `?` is not decoration. Without it this matches the store layer, `r`
+    // binds a `StoreError`, and the rejection below is never read — every
+    // inconsistent transaction would apply. Both types implement `Display`, so
+    // the compiler accepts the wrong one silently.
+    if let Err(r) = check_consistency_tolerant(tx, &snapshot)? {
         tracing::debug!(node = %store.node, seq, gate = "consistency", reason = %r, "rejecting");
         set_applied(store, seq).await?;
         return Ok(ApplyOutcome::Rejected(

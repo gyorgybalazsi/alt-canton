@@ -37,6 +37,11 @@ fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
 pub async fn validate_and_commit(store: &Neo4jStore, tx: &Transaction) -> Result<Committed, LedgerError> {
     let ids = referenced_existing(tx);
     let snapshot = store.snapshot_for(&ids).await.map_err(LedgerError::Store)?;
-    validate(tx, &snapshot).map_err(LedgerError::Rejected)?;
+    // `validate` reports a broken store as a `StoreError` rather than as a
+    // rejection (§19's eighth point, issue #78). `SnapshotStore` reads an
+    // in-memory map and never fails, so this arm is unreachable today — the real
+    // store error is the `snapshot_for` line above. It is wired anyway, because
+    // the day this stops taking a snapshot the wrong answer would be silent.
+    validate(tx, &snapshot).map_err(LedgerError::Store)?.map_err(LedgerError::Rejected)?;
     store.commit(tx).await.map_err(LedgerError::Store)
 }
