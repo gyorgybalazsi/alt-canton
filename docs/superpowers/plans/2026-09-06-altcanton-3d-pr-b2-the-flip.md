@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`. Read §3A first — it says what already landed. Then §7.1, §7.2, §7.3, §8, §11, §13, §14, §16, and §19 points 14 to 19.
 
-**Execution:** **relay** — one subagent per task, dispatched in sequence, reviewed between. Every task's Consumes block names something an earlier task produces, so nothing here may run in parallel. Task 2 changes `run::subscribe`'s signature and Task 3 calls it; Task 5 calls Task 4's index builder; Tasks 7 and 8 share one state machine. The one honest parallel phase is the review.
+**Execution:** **relay** — one subagent per task, dispatched in sequence, reviewed between. **Seven of the ten tasks consume something an earlier task produces**, and the chain runs 2→3, 4→5, 5→7, 6→7, 7→8, 8→9, 9→10. Tasks 1, 4 and 6 consume nothing and could in principle start together; they are kept in sequence anyway, because each *is* consumed later and a reviewer rejecting one changes what its consumer receives. The one honest parallel phase is the review.
 
 ---
 
@@ -23,6 +23,12 @@ Three, each raised while writing this plan, each answered before it runs.
 2. **The participant's `Transaction` node drops `seed` and gains `root_hash`.** §19's tenth point puts the root hash on `pipeline.rs`'s node and leaves Layer 1 and 2's node alone. **The submission seed never reaches a recipient**: a `ViewEnvelope` carries one node seed per core action and no transaction seed, so `seed` has no source on this path. Refused: keeping the field and writing thirty-two zero bytes, which is a field that lies. Refused: putting the transaction seed on the wire, which leaks it to every recipient and adds a field §6.6's root hash does not cover.
 
 3. **`apply_sequenced` stays, and Task 10 files an issue against it.** After the flip it has no production caller. Its thirty-eight test references in `crates/altcanton-view/tests/pipeline.rs` pin `write_projection`, `check_watermark` and `check_payloads`, which `apply_views` reuses. Refused: deleting it with its tests inside the PR that flips the protocol, on the same argument §19's third point makes about branch size — a reviewer with no CI cannot read a protocol flip and a seven-hundred-line test deletion in one diff.
+
+4. **`--store-uri` requires at least one `--component`, and `--component` no longer requires `--listen`.** A recipient re-interprets every view it receives, per §9's check 3, and that needs an `Interpreter`. `config.rs:103` refused `--component` without `--listen`, so a recipient-only participant could hold none and would fail check 3 on every view. **The failure was silent**, which is what makes this a startup check rather than a relaxation. Refused: deleting the old rule and adding nothing, which leaves a store-backed node startable in a state where it rejects everything it receives. Refused: making check 3 conditional on an interpreter being present, which contradicts §11's "a participant never writes what it has not itself checked" and takes §18's theorem with it.
+
+5. **On the participant's confirmation path, `[:ACTION {index}]` means the position in *this participant's own applied forest*.** `apply_views` reassembles the passing views into a synthetic transaction, so preorder indices renumber, and the wire carries no transaction-wide index — a `CoreAction` has core-local `parent_index` and `parent_position` only. `docs/demo-cypher.md` says today that the index is the position in the original transaction and that pruning must not renumber it; that sentence stays true of the Layer 1 and 2 path and gains a second half for this one. **Two participants may write different indices for one action**, and the doc says so. Refused: dropping the property, which costs the demo's guide queries their root ordering. Refused: putting a transaction-wide index on the wire, which adds a field §6.6's view hash does not cover and leaks tree position for views the recipient does not hold.
+
+**Decisions 4 and 5 came from the review of 2026-09-06**, not from writing the plan. Four fresh-context agents read this document against the tree and returned about sixty-three findings, nine of them blockers. §"What the review changed" at the foot of this plan records what moved.
 
 ---
 
@@ -87,7 +93,18 @@ CLAUDE.md forbids creating source modules without the pilot's approval. **The pi
 | `crates/altcanton-participant/src/request.rs` | Build a confirmation request: the contract index, the decomposition, and one envelope per recipient |
 | `crates/altcanton-participant/src/apply.rs` | §11's two-phase state machine: pending state, locks, the response, the verdict audit |
 
-Test files under `tests/` need no approval. This plan creates four: `crates/altcanton-sync/tests/subscribe_declaration.rs`, `crates/altcanton-participant/tests/request_index.rs`, `crates/altcanton-participant/tests/two_phase.rs` and `crates/altcanton-participant/tests/privacy.rs`.
+Test files under `tests/` need no approval. This plan creates **six**, and each names the task that creates it:
+
+| Test file | Task |
+|---|---|
+| `crates/altcanton-sync/tests/subscribe_declaration.rs` | 2 |
+| `crates/altcanton-participant/tests/request_index.rs` | 4 |
+| `crates/altcanton-participant/tests/request_envelopes.rs` | 5 |
+| `crates/altcanton-participant/tests/two_phase.rs` | 7 |
+| `crates/altcanton-participant/tests/apply_verdict_events.rs` | 8 |
+| `crates/altcanton-participant/tests/privacy.rs` | 10 |
+
+**`apply_verdict_events.rs` gets a file of its own because it captures events.** A test that captures the tracing stream calls `set_global_default`, so CLAUDE.md gives it a file to itself — the reason `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each hold one test.
 
 ---
 
@@ -327,7 +344,7 @@ Section 19 point 14 of the 3d design.
 - Modify: `crates/altcanton-sync/src/main.rs:60` — pass the map into the service.
 - Modify: `crates/altcanton-participant/src/run.rs:32-40` — `subscribe` takes the parties it declares.
 - Modify: `crates/altcanton-participant/src/main.rs:92`, `:146` — both call sites declare `cfg.parties`.
-- Modify: the six remaining `SequencerService::new` sites and the six remaining `run::subscribe` sites, listed in Step 4.
+- Modify: the **seven** remaining `SequencerService::new` sites — eight measured, less `altcanton-sync/src/main.rs:60` above — and the **eight** remaining `run::subscribe` sites, nine measured less `altcanton-participant/src/main.rs:92` above. Step 4 lists every one.
 - Test: `crates/altcanton-sync/tests/subscribe_declaration.rs` — create; six tests over a real gRPC service.
 - Test: `crates/altcanton-participant/tests/apply_loop.rs`, `tests/apply_events.rs`, `tests/submission_events.rs`, `crates/altcanton-view/tests/e2e_multi_participant.rs`, `crates/altcanton-sync/tests/sequencing_grpc.rs`, `tests/wire_smoke.rs` — call-site updates only.
 
@@ -551,7 +568,7 @@ pub async fn subscribe(
 }
 ```
 
-Then update every call site. **All fourteen, by file:**
+Then update every call site. **The rows below are the whole population** — every `SequencerService::new`, every `run::subscribe` and every bare `SubscribeRequest` literal in Rust. Re-derive it before you start with `git grep -n -F 'SequencerService::new' -- crates`, `git grep -n -F 'run::subscribe' -- crates` and `git grep -n -F 'SubscribeRequest {' -- crates`; the third also matches `sequencer.proto`'s own declaration, which is not a call site.
 
 | File and line | Change |
 |---|---|
@@ -583,22 +600,28 @@ Run each as its own command. Docker groups fail back to back, not only concurren
 
 - [ ] **Step 6: Pin the accept in §19's fourteenth point**
 
-§16 asks for a test that proves the concession is a concession, not a guarantee. Add it to `crates/altcanton-sync/tests/subscribe_declaration.rs`:
+§16 asks for a test that proves the concession is a concession, not a guarantee: "A participant whose configured map places another participant's party wrongly, **asserted to subscribe clean and to address that party's view to the wrong recipient**."
+
+**That is two assertions in two crates, so it is two tests.** The subscribe half belongs here. The addressing half needs `request::confirmation_request`, which Task 5 creates in `altcanton-participant`, so **Task 5 Step 1 carries it** and this step's comment points there.
+
+**An earlier draft of this plan put the whole thing here as one test whose body was `subscribe(&addr, "p1", &["alice", "carol"]).await.unwrap();`** — character for character Step 2's `a_node_declaring_exactly_its_row_subscribes`. It asserted nothing that test did not already assert, and the misrouting lived only in a doc comment. **A passing assertion pins nothing**, and the plan then cited it as a disposition. Do not reintroduce it.
+
+Add to `crates/altcanton-sync/tests/subscribe_declaration.rs`:
 
 ```rust
-/// **The accept in §19 point 14, pinned.** Only the declaring participant's
-/// own row is checked. A participant whose configured map places another
-/// participant's party wrongly still subscribes clean, and still misroutes
-/// that party's views — and for a plain informee §10 checks nothing either.
+/// **Half of the accept in §19 point 14.** Only the declaring participant's
+/// own row is checked, so a node whose map is wrong about *another*
+/// participant still subscribes clean. The map that matters here is p1's own,
+/// which the synchronizer never sees — this side can only show the admission.
 ///
-/// This test asserts the concession rather than a guarantee. A reader who
-/// later closes the gap, with a topology ledger, turns it red on purpose.
+/// **The other half is `a_wrong_row_for_another_participant_misroutes_its_view`**
+/// in `crates/altcanton-participant/tests/request_envelopes.rs`, which shows
+/// the misrouting the admission permits. Neither test is the accept on its
+/// own: this one alone is indistinguishable from
+/// `a_node_declaring_exactly_its_row_subscribes` above.
 #[tokio::test]
-async fn a_node_whose_own_row_is_right_subscribes_however_wrong_the_rest_of_its_map_is() {
+async fn a_node_whose_own_row_is_right_subscribes_whatever_else_its_map_says() {
     let addr = start().await;
-    // p1's own map — the one it would use to address envelopes — could place
-    // bob anywhere at all. The synchronizer reads only p1's row, so it never
-    // sees that disagreement.
     subscribe(&addr, "p1", &["alice", "carol"]).await.unwrap();
 }
 ```
@@ -655,9 +678,11 @@ Section 19 point 14 of the 3d design.
 **It does not get the `synchronizer` check, and the asymmetry is deliberate.** `SYNCHRONIZER` is `altcanton-sync`'s constant, and `altcanton-participant` does not depend on that crate outside its dev-dependencies. A participant whose `--mediator` reads `synchronizer` addresses trees to a name nothing subscribes under, and §16's stall test already covers what happens then. Importing the constant would cost a production dependency on the synchronizer's crate to catch one typo that already fails loudly.
 
 **Files:**
-- Modify: `crates/altcanton-participant/src/config.rs` — two fields, two flags, two checks, and the module doc.
-- Modify: `crates/altcanton-participant/src/main.rs` — pass the map and the mediator into the submission service and the apply loop.
-- Test: `crates/altcanton-participant/tests/config.rs` — six new tests.
+- Modify: `crates/altcanton-model/src/topology.rs` — add `is_empty`, beside the two Task 1 added.
+- Modify: `crates/altcanton-participant/src/config.rs` — two fields, two flags, three checks, decision 4's replaced `--component` rule, and the module doc.
+- Test: `crates/altcanton-participant/tests/config.rs` — eight new tests, and any existing test asserting the retired `--component requires --listen` rule.
+
+**`src/main.rs` is deliberately not in this list.** The map and the mediator reach `SubmissionService::new` in Task 5 and `apply_stream` in Task 7, and each of those tasks edits `main.rs` for its own signature change. Wiring them here would leave `main.rs` passing arguments to functions that do not take them yet.
 
 **Interfaces:**
 - Consumes: `Topology::parse` and `Topology::parties_of` from Task 1.
@@ -787,7 +812,15 @@ two more match arms:
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
 ```
 
-and, after the existing `--listen` checks:
+**`Topology` needs one more accessor, and this task adds it.** The map check below asks whether the map is empty, and `Topology` exposes no such method. Add it to `crates/altcanton-model/src/topology.rs` beside the two Task 1 added:
+
+```rust
+    /// Whether this map assigns no party at all. `--party-map` is optional, and
+    /// a node that serves submissions needs a real one.
+    pub fn is_empty(&self) -> bool { self.map.is_empty() }
+```
+
+Then, in `parse`, after the existing `--listen` checks and before the struct literal:
 
 ```rust
         let party_map = match party_map {
@@ -797,64 +830,108 @@ and, after the existing `--listen` checks:
         };
         // A submitter addresses one envelope per recipient participant and
         // resolves a recipient through this map, so a node that serves
-        // submissions cannot work without one. A recipient can: it receives
-        // what it is sent and answers the mediator.
-        if listen.is_some() && party_map.parties_of("", 0).is_empty()
-            && party_map.hosts(&altcanton_model::PartyId(String::new()), 0).is_none()
-            && party_map_is_empty(&party_map)
-        {
+        // submissions cannot work without one. A recipient needs no map: it
+        // receives what it is sent and answers the mediator.
+        if listen.is_some() && party_map.is_empty() {
             return Err("--listen requires --party-map: a submitter resolves every recipient through it".into());
         }
         // §19 point 14. The mediator's identifier must appear in no map value:
         // a participant whose identifier collides with it receives every
-        // informee tree. Checked against this node's own id too, because
-        // nothing in the map need name it for the two to clash.
+        // informee tree.
         if !party_map.parties_of(&mediator, 0).is_empty() {
             return Err(format!("--mediator {mediator} collides with a participant in --party-map"));
         }
-```
-
-**Replace the three-line emptiness test above with one line.** `Topology` exposes no `is_empty`, and this task must not invent a third accessor. Add one to `altcanton-model/src/topology.rs` beside the two Task 1 added:
-
-```rust
-    /// Whether this map assigns no party at all. `--party-map` is optional, and
-    /// a node that serves submissions needs a real one.
-    pub fn is_empty(&self) -> bool { self.map.is_empty() }
-```
-
-and the check becomes:
-
-```rust
-        if listen.is_some() && party_map.is_empty() {
-            return Err("--listen requires --party-map: a submitter resolves every recipient through it".into());
-        }
-```
-
-The id collision goes after the `mediator` binding is known, next to the map one:
-
-```rust
+        // The same collision seen from this node's own identifier. Nothing in
+        // the map need name it for the two to clash.
         let id = id.ok_or("--id is required")?;
         if mediator == id {
             return Err(format!("--mediator {mediator} collides with this node's own --id"));
         }
 ```
 
-`id` is currently unwrapped inside the returned struct literal at line 107. Bind it above, and use the binding in the literal.
+`id` is unwrapped inside the returned struct literal today (`config.rs:107`). Bind it above as shown and use the binding in the literal. Add both new fields to that literal, and extend the module doc at the top of the file with the two flags.
 
-Finally add both fields to the returned `ParticipantConfig`, and extend the module doc at the top of the file with the two flags.
+- [ ] **Step 4: Replace the `--component` rule, per decision 4**
 
-- [ ] **Step 4: Run them, watch them pass**
+**This is a behaviour change to the CLI, and the pilot took it on 2026-09-06.** A recipient re-interprets every view it receives, per §9's check 3, and that needs an `Interpreter` built from `--component`. Today `config.rs:103` refuses `--component` without `--listen`, so a recipient-only participant can hold none — and Task 7 gives the apply loop an interpreter it could never build.
+
+**The failure it replaces was silent.** A store-backed node with no components would start clean and fail check 3 on every view it received, rejecting every transaction with `conformance`.
+
+Delete the existing rule at `config.rs:100-105`:
+
+```rust
+        // A `--component` with no `--listen` parses and does nothing: only the
+        // submission service reads `components`. Say so rather than accepting the
+        // flag and ignoring it.
+        if listen.is_none() && !components.is_empty() {
+            return Err("--component requires --listen: a component registers with the submission service, which is not bound without it".into());
+        }
+```
+
+and put this in its place:
+
+```rust
+        // §9's check 3 has a recipient re-interpret every view it receives, and
+        // that needs an interpreter. A store-backed node is a recipient, so a
+        // node with a store and no component would start clean and then reject
+        // every transaction it received under `conformance`. Fail at startup
+        // instead, where the message can say why.
+        //
+        // **`--component` no longer requires `--listen`.** It did while only the
+        // submission service read `components`; from B2 the apply loop reads them
+        // too.
+        if store_uri.is_some() && components.is_empty() {
+            return Err("--store-uri requires at least one --component: a recipient re-interprets every view it receives".into());
+        }
+```
+
+The existing `--listen requires at least one --component` check at `config.rs:96-98` stays. It is now implied by the new rule, because `--listen` already requires `--store-uri`, and it is kept because it names the flag the operator actually typed.
+
+Add two tests to `crates/altcanton-participant/tests/config.rs`:
+
+```rust
+/// Decision 4. A store-backed node is a recipient, and a recipient that cannot
+/// re-interpret rejects every view it receives under `conformance`. Failing at
+/// startup is what replaces that silence.
+#[test]
+fn store_uri_requires_a_component() {
+    let err = ParticipantConfig::parse(
+        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--parties", "alice",
+         "--store-uri", "neo4j://127.0.0.1:7687"]
+            .map(String::from),
+    )
+    .unwrap_err();
+    assert!(err.contains("--component"), "{err}");
+}
+
+/// The rule this replaces refused exactly this shape. A recipient with no
+/// submission service still needs its components.
+#[test]
+fn a_component_without_listen_is_now_accepted() {
+    let cfg = ParticipantConfig::parse(
+        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--parties", "alice",
+         "--store-uri", "neo4j://127.0.0.1:7687", "--component", "pkg=/tmp/x.wasm"]
+            .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(cfg.components.len(), 1);
+}
+```
+
+**Check for existing tests asserting the old rule before you write these.** `grep -n 'component requires\|requires --listen' crates/altcanton-participant/tests/config.rs` — rewrite whatever it finds rather than leaving a test that asserts the retired behaviour.
+
+- [ ] **Step 5: Run them, watch them pass**
 
 ```sh
 cargo test -p altcanton-participant --test config; echo $?
 cargo test -p altcanton-model; echo $?
 ```
 
-- [ ] **Step 5: Prove they can fail**
+- [ ] **Step 6: Prove they can fail**
 
-Delete the `!party_map.parties_of(&mediator, 0).is_empty()` arm. `a_mediator_identifier_that_is_also_a_map_value_is_refused` goes red and no other test does. Restore. Repeat for the `mediator == id` arm and `listen_requires_the_party_map`.
+Delete the `!party_map.parties_of(&mediator, 0).is_empty()` arm. `a_mediator_identifier_that_is_also_a_map_value_is_refused` goes red and no other test does. Restore. Repeat for the `mediator == id` arm and `listen_requires_the_party_map`, and for decision 4's new rule and `store_uri_requires_a_component`.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```sh
 git add crates/altcanton-model/src/topology.rs crates/altcanton-participant/src/config.rs \
@@ -878,7 +955,9 @@ Section 19 point 14 of the 3d design.
 
 ### Task 4: The submitter builds its own `ContractIndex`
 
-§19's nineteenth point. §8's third step has the submitter decompose the transaction. `decompose` takes a `ContractIndex` and **nothing in production builds one** — every caller today is a test that fills it by hand.
+§19's nineteenth point. §8's third step has the submitter decompose the transaction. `decompose` takes a `ContractIndex` and **nothing in production builds one to give it** — every `decompose` caller today is a test that fills the index by hand.
+
+**Say it that precisely, because two production sites do build a `ContractIndex`.** `checks.rs:150` and `grounding.rs:135` each build one from a view's own declared input contracts, to front a `LayeredStore`. Those indexes describe a view that already exists; the one this task builds describes contracts a transaction is about to reference, and it comes from the store. §19's nineteenth point says "nothing in production builds one", which reads as the wider claim and is false as written.
 
 **The store already answers the question.** `Neo4jStore::resolve_contract` (`crates/altcanton-store/src/reads.rs`) returns a code ref, the create arguments, the signatories and the observers. Those are every field `InputContract` holds.
 
@@ -964,7 +1043,7 @@ fn an_exercise_on(target: &str) -> Transaction {
 /// rather than guessing an empty set.
 #[tokio::test]
 async fn a_transaction_exercising_a_held_contract_decomposes() {
-    let (_c, store) = start_store().await;
+    let (_c, store) = start().await;
     commit_a_create(&store, "c0").await;
     let tx = an_exercise_on("c0");
 
@@ -987,7 +1066,7 @@ async fn a_transaction_exercising_a_held_contract_decomposes() {
 /// on that contract's behalf and no check anywhere would notice.
 #[tokio::test]
 async fn a_transaction_exercising_a_contract_the_store_does_not_hold_fails_and_names_it() {
-    let (_c, store) = start_store().await;
+    let (_c, store) = start().await;
     let tx = an_exercise_on("missing-one");
 
     let err = contract_index(&store.inner, &tx).await.unwrap_err();
@@ -1001,7 +1080,7 @@ async fn a_transaction_exercising_a_contract_the_store_does_not_hold_fails_and_n
 /// this store proves, holding nothing at all.
 #[tokio::test]
 async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
-    let (_c, store) = start_store().await;
+    let (_c, store) = start().await;
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
@@ -1192,7 +1271,7 @@ Section 19 point 19 of the 3d design.
 - Modify: `crates/altcanton-participant/src/request.rs` — add `confirmation_request`, `RequestError` and `all_views`.
 - Modify: `crates/altcanton-participant/src/submission.rs:148-172`, `:236-274` — the service takes the map and the mediator, and submits a batch.
 - Modify: the four `SubmissionService::new` sites.
-- Test: `crates/altcanton-participant/tests/request_envelopes.rs` — create; four tests, no store and no tonic.
+- Test: `crates/altcanton-participant/tests/request_envelopes.rs` — create; five tests, no store and no tonic. The fifth is the addressing half of §19 point 14's accept, which Task 2 Step 6 defers here.
 
 **Interfaces:**
 - Consumes: `contract_index` and `IndexError` from Task 4; `ParticipantConfig::party_map` and `::mediator` from Task 3.
@@ -1201,7 +1280,7 @@ Section 19 point 19 of the 3d design.
   - `pub enum RequestError { Unplaceable(PartyId) }`
   - `SubmissionService::new(id, parties, party_map, mediator, store, components, sequencer, outcomes)`.
 
-- [ ] **Step 1: Write the four failing tests**
+- [ ] **Step 1: Write the five failing tests**
 
 Create `crates/altcanton-participant/tests/request_envelopes.rs`:
 
@@ -1298,6 +1377,38 @@ async fn two_parties_on_one_participant_share_one_envelope() {
     let (_root, envelopes) = confirmation_request(&views, &submitters, &together, "mediator").unwrap();
     assert_eq!(envelopes.len(), 2, "the mediator's, and one shared recipient's");
     assert_eq!(envelopes[1].recipients, vec!["one-node".to_string()]);
+}
+
+/// **The other half of the accept in §19 point 14**, and the half that makes
+/// it an accept. `a_node_whose_own_row_is_right_subscribes_whatever_else_its_map_says`
+/// in `altcanton-sync/tests/subscribe_declaration.rs` shows the synchronizer
+/// admitting a node whose map is wrong about *another* participant. This shows
+/// what that admission permits: the node addresses bob's view to itself, and
+/// bob never receives it.
+///
+/// **Nothing anywhere catches this.** The subscribe check reads one row, and
+/// for a plain informee §10 checks nothing either. §20 carries the gap and the
+/// topology ledger is what closes it. A reader who closes it turns this test
+/// red on purpose.
+#[tokio::test]
+async fn a_wrong_row_for_another_participant_misroutes_its_view() {
+    let (views, submitters) = two_party_views();
+    // alice=p1 is right, and p1 is the node doing the addressing. bob=p1 is
+    // wrong — the synchronizer's own map puts bob on bob-node — and the
+    // subscribe check never reads bob's row from p1.
+    let wrong = Topology::parse("alice=p1,bob=p1").unwrap();
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &wrong, "mediator").unwrap();
+
+    let recipients: Vec<Vec<String>> = envelopes.iter().map(|e| e.recipients.clone()).collect();
+    assert_eq!(
+        recipients,
+        vec![vec!["mediator".to_string()], vec!["p1".to_string()]],
+        "bob's view is addressed to p1 and bob-node receives nothing"
+    );
+    assert!(
+        !envelopes.iter().any(|e| e.recipients.contains(&"bob-node".to_string())),
+        "the misrouting is the point: no envelope reaches bob's real host"
+    );
 }
 ```
 
@@ -1424,11 +1535,15 @@ pub struct SubmissionService {
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: SequencerClient<Channel>,
-    outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
+    // **Unchanged in this task.** Task 8 rekeys this channel to
+    // `(Hash, u64, ApplyOutcome)`, because a verdict is a later sequence than
+    // the request and a wait keyed on the request's sequence would never
+    // resolve. It cannot change here: the producer is the apply loop, which
+    // Task 7 has not written yet, and the two ends cannot disagree about the
+    // channel's type for even one commit.
+    outcomes: Receiver<(u64, ApplyOutcome)>,
 }
 ```
-
-**`outcomes` changes shape here, and Task 8 is what makes that true.** Until Task 8 lands, keep it as `Receiver<(u64, ApplyOutcome)>` and key the wait on the request's sequence. Task 8 replaces both in one commit, because the producer and the consumer cannot disagree about the channel's type.
 
 Replace the submit block at lines 255 to 273 with:
 
@@ -1529,6 +1644,8 @@ Section 8 steps 3 to 5 of the 3d design.
 - Modify: `crates/altcanton-view/src/lib.rs` — export it.
 - Modify: `crates/altcanton-proto/proto/participant.proto:60-66` — `Outcome` gains `PARTIALLY_APPLIED = 4;`.
 - Modify: `crates/altcanton-participant/src/submission.rs:139-146` — `response_of` maps the new case.
+- Modify: `crates/altcanton-participant/src/run.rs:133-150` — **the apply loop's `match &outcome` is exhaustive over three variants.** Adding a fourth stops `altcanton-participant` compiling until this arm exists, so it belongs in this task and not in Task 7.
+- Modify: `docs/demo-cypher.md` — the `Transaction` node's shape, and decision 5's `[:ACTION {index}]`.
 - Test: `crates/altcanton-view/tests/pipeline.rs` — four new tests.
 
 **Interfaces:**
@@ -1539,7 +1656,39 @@ Section 8 steps 3 to 5 of the 3d design.
 
 - [ ] **Step 1: Write the four failing tests**
 
-Append to `crates/altcanton-view/tests/pipeline.rs`. Its existing helpers give a store and a container; reuse them rather than writing new ones.
+Append to `crates/altcanton-view/tests/pipeline.rs`. **Read its helpers before you write anything** — an earlier draft of this plan called four that do not exist. Measured at `4f24fc3` with `grep -n '^async fn \|^fn ' crates/altcanton-view/tests/pipeline.rs`, the file has:
+
+| Helper | Signature |
+|---|---|
+| `start` | `async fn start() -> (impl Sized, ParticipantStore)` — **not** `start_store` |
+| `create_tx` | `fn create_tx(cid: &str, sig: &str) -> Transaction` |
+| `archive_tx` | `fn archive_tx(cid: &str, sig: &str) -> Transaction` |
+| `create_then_consume_tx` | `fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction` |
+| `create_with_payload` | `fn create_with_payload(cid: &str, sig: &str, args: FieldMap) -> Transaction` |
+| `count_rel` | `async fn count_rel(store: &ParticipantStore, rel: &str) -> i64` |
+| `count_label` | `async fn count_label(store: &ParticipantStore, label: &str) -> i64` |
+
+**There is no `p()`, no `a_create()`, no `start_store()`, and `Hash` is not imported.** The file's only `altcanton-validation` import is `ReasonCode`. So this step adds, beside the existing helpers:
+
+```rust
+use altcanton_validation::Hash;
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+
+/// One root create, as an `Action` rather than a `Transaction`: `apply_views`
+/// takes reassembled subtrees, not a transaction.
+fn a_create_action(cid: &str) -> Action {
+    Action::Create(Create {
+        contract_id: ContractId(cid.into()),
+        code_ref: CodeRef::new("m", "T"),
+        signatories: NonEmpty::one(p("alice")),
+        observers: vec![],
+        arguments: fm! {"amount" => 1i64},
+    })
+}
+```
+
+and uses `start()` and `count_label(&store, "Created")` in place of the `start_store()` and `count()` the tests below name. **Check each import the two new helpers need is already at the top of the file** — `Action`, `Create`, `ContractId`, `CodeRef`, `NonEmpty`, `PartyId` and `fm!` — and add whatever is missing.
 
 ```rust
 /// §19 point 10. The participant's node carries the root hash, and it carries
@@ -1547,7 +1696,7 @@ Append to `crates/altcanton-view/tests/pipeline.rs`. Its existing helpers give a
 /// transaction seed, so this path could only ever write a lie there.
 #[tokio::test]
 async fn apply_views_writes_the_root_hash_and_no_seed() {
-    let (_c, store) = start_store().await;
+    let (_c, store) = start().await;
     let root = Hash([7u8; 32]);
     let out = apply_views(&store, 0, root, &[p("alice")], vec![a_create_action("c0")], 0)
         .await
@@ -1571,13 +1720,12 @@ async fn apply_views_writes_the_root_hash_and_no_seed() {
 /// whole nor skipped, and the outcome names that case.
 #[tokio::test]
 async fn a_partly_applied_transaction_reports_how_many_views_went() {
-    let (_c, store) = start_store().await;
+    let (_c, store) = start().await;
     let out = apply_views(&store, 0, Hash([1u8; 32]), &[p("alice")],
         vec![a_create_action("kept")], 2).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
-    let kept = count(&store, "MATCH (n:Created) RETURN count(n) AS n").await;
-    assert_eq!(kept, 1, "only the subtree that passed is written");
+    assert_eq!(count_label(&store, "Created").await, 1, "only the subtree that passed is written");
 }
 
 /// A participant whose every view failed writes nothing and still moves its
@@ -1585,11 +1733,11 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
 /// stops for a delivery that was never missed.
 #[tokio::test]
 async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
-    let (_c, store) = start_store().await;
+    let (_c, store) = start().await;
     let out = apply_views(&store, 0, Hash([2u8; 32]), &[p("alice")], vec![], 3).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
-    assert_eq!(count(&store, "MATCH (n:Created) RETURN count(n) AS n").await, 0);
-    assert_eq!(count(&store, "MATCH (t:Transaction) RETURN count(t) AS n").await, 0);
+    assert_eq!(count_label(&store, "Created").await, 0);
+    assert_eq!(count_label(&store, "Transaction").await, 0);
     assert_eq!(store.applied_seq().await.unwrap(), 0);
 }
 
@@ -1598,8 +1746,8 @@ async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() 
 /// deliberate rather than accidental.
 #[tokio::test]
 async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
-    let (_c, store) = start_store().await;
-    apply_sequenced(&store, 0, &a_create("c0"), &[p("alice")]).await.unwrap();
+    let (_c, store) = start().await;
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &[p("alice")]).await.unwrap();
     let mut rows = store
         .inner
         .graph
@@ -1611,25 +1759,6 @@ async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
     let row = rows.next().await.unwrap().unwrap();
     assert!(row.get::<Vec<u8>>("seed").is_ok());
     assert!(row.get::<Vec<u8>>("rh").is_err());
-}
-```
-
-`a_create_action` and `count` are helpers this file may not have. If they are absent, add them beside the existing ones:
-
-```rust
-fn a_create_action(cid: &str) -> Action {
-    Action::Create(Create {
-        contract_id: ContractId(cid.into()),
-        code_ref: CodeRef::new("m", "T"),
-        signatories: NonEmpty::one(p("alice")),
-        observers: vec![],
-        arguments: fm! {"amount" => 1i64},
-    })
-}
-
-async fn count(store: &ParticipantStore, cypher: &str) -> i64 {
-    let mut rows = store.inner.graph.execute(neo4rs::query(cypher)).await.unwrap();
-    rows.next().await.unwrap().unwrap().get::<i64>("n").unwrap()
 }
 ```
 
@@ -1663,20 +1792,23 @@ pub enum ApplyOutcome {
 }
 ```
 
-Change `write_projection`'s signature and its first write:
+Change `write_projection`'s signature and its first write. **The note about `root_hash` goes in the function's own doc comment and not on the parameter** — rustc rejects a `///` on a function parameter outright, with `error: documentation comments cannot be applied to function parameters`, and no file in this repo does it:
 
 ```rust
+/// Materialize the witnessed sub-DAG.
+///
+/// **`root_hash` selects the `Transaction` node's shape, per §19 point 10.**
+/// `Some` is the participant's B2 node: it carries the transaction's root hash
+/// and no seed, because a `ViewEnvelope` carries no transaction seed and this
+/// path could only write a lie there. `None` is today's shape, and
+/// `apply_sequenced` is its only caller — a test-only entry point the pilot
+/// kept on 2026-09-06.
 async fn write_projection(
     store: &ParticipantStore,
     seq: u64,
     tx: &Transaction,
     witnessed: &BTreeSet<usize>,
     snapshot: &altcanton_store::SnapshotStore,
-    /// §19 point 10. `Some` is the participant's B2 node: it carries the
-    /// transaction's root hash and no seed, because a ViewEnvelope carries no
-    /// transaction seed and this path could only write a lie there. `None` is
-    /// today's shape, and `apply_sequenced` is its only caller — a test-only
-    /// entry point the pilot kept on 2026-09-06.
     root_hash: Option<altcanton_validation::Hash>,
 ) -> Result<(), StoreError> {
 ```
@@ -1814,26 +1946,77 @@ enum Outcome {
         ApplyOutcome::PartiallyApplied { .. } => (Outcome::PartiallyApplied, String::new()),
 ```
 
-- [ ] **Step 6: Run them, watch them pass**
+**`run.rs`'s match needs an arm in the same commit, or nothing compiles.** The apply loop matches `&outcome` over three variants at `run.rs:133-150`, and a Rust match on an enum must be exhaustive. Add a fourth arm beside the three:
+
+```rust
+                                // §11: a transaction applied in part is neither
+                                // applied whole nor skipped, and the event
+                                // reports how many views this participant
+                                // discarded. WARN rather than INFO: a discard
+                                // means this node's own checks rejected part of
+                                // a transaction the network committed, which
+                                // §18.1's contrapositive makes an alarm rather
+                                // than routine.
+                                ApplyOutcome::PartiallyApplied { discarded } => tracing::warn!(
+                                    node = %id,
+                                    seq = msg.sequence,
+                                    discarded,
+                                    "applied in part"
+                                ),
+```
+
+**This is the whole of `run.rs`'s change in this task.** Task 7 rewrites the surrounding dispatch; this arm exists so the crate builds between the two.
+
+- [ ] **Step 6: Record the schema change, per decision 5**
+
+This task changes the store's shape twice, and `docs/demo-cypher.md` records that shape. Both edits belong here rather than with the demo, because the writer is `pipeline.rs` and not `demo_layer3.rs`.
+
+`docs/demo-cypher.md:29`, the node:
+
+```markdown
+- `(:Transaction {offset, root_hash})` — one applied transaction, as this participant saw it.
+  `root_hash` is §6.6's transaction identity, the same value at every participant. **Layer 1 and
+  2's own `Transaction` node carries `seed` instead**, and §19's tenth point keeps the two shapes
+  apart deliberately: this node's writer never learns the submission seed.
+```
+
+And the `ACTION` edge, wherever the file describes its `index` — `docs/demo-cypher.md:70` and the comparison table at `:251`:
+
+```markdown
+- `(:Transaction)-[:ACTION {index}]->(event)` — root actions of a transaction. **`index` means
+  two different things on the two write paths, and decision 5 of the B2 plan is why.** On the
+  Layer 1 and 2 path it is the action's preorder position in the original transaction, and
+  pruning does not renumber it. On the participant's confirmation path it is the position in
+  **this participant's own applied forest**: `apply_views` reassembles the views that passed into
+  a synthetic transaction, and the wire carries no transaction-wide index for it to recover — a
+  `CoreAction` has core-local `parent_index` and `parent_position` only. **So two participants
+  may write different indices for one action.**
+```
+
+**Read the file before editing it.** The line numbers above were measured at `4f24fc3`; the sentence about pruning appears in more than one place, and every occurrence needs the second half.
+
+- [ ] **Step 7: Run them, watch them pass**
 
 ```sh
 cargo test -p altcanton-view -- --test-threads=3; echo $?
+cargo test -p altcanton-participant --test config -- --test-threads=1; echo $?
 ```
 
-The existing 38 `apply_sequenced` references must stay green: `write_projection`'s `None` arm writes exactly what it wrote before.
+The existing 38 `apply_sequenced` references must stay green: `write_projection`'s `None` arm writes exactly what it wrote before. The second command is the cheapest proof that `altcanton-participant` still compiles after `ApplyOutcome` gained a variant.
 
-- [ ] **Step 7: Prove the new assertions can fail**
+- [ ] **Step 8: Prove the new assertions can fail**
 
 Swap `Some(root_hash)` for `None` in `apply_views`. `apply_views_writes_the_root_hash_and_no_seed` goes red, and `apply_sequenced_still_writes_a_seed_and_no_root_hash` stays green. Restore.
 
 Make `apply_views` return `ApplyOutcome::Applied` unconditionally. `a_partly_applied_transaction_reports_how_many_views_went` and `every_view_discarded_writes_nothing_and_still_advances_the_watermark` both go red. Restore.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```sh
 git add crates/altcanton-view/src/pipeline.rs crates/altcanton-view/src/lib.rs \
         crates/altcanton-view/tests/pipeline.rs crates/altcanton-proto/proto/participant.proto \
-        crates/altcanton-participant/src/submission.rs
+        crates/altcanton-participant/src/submission.rs crates/altcanton-participant/src/run.rs \
+        docs/demo-cypher.md
 git commit
 ```
 
@@ -1863,66 +2046,107 @@ Section 11 and section 19 point 10 of the 3d design.
 
 **It locks for the views it would apply, and not for the ones it rejected.** The checks run before the locks, so the participant already knows which views failed. Locking a contract consumed only by a view it will discard would block a second request for nothing.
 
-**A duplicate root is rejected before validation.** §16 asks that a second in-flight request carrying a pending root be rejected **and** that it not disturb the first request's pending state. Checking `is_pending` first is what guarantees the second half.
+**A duplicate root is rejected before validation, and it must not touch the first request's state.** §16 asks for both halves. Checking `is_pending` first gives the first half; **returning without recording a `Pending`** gives the second, because `self.pending` is keyed by root hash and an insert would overwrite the live entry.
 
 **A store failure sends nothing at all.** §19's eighteenth point: `validate_envelope` propagates the `StoreError` and discards the verdicts it had already computed. The participant answers for no view, and the mediator times it out.
 
+#### Four things the review of 2026-09-06 found, and this task now carries
+
+1. **`validate_envelope` takes `&dyn LedgerStore`, and nothing implements that for the Neo4j store.** Measured: `grep -rn 'impl LedgerStore for' crates/*/src/*.rs` returns `SnapshotStore`, `ContractIndex`, `LayeredStore`, `InMemoryContracts` and test fakes — **no `Neo4jStore` and no `ParticipantStore`.** B1's checks worked because every caller was a test passing a `FakeStore`. **The production path must prefetch a `SnapshotStore` first**, which is what Step 3 adds.
+2. **The confirmation arm must advance the watermark.** `check_watermark` (`pipeline.rs:230`) treats `seq > applied + 1` as an unrecoverable gap and stops the node. A request delivered at sequence R that neither applies nor skips leaves the watermark at R−1, and the next delivery at R+1 then trips the gap check. **Every participant would die at the second sequence of the first transaction**, both demo nodes included.
+3. **The dispatch needs a discriminator, and decoding order is not one.** A reject `Verdict` with `approve: false` and `reason: None` omits fields 2 and 3 under proto3, leaving field 1 (`bytes root_hash`, 32 bytes) and field 4 (a repeated message). `ViewEnvelope` has the same wire types at both positions, so such a verdict can decode as an envelope. **`msg.sender` is the discriminator**: the mediator submits every verdict under its own configured identifier, and `mediator::run` already tells its own traffic apart the same way.
+4. **`Pending.discarded` is a `Vec<ViewRejection>` and not a count.** §11 requires one warning per discarded view **naming that view's failed gate**, and a count cannot name a gate.
+
 **Files:**
 - Create: `crates/altcanton-participant/src/apply.rs` — `ApplyState`, `Pending`, `on_envelope`.
-- Modify: `crates/altcanton-participant/src/confirm.rs:214` — `views_in_order` becomes `pub`.
-- Modify: `crates/altcanton-participant/src/run.rs` — `apply_stream` takes the components, the mediator and the hosted set; the worker dispatches on payload kind.
+- Modify: `crates/altcanton-participant/src/confirm.rs:214` — `views_in_order` becomes public.
+- Modify: `crates/altcanton-view/src/pipeline.rs` — `snapshot_for_subtrees`, and `referenced_existing` gains nothing.
+- Modify: `crates/altcanton-view/src/lib.rs` — export it.
+- Modify: `crates/altcanton-participant/src/run.rs` — `apply_stream`'s signature and the three-arm dispatch.
+- Modify: `crates/altcanton-participant/src/main.rs:95` — the `apply_stream` call.
 - Modify: `crates/altcanton-participant/src/lib.rs` — declare `apply`.
-- Test: `crates/altcanton-participant/tests/two_phase.rs` — create; five tests.
+- Test: `crates/altcanton-participant/tests/two_phase.rs` — create; seven tests.
 
 **Interfaces:**
-- Consumes: `ApplyOutcome::PartiallyApplied` and `apply_views` from Task 6; `confirmation_request` from Task 5.
+- Consumes: `views_in_order` and `validate_envelope` from B1 (already merged); `ParticipantConfig::{party_map, mediator}` from Task 3; `ApplyOutcome::PartiallyApplied` from Task 6, which the dispatch's verdict arm reaches in Task 8. **It does not consume `confirmation_request`** — the submitter builds requests, this task answers them.
 - Produces:
-  - `pub struct ApplyState` with `pub fn new() -> ApplyState`.
-  - `pub fn on_envelope(&mut self, env: &ViewEnvelope, interp: &Interpreter, hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<Option<ConfirmationResponse>, StoreError>`
-  - `pub fn views_in_order(v: &View) -> Vec<&View>` in `confirm`.
+  - `pub struct ApplyState` with `pub fn new() -> ApplyState`
+  - `pub fn on_envelope(&mut self, node: &str, env: &ViewEnvelope, interp: &Interpreter, hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore) -> Result<Option<ConfirmationResponse>, StoreError>`
+  - `pub struct Pending` with `discarded: Vec<ViewRejection>`
+  - `pub fn views_in_order(v: &View) -> Vec<&View>` in `confirm`
+  - `pub async fn snapshot_for_subtrees(store: &ParticipantStore, subtrees: &[Action]) -> Result<SnapshotStore, StoreError>` in `altcanton-view`
+  - `apply_stream`'s new signature, given in Step 5
 
-- [ ] **Step 1: Write the five failing tests**
+- [ ] **Step 1: Write the seven failing tests**
 
-Create `crates/altcanton-participant/tests/two_phase.rs`. Build envelopes with `decompose` and `envelope_for`, and a store with `altcanton_testkit`'s fake — `tests/confirm.rs` sets the precedent and its helpers are the ones to copy.
+Create `crates/altcanton-participant/tests/two_phase.rs`. **Copy the fixture helpers from `crates/altcanton-participant/tests/confirm.rs`** — `interp()`, `two_views()`, `sound_store()`, `a_two_view_envelope()`, `p()`, `hosted()`, `input()` and `the_consumed_contract()`. They build a two-view envelope over the `counter` fixture with a real `Interpreter`, and re-deriving them is how the two files drift apart.
 
-The five, each from §16's "The participant" paragraph:
+Seven tests. Five come from §16's "The participant" paragraph and two from the review.
 
 ```rust
 //! §11's first phase, over `ApplyState`. No Neo4j and no tonic: the state
-//! machine reads a `&dyn LedgerStore`, and `altcanton-testkit`'s fake is one.
+//! machine reads a `&dyn LedgerStore`, and `altcanton-testkit`'s `FakeStore`
+//! is one. The production path passes a `SnapshotStore` instead, which
+//! `tests/apply_loop.rs` exercises against a real container.
 
-// ... imports, and the helpers tests/confirm.rs already defines for building a
-// ViewEnvelope from a Transaction. Copy them; do not re-derive them.
+// ... the helpers named above, copied from tests/confirm.rs.
 
 /// §11: a view it witnesses as a plain informee alone gets no response entry,
 /// so the mediator writes no warning about it.
+///
+/// **The fixture carries a view this participant does confirm beside it.** An
+/// implementation that answered for nothing at all would pass a test whose
+/// every view is witnessed-only, and pin nothing.
 #[test]
 fn a_plain_informee_sends_no_entry_for_that_view() { /* ... */ }
 
-/// §11: it answers for the views it confirms, approving the ones that passed.
+/// §11: it answers for the views it confirms.
+///
+/// **The fixture must carry one approved view and one rejected view.** With
+/// every entry `approve: true`, a codec or a builder that dropped the field
+/// would read as correct — the fixture-value trap CLAUDE.md records.
 #[test]
-fn a_confirming_participant_answers_for_every_view_it_confirms() { /* ... */ }
+fn a_confirming_participant_answers_approve_and_reject_per_view() { /* ... */ }
 
-/// §11 and §16: a confirming participant holding no valid view rejects. Canton
-/// gives the reason in one line — no participant will commit a
-/// subtransaction, so a rejection violates no transparency.
+/// §16 and §11: a confirming participant holding no valid view rejects.
 #[test]
 fn a_confirming_participant_holding_no_valid_view_rejects() { /* ... */ }
+
+/// §16, and the sentence beside the one above: **a participant that confirms
+/// nothing and holds no valid view warns and does not reject**, because it has
+/// no vote to reject with. `on_envelope` answers `None`.
+///
+/// The hosted set here holds plain informees only, and every view fails.
+#[test]
+fn a_participant_that_confirms_nothing_and_holds_no_valid_view_sends_nothing() { /* ... */ }
 
 /// §16: a second request touching a locked contract is rejected by check 8,
 /// under its own reason code, and not by check 4.
 #[test]
 fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict() { /* ... */ }
 
+/// §16: **a contract locked only by a view this participant rejected is free
+/// for a second request.** §11 has it lock for the views it would apply and
+/// not for the ones it rejected, and this is the only test that reads that.
+///
+/// One envelope with two tops: the first passes, the second fails a check. A
+/// second envelope then consumes only the failed top's contract, and passes.
+/// An implementation that locked every consumed contract regardless of verdict
+/// passes every other test in this plan and fails this one.
+#[test]
+fn a_contract_locked_only_by_a_rejected_view_is_free_for_a_second_request() { /* ... */ }
+
 /// §16: a second in-flight request carrying a root hash already pending is
-/// rejected **and** does not disturb the first request's pending state.
+/// rejected **and does not disturb the first request's pending state**.
+///
+/// The second assertion is the one that matters: `pending` is keyed by root
+/// hash, so recording a `Pending` on the duplicate path would overwrite the
+/// live entry and lose the first request's `passed` subtrees.
 #[test]
 fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() { /* ... */ }
 ```
 
-**Write each body in full before running anything.** The four bullets above are the assertions, not placeholders for them: each test builds an envelope, calls `on_envelope`, and asserts on the returned `ConfirmationResponse`. The exact fixture shapes come from `tests/confirm.rs`, which already builds a two-party create and a nested exercise.
-
-**Two of these five fixtures need both polarities.** `a_confirming_participant_answers_for_every_view_it_confirms` must carry at least one view whose `approve` is `false`, or a dropped `approve` field reads as passing. And the plain-informee test must carry a view this participant *does* confirm beside the one it does not, or an implementation that answers for nothing passes it.
+**Write every body in full before running anything.** The doc comments say what each asserts and which fixture shape it needs; they are the specification, not a substitute for the code. If a body is not writable from them, stop and ask rather than guessing.
 
 - [ ] **Step 2: Run them, watch them fail**
 
@@ -1932,7 +2156,43 @@ cargo test -p altcanton-participant --test two_phase -- --test-threads=1; echo $
 
 Expect `unresolved import altcanton_participant::apply`.
 
-- [ ] **Step 3: Write the state machine**
+- [ ] **Step 3: Give the production path a `LedgerStore`**
+
+`validate_envelope` reads the store through `&dyn LedgerStore`, and nothing implements that trait for the Neo4j store. The apply loop prefetches instead, exactly as `apply_sequenced` already does through `referenced_existing` and `snapshot_for`.
+
+Add to `crates/altcanton-view/src/pipeline.rs`, beside `apply_views`:
+
+```rust
+/// The committed contracts an envelope's views reference, prefetched into a
+/// `SnapshotStore` the recipient's checks can read.
+///
+/// **This is what gives §9's checks a store at all.** They take a
+/// `&dyn LedgerStore`; `Neo4jStore` and `ParticipantStore` do not implement it,
+/// and `SnapshotStore` does. Every B1 caller was a test passing a fake, so this
+/// gap only appears once a production caller exists.
+///
+/// **It reads the same set `apply_sequenced` prefetches** — every target the
+/// subtrees reference and do not themselves create — because the checks that
+/// read it are the same checks.
+pub async fn snapshot_for_subtrees(
+    store: &ParticipantStore,
+    subtrees: &[Action],
+) -> Result<SnapshotStore, StoreError> {
+    // A shell transaction, so `referenced_existing` serves both paths rather
+    // than gaining a second copy that can drift. The seed and the submitters
+    // are unread: `referenced_existing` walks the roots alone.
+    let shell = Transaction {
+        seed: altcanton_model::Seed::ZERO,
+        submitters: Vec::new(),
+        roots: subtrees.to_vec(),
+    };
+    store.snapshot_for(&referenced_existing(&shell)).await
+}
+```
+
+Export it from `crates/altcanton-view/src/lib.rs` beside `apply_views`. `SnapshotStore` is already re-exported by `altcanton-store` and reachable as `altcanton_store::SnapshotStore`.
+
+- [ ] **Step 4: Write the state machine**
 
 Create `crates/altcanton-participant/src/apply.rs`:
 
@@ -1944,13 +2204,13 @@ Create `crates/altcanton-participant/src/apply.rs`:
 //! and answer the mediator for the views it confirms.
 //!
 //! Phase two: a delivered verdict. Audit it, then write the views that passed
-//! and release the locks, or release them and write nothing.
+//! and release the locks, or release them and write nothing. Task 8 adds it.
 //!
 //! **Pending state and locks live in memory, keyed by root hash.** Delivery is
 //! live-only, so a restart already loses everything in flight. Persisting this
 //! buys nothing until durable catch-up exists, and §17 keeps that out of scope.
 
-use crate::confirm::{validate_envelope, views_in_order, ViewVerdict};
+use crate::confirm::{validate_envelope, views_in_order};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, PartyId};
@@ -1964,8 +2224,11 @@ pub struct Pending {
     pub submitters: Vec<PartyId>,
     /// The tops that passed every check, reassembled. Written on an approve.
     pub passed: Vec<Action>,
-    /// How many views this participant's own checks rejected.
-    pub discarded: usize,
+    /// One entry per view this participant's own checks rejected, carrying the
+    /// gate it failed. **Not a count**: §11 has the apply path write one
+    /// warning per discarded view naming that view's failed gate, and a count
+    /// cannot name a gate.
+    pub discarded: Vec<ViewRejection>,
     /// What it told the mediator, so §11's own-answer check can compare.
     pub sent: Vec<ViewResponse>,
     /// Every view this participant holds, with the confirming parties that
@@ -1991,35 +2254,44 @@ impl ApplyState {
     /// participant confirms no view of this request — §11's participant with
     /// nothing to reject with.
     ///
+    /// `node` is this participant's identifier, and it fills
+    /// `ConfirmationResponse.sender`. §7.2 keeps the sender out of the encoded
+    /// body, so the codec takes it as an argument; the model type carries it
+    /// and nothing else here can supply it.
+    ///
     /// **A `StoreError` leaves through `?`**, per §19 point 18: the
     /// participant answers for no view of that request, and stops.
     pub fn on_envelope(
         &mut self,
+        node: &str,
         env: &ViewEnvelope,
         interp: &Interpreter,
         hosted: &BTreeSet<PartyId>,
         store: &dyn LedgerStore,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
         // §11: two in-flight requests can share a root hash, because §6.6
-        // makes it content-addressed. **Rejected before validation**, so the
-        // first request's pending state is provably untouched: nothing below
-        // this line runs.
+        // makes it content-addressed. **Rejected before validation, and
+        // recorded nowhere.** `self.pending` is keyed by root hash, so an
+        // insert here would overwrite the live entry and lose the first
+        // request's `passed` subtrees — §16 asks for a test of exactly that.
         if self.locks.is_pending(env.root_hash) {
             let r = ViewRejection::new(
                 ReasonCode::DuplicateRequest,
                 format!("root {} is already in flight on this participant", env.root_hash),
             );
-            return Ok(self.reject_everything(env, hosted, r));
+            return Ok(refusal(node, env, hosted, &r));
         }
 
         let verdicts = validate_envelope(env, interp, hosted, &self.locks, store)?;
 
-        // The tops every one of whose views passed, reassembled. `first`
-        // walks the verdict list in the same order `validate_envelope` built
-        // it, which is `views_in_order` per top.
+        // The tops every one of whose views passed, reassembled, and the
+        // contracts those tops consume. `at` walks the verdict list in the
+        // order `validate_envelope` built it, which is `views_in_order` per
+        // top — the two orders agree by construction, which is why
+        // `views_in_order` is public rather than duplicated here.
         let mut passed: Vec<Action> = Vec::new();
         let mut lock_ids: Vec<ContractId> = Vec::new();
-        let mut at = 0;
+        let mut at = 0usize;
         for top in &env.tops {
             let n = views_in_order(&top.view).len();
             let all_ok = verdicts[at..at + n].iter().all(|v| v.outcome.is_ok());
@@ -2030,54 +2302,140 @@ impl ApplyState {
             at += n;
         }
 
-        // §11: it locks for the views it would apply. The checks ran first, so
-        // it already knows which failed, and a contract consumed only by a
-        // discarded view would block a second request for nothing.
-        //
-        // `take` also records this root as pending even when it locks nothing,
-        // which is what lets `release` run one way at verdict time.
-        let verdicts = match self.locks.take(env.root_hash, lock_ids) {
-            Ok(()) => verdicts,
-            // Unreachable while check 8 runs before this: it rejects a view
+        // §11: it locks for the views it would apply. `take` also records this
+        // root as pending even when it locks nothing, which is what lets
+        // `release` run one way at verdict time.
+        if let Err(r) = self.locks.take(env.root_hash, lock_ids) {
+            // Unreachable while check 8 runs before this and the duplicate
+            // guard above has already returned: check 8 rejects a view
             // consuming a contract another root holds. Rejected rather than
-            // unwrapped all the same, because a future reordering would
-            // otherwise panic on attacker-influenced input.
-            Err(r) => return Ok(self.reject_everything(env, hosted, r)),
-        };
+            // unwrapped all the same, because this reads attacker-influenced
+            // data. **`take` failed, so it recorded nothing** — returning here
+            // leaves no half-built pending entry behind.
+            return Ok(refusal(node, env, hosted, &r));
+        }
 
-        Ok(self.record(env, hosted, verdicts, passed, store)?)
+        // One response entry per view this participant confirms, and one
+        // `Pending` for the verdict phase.
+        let mut sent = Vec::new();
+        let mut discarded = Vec::new();
+        let mut confirming_by_view = BTreeMap::new();
+        let mut at = 0usize;
+        for top in &env.tops {
+            for v in views_in_order(&top.view) {
+                let verdict = &verdicts[at];
+                at += 1;
+                confirming_by_view.insert(verdict.view_hash, confirming(v));
+                if let Err(r) = &verdict.outcome { discarded.push(r.clone()); }
+                let mine = mine(v, hosted);
+                // §11: it answers only for views where it hosts a confirming
+                // party. §10 warns on a response from a participant hosting
+                // none of that view's confirming parties, so an entry here
+                // would make the mediator warn on every honest participant.
+                if mine.is_empty() { continue; }
+                sent.push(ViewResponse {
+                    view_hash: verdict.view_hash,
+                    parties: mine,
+                    approve: verdict.outcome.is_ok(),
+                    reason: verdict.outcome.as_ref().err().cloned(),
+                });
+            }
+        }
+
+        let tolerated = tolerated_inputs(env, &verdicts);
+        self.pending.insert(env.root_hash, Pending {
+            root_hash: env.root_hash,
+            submitters: env.submitters.clone(),
+            passed,
+            discarded,
+            sent: sent.clone(),
+            confirming_by_view,
+            tolerated,
+        });
+        Ok(response(node, env.root_hash, sent))
     }
-```
+}
 
-**The remaining private helpers.** Write them in full:
+/// A response, or `None` when there is nothing to say. §11: a participant that
+/// confirms nothing has nothing to reject with — it discards what failed,
+/// applies what passed, and warns.
+fn response(node: &str, root_hash: Hash, views: Vec<ViewResponse>)
+    -> Option<ConfirmationResponse>
+{
+    if views.is_empty() { return None; }
+    Some(ConfirmationResponse { sender: node.to_string(), root_hash, views })
+}
 
-- `reject_everything(env, hosted, r)` — builds a response whose every entry carries `approve: false` and `r.clone()`, over the views this participant confirms, records a `Pending` with `passed: vec![]` and `discarded` equal to the view count, and returns `None` when it confirms nothing.
-- `record(env, hosted, verdicts, passed, store)` — walks `env.tops` and `views_in_order` in step with `verdicts`, builds one `ViewResponse` per view where `mine` is non-empty, fills `confirming_by_view` for every view, computes `tolerated`, inserts the `Pending`, and returns the response.
-- `mine(v, hosted)` — the view's confirming informees this participant hosts:
+/// Every view refused under one rejection, for the two paths that reject an
+/// envelope whole. **It records no `Pending`**: both callers are refusing
+/// before any state exists for this root, and the duplicate path would
+/// otherwise overwrite a live entry.
+fn refusal(node: &str, env: &ViewEnvelope, hosted: &BTreeSet<PartyId>, r: &ViewRejection)
+    -> Option<ConfirmationResponse>
+{
+    let mut views = Vec::new();
+    for top in &env.tops {
+        for v in views_in_order(&top.view) {
+            let mine = mine(v, hosted);
+            if mine.is_empty() { continue; }
+            views.push(ViewResponse {
+                view_hash: altcanton_validation::hash::view_hash(v),
+                parties: mine,
+                approve: false,
+                reason: Some(r.clone()),
+            });
+        }
+    }
+    response(node, env.root_hash, views)
+}
 
-```rust
+/// The confirming informees this participant hosts.
 fn mine(v: &View, hosted: &BTreeSet<PartyId>) -> Vec<PartyId> {
-    v.informees
-        .iter()
+    v.informees.iter()
         .filter(|i| i.role == Role::Confirming && hosted.contains(&i.party))
+        .map(|i| i.party.clone())
+        .collect()
+}
+
+/// Every confirming party a view declares, hosted here or not. §11's second
+/// audit check reads this, and it must not be narrowed to the hosted ones.
+fn confirming(v: &View) -> Vec<PartyId> {
+    v.informees.iter()
+        .filter(|i| i.role == Role::Confirming)
         .map(|i| i.party.clone())
         .collect()
 }
 ```
 
-- `tolerated_inputs(env, verdicts, store)` — §19's fifth point. Every contract a kept view consumes that a discarded view of this same envelope creates. `check_consistency_tolerant` passes it as an input this participant does not hold, and the apply path names it.
+**`tolerated_inputs` is the one helper left to write, and §19's fifth point defines it.** It returns every contract id that a view whose verdict is `Ok` consumes, and that a view whose verdict is `Err` creates. `check_consistency_tolerant` passes such a contract as an input this participant does not hold, and §19's fifth point has the apply path name every one of them in a warning. Walk `env.tops` with `views_in_order` in step with `verdicts`, collect the creates of the rejected views and the consumed targets of the kept ones, and intersect.
 
-**Make `views_in_order` public.** In `crates/altcanton-participant/src/confirm.rs:214`, change `fn views_in_order` to `pub fn views_in_order`, and add to its doc comment:
+- [ ] **Step 5: Rewrite the apply loop's dispatch**
+
+`apply_stream` gains four arguments. **The notes go in the function's doc comment, not on the parameters** — a `///` on a parameter is a hard rustc error.
 
 ```rust
-/// **Public because `apply.rs` walks the same order.** `validate_envelope`
-/// returns one verdict per view in this order, and a second walk that ordered
-/// views differently would pair a verdict with the wrong view.
+/// Drain an already-registered subscription and apply each message in order.
+///
+/// **`mediator` is §13's configured identifier**, and it does two jobs: a
+/// confirmation response is addressed to it, and a message whose sender is it
+/// is a verdict. **`components` are the wasm components §9's check 3
+/// re-interprets against**; `--store-uri` requires at least one, per decision 4,
+/// because a recipient that cannot re-interpret rejects every view it
+/// receives. **`sequencer` is a client of this node's own**, because a
+/// confirmation response is a submit like any other.
+pub async fn apply_stream(
+    stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
+    store: ParticipantStore,
+    id: String,
+    parties: Vec<PartyId>,
+    mediator: String,
+    components: Vec<(String, std::path::PathBuf)>,
+    sequencer: SequencerClient<Channel>,
+    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
+) -> Result<(), BoxError>
 ```
 
-- [ ] **Step 4: Dispatch in the apply loop**
-
-In `crates/altcanton-participant/src/run.rs`, `apply_stream` gains four arguments and the worker gains a dispatch. Replace the payload match at lines 112 to 201 with:
+Inside the worker, replace the payload match at `run.rs:112-201` with:
 
 ```rust
                 // §7.1 delivers every sequence to every subscriber, carrying
@@ -2090,82 +2448,156 @@ In `crates/altcanton-participant/src/run.rs`, `apply_stream` gains four argument
                     skip(&store, &id, msg.sequence).await?;
                     continue;
                 }
-                // Three payload kinds reach a participant: a view envelope
-                // addressed to it, a verdict the mediator broadcasts, and
-                // bytes that decode as neither. A batch can carry a view
-                // envelope and nothing else addressed here, so this loops.
+                // **The sender is the discriminator, and decoding order is
+                // not.** A reject verdict with no reason omits `approve` and
+                // `reason` under proto3, leaving a 32-byte field 1 and a
+                // repeated message at field 4 — the same wire shapes
+                // `ViewEnvelope` has at those numbers, so it can decode as
+                // one. The mediator submits every verdict under its own
+                // configured identifier, and `mediator::run` tells its own
+                // traffic apart the same way.
+                let from_mediator = msg.sender == mediator;
+                let mut handled = false;
                 for env in &msg.envelopes {
-                    // ... decode_view_envelope_bytes first, then
-                    // decode_verdict_bytes, then the undecodable arm.
+                    if from_mediator {
+                        match decode_verdict_bytes(&env.payload) {
+                            // Task 8 fills this arm. Until then a verdict is
+                            // read, logged and dropped, and the watermark
+                            // moves below like any other delivery.
+                            Ok(verdict) => {
+                                tracing::info!(node = %id, seq = msg.sequence,
+                                    root_hash = %verdict.root_hash, approve = verdict.approve,
+                                    "verdict");
+                                handled = true;
+                            }
+                            Err(e) => tracing::warn!(node = %id, seq = msg.sequence,
+                                error = ?e, "undecodable verdict"),
+                        }
+                        continue;
+                    }
+                    let decoded = match decode_view_envelope_bytes(&env.payload) {
+                        Ok(v) => v,
+                        // The sender's fault, and this node cannot repair it.
+                        // §7.1 addresses envelopes, so this node cannot even
+                        // assume another subscriber received the same bytes.
+                        Err(e) => {
+                            tracing::warn!(node = %id, seq = msg.sequence, error = ?e,
+                                "undecodable payload");
+                            continue;
+                        }
+                    };
+                    handled = true;
+                    // The subtrees this envelope references, prefetched. §9's
+                    // checks read a `&dyn LedgerStore`, and `SnapshotStore` is
+                    // what implements it. A top that does not reassemble
+                    // contributes nothing here and `validate_envelope` rejects
+                    // it under `reassembly`.
+                    let subtrees: Vec<altcanton_model::transaction::Action> =
+                        decoded.tops.iter().filter_map(|t| t.view.subtree().ok()).collect();
+                    let snapshot =
+                        altcanton_view::snapshot_for_subtrees(&store, &subtrees).await?;
+                    // `Interpreter` is not `Send`: it holds `Rc`s. Building it
+                    // and dropping it with no await in between is what keeps
+                    // that legal, and `block_in_place` gives that shape —
+                    // `submission.rs:247`'s pattern, and §12's.
+                    let components = components.clone();
+                    let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
+                    let answered = tokio::task::block_in_place(|| {
+                        let interp = Interpreter::new(components)
+                            .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                        state
+                            .on_envelope(&id, &decoded, &interp, &hosted, &snapshot)
+                            .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
+                                msg.sequence))
+                    })?;
+                    if let Some(response) = answered {
+                        // §8's eighth step: through the sequencer, to the
+                        // mediator. **Addressed, never broadcast** — the
+                        // mediator acts only on an envelope naming it, for the
+                        // reason `handle_payload` records.
+                        let mut client = sequencer.clone();
+                        if let Err(e) = crate::client::submit(
+                            &mut client,
+                            id.clone(),
+                            vec![Envelope::to(
+                                vec![mediator.clone()],
+                                encode_confirmation_response_bytes(&response),
+                            )],
+                        )
+                        .await
+                        {
+                            tracing::error!(node = %id, seq = msg.sequence, error = %e,
+                                "the sequencer refused this participant's response");
+                        }
+                    }
                 }
+                // **The watermark moves for every delivered sequence, and this
+                // is the line that does it.** A confirmation request neither
+                // applies nor skips on its own, so without this the next
+                // delivery reads as a hole and `check_watermark` stops the
+                // node — measured against `pipeline.rs:230`. Task 8's verdict
+                // arm writes through `apply_views`, which moves it instead.
+                let _ = handled;
+                skip(&store, &id, msg.sequence).await?;
 ```
 
-**Write the three arms in full.** The view-envelope arm builds an `Interpreter` inside `block_in_place`, calls `state.on_envelope`, and submits the response to the mediator through `client::submit`. The verdict arm is Task 8's. The undecodable arm keeps today's warning and calls `skip`.
+**`state` is an `ApplyState` the worker owns**, declared beside `store` before the `while let` loop. It is not shared: the worker is one serial task, which is what makes check-then-lock free of races.
 
-**The interpreter's shape is `submission.rs:247`'s, and §12 is why.** Build it inside `block_in_place` and drop it with no await in between. That keeps the surrounding future `Send` while `InterpCtx` stays `Rc`-based. The wasm compilation cache makes the second and later requests cost 55 ms rather than 1346.
+Update `crates/altcanton-participant/src/main.rs:95` and the eight test call sites Task 2 already touched — `apply_loop.rs:73,110,159,244`, `apply_events.rs:113`, `submission_events.rs:96` and `demo_layer3.rs:596,597`. **Each now needs a mediator name, a components list and a sequencer client.** The test sites pass `"mediator"`, `vec![("counter".into(), COUNTER_WASM.into())]` and a client on the same address they already connect to.
 
-`apply_stream`'s new signature:
-
-```rust
-pub async fn apply_stream(
-    stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
-    store: ParticipantStore,
-    id: String,
-    parties: Vec<PartyId>,
-    /// §13's mediator identifier: where a confirmation response is addressed.
-    mediator: String,
-    /// The wasm components §9's check 3 re-interprets against.
-    components: Vec<(String, std::path::PathBuf)>,
-    /// A client of its own, because a response is a submit like any other.
-    sequencer: SequencerClient<Channel>,
-    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
-) -> Result<(), BoxError>
-```
-
-Update the nine call sites Task 2 already touched, plus `src/main.rs:96`.
-
-- [ ] **Step 5: Run them, watch them pass**
+- [ ] **Step 6: Run them, watch them pass**
 
 ```sh
 cargo test -p altcanton-participant --test two_phase -- --test-threads=1; echo $?
 cargo test -p altcanton-participant -- --test-threads=1; echo $?
 ```
 
-The whole-crate run is still red for the submission tests: nothing publishes an outcome until Task 8. Record the list again.
+The whole-crate run is still red for the submission tests: nothing publishes an outcome until Task 8. **Record the list.**
 
-- [ ] **Step 6: Prove the assertions can fail**
+- [ ] **Step 7: Prove the assertions can fail**
 
-Remove the `if mine.is_empty() { continue; }` guard in `record`. `a_plain_informee_sends_no_entry_for_that_view` goes red alone. Restore.
+Remove the `if mine.is_empty() { continue; }` guard in the response loop. `a_plain_informee_sends_no_entry_for_that_view` goes red alone. Restore.
 
-Move the `is_pending` check below `validate_envelope`. `a_duplicate_root_is_rejected_and_leaves_the_first_request_alone` must go red on its second assertion — the one about the first request's state — and not on its first. Restore.
+Make the duplicate path record a `Pending` — insert one before returning. `a_duplicate_root_is_rejected_and_leaves_the_first_request_alone` goes red on its second assertion and not its first. Restore.
 
-- [ ] **Step 7: Commit**
+Lock every consumed contract rather than only the passing tops', by moving `lock_ids.extend(...)` out of the `if all_ok` block. `a_contract_locked_only_by_a_rejected_view_is_free_for_a_second_request` goes red alone. Restore.
+
+Delete the trailing `skip(&store, &id, msg.sequence).await?;`. **Run `cargo test -p altcanton-participant --test apply_loop -- --test-threads=1`**: a test that delivers two sequences must go red with a `sequence gap` error. If none does, the suite has no coverage of the watermark on this path and Task 8 Step 1 must add one. Restore.
+
+- [ ] **Step 8: Commit**
 
 ```sh
 git add crates/altcanton-participant/src/apply.rs crates/altcanton-participant/src/confirm.rs \
         crates/altcanton-participant/src/run.rs crates/altcanton-participant/src/lib.rs \
         crates/altcanton-participant/src/main.rs crates/altcanton-participant/tests/two_phase.rs \
+        crates/altcanton-view/src/pipeline.rs crates/altcanton-view/src/lib.rs \
         crates/altcanton-participant/tests/apply_loop.rs \
         crates/altcanton-participant/tests/apply_events.rs \
         crates/altcanton-participant/tests/submission_events.rs \
-        crates/altcanton-participant/examples/demo_layer3.rs \
-        crates/altcanton-view/tests/e2e_multi_participant.rs
+        crates/altcanton-participant/examples/demo_layer3.rs
 git commit
 ```
 
 ```
 Answer the mediator for every view this participant confirms
 
-The apply loop decodes a view envelope, runs section 9's checks over it,
-takes the locks for the tops it would apply, and sends one batched
-response. It answers only for views where it hosts a confirming party: a
-response about a view it only witnesses makes the mediator warn on a
-well-behaved node. A duplicate root is rejected before validation, so the
-first request's pending state is untouched by construction.
+The apply loop decodes a view envelope, prefetches a SnapshotStore for the
+contracts it references, runs section 9's checks, takes the locks for the
+tops it would apply, and sends one addressed response. It answers only for
+views where it hosts a confirming party.
+
+Three things the review found. Nothing implements LedgerStore for the Neo4j
+store, so the checks had no production store until snapshot_for_subtrees.
+The sender discriminates a verdict from an envelope, because a reject
+verdict with no reason can decode as one. And the confirmation arm advances
+the watermark, without which the next delivery reads as an unrecoverable
+gap and stops the node.
+
+The suite is red between here and the task that settles a verdict.
+<paste the failing test list from step 6>
 
 Section 11 of the 3d design.
 ```
-
 ---
 
 ### Task 8: The verdict decides, and `SubmitCommands` reports it
@@ -2174,70 +2606,126 @@ Section 11 of the 3d design.
 
 **A participant audits the verdict before acting on it, and the audit is partial.** Three checks apply to an approve verdict, and only the first applies to a reject. **Scoping checks 2 and 3 to an approve is not tidiness.** §10 settles on the first rejection and stops reading, so a reject verdict's `counted` is truncated by construction. Checks 2 and 3 would fail on every honest reject, and `verdict_evidence` would become the reason code on ordinary rejections — burying the dropped-response detector §18.4's fourth item depends on.
 
-**It cannot check the fourth thing, and §19's fifteenth point is the accept.** A fabricated approve for a view this participant does not hold is undetectable here. Step 4 pins that concession with a test.
+**It cannot check the fourth thing, and §19's fifteenth point is the accept.** A fabricated approve for a view this participant does not hold is undetectable here. Step 1 pins that concession with a test.
 
-**The outcome broadcast changes key, and the verdict's arrival is why.** A verdict is a later sequence than the request, so a submitter waiting on the request's sequence would wait for ever. The channel carries `(root_hash, verdict_sequence, ApplyOutcome)`, and the submitter waits on the root hash it computed itself.
+**The outcome broadcast changes key, and the verdict's arrival is why.** A verdict is a later sequenced message than the request it settles, so a submitter waiting on the request's sequence would wait for ever. The channel carries `(root_hash, verdict_sequence, ApplyOutcome)`, and the submitter waits on the root hash it computed itself.
+
+#### Three things the review of 2026-09-06 found
+
+1. **Task 5's red tests cannot go green without a mediator.** `tests/apply_loop.rs` and `tests/submission_events.rs` spawn a sequencer and nothing else. Under B2 a submission's outcome arrives only when a verdict does, and no verdict exists without `mediator::run`. Those harnesses would hang rather than fail. **Step 5 puts a mediator in both.**
+2. **The `Transaction` node's `offset` becomes the verdict's sequence.** `apply_views` takes the delivered sequence whose watermark it advances, and that is the verdict's. `SubmitCommandsResponse.sequence` stays the request's, and the response carries both, so a client can pair either. `docs/demo-cypher.md` gains the sentence.
+3. **`Settled.discarded` is a `Vec<ViewRejection>`.** Task 7 already defines `Pending.discarded` that way, so `Settled` copies it across unchanged. An earlier draft of this plan defined both as `usize` and then widened one of them in a paragraph, leaving a code block that contradicted the prose two lines below it.
 
 **Files:**
-- Modify: `crates/altcanton-participant/src/apply.rs` — `audit_verdict` and `on_verdict`.
+- Modify: `crates/altcanton-participant/src/apply.rs` — `audit_verdict`, `Settled`, `on_verdict`.
 - Modify: `crates/altcanton-participant/src/run.rs` — the verdict arm, and the broadcast's type.
-- Modify: `crates/altcanton-participant/src/submission.rs:16-45`, `:139-146`, `:236-274` — `wait_for_outcome` keys on the root hash; the response gains two fields.
-- Modify: `crates/altcanton-proto/proto/participant.proto:55-59` — `SubmitCommandsResponse` gains `bytes root_hash = 4;` and `uint64 verdict_sequence = 5;`.
-- Test: `crates/altcanton-participant/tests/two_phase.rs` — six more tests.
+- Modify: `crates/altcanton-participant/src/submission.rs` — `wait_for_outcome` keys on the root hash; `response_of` gains two fields; the submit block's tail.
+- Modify: `crates/altcanton-participant/src/main.rs` — the `broadcast::channel` type parameter.
+- Modify: `crates/altcanton-proto/proto/participant.proto:52-56` — two new response fields.
+- Modify: `crates/altcanton-participant/examples/demo_layer3.rs` — the channel type in `start_submission` and `main`.
+- Modify: `docs/demo-cypher.md` — `offset` on the participant's `Transaction` node.
+- Test: `crates/altcanton-participant/tests/two_phase.rs` — seven more tests.
+- Test: `crates/altcanton-participant/tests/apply_verdict_events.rs` — create; two tests that capture events.
 - Test: `crates/altcanton-sync/tests/mediator_service.rs` — one more test, §16's stall.
+- Test: `crates/altcanton-participant/tests/apply_loop.rs`, `tests/submission_events.rs` — a mediator in each harness.
 - Test: `crates/altcanton-participant/src/submission.rs`'s own `mod tests` — three existing tests rekeyed.
 
 **Interfaces:**
-- Consumes: `ApplyState` and `Pending` from Task 7; `apply_views` from Task 6.
+- Consumes: `ApplyState`, `Pending` and `Pending.discarded: Vec<ViewRejection>` from Task 7; `apply_views` and `ApplyOutcome::PartiallyApplied` from Task 6.
 - Produces:
   - `pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection>`
-  - `pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled>`, where `Settled` carries the subtrees to write, the discard count, the tolerated contracts and the outcome for a rejected verdict.
+  - `pub struct Settled` and `pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled>`
   - `wait_for_outcome(rx: &mut Receiver<(Hash, u64, ApplyOutcome)>, root: Hash) -> Result<(u64, ApplyOutcome), Status>`
 
-- [ ] **Step 1: Write the six failing tests**
+- [ ] **Step 1: Write the nine failing tests**
 
-Append to `crates/altcanton-participant/tests/two_phase.rs`. §16's "The verdict's evidence" paragraph gives four, and the next two paragraphs give the other two.
+Seven go in `crates/altcanton-participant/tests/two_phase.rs`, beside Task 7's. §16's "The verdict's evidence" paragraph gives four, the two paragraphs after it give two, and the review gives one.
 
 ```rust
 /// §18.4's fourth item. A response that never reached the mediator, or reached
 /// it altered, shows up as a counted set that disagrees with what this
-/// participant sent.
+/// participant sent. Build a `Pending` through `on_envelope`, then hand
+/// `on_verdict` an approve verdict whose `counted` omits this participant's
+/// own entry for one view. Assert the `Settled.rejected` code is
+/// `ReasonCode::VerdictEvidence` and that `subtrees` is empty.
 #[test]
-fn a_verdict_omitting_this_participants_own_rejection_is_detected() { /* ... */ }
+fn a_verdict_omitting_this_participants_own_answer_is_detected() { /* ... */ }
 
+/// Check 1. An approve verdict carrying one `CountedResponse` with
+/// `approve: false`. Assert `VerdictEvidence` and that nothing is written.
 #[test]
 fn a_verdict_that_approves_while_a_counted_entry_rejects_is_rejected() { /* ... */ }
 
-/// Check 2, over the views this participant holds.
+/// Check 2, over the views this participant holds. An approve verdict whose
+/// `counted` names every confirming party but one, for a view in
+/// `confirming_by_view`. Assert `VerdictEvidence`.
 #[test]
 fn a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected() { /* ... */ }
 
+/// The positive case, and it is the control the other three need. An approve
+/// verdict whose `counted` carries every confirming party of every held view,
+/// all approving, and this participant's own answers unchanged. Assert
+/// `Settled.rejected` is `None` and `subtrees` holds the passing tops.
 #[test]
 fn a_verdict_that_agrees_with_its_evidence_applies() { /* ... */ }
 
 /// §11 and §16. This participant sends [reject v1, approve v0]; §10 counts v1
-/// alone and settles. **Without this test the own-answer check rejects every
-/// verdict it caused.**
+/// alone and settles. Hand `on_verdict` a **reject** verdict whose `counted`
+/// holds v1 alone, and assert `rejected` carries the verdict's own reason and
+/// **not** `VerdictEvidence`. **Without this test the own-answer check rejects
+/// every verdict it caused.**
 #[test]
 fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() { /* ... */ }
 
-/// **The accept in §19 point 15, pinned.** A verdict fabricating an approve
-/// for a view this participant does not hold passes the audit and applies. It
-/// pins the concession rather than the guarantee, and a reader who later
-/// closes the gap turns this test red on purpose.
+/// **The accept in §19 point 15, pinned.** An approve verdict carrying an
+/// extra `CountedResponse` for a `view_hash` absent from `confirming_by_view`.
+/// Assert it passes the audit and applies. It pins the concession rather than
+/// the guarantee, and a reader who later closes the gap turns it red.
 #[test]
 fn a_fabricated_approve_for_a_view_this_participant_does_not_hold_is_undetectable() { /* ... */ }
+
+/// A verdict naming a root this participant never had pending. It still saw
+/// the verdict — §7.1 broadcasts one — and has nothing to write and nothing to
+/// release. Assert `on_verdict` answers `None` and that no pending entry is
+/// disturbed.
+#[test]
+fn a_verdict_for_an_unknown_root_settles_nothing() { /* ... */ }
 ```
 
-Write each body in full. Every fixture builds a `Verdict` by hand, so each has to carry both polarities of `approve` somewhere: a fixture whose every `approve` is `true` cannot see a dropped field.
+**Every fixture must carry both polarities of `approve` somewhere.** A verdict whose every counted entry is `true` cannot see a dropped or defaulted field — CLAUDE.md's fixture-value trap, which cost this project seven separate defects.
+
+Two more go in `crates/altcanton-participant/tests/apply_verdict_events.rs`, a file of its own because capturing events calls `set_global_default`:
+
+```rust
+//! §11's two warnings, captured. **This file holds two tests and no more.** A
+//! test that captures events sets the global default subscriber, which is why
+//! `sequencer_events.rs`, `apply_events.rs` and `submission_events.rs` each
+//! hold one — CLAUDE.md records the rule.
+
+/// §11: "It writes one warning per discarded view, naming that view's failed
+/// gate." Two discarded views produce two warnings, and each carries the
+/// `gate` field of the check it failed. `Pending.discarded` is a
+/// `Vec<ViewRejection>` for exactly this reason: a count cannot name a gate.
+#[test]
+fn a_discarded_view_warns_once_and_names_its_gate() { /* ... */ }
+
+/// §19 point 5: a kept view consuming a contract a discarded view created is
+/// tolerated, "and the apply path names every contract it tolerated that way,
+/// in a warning of its own". Assert the warning fires and names the contract.
+#[test]
+fn a_tolerated_input_is_named_in_a_warning() { /* ... */ }
+```
+
+**Read `crates/altcanton-participant/tests/apply_events.rs` before writing these.** It already captures this crate's JSON stream and reads fields back with `serde_json`; copy its subscriber setup rather than inventing one.
 
 - [ ] **Step 2: Run them, watch them fail**
 
 ```sh
 cargo test -p altcanton-participant --test two_phase -- --test-threads=1; echo $?
+cargo test -p altcanton-participant --test apply_verdict_events -- --test-threads=1; echo $?
 ```
 
-- [ ] **Step 3: Write the audit**
+- [ ] **Step 3: Write the audit and the verdict phase**
 
 Add to `crates/altcanton-participant/src/apply.rs`:
 
@@ -2259,11 +2747,14 @@ Add to `crates/altcanton-participant/src/apply.rs`:
 /// as a hash, and nothing reads a party out of a hash. §19 point 15 is the
 /// accept, and a fabricated approve for a view it does not hold is
 /// undetectable here.
+///
+/// **No detail here names a party.** This rejection is local, but §10's rule
+/// is the one to follow when in doubt, and nothing an operator needs is lost:
+/// the view hash identifies the row.
 pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
     if !v.approve {
         return Ok(());
     }
-    // 1. No counted entry rejects while the verdict approves.
     for c in &v.counted {
         if !c.approve {
             return Err(ViewRejection::new(
@@ -2273,13 +2764,10 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
             ));
         }
     }
-    // 2. Every confirming party of every view this participant holds appears,
-    //    approving.
     for (view_hash, parties) in &p.confirming_by_view {
         for party in parties {
-            let found = v.counted.iter().any(|c| {
-                c.view_hash == *view_hash && &c.party == party && c.approve
-            });
+            let found = v.counted.iter()
+                .any(|c| c.view_hash == *view_hash && &c.party == party && c.approve);
             if !found {
                 return Err(ViewRejection::new(
                     ReasonCode::VerdictEvidence,
@@ -2288,12 +2776,11 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
             }
         }
     }
-    // 3. Its own answers are present and unchanged. This is the check §18.4's
-    //    fourth item rests on: it detects a dropped or altered response, which
-    //    is more than the arithmetic gives.
     for entry in &p.sent {
         for party in &entry.parties {
-            match v.counted.iter().find(|c| c.view_hash == entry.view_hash && &c.party == party) {
+            match v.counted.iter()
+                .find(|c| c.view_hash == entry.view_hash && &c.party == party)
+            {
                 Some(c) if c.approve == entry.approve => {}
                 _ => {
                     return Err(ViewRejection::new(
@@ -2307,19 +2794,15 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
     }
     Ok(())
 }
-```
 
-**No detail above names a party**, and that is deliberate: this rejection is local, but the same string reaches nobody who needs the name to act, and §10's rule is the one to follow when in doubt.
-
-Then `on_verdict`:
-
-```rust
 /// What a settled verdict leaves the caller to do.
 pub struct Settled {
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
     pub subtrees: Vec<Action>,
-    pub discarded: usize,
+    /// One per view this participant's own checks rejected, carrying its gate.
+    /// The caller writes one warning each, per §11.
+    pub discarded: Vec<ViewRejection>,
     pub tolerated: Vec<ContractId>,
     /// `Some` when nothing is to be written: a reject verdict, or an audit
     /// this verdict failed.
@@ -2340,7 +2823,8 @@ impl ApplyState {
         let rejected = match audit_verdict(v, &p) {
             Err(r) => Some(r),
             Ok(()) if !v.approve => Some(v.reason.clone().unwrap_or_else(|| {
-                ViewRejection::new(ReasonCode::VerdictEvidence, "the verdict rejects with no reason")
+                ViewRejection::new(ReasonCode::VerdictEvidence,
+                    "the verdict rejects and carries no reason")
             })),
             Ok(()) => None,
         };
@@ -2356,36 +2840,87 @@ impl ApplyState {
 }
 ```
 
-- [ ] **Step 4: Write the verdict arm, and rekey the broadcast**
+- [ ] **Step 4: Fill the verdict arm, and rekey the broadcast**
 
-In `run.rs`'s verdict arm: call `state.on_verdict`, write one warning per discarded view and one naming every tolerated contract, call `apply_views` when nothing rejected, and publish `(root_hash, msg.sequence, outcome)`. A verdict for an unknown root still advances the watermark through `skip`.
-
-The warnings §11 and §19's fifth point ask for:
+Replace Task 7's placeholder verdict arm in `run.rs`:
 
 ```rust
-                            for _ in 0..settled.discarded {
-                                // One warning per discarded view. One per
-                                // transaction would hide how much of it went.
-                                tracing::warn!(node = %id, seq = msg.sequence,
-                                    root_hash = %settled.root_hash, "discarded a view");
+                        match decode_verdict_bytes(&env.payload) {
+                            Ok(verdict) => {
+                                let Some(settled) = state.on_verdict(&verdict) else {
+                                    // A verdict for a root this node never had
+                                    // pending. The watermark still moves below.
+                                    tracing::debug!(node = %id, seq = msg.sequence,
+                                        root_hash = %verdict.root_hash,
+                                        "verdict for a request this node did not answer");
+                                    continue;
+                                };
+                                // One warning per discarded view, naming the
+                                // gate it failed. One per transaction would
+                                // hide how much of it went.
+                                for r in &settled.discarded {
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash,
+                                        gate = r.code.as_str(), reason = %r.detail,
+                                        "discarded a view");
+                                }
+                                if !settled.tolerated.is_empty() {
+                                    // §19 point 5. A kept view consuming a
+                                    // contract a discarded view created is
+                                    // treated as an input this participant
+                                    // does not hold, so
+                                    // `check_consistency_tolerant` passes it.
+                                    // Silence here would hide the one case
+                                    // where that tolerance stops being a
+                                    // partial-view convenience.
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash,
+                                        contracts = %settled.tolerated.iter()
+                                            .map(|c| c.0.as_str())
+                                            .collect::<Vec<_>>().join(","),
+                                        "applying a view whose input a discarded view created");
+                                }
+                                let outcome = match &settled.rejected {
+                                    Some(r) => {
+                                        tracing::warn!(node = %id, seq = msg.sequence,
+                                            root_hash = %settled.root_hash, reason = %r.detail,
+                                            "rejected");
+                                        ApplyOutcome::Rejected(r.clone())
+                                    }
+                                    // **A failed write stops the loop.** The
+                                    // node is behind a transaction the network
+                                    // committed, and live-only delivery gives
+                                    // it no way to catch up. §11.
+                                    None => altcanton_view::apply_views(
+                                        &store,
+                                        msg.sequence,
+                                        settled.root_hash,
+                                        &settled.submitters,
+                                        settled.subtrees,
+                                        settled.discarded.len(),
+                                    )
+                                    .await
+                                    .map_err(|e| {
+                                        tracing::error!(node = %id, seq = msg.sequence,
+                                            error = ?e, "store error");
+                                        format!("[{}] store error at seq {}: {:?}",
+                                            id, msg.sequence, e)
+                                    })?,
+                                };
+                                let _ = outcomes.send((settled.root_hash, msg.sequence, outcome));
                             }
-                            if !settled.tolerated.is_empty() {
-                                // §19 point 5. A kept view consuming a contract
-                                // a discarded view created is treated as an
-                                // input this participant does not hold, so
-                                // `check_consistency_tolerant` passes it.
-                                // Silence here would hide the one case where
-                                // that tolerance stops being a partial-view
-                                // convenience.
-                                tracing::warn!(node = %id, seq = msg.sequence,
-                                    root_hash = %settled.root_hash,
-                                    contracts = %settled.tolerated.iter()
-                                        .map(|c| c.0.as_str()).collect::<Vec<_>>().join(","),
-                                    "applying a view whose input a discarded view created");
-                            }
+                            Err(e) => tracing::warn!(node = %id, seq = msg.sequence,
+                                error = ?e, "undecodable verdict"),
+                        }
 ```
 
-**The discarded-view warning must name the gate each view failed.** §11 says so: "It writes one warning per discarded view, naming that view's failed gate." So `Settled` carries `discarded: Vec<ViewRejection>` rather than a count, and `apply_views` takes `discarded.len()`. Make that change here rather than in Task 7 only if Task 7 left it as a count; the plan's own Task 7 wrote `discarded: usize`, so **widen it here and say so in the commit**.
+**`apply_views` takes the verdict's sequence, and that is what the `Transaction` node's `offset` becomes.** The watermark must advance for the sequence actually delivered, and that is the verdict's. The request's sequence stays in `SubmitCommandsResponse.sequence`, and the response carries both. Add one sentence to `docs/demo-cypher.md`'s `Transaction` entry:
+
+```markdown
+  `offset` is the sequence at which **this participant applied** the transaction, which on the
+  confirmation path is the verdict's sequence and not the request's. `root_hash` is the identity
+  that is the same at every participant, and the one to join on.
+```
 
 In `submission.rs`, the channel and the wait:
 
@@ -2400,32 +2935,115 @@ pub async fn wait_for_outcome(
     rx: &mut Receiver<(Hash, u64, ApplyOutcome)>,
     root: Hash,
 ) -> Result<(u64, ApplyOutcome), Status> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match rx.recv().await {
+            Ok((h, seq, outcome)) if h == root => return Ok((seq, outcome)),
+            Ok(_) => continue,
+            Err(RecvError::Closed) => {
+                return Err(Status::aborted(
+                    "the apply loop stopped before it reported this submission",
+                ))
+            }
+            Err(RecvError::Lagged(n)) => {
+                return Err(Status::internal(format!(
+                    "the outcome stream lagged past {n} messages; this submission's verdict may be among them"
+                )))
+            }
+        }
+    }
+}
 ```
 
-with the same three arms it has today. Rekey its three unit tests at `submission.rs:346-379`.
+`response_of` gains the two fields §7.3 asks for, and the submit block's tail reads the pair:
 
-`SubmitCommandsResponse` gains:
+```rust
+fn response_of(sequence: u64, root_hash: Hash, verdict_sequence: u64, outcome: ApplyOutcome)
+    -> SubmitCommandsResponse
+{
+    let (o, reason) = match outcome {
+        ApplyOutcome::Applied => (Outcome::Applied, String::new()),
+        ApplyOutcome::PartiallyApplied { .. } => (Outcome::PartiallyApplied, String::new()),
+        ApplyOutcome::Skipped => (Outcome::Skipped, String::new()),
+        ApplyOutcome::Rejected(r) => (Outcome::Rejected, r.to_string()),
+    };
+    SubmitCommandsResponse {
+        sequence,
+        outcome: o as i32,
+        reason,
+        root_hash: root_hash.0.to_vec(),
+        verdict_sequence,
+    }
+}
+```
+
+and, replacing the two lines Task 5 left at the foot of the submit block:
+
+```rust
+            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, root_hash).await?;
+            Ok(Response::new(response_of(sequence, root_hash, verdict_sequence, outcome)))
+```
+
+`crates/altcanton-proto/proto/participant.proto`, replacing `SubmitCommandsResponse` at lines 52 to 56:
 
 ```proto
 message SubmitCommandsResponse {
-  uint64 sequence = 1;          // the sequence the sequencer assigned the request
+  uint64 sequence = 1;   // the sequence the sequencer assigned the request
   Outcome outcome = 2;
-  string reason = 3;            // set only when outcome is REJECTED
-  // 3d. The verdict this response reports, and where it landed in the order.
+  string reason = 3;     // set only when outcome is REJECTED
+  // 3d, spec 7.3. This response reports the verdict, so it names which verdict
+  // and where that verdict landed in the order.
   bytes root_hash = 4;
   uint64 verdict_sequence = 5;
 }
 ```
 
-- [ ] **Step 5: Pin the stall, and pin it without a sleep**
+**Three call sites change type with the channel**: `main.rs`'s `broadcast::channel(run::QUEUE)`, `demo_layer3.rs`'s `start_submission` signature and its `main`, and the three unit tests at the foot of `submission.rs`. Rekey those tests to a root hash rather than deleting them: they pin `wait_for_outcome`'s three arms, and the arms have not changed.
 
-§16 asks for one more assertion, and it is the only one in that section this plan would otherwise skip: **a submitter that addresses the informee tree to a name the mediator does not subscribe under, asserted to stall rather than to reject.** An earlier revision of the design asserted a timeout reject, and §10 is why that was wrong. A mediator that never receives a tree starts no aggregation, so neither the sequence deadline nor the wall-clock backstop exists to fire, and nobody times out the mediator.
+- [ ] **Step 5: Give the two harnesses a mediator, or Task 5's tests can never pass**
 
-**The test pins the stall so that whoever closes it has to change §16 deliberately.** §20 carries the gap: a request whose tree never reaches the mediator holds every recipient's locks for ever.
+`tests/apply_loop.rs` and `tests/submission_events.rs` spawn a sequencer and nothing else. Under B2 a submission's outcome arrives only when a verdict does, and no verdict exists without `mediator::run`. **Those tests would hang rather than fail**, which is worse than either.
 
-**Assert the absence by ordering, not by sleeping.** A test that waits N milliseconds and asserts nothing arrived is a test that goes flaky on a loaded machine, and this repository's own rule refuses a sleep added to make a test pass. Total sequencer order gives a deterministic construction instead: a verdict for the tree's root could only be a sequence **after** the tree's, so submitting a marker afterwards and reading up to it proves no verdict was emitted in between.
+Extend each file's `start_sequencer` to subscribe and spawn a mediator, following `altcanton-sync/src/main.rs`:
 
-Add to `crates/altcanton-sync/tests/mediator_service.rs`, whose `one_party_view`, `test_config` and subscriber harness this reuses:
+```rust
+async fn start_sequencer() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let parties = Topology::parse("alice=p1").unwrap();
+    // Subscribe, then spawn. Delivery is live-only, so a mediator that
+    // subscribed inside its own spawned future could miss a tree submitted
+    // meanwhile.
+    let cfg = MediatorConfig {
+        mediator: "mediator".to_string(),
+        parties: parties.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    let inbox = handle.subscribe("mediator".to_string()).await;
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
+    let svc = SequencerService::new(handle, parties);
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SequencerServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    format!("http://{addr}")
+}
+```
+
+**Not every test in those files needs a mediator, and adding one to all of them is still right.** A mediator with no tree to aggregate does nothing, and two spawn functions in one file is how the two drift apart.
+
+- [ ] **Step 6: Pin the stall, and pin it without a sleep**
+
+§16 asks for one more assertion: **a submitter that addresses the informee tree to a name the mediator does not subscribe under, asserted to stall rather than to reject.** An earlier revision of the design asserted a timeout reject, and §10 is why that was wrong. A mediator that never receives a tree starts no aggregation, so neither the sequence deadline nor the wall-clock backstop exists to fire, and nobody times out the mediator.
+
+**Assert the absence by ordering, not by sleeping.** A test that waits N milliseconds and asserts nothing arrived goes flaky on a loaded machine, and this repository's rules refuse a sleep added to make a test pass. Total sequencer order gives a deterministic form instead: a verdict for the tree's root could only be a sequence **after** the tree's, so a marker submitted afterwards bounds the search.
+
+Add to `crates/altcanton-sync/tests/mediator_service.rs`, whose `one_party_view` and `test_config` this reuses:
 
 ```rust
 /// §16, and the gap §20 carries. A tree addressed to a name the mediator does
@@ -2479,35 +3097,42 @@ async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
 }
 ```
 
-**`decode_verdict_bytes` on the four filler payloads must fail, and it does.** A `Verdict`'s field 1 is a 32-byte `root_hash`, and `hash_of` answers `CodecError::BadHashLength` for anything else — the same self-defence `mediator::handle_payload`'s own doc comment records for a response.
+**`decode_verdict_bytes` on the four filler payloads must fail, and it does.** A `Verdict`'s field 1 is a 32-byte `root_hash`, and `hash_of` answers `CodecError::BadHashLength` for anything else.
 
-- [ ] **Step 6: Run the whole crate, and expect green**
+- [ ] **Step 7: Run the whole crate, and expect green**
 
 ```sh
 cargo test -p altcanton-participant -- --test-threads=1; echo $?
-cargo test -p altcanton-sync --test mediator_service; echo $?
+cargo test -p altcanton-sync; echo $?
+cargo test -p altcanton-view -- --test-threads=3; echo $?
 ```
 
-**The submission tests Task 5 turned red must be green here.** If any is still red, stop: the flip is incomplete and no later task fixes it.
+Run each as its own command. **Every test Task 5 and Task 7 turned red must be green here.** If any is still red, stop: the flip is incomplete and no later task fixes it.
 
-- [ ] **Step 7: Prove the assertions can fail**
+- [ ] **Step 8: Prove the assertions can fail**
 
 Drop the `if !v.approve { return Ok(()); }` guard. `a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering` goes red alone. Restore.
 
-Delete check 3's loop. `a_verdict_omitting_this_participants_own_rejection_is_detected` goes red alone. Restore.
+Delete check 3's loop. `a_verdict_omitting_this_participants_own_answer_is_detected` goes red alone. Restore.
 
 Delete check 2's loop. `a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected` goes red alone, and `a_fabricated_approve_for_a_view_this_participant_does_not_hold_is_undetectable` stays green — which is what makes the accept an accept. Restore.
 
-**The stall test needs its own proof, and it takes a different shape.** It asserts an absence, so breaking the code under it produces nothing to see. Break the *test* instead: address the tree to `cfg.mediator` rather than to `not-the-mediator`. The mediator then aggregates, the sequence deadline fires at the fourth filler, and a timeout verdict reaches the watcher before the marker. `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting` goes red alone. **That red is the whole point of the test**: it says the stall depends on the addressing and on nothing else. Restore.
+Emit one warning per transaction rather than per discarded view. `a_discarded_view_warns_once_and_names_its_gate` goes red alone. Restore. Then drop the `gate` field from that warning; the same test must go red again, on a different assertion.
 
-- [ ] **Step 8: Commit**
+**The stall test needs its own proof, and it takes a different shape.** It asserts an absence, so breaking the code under it produces nothing to see. Break the *test* instead: address the tree to `cfg.mediator`. The mediator then aggregates, the sequence deadline fires at the fourth filler, and a timeout verdict reaches the watcher before the marker. `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting` goes red alone. **That red is the point of the test**: the stall depends on the addressing and on nothing else. Restore.
+
+- [ ] **Step 9: Commit**
 
 ```sh
 git add crates/altcanton-participant/src/apply.rs crates/altcanton-participant/src/run.rs \
-        crates/altcanton-participant/src/submission.rs \
+        crates/altcanton-participant/src/submission.rs crates/altcanton-participant/src/main.rs \
         crates/altcanton-proto/proto/participant.proto \
         crates/altcanton-participant/tests/two_phase.rs \
-        crates/altcanton-sync/tests/mediator_service.rs
+        crates/altcanton-participant/tests/apply_verdict_events.rs \
+        crates/altcanton-participant/tests/apply_loop.rs \
+        crates/altcanton-participant/tests/submission_events.rs \
+        crates/altcanton-participant/examples/demo_layer3.rs \
+        crates/altcanton-sync/tests/mediator_service.rs docs/demo-cypher.md
 git commit
 ```
 
@@ -2522,15 +3147,17 @@ on the first rejection and truncates counted by construction.
 
 The outcome broadcast is keyed by root hash. A verdict is a later sequence
 than the request, so a submitter waiting on the request's sequence would
-wait for ever.
+wait for ever. The Transaction node's offset is the verdict's sequence for
+the same reason, and demo-cypher.md says so.
+
+apply_loop.rs and submission_events.rs now spawn a mediator. Without one no
+verdict exists, and every submission test would hang rather than fail.
 
 A tree addressed past the mediator stalls, and a test pins that rather than
-a timeout reject: no aggregation starts, so neither deadline exists to
-fire. It asserts the absence by ordering rather than by sleeping.
+a timeout reject. It asserts the absence by ordering rather than sleeping.
 
 Section 11, section 7.3 and section 19 point 15 of the 3d design.
 ```
-
 ---
 
 ### Task 9: The demo runs the protocol end to end
@@ -2544,8 +3171,11 @@ Section 11, section 7.3 and section 19 point 15 of the 3d design.
 **The byte-identical comparison the logging branch relied on ends here.** That comparison was a property of an observability-only change, and 3d changes behaviour.
 
 **Files:**
-- Modify: `crates/altcanton-participant/examples/demo_layer3.rs:436-473`, `:534-671` — the map, the mediator, and the narration.
-- Modify: `docs/demo-cypher.md:29`, `:251`, `:295-300` — the participant's `Transaction` node.
+- Modify: `crates/altcanton-participant/examples/demo_layer3.rs:436-473` — `start_sequencer` and `start_submission`.
+- Modify: `crates/altcanton-participant/examples/demo_layer3.rs:140-242` — `scenario`, whose five `println!` calls sit at `:155`, `:172`, `:193`, `:216` and `:229`. **The narration is in `scenario`, not in `main`**; `main` at `:534-671` prints the addresses and the closing notes and needs no verdict.
+- Modify: `crates/altcanton-participant/examples/demo_layer3.rs:596-597`, `:616-630` — the two subscribe calls and the two `apply_stream` spawns.
+
+**`docs/demo-cypher.md` is not in this list.** Task 6 records the `Transaction` node's shape and the `ACTION` index, and Task 8 records what `offset` means. The writer is `pipeline.rs`, so the doc changes with it.
 
 **Interfaces:**
 - Consumes: everything Tasks 1 to 8 produce.
@@ -2604,9 +3234,20 @@ async fn start_sequencer() -> Result<String, BoxError> {
 Lines 596 and 597 become:
 
 ```rust
-    let alice_stream = run::subscribe(&mut alice_client, "alice-node", &["alice".to_string()]).await?;
-    let bob_stream = run::subscribe(&mut bob_client, "bob-node", &["bob".to_string()]).await?;
+    // §13: the map is one source of truth. Each node's hosted set is derived
+    // from `PARTY_MAP` rather than written a second time, so a change to the
+    // map cannot leave a node declaring parties it no longer hosts — which the
+    // synchronizer would then refuse at subscribe.
+    let map = Topology::parse(PARTY_MAP)?;
+    let alice_parties: Vec<String> =
+        map.parties_of("alice-node", 0).into_iter().map(|p| p.0).collect();
+    let bob_parties: Vec<String> =
+        map.parties_of("bob-node", 0).into_iter().map(|p| p.0).collect();
+    let alice_stream = run::subscribe(&mut alice_client, "alice-node", &alice_parties).await?;
+    let bob_stream = run::subscribe(&mut bob_client, "bob-node", &bob_parties).await?;
 ```
+
+**The `apply_stream` spawns take the same derived sets**, plus `MEDIATOR`, the component list and a sequencer client each, per Task 7's signature.
 
 `start_submission` takes the map and the mediator, and passes them to `SubmissionService::new`. Both `run::apply_stream` calls at 616 and 623 take the mediator, the components and a sequencer client.
 
@@ -2635,18 +3276,31 @@ The fifth is the one that changes meaning:
     );
 ```
 
-- [ ] **Step 4: Record the schema change**
+- [ ] **Step 4: Prove §15's second criterion, which the demo cannot**
 
-`docs/demo-cypher.md`, line 29:
+§15's second criterion is that **a conflicting pair of transactions produces one commit and one reject, and both participants agree on which.** §14 says why the demo cannot show it: "A conflicting pair needs two concurrent requests, and the demo's five transactions run in sequence, so no lock is ever contended."
 
-```markdown
-- `(:Transaction {offset, root_hash})` — one applied transaction, as this participant saw it.
-  `root_hash` is §6.6's transaction identity, the same value at every participant. **Layer 1 and
-  2's own `Transaction` node carries `seed` instead**, and §19's tenth point keeps the two shapes
-  apart deliberately: this node's writer never learns the submission seed.
+**§14 then says §16 already lists it among the participant's tests, and §16 does not.** §16's nearest sentence is "A second request touching a locked contract is rejected", which Task 7 covers — and that is one participant rejecting, not two agreeing. The review of 2026-09-06 found the gap between the two sections.
+
+Add to `crates/altcanton-participant/tests/two_phase.rs`:
+
+```rust
+/// **§15's second criterion.** Two requests consuming one contract, over two
+/// `ApplyState`s that both hold it. The first takes the lock and answers
+/// approve; the second is rejected by check 8 under `conflict`. Then one
+/// approve verdict for the first root and one reject verdict for the second
+/// reach **both** states, and each writes the same transaction and discards
+/// the same one.
+///
+/// **Two states, not one, and that is the whole criterion.** A single
+/// `ApplyState` shows a lock working. Agreement is a claim about two
+/// participants reading one verdict stream, and 3b §6 recorded it as the
+/// limitation this criterion closes.
+#[test]
+fn a_conflicting_pair_commits_once_and_both_participants_agree_which() { /* ... */ }
 ```
 
-Update the comparison table at line 251 in the same terms.
+Write the body in full. It needs no sequencer: both states read the same two `Verdict` values in the same order, which is what total sequencer order guarantees them.
 
 - [ ] **Step 5: Run the demo**
 
@@ -2673,7 +3327,8 @@ The demo runs `just build-contracts` as its second-to-last step, and that rewrit
 - [ ] **Step 7: Commit**
 
 ```sh
-git add crates/altcanton-participant/examples/demo_layer3.rs docs/demo-cypher.md
+git add crates/altcanton-participant/examples/demo_layer3.rs \
+        crates/altcanton-participant/tests/two_phase.rs
 git commit
 ```
 
@@ -2735,11 +3390,26 @@ Write the body in full: subscribe two channels on a `SequencerHandle` directly, 
 
 - [ ] **Step 2: Run it, watch it fail against the old behaviour**
 
-Temporarily restore the broadcast in `request.rs` — one `Envelope::broadcast(codec::encode_bytes(&txn))`, which is what `main` carried before this branch. The test must go red. Restore.
+**The sabotage goes in `confirmation_request`, and it is one word.** An earlier draft of this plan said to restore the old broadcast of a whole `Transaction`; that cannot be written, because `request.rs` never holds a `Transaction` — it takes views. Change the recipient envelope's constructor instead:
+
+```rust
+        // sabotage: was Envelope::to(vec![participant], ...)
+        envelopes.push(Envelope::broadcast(encode_view_envelope_bytes(&env)));
+```
+
+Every participant then receives every participant's envelope, which is exactly the leak issue #74 names. The test must go red. Restore.
 
 **This is the step that makes the test evidence.** A privacy test that has never been red against the behaviour it forbids measures nothing.
 
-- [ ] **Step 3: Regenerate the sabotage table**
+- [ ] **Step 3: Rename "reap" to "drop", per §19's sixteenth point**
+
+§19's sixteenth point: **the word is "drop", not "reap".** The rule against a metaphor for an abstract thing decides it — removing an entry from a list is not a harvest. The actor's own event already says `dropping subscriber`, so the prose and the log disagree today.
+
+It is a comment pass and nothing else. `git grep -n -i 'reap' -- crates` finds every occurrence; §19's sixteenth point names `sequencer.rs`, `run.rs` and `sequencer_events.rs`. **Change no identifier and no event string** — the log already says the right word, and a test asserting on `dropping subscriber` must stay green.
+
+It sits in this task rather than an earlier one because it touches no behaviour and would otherwise pad a diff a reviewer is reading for the protocol flip.
+
+- [ ] **Step 4: Regenerate the sabotage table**
 
 ```sh
 just sabotage
@@ -2747,7 +3417,7 @@ just sabotage
 
 **Nothing may edit the shared checkout while this runs**, and it edits a crate file in place. Commit first. Never edit a cell by hand: replace the whole block between the header row and the blank line after it.
 
-- [ ] **Step 4: Run all six groups, one command at a time**
+- [ ] **Step 5: Run all six groups, one command at a time**
 
 ```sh
 cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant 2>&1 | tee /tmp/g1.log; echo $?
@@ -2769,7 +3439,7 @@ The second loop must print nothing. A result line with a non-zero filtered count
 
 **State the total with the commit it was measured at.** The last measured baseline is 591 across six groups, carried from `010765a` and never re-measured against `ac0f63b`.
 
-- [ ] **Step 5: Lint**
+- [ ] **Step 6: Lint**
 
 ```sh
 just lint; echo $?
@@ -2778,11 +3448,11 @@ cargo clippy -p altcanton-sync -- -D warnings; echo $?
 
 Exactly seven pre-existing warning locations. Add none. `altcanton-sync`'s own gate takes no `--all-targets`.
 
-- [ ] **Step 6: Walk §15's ten criteria and say where each is proved**
+- [ ] **Step 7: Walk §15's ten criteria and say where each is proved**
 
 Write the table into the PR body. Every row names a test or the demo step that proves it. A row with no evidence is a criterion this branch did not meet, and it says so rather than claiming it.
 
-- [ ] **Step 7: File the two issues this branch leaves open**
+- [ ] **Step 8: File the issues this branch leaves open**
 
 ```sh
 gh issue create --title "apply_sequenced has no production caller" --body "..."
@@ -2791,13 +3461,13 @@ gh issue create --title "A verdict for a root this participant never had pending
 
 **And check the four §20 gaps this branch inherits rather than closes.** Issue #105 (a verdict broadcasts party names), issue #74 (closed by Step 1's test), the locks a missing informee tree holds for ever, and the mediator identifier configured twice with nothing comparing the two. Each already has a home in §20; none needs a new issue.
 
-- [ ] **Step 8: Update the changelog and the handover**
+- [ ] **Step 9: Update the changelog and the handover**
 
 `CHANGELOG.md` gains one entry. **A documents-only PR skips the changelog; this one is not.** B2 changes behaviour on the wire, in the store's schema and in the demo.
 
 `HANDOVER.md` gets the sabotage table Step 3 produced, the six counts Step 4 measured with their commit, and what the next session should do.
 
-- [ ] **Step 9: Commit and open the PR**
+- [ ] **Step 10: Commit and open the PR**
 
 ```sh
 git add crates/altcanton-participant/tests/privacy.rs CHANGELOG.md HANDOVER.md
@@ -2819,22 +3489,48 @@ Then open the PR with `/pr-summary`, and review it with `/code-review` before me
 
 ---
 
+## What the review of 2026-09-06 changed
+
+**This plan was self-reviewed, declared ready, and opened as PR #109. Four fresh-context agents then read it against the tree and returned about sixty-three findings, nine of them blockers.** The record is here because the next plan in this repository will be written by somebody who needs to know that a self-review is not a substitute for one.
+
+**The nine blockers, and what each would have cost an executor.**
+
+| # | Found by | What |
+|---|---|---|
+| 1 | logic | The confirmation arm advanced no watermark, so every participant died at the second sequence of the first transaction |
+| 2 | code | Nothing implements `LedgerStore` for the Neo4j store, so §9's checks had no production store at all |
+| 3 | logic | `apply_loop.rs` and `submission_events.rs` spawn no mediator, so Task 5's red tests would hang rather than go green |
+| 4 | logic | `--component requires --listen`, so a recipient could hold none and would reject every view it received |
+| 5 | logic | `reject_everything` recorded a `Pending` under a live root, clobbering the first request — which this plan's own test asserts against |
+| 6 | consistency | Task 7's three-arm dispatch, the branch's central production code, was a five-word comment |
+| 7 | consistency | `Settled.discarded` was widened in a paragraph, leaving a contradicting code block and an unpropagated cascade |
+| 8 | consistency | Task 8 changed `wait_for_outcome`'s type and never showed `response_of` or the submit tail |
+| 9 | code | `///` doc comments on function parameters, twice — a hard rustc error |
+
+**Two decisions came out of it**, and the pilot took both on 2026-09-06: decision 4 on `--component`, and decision 5 on `[:ACTION {index}]`.
+
+**One finding was a hole in the mechanism rather than in the prose, and it is the one worth remembering.** `validate_envelope` takes `&dyn LedgerStore`. Every B1 caller was a test passing a `FakeStore`, so nothing revealed that no production type implements the trait. Three prose passes over this plan would not have found it; one `grep -rn 'impl LedgerStore for'` did. **A mechanism converges in code, not in prose** — the lesson this project already recorded, reproduced.
+
+**Five §16 assertions had no home**, against a self-review sentence claiming every one did: the two warnings, the lock freed by a rejected view, the failed write after an approve, and the participant that confirms nothing. **The claim was written in the same pass that added one §16 test**, which is how a self-review talks itself into a false total.
+
+**One test was a control wearing a doc comment.** The §19.14 accept test's body was character-for-character a passing test's, with the concession described only in prose. A passing assertion pins nothing, and the plan then cited it as a disposition. It is now two tests in two crates, and the addressing half is the half that means anything.
+
+---
+
 ## Self-review
 
-Run against the design, 2026-09-06.
+Re-run after the revision of 2026-09-06.
 
-**Design coverage.** §7.1's `SubscribeRequest` field is Task 2. §7.2's messages all had codecs before B2 and gain callers in Tasks 5, 7 and 8. §7.3 is Task 8. §8's twelve steps: 1 and 2 unchanged, 3 in Tasks 4 and 5, 4 and 5 in Task 5, 6 unchanged since PR #73, 7 and 8 in Task 7, 9 unchanged since PR #70, 10 unchanged, 11 in Tasks 6 and 8, 12 in Task 8. §11's warnings are Task 8. §12's interpreter shape is Task 7. §13 is Tasks 1 and 3. §14 is Task 9. §15 is Task 10 step 6. §16's paragraphs map to Tasks 2, 4, 7, 8 and 10.
+1. **Design coverage.** §7.1's `SubscribeRequest` field is Task 2. §7.3 is Task 8. §8's twelve steps: 1 and 2 unchanged, 3 in Tasks 4 and 5, 4 and 5 in Task 5, 6 unchanged since PR #73, 7 and 8 in Task 7, 9 unchanged since PR #70, 10 unchanged, 11 in Tasks 6 and 8, 12 in Task 8. §11's two warnings are Task 8. §12's interpreter shape is Task 7. §13 is Tasks 1 and 3. §14 is Task 9. §15 is Task 10 step 7, and criterion 2 gained a test in Task 9 step 4. §16's paragraphs map to Tasks 2, 4, 5, 7, 8, 9 and 10. §19's points 5, 10, 11, 14, 15, 16, 18 and 19 each name a task.
 
-**Two things §16 asks for that no task above adds, and both already exist.** `empty_deliveries_do_not_read_as_a_gap` is in `crates/altcanton-participant/tests/apply_loop.rs`, and the four delivery tests are in `crates/altcanton-sync/tests/sequencer_core.rs`. Task 2's call-site sweep touches both files and must leave their assertions alone.
+2. **What §16 asks for that this plan does not add, and why.** Two, and both are already built. `empty_deliveries_do_not_read_as_a_gap` is in `crates/altcanton-participant/tests/apply_loop.rs`; the four delivery tests are in `crates/altcanton-sync/tests/sequencer_core.rs`. §16's two fold assertions — a view failing check 7 keeps its subviews, one failing check 4 does not — are B1's, in `tests/confirm.rs`. **Task 2's and Task 7's call-site sweeps touch three of those files and must leave their assertions alone.**
 
-**§16's stalling test is Task 8 step 5.** An earlier draft of this plan left it out, on the argument that asserting an absence needs a bounded wait and a bounded wait goes flaky. That was a reason to write it differently, not a reason to skip it. Total sequencer order gives the deterministic form: a verdict for the tree's root can only follow the tree, so a marker submitted afterwards bounds the search without a sleep. **Every assertion §16 asks for now has a home in this plan.**
+3. **Placeholder scan.** Four steps name test bodies in prose rather than writing them: Task 7 step 1, Task 8 step 1, Task 9 step 4 and Task 10 step 1. Each states what the test asserts, which fixture shape it needs, and which existing file's helpers to copy. **They are specifications, not deferrals**, and each says to stop and ask rather than guess. Every production code block is now written in full — the dispatch that was a comment is Task 7 step 5.
 
-**The spike is not re-run anywhere in this plan.** It measured four things and all four are used: the corrected blast radius in the measurements table, the flag collision in Task 1, the startup check that already exists in `SyncConfig::parse` in Task 3, and the missing `ContractIndex` in Task 4. Task 9 cites its demo-refusal result rather than repeating it, and Task 2 turns that one-off measurement into a standing test.
+4. **Name and type consistency.** `Hash` is `altcanton_validation::hash::Hash` everywhere. `Pending.discarded` and `Settled.discarded` are both `Vec<ViewRejection>`, defined once in Task 7 and copied across in Task 8. The outcome channel is `(u64, ApplyOutcome)` through Task 7 and `(Hash, u64, ApplyOutcome)` from Task 8, and both tasks say so at the point of change.
 
-**Placeholder scan.** Three tasks name a test body as a comment rather than writing it: Task 7 step 1, Task 8 step 1 and Task 10 step 1. Each says in full what the test asserts, which fixture it builds from, and which existing file's helpers to copy. **An executor who cannot write those bodies from the surrounding paragraphs should stop and ask rather than guess** — that is the plan's own instruction, not a licence to improvise.
+5. **Execution shape.** Relay, and the header now states the chain rather than claiming every task consumes an earlier one. Tasks 1, 4 and 6 consume nothing; each is consumed later, which is why they stay in sequence.
 
-**Name and type consistency.** `Hash` is `altcanton_validation::hash::Hash` everywhere. `ViewVerdict` is `confirm`'s. `Settled.discarded` widens from `usize` to `Vec<ViewRejection>` in Task 8 step 4, and that widening is stated where it happens rather than left for the compiler to find.
+6. **Undisposed silences.** Six conceded gaps, each with a disposition. The subscribe check's sequence argument gets the issue Task 2 step 1 files. §19 point 14's one-row accept gets two tests, in Task 2 step 6 and Task 5 step 1. §19 point 15's audit accept gets the test in Task 8 step 1. `apply_sequenced` having no production caller gets an issue in Task 10 step 8, on decision 3. The `Transaction` node's `offset` meaning the verdict's sequence is recorded in `docs/demo-cypher.md` by Task 8. Decision 5's split meaning for `[:ACTION {index}]` is recorded there by Task 6.
 
-**Execution shape.** Every Consumes block names an earlier task. Relay is right, and swarm would fail: Task 3 calls Task 1's parser, Task 5 calls Task 4's index, and Tasks 7 and 8 share one struct.
-
-**Undisposed silences.** Four gaps this plan concedes, each with a disposition. The subscribe check's sequence argument gets the issue Task 2 step 1 files. §19's fourteenth point's one-row accept gets the test in Task 2 step 6. §19's fifteenth point's audit accept gets the test in Task 8 step 1. `apply_sequenced` having no production caller gets the issue in Task 10 step 7, on the pilot's decision 3.
+7. **What is still not proved.** The code blocks in this plan have not been compiled. They are written against signatures read at `4f24fc3` and verified once by an agent whose whole lens was that; the compiler is still the first thing that checks them. **Treat every block as precise intent rather than as tested code.**
