@@ -2193,8 +2193,9 @@ section still blocks implementation.
 
     **Deferred rather than refused: per-view expected counts in the verdict.** A count per view
     hash would let a participant check the arithmetic in full while naming no party. It catches a
-    mediator that miscounts and not a dishonest one, which authors the counts too. It owes an
-    issue; this point records a decision, not a tracked item.
+    mediator that miscounts and not a dishonest one, which authors the counts too. **Issue #106
+    tracks it**, and records that it is worth doing after #105 rather than before, because #105 may
+    change the verdict's delivery model and with it this trade.
 
 16. **The word is "drop", not "reap". The pilot chose this on 2026-09-06.** The rule against a
     metaphor for an abstract thing decides it: removing an entry from a list is not a harvest. The
@@ -2285,8 +2286,8 @@ these are what those decisions leave standing. None blocks the rest of B2.
   confirmed which views of every transaction, including subscribers with no part in it and views
   §6.5 deliberately withheld. **This is not the §19.1 metadata leak**, which is a transaction
   count carrying no party's data. §11's audit reads `counted`, so the field cannot simply go.
-  **This is the largest undisposed gap in the document** and it wants an issue of its own, not a
-  paragraph. It predates the amendment; the amendment is only what found it.
+  **Issue #105 tracks it**, with the three candidate fixes and why none is a one-line change. It
+  predates the amendment; the amendment is only what found it.
 
 - **A request whose informee tree never reaches the mediator holds every recipient's locks for
   ever.** No aggregation starts, so neither deadline applies. A submitter that simply omits the
