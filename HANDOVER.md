@@ -9,8 +9,9 @@ this file is short.
 
 ## Where this stands right now — 2026-09-06
 
-**`main` is at `5a5837d`. No pull request is open. 32 issues are open.** Both counts come from
-`gh` on 2026-09-06. **PR #104 merged and closed #78, so nothing is owed before B2.**
+**`main` is at `5a5837d`. No pull request is open. 34 issues are open.** Both counts come from
+`gh` on 2026-09-06. **PR #104 merged and closed #78, so nothing is owed before B2.** #105 and #106
+were filed by this session and are the design's two conceded gaps.
 
 **This session wrote no code.** It merged #104, scoped B2 against the 3d design, and amended that
 design over three passes. **B2 is scoped and not planned.**
@@ -87,9 +88,7 @@ an issue of its own.**
 **Three. Gyorgy owns all three.**
 
 1. **Open the PR for `feature/3d-b2-design`?** Four commits, design only.
-2. **File the two issues the design now owes** — the verdict's party-name broadcast, and point
-   15's deferred per-view counts.
-3. **Spike or plan next?** The design recommends a spike, because both review rounds found their
+2. **Spike or plan next?** The design recommends a spike, because both review rounds found their
    real defects in the code.
 
 ## Loose ends
@@ -116,8 +115,7 @@ open until B2 measures that the plaintext broadcast stopped.**
 
 **A spike comes before the plan**, on the evidence of this session.
 
-**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
-#62, #63, #68, #71, #74, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.
+**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61, #62, #63, #68, #71, #74, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96, #105, #106.
 
 ## What not to relearn
 
