@@ -584,7 +584,7 @@ Then update every call site. **The rows below are the whole population** — eve
 | `altcanton-participant/tests/submission_events.rs:65,96` | the same two changes |
 | `altcanton-participant/src/main.rs:92` | `run::subscribe(&mut c, &cfg.id, &cfg.parties)` |
 | `altcanton-participant/src/main.rs:146` | `SubscribeRequest { subscriber: cfg.id.clone(), parties: cfg.parties.clone() }` |
-| `altcanton-participant/examples/demo_layer3.rs:440,464,596,597` | Task 9 rewrites this file; make it compile here with `Topology::parse("alice=alice-node,bob=bob-node").unwrap()` and the two declarations |
+| `altcanton-participant/examples/demo_layer3.rs:440,596,597` | Task 9 rewrites this file; make it compile here with `Topology::parse("alice=alice-node,bob=bob-node").unwrap()` and the two declarations. **`:464` is `SubmissionService::new` and belongs to Task 5**, not here |
 
 **Every test node above declares the row its map gives it.** A test that declares nothing also passes, so declaring the real row is what keeps these fourteen sites honest rather than merely compiling.
 
@@ -1043,7 +1043,7 @@ fn an_exercise_on(target: &str) -> Transaction {
 /// rather than guessing an empty set.
 #[tokio::test]
 async fn a_transaction_exercising_a_held_contract_decomposes() {
-    let (_c, store) = start().await;
+    let (_c, store) = start_store().await;
     commit_a_create(&store, "c0").await;
     let tx = an_exercise_on("c0");
 
@@ -1066,7 +1066,7 @@ async fn a_transaction_exercising_a_held_contract_decomposes() {
 /// on that contract's behalf and no check anywhere would notice.
 #[tokio::test]
 async fn a_transaction_exercising_a_contract_the_store_does_not_hold_fails_and_names_it() {
-    let (_c, store) = start().await;
+    let (_c, store) = start_store().await;
     let tx = an_exercise_on("missing-one");
 
     let err = contract_index(&store.inner, &tx).await.unwrap_err();
@@ -1080,7 +1080,7 @@ async fn a_transaction_exercising_a_contract_the_store_does_not_hold_fails_and_n
 /// this store proves, holding nothing at all.
 #[tokio::test]
 async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
-    let (_c, store) = start().await;
+    let (_c, store) = start_store().await;
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
@@ -1545,7 +1545,7 @@ pub struct SubmissionService {
 }
 ```
 
-Replace the submit block at lines 255 to 273 with:
+Replace the submit block at `submission.rs:255-274` with:
 
 ```rust
             // §8's third step: build the index this decomposition needs. It
@@ -1583,6 +1583,8 @@ Replace the submit block at lines 255 to 273 with:
             let outcome = wait_for_outcome(&mut rx, sequence).await?;
             Ok(Response::new(response_of(sequence, outcome)))
 ```
+
+**`Envelope` leaves `submission.rs`'s imports with the broadcast.** Line 54 imports it, and line 265 is its only use — the very line this step replaces, because `confirmation_request` builds the envelopes now. Drop `Envelope` from that `use`; keep `codec`, which `args_of` still needs.
 
 Update the four `SubmissionService::new` call sites: `src/main.rs:107`, `examples/demo_layer3.rs:464` (through `start_submission`'s own signature), `tests/apply_loop.rs:248` and `tests/submission_events.rs:104`. Each passes a `Topology` and a mediator name. The two test sites pass `Topology::parse("alice=p1").unwrap()` and `"mediator"`.
 
@@ -1688,7 +1690,7 @@ fn a_create_action(cid: &str) -> Action {
 }
 ```
 
-and uses `start()` and `count_label(&store, "Created")` in place of the `start_store()` and `count()` the tests below name. **Check each import the two new helpers need is already at the top of the file** — `Action`, `Create`, `ContractId`, `CodeRef`, `NonEmpty`, `PartyId` and `fm!` — and add whatever is missing.
+The tests below already call `start()` and `count_label(&store, "Created")`, which are the file's real helpers. **`start_store` is `tests/apply_loop.rs`'s name and `tests/request_index.rs`'s, not this file's** — the two are easy to confuse, and an earlier draft of this plan called the wrong one here. **Check each import the two new helpers need is already at the top of the file** — `Action`, `Create`, `ContractId`, `CodeRef`, `NonEmpty`, `PartyId` and `fm!` — and add whatever is missing.
 
 ```rust
 /// §19 point 10. The participant's node carries the root hash, and it carries
@@ -1980,7 +1982,7 @@ This task changes the store's shape twice, and `docs/demo-cypher.md` records tha
   apart deliberately: this node's writer never learns the submission seed.
 ```
 
-And the `ACTION` edge, wherever the file describes its `index` — `docs/demo-cypher.md:70` and the comparison table at `:251`:
+And the `ACTION` edge, wherever the file describes its `index`. Measured at `dc1f4f0`: the summary line is `docs/demo-cypher.md:70`, the comparison table row is `:251`, and **the sentence that actually claims pruning never renumbers the index is `:303-306`** — that one is the one that becomes false, and it appears once:
 
 ```markdown
 - `(:Transaction)-[:ACTION {index}]->(event)` — root actions of a transaction. **`index` means
@@ -2053,7 +2055,7 @@ Section 11 and section 19 point 10 of the 3d design.
 #### Four things the review of 2026-09-06 found, and this task now carries
 
 1. **`validate_envelope` takes `&dyn LedgerStore`, and nothing implements that for the Neo4j store.** Measured: `grep -rn 'impl LedgerStore for' crates/*/src/*.rs` returns `SnapshotStore`, `ContractIndex`, `LayeredStore`, `InMemoryContracts` and test fakes — **no `Neo4jStore` and no `ParticipantStore`.** B1's checks worked because every caller was a test passing a `FakeStore`. **The production path must prefetch a `SnapshotStore` first**, which is what Step 3 adds.
-2. **The confirmation arm must advance the watermark.** `check_watermark` (`pipeline.rs:230`) treats `seq > applied + 1` as an unrecoverable gap and stops the node. A request delivered at sequence R that neither applies nor skips leaves the watermark at R−1, and the next delivery at R+1 then trips the gap check. **Every participant would die at the second sequence of the first transaction**, both demo nodes included.
+2. **The confirmation arm must advance the watermark.** `check_watermark` (`pipeline.rs:218`, whose gap guard is `:230`) treats `seq > applied + 1` as an unrecoverable gap and stops the node. A request delivered at sequence R that neither applies nor skips leaves the watermark at R−1, and the next delivery at R+1 then trips the gap check. **Every participant would die at the second sequence of the first transaction**, both demo nodes included.
 3. **The dispatch needs a discriminator, and decoding order is not one.** A reject `Verdict` with `approve: false` and `reason: None` omits fields 2 and 3 under proto3, leaving field 1 (`bytes root_hash`, 32 bytes) and field 4 (a repeated message). `ViewEnvelope` has the same wire types at both positions, so such a verdict can decode as an envelope. **`msg.sender` is the discriminator**: the mediator submits every verdict under its own configured identifier, and `mediator::run` already tells its own traffic apart the same way.
 4. **`Pending.discarded` is a `Vec<ViewRejection>` and not a count.** §11 requires one warning per discarded view **naming that view's failed gate**, and a count cannot name a gate.
 
@@ -2177,7 +2179,7 @@ Add to `crates/altcanton-view/src/pipeline.rs`, beside `apply_views`:
 pub async fn snapshot_for_subtrees(
     store: &ParticipantStore,
     subtrees: &[Action],
-) -> Result<SnapshotStore, StoreError> {
+) -> Result<altcanton_store::SnapshotStore, StoreError> {
     // A shell transaction, so `referenced_existing` serves both paths rather
     // than gaining a second copy that can drift. The seed and the submitters
     // are unread: `referenced_existing` walks the roots alone.
@@ -2190,7 +2192,9 @@ pub async fn snapshot_for_subtrees(
 }
 ```
 
-Export it from `crates/altcanton-view/src/lib.rs` beside `apply_views`. `SnapshotStore` is already re-exported by `altcanton-store` and reachable as `altcanton_store::SnapshotStore`.
+Export it from `crates/altcanton-view/src/lib.rs` beside `apply_views`.
+
+**Write `altcanton_store::SnapshotStore` in full, and do not add an import.** `pipeline.rs` never brings that type into scope unqualified — `write_projection:294` and `link_target_if_held:418` both spell it out — and a bare `SnapshotStore` here would not resolve. Match the file.
 
 - [ ] **Step 4: Write the state machine**
 
@@ -2435,7 +2439,28 @@ pub async fn apply_stream(
 ) -> Result<(), BoxError>
 ```
 
-Inside the worker, replace the payload match at `run.rs:112-201` with:
+**Fix the imports first, or the crate gains two warnings against a zero-new-warnings gate.** `run.rs:13-15` is the whole import block today:
+
+```rust
+use altcanton_model::PartyId;
+use altcanton_proto::{codec, SequencerClient, SubscribeRequest};
+use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
+```
+
+`codec` is used only at `:130` and `apply_sequenced` only at `:131`, and this rewrite deletes both lines. Replace the three with:
+
+```rust
+use altcanton_execution::interp::Interpreter;
+use altcanton_model::PartyId;
+use altcanton_proto::confirmation::{decode_verdict_bytes, decode_view_envelope_bytes,
+    encode_confirmation_response_bytes};
+use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
+use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
+use crate::apply::ApplyState;
+use std::collections::BTreeSet;
+```
+
+Then, inside the worker, replace the payload match at `run.rs:112-201` with:
 
 ```rust
                 // §7.1 delivers every sequence to every subscriber, carrying
@@ -2494,8 +2519,13 @@ Inside the worker, replace the payload match at `run.rs:112-201` with:
                     // it under `reassembly`.
                     let subtrees: Vec<altcanton_model::transaction::Action> =
                         decoded.tops.iter().filter_map(|t| t.view.subtree().ok()).collect();
-                    let snapshot =
-                        altcanton_view::snapshot_for_subtrees(&store, &subtrees).await?;
+                    // **`map_err`, not `?`.** The worker's error type is
+                    // `String` — `run.rs:171` returns `format!(...)` — and no
+                    // `From<StoreError> for String` exists, so a bare `?` on a
+                    // `Result<_, StoreError>` does not compile.
+                    let snapshot = altcanton_view::snapshot_for_subtrees(&store, &subtrees)
+                        .await
+                        .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
                     // `Interpreter` is not `Send`: it holds `Rc`s. Building it
                     // and dropping it with no await in between is what keeps
                     // that legal, and `block_in_place` gives that shape —
@@ -2535,7 +2565,7 @@ Inside the worker, replace the payload match at `run.rs:112-201` with:
                 // is the line that does it.** A confirmation request neither
                 // applies nor skips on its own, so without this the next
                 // delivery reads as a hole and `check_watermark` stops the
-                // node — measured against `pipeline.rs:230`. Task 8's verdict
+                // node — measured against the guard at `pipeline.rs:230`. Task 8's verdict
                 // arm writes through `apply_views`, which moves it instead.
                 let _ = handled;
                 skip(&store, &id, msg.sequence).await?;
@@ -2543,7 +2573,21 @@ Inside the worker, replace the payload match at `run.rs:112-201` with:
 
 **`state` is an `ApplyState` the worker owns**, declared beside `store` before the `while let` loop. It is not shared: the worker is one serial task, which is what makes check-then-lock free of races.
 
-Update `crates/altcanton-participant/src/main.rs:95` and the eight test call sites Task 2 already touched — `apply_loop.rs:73,110,159,244`, `apply_events.rs:113`, `submission_events.rs:96` and `demo_layer3.rs:596,597`. **Each now needs a mediator name, a components list and a sequencer client.** The test sites pass `"mediator"`, `vec![("counter".into(), COUNTER_WASM.into())]` and a client on the same address they already connect to.
+**`block_in_place` panics on a current-thread runtime, and this puts one in the apply loop for the first time.** It lived only in the submission service before, which tonic serves on a multi-thread runtime. Measured at `4f24fc3`: `crates/altcanton-participant/tests/apply_loop.rs:65` is a bare `#[tokio::test]`, which is `current_thread`, while `:103`, `:152` and `:323` already carry `flavor = "multi_thread"`.
+
+**So every test that drives `apply_stream` to the point of decoding a view envelope must be `#[tokio::test(flavor = "multi_thread")]`.** Check each one as you update its call site, and change the flavor where it is missing. A test that gets this wrong fails with a panic reading `can call blocking only when running on the multi-threaded runtime`, which names neither this plan nor the envelope that reached it.
+
+Update every `apply_stream` call site. **These are not the `run::subscribe` lines** — a different symbol with different sites, which is the mistake §19's fourteenth point already made once. Measured at `dc1f4f0` with `git grep -n -F 'apply_stream(' -- crates`:
+
+| File | Line |
+|---|---|
+| `crates/altcanton-participant/src/main.rs` | 95 |
+| `crates/altcanton-participant/tests/apply_loop.rs` | 75, 111, 160, 245 |
+| `crates/altcanton-participant/tests/apply_events.rs` | 114 |
+| `crates/altcanton-participant/tests/submission_events.rs` | 97 |
+| `crates/altcanton-participant/examples/demo_layer3.rs` | 616, 623 |
+
+**Each now needs a mediator name, a components list and a sequencer client.** The test sites pass `"mediator"`, `vec![("counter".into(), COUNTER_WASM.into())]` and a client on the address they already connect to.
 
 - [ ] **Step 6: Run them, watch them pass**
 
@@ -3035,7 +3079,19 @@ async fn start_sequencer() -> String {
 }
 ```
 
+**Neither file imports what this needs.** Add to both:
+
+```rust
+use altcanton_model::Topology;
+use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::mediator;
+```
+
+`altcanton-sync` is already a dev-dependency of `altcanton-participant`, so no manifest changes. `SequencerHandle` and `SequencerService` are imported in both files today.
+
 **Not every test in those files needs a mediator, and adding one to all of them is still right.** A mediator with no tree to aggregate does nothing, and two spawn functions in one file is how the two drift apart.
+
+**Both files also gain multi-thread flavours where they lack them**, per Task 7 Step 5: `apply_loop.rs:65` is a bare `#[tokio::test]`, and any test there that now reaches a view envelope hits `block_in_place` on a current-thread runtime.
 
 - [ ] **Step 6: Pin the stall, and pin it without a sleep**
 
