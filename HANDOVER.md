@@ -13,7 +13,7 @@ this file is short.
 design over three passes, opened a pull request for the amendment, and filed two issues.
 **B2 is scoped and not planned. A spike comes before `plan`, and this file scopes it below.**
 
-The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`. **Ten commits, and PR #107.**
+The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`, and it is **PR #107**.
 Measured 2026-09-06.
 
 - `65335b4`, `83e1172`, `97f160a`, `aa080fa`, `bf9bba6` — handover updates, one per step of the work.
@@ -49,8 +49,9 @@ work. §16 asserted a rejected view keeps its subviews, against §11's fold.
 
 Each number names the day it was taken and the command that produced it.
 
-- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `bf9bba6`, ten commits ahead,
-  in sync with the remote, working tree clean.** From `git` on 2026-09-06.
+- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `86b15ed`, eleven commits
+  ahead, in sync with the remote, working tree clean.** From `git` on 2026-09-06, counted after
+  the commit that wrote this line — which is why the count moves if you re-measure before reading.
 - **PR #107 is open and `MERGEABLE`. It is the only open pull request. 34 issues are open.** From
   `gh` on 2026-09-06.
 - **The 3d design is 2348 lines. §19 holds 18 points and §20 holds six open gaps.** The branch
