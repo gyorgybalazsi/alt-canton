@@ -71,8 +71,9 @@ line contradicting §11's fold.
 
 **§20 carries six open gaps.** The largest is pre-existing: **a verdict broadcasts
 `CountedResponse` party names to every subscriber**, so everyone learns which parties confirmed
-which views of every transaction. §11's audit reads that field, so it cannot simply go. **It wants
-an issue of its own.**
+which views of every transaction. §11's audit reads that field, so it cannot simply go. **Issue
+#105 tracks it**, with three candidate fixes and why none is a one-line change. **#106 tracks**
+point 15's deferred per-view counts, and says it should follow #105 rather than precede it.
 
 ## Current measured state
 
