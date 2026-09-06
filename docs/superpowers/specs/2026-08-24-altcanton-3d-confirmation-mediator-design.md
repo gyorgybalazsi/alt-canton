@@ -737,7 +737,9 @@ repository consumes the interface, so the change is an ordinary edit.
 1. A client calls `SubmitCommands` on its participant, unchanged from 3c.
 2. The participant interprets the commands against its own store and produces a transaction,
    unchanged from 3c.
-3. The participant decomposes that transaction into a view tree, per §6.
+3. The participant decomposes that transaction into a view tree, per §6. **It first builds the
+   `ContractIndex` that decomposition needs, reading each input contract from its own store**, per
+   §19's nineteenth point. Nothing in production builds one today.
 4. The participant builds a confirmation request: an informee tree for the mediator, plus one
    envelope per recipient participant. **It resolves a recipient through its own configured
    party map**, per §19's fourteenth point. **Every informee must resolve, plain as well as
@@ -1250,6 +1252,10 @@ rather than assuming it. And the first run after a fixture rebuild pays the cold
 **The synchronizer gains four settings.** The party-to-participant map, the deadline's
 sequence offset, the deadline's wall-clock backstop, and the mediator's recipient identifier.
 
+**The map's flag is `--party-map`, in both binaries.** §19's fourteenth point renames the
+synchronizer's `--parties` to it. The participant's `--parties` already names the parties that
+node hosts, so the old name served two concepts.
+
 **The mediator's identifier is configuration and not a constant.** A submitter addresses the
 informee tree to it and the mediator subscribes under it, so one misspelling between the two
 sends every informee tree nowhere and every transaction to a timeout. §7.1 says why the
@@ -1266,9 +1272,9 @@ exchanged no configuration: a participant subscribed by identifier, and
 chose it on 2026-09-06.** §19's fourteenth point carries the design.
 
 **The participant gains two settings and declares neither.** What it declares is `--parties`,
-which it already had. It takes the same
-party-to-participant map the synchronizer takes, and the mediator's identifier, both from its own
-configuration. It declares its hosted parties when it subscribes, and the synchronizer refuses a
+which it already had and which still names the parties it hosts. It takes `--party-map`, the same
+party-to-participant map the synchronizer takes, and `--mediator`, the mediator's identifier, both
+from its own configuration. It declares its hosted parties when it subscribes, and the synchronizer refuses a
 subscription whose declared set does not match what its own map assigns that identifier.
 
 **The map still travels by configuration and not on the wire**, so it is written twice and checked
@@ -1301,8 +1307,13 @@ report.
 `demo_layer3.rs` builds `SequencerHandle::spawn(1024)` and `SequencerService::new(handle)` with no
 configuration at all, and its participants subscribe through `run::subscribe`, which sends an
 identifier alone. §19's fourteenth point makes both of those a refusal on the first B2 run. The
-demo declares alice and bob once and derives the synchronizer's map and each participant's
+demo declares alice and bob once and derives both nodes' `--party-map` and each participant's
 `--parties` from that declaration, which is what §13 asks for.
+
+**A spike measured that refusal on 2026-09-06.** Given the map, the demo starts, both nodes
+subscribe, and all five transactions commit. Given a map that places alice on bob's node, the demo
+exits 1 at subscribe and names the disagreement. So this paragraph states a measured behaviour
+rather than a prediction.
 
 **The fifth transaction changes its reason, and the narration states the old one.** The demo
 archives one contract twice. Layer 1 rejects the replay at apply time today, and the line says so.
@@ -1370,6 +1381,13 @@ per batch (`one_sequence_covers_a_whole_batch`), a recipient receives only its o
 nothing in a sequence still receives that sequence with an empty envelope list
 (`a_subscriber_addressed_nothing_still_receives_the_sequence`), and an empty recipient list
 reaches every subscriber (`an_empty_recipient_list_reaches_every_subscriber`).
+
+**The submitter's contract index.** A transaction exercising a contract this participant's store
+holds, asserted to decompose. One exercising a contract the store does not hold, asserted to fail
+before submitting, naming the contract. One whose exercise targets a contract the same transaction
+creates, asserted to decompose without the store being read for that target. The three cover
+§19's nineteenth point. The second one matters most. An index built by skipping a missing row
+decomposes against a contract nobody holds.
 
 **Declared parties.** A participant declaring a party the synchronizer's map assigns to another
 participant, asserted refused at subscribe. One declaring a subset of its own mapped parties,
@@ -2175,10 +2193,56 @@ section still blocks implementation.
     rule. §10 checks confirming parties alone, so a plain informee the map cannot place would
     receive nothing while the transaction committed, and no check anywhere would notice.
 
-    **Blast radius**, measured on 2026-09-06 with `grep -rn` over `crates/*/src`, `crates/*/tests`
-    and `crates/*/examples`: `SequencerService::new` has 8 call sites and `SubscribeRequest`
-    literals number 8. Putting the check in the service rather than the actor leaves
-    `SequencerHandle::spawn`'s 22 sites and `subscribe`'s 28 untouched.
+    **The participant's map flag is `--party-map`, and the synchronizer's `--parties` is renamed
+    to match. The pilot chose this on 2026-09-06, after a spike found the collision.** This point
+    said the participant takes the same map the synchronizer takes. The synchronizer spells that
+    map `--parties`. The participant's `--parties` already names the parties it hosts, so one name
+    served two concepts.
+
+    **The rename lands in two files.** `altcanton-sync/src/config.rs` carries three of its lines
+    and `altcanton-sync/tests/config.rs` carries seven, measured at `5a5837d`. Neither the justfile
+    nor the demo passes the flag. The participant then reads `--parties` for its hosted set and
+    `--party-map` for the map, and the synchronizer reads `--party-map` for the same map.
+
+    **Three plans name the old flag and stay as they are.** `git grep -l SyncConfig::parse` finds
+    them under `docs/superpowers/plans/`, at `5a5837d`. A plan records work already done and goes
+    stale by design, so editing one would misrepresent what that work built.
+
+    **Refused: renaming the participant's `--parties` to `--hosted`.** It matches this point's
+    original wording, and it moves a flag 3a introduced and 3b made load-bearing. It reaches three files and twelve lines. The
+    synchronizer's flag reaches two files and ten, so it is the cheaper move as well as the safer
+    one.
+
+    **Refused: leaving the asymmetry.** The participant would take `--party-map` while the
+    synchronizer kept `--parties` for the same map. Nothing breaks. One concept then carries two
+    names across two binaries, against this design's own rule that one term serves one concept.
+
+    **The startup check this point asks for already exists.** `SyncConfig::parse` refuses a
+    `--mediator` value equal to a participant name, and it has since PR #70. The participant needs
+    its own copy of that check, because it now holds a map of its own.
+
+    **Blast radius, corrected by the spike of 2026-09-06.** The first measurement counted two
+    symbols and missed two. `SequencerService::new` has 8 call sites and `SubscribeRequest`
+    literals number 8, both as first stated. **`altcanton_participant::run::subscribe` has 9, and
+    `SubmissionService::new` has 4.** All four counts come from `git grep` over `crates/*/src`,
+    `crates/*/tests` and `crates/*/examples` at `5a5837d`.
+
+    **The two missed symbols are missed for two different reasons.** `run::subscribe` is not
+    `SequencerHandle::subscribe`. This point named the actor's method and said its 28 sites stay
+    untouched, which still holds. `run::subscribe` is the function that builds the literal, so it
+    takes a `parties` argument and its 9 callers pass one. `SubmissionService::new` was missed
+    because this point measured the declaration alone. The submitter needs the map as well, so
+    that service takes the map and the mediator's identifier.
+
+    **Putting the check in the service rather than the actor still leaves `SequencerHandle::spawn`'s
+    22 sites and `SequencerHandle::subscribe`'s 28 untouched.**
+
+    **A spike ran this point end to end on 2026-09-06, and nothing in it contradicted the design.**
+    Six tests drive the check over a real gRPC service. Two sabotages measure those tests. Deleting the set
+    comparison reddens three of the six. Comparing the declared set against the assigned set as
+    lists reddens exactly one test, the one that writes a node's parties in two orders.
+    The demo starts, both nodes subscribe, and all five transactions commit. With the map placing
+    alice on bob-node, the demo exits 1 at subscribe and names the disagreement.
 
 15. **The verdict audit is partial, and the gap is an accept. The pilot chose this on
     2026-09-06.** An earlier revision of §11 said the participant recomputes §10's rule over the
@@ -2239,8 +2303,10 @@ section still blocks implementation.
     supervisor restarts.
 
     **Nothing in the sequencer changes.** The withdrawal is what keeps `SequencerHandle::spawn`
-    and its 22 call sites, `subscribe`'s 28, and `Subscriber`'s single channel type exactly as
-    they are.
+    and its 22 call sites, `SequencerHandle::subscribe`'s 28, and `Subscriber`'s single channel
+    type exactly as they are. **The name is written in full here deliberately**: §19's fourteenth
+    point undercounted its own blast radius by reading the same shorthand as
+    `altcanton_participant::run::subscribe`.
 
 18. **A participant whose store fails during validation answers for no view. The pilot chose this
     on 2026-09-06.** `validate_envelope` (`crates/altcanton-participant/src/confirm.rs`) builds one
@@ -2269,6 +2335,36 @@ section still blocks implementation.
     **This is what the code already does**, so the decision records a behaviour rather than
     changing one. It is recorded because no production caller exists yet, and the next person to
     write one would otherwise have to re-derive it.
+
+19. **The submitter builds its own `ContractIndex`, reading each input contract from its own
+    store. The spike of 2026-09-06 found the gap, and the pilot closed it the same day.** §8's
+    fourth step has the submitter decompose the transaction. `decompose` takes a `ContractIndex`
+    and nothing in production builds one: every caller today is a test that fills it by hand.
+
+    **The store already answers the question.** `Neo4jStore::resolve_contract` returns a code ref,
+    the create arguments, the signatories and the observers. Those are every field `InputContract`
+    holds. The submitter walks the transaction's preorder, collects each exercise and fetch target
+    the transaction does not itself create, and reads one row per target.
+
+    **A missing row is a fault, not an absent entry.** `require_inputs` (`decompose.rs:116`)
+    answers `MissingInput` for a target the index cannot place. **That guard is the only thing that catches it.**
+    `ContractIndex`'s own `LedgerStore` arm (`view.rs:123`) is the reason. For an id it does not
+    hold, it answers `Ok` with an empty signatory list and an empty observer list. Nothing
+    downstream errors.
+
+    **So a submitter that skipped a missing target would build a view that omits that contract's
+    stakeholders.** `action_roles` would read the empty answer and record no informee for it. The view would then address
+    nobody on that contract's behalf. §9's checks run at the recipient, and a recipient never
+    receives the envelope it was left out of.
+
+    **Only the targets it does not create.** A transaction's own creates reach `decompose` through
+    the tree, and `require_inputs` skips a target the transaction creates locally. Reading those
+    from the store would fail, because the store has never heard of them.
+
+    **The gap is a function and not a missing capability**, which is why this point closes rather
+    than defers it. The spike wrote it in about thirty lines and addressed five real submissions
+    against a real store. B2's plan carries it as a task of its own. §8's fourth step does not
+    mention it, so a plan written from §8 alone would omit it.
 
 ---
 
