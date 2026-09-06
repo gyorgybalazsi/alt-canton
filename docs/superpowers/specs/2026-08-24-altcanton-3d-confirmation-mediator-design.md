@@ -18,7 +18,7 @@ outright, and §19's fourteenth point gained the accept its check cannot close.
 `tokio::spawn`, an optional flag, a truncated `counted` list. §20's note about a gap-finding pass
 applies to this amendment too, and the remaining questions want a spike rather than a fourth round.
 
-§19 gains points 14 to 17, and §3A, §7.1, §7.2, §8, §10, §11, §13, §14, §15, §16, §18 and §20
+§19 gains points 14 to 18, and §3A, §7.1, §7.2, §8, §10, §11, §13, §14, §15, §16, §18 and §20
 change with them. **Every code reference added by this amendment was read at `5a5837d`**, the
 merge of PR #104, not at the baseline below.
 
@@ -1193,6 +1193,11 @@ aggregation starts, so neither §13's sequence deadline nor its wall-clock backs
 participant — is the only one that applies. §19's seventeenth point records why B2 builds no
 second answer, and §20 carries the gap.
 
+**A store failure during validation sends nothing at all.** `validate_envelope` propagates the
+`StoreError` and discards the verdicts it had already computed for earlier top views. The
+participant answers the mediator for no view of that request, and stops. §19's eighteenth point
+carries the decision and the alternative it refuses.
+
 **A failed write after an approve stops the apply loop.** The node is behind a transaction
 the network committed, and live-only delivery gives it no way to catch up. Stopping matches
 how the loop already treats a store error, and it shows a supervisor a dead node rather than
@@ -2236,6 +2241,34 @@ section still blocks implementation.
     **Nothing in the sequencer changes.** The withdrawal is what keeps `SequencerHandle::spawn`
     and its 22 call sites, `subscribe`'s 28, and `Subscriber`'s single channel type exactly as
     they are.
+
+18. **A participant whose store fails during validation answers for no view. The pilot chose this
+    on 2026-09-06.** `validate_envelope` (`crates/altcanton-participant/src/confirm.rs`) builds one
+    verdict per view as it walks the tops. A `StoreError` from any check leaves through `?` at
+    `confirm.rs:78` and the verdicts already computed for earlier tops go with it. The question was
+    whether the mediator should see those earlier answers or see nothing. **It sees nothing.**
+
+    **A partial answer would be a vote the participant cannot stand behind.** An approve tells the
+    mediator this participant validated the view. A participant that approved the first two tops
+    and never reached the third has not validated the request, and §10 counts its approves all the
+    same. The views it never checked are exactly the ones that might have rejected.
+
+    **There is nothing to reject with either.** Nothing conflicted and nothing failed a check; the
+    store broke. §19's eighth point already refuses turning that local fault into a rejection, and
+    `reason.rs` holds sixteen codes of which none names a store — measured 2026-09-06.
+
+    **So the participant is silent, and the mediator times it out.** §13's deadline settles the
+    request and the verdict blames the recipient's silence. **That attribution is accurate here**,
+    unlike the case §19's eighth point was written about: this recipient really did say nothing.
+
+    **Refused: a "cannot validate" signal to the mediator.** It would settle the request faster
+    than a deadline. It needs a new wire message or a seventeenth reason code, and §19's eighth
+    point refuses exactly that — a local fault does not belong on the wire, where the mediator
+    aggregates it and a submitter reads it.
+
+    **This is what the code already does**, so the decision records a behaviour rather than
+    changing one. It is recorded because no production caller exists yet, and the next person to
+    write one would otherwise have to re-derive it.
 
 ---
 
