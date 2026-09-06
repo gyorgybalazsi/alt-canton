@@ -9,34 +9,33 @@ this file is short.
 
 ## What this session did
 
-**It wrote no code.** It merged one pull request, scoped PR B2 against the 3d design, and amended
-that design over three passes. **B2 is scoped and not planned.**
+**It wrote no code.** It merged one pull request, scoped PR B2 against the 3d design, amended that
+design over three passes, opened a pull request for the amendment, and filed two issues.
+**B2 is scoped and not planned. A spike comes before `plan`, and this file scopes it below.**
 
-The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`. Eight commits, measured
-2026-09-06.
+The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`. **Ten commits, and PR #107.**
+Measured 2026-09-06.
 
-- `65335b4` — the handover for the first amendment.
+- `65335b4`, `83e1172`, `97f160a`, `aa080fa`, `bf9bba6` — handover updates, one per step of the work.
 - `079f254` — the first amendment. **Superseded. Do not read it as current.**
 - `b045b31` — the rewrite, after a review found fourteen defects in `079f254`.
 - `7b11f49` — the second-round fixes, after a review of the rewrite found two broken mechanisms.
-- `83e1172` — the handover for the rewrite.
 - `7f9911c` — the two conceded gaps gain their issue numbers.
-- `97f160a`, `aa080fa` — the handover records those two issues.
+- `ecf514a` — §19's eighteenth point, settling the last open design question.
 
 Before the branch, `5a5837d` merged PR #104 to `main`, closing issue #78.
 
-**§19 of the 3d design gains four points**, numbered 14 to 17. Gyorgy decided each one on
-2026-09-06.
+**§19 grows from 13 points to 18.** Gyorgy decided each new one on 2026-09-06.
 
 - **14 — the participant reads the party map from its own configuration** and declares its hosted
-  parties when it subscribes. The synchronizer refuses a declaration that disagrees with its own
-  map. A `Topology` RPC returning the map was designed and refused twice over: it hands the whole
-  map to any caller, and it makes a participant trust the synchronizer for routing.
-- **15 — the verdict audit is partial**, with a named accept and a test that proves it is an
-  accept.
+  parties when it subscribes. A `Topology` RPC returning the map was designed and refused: it hands
+  the whole map to any caller, and it makes a participant trust the synchronizer for routing.
+- **15 — the verdict audit is partial**, with a named accept and a test that pins it.
 - **16 — the word is "drop", not "reap".**
-- **17 — withdrawn.** It made the mediator undroppable and stopped the synchronizer on a failed
-  delivery to it. §10 already accepts that fault.
+- **17 — withdrawn.** It stopped the synchronizer on a failed delivery to the mediator, and "stop
+  the synchronizer" had no mechanism behind it.
+- **18 — a participant whose store fails mid-validation answers for no view.** It records what the
+  code already does.
 
 **Nine other defects are fixed**, five of them older than this session. §7.2 kept a full-audit
 claim point 15 withdrew. §11 and §18.1 said "eight checks" where §9 has nine. §3A said none of the
@@ -44,68 +43,60 @@ eight had a caller. §16's reason-code tally read fifteen against a sixteen-row 
 criterion denied the divulgence §6.5 requires. §10 claimed an early reject saves interpretation
 work. §16 asserted a rejected view keeps its subviews, against §11's fold.
 
-**Two issues were filed**: #105 and #106.
+**Issues #105 and #106 were filed.** `~/.claude`'s memory was committed, having drifted 22 files.
 
 ## Current measured state
 
 Each number names the day it was taken and the command that produced it.
 
-- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `aa080fa`, eight commits
-  ahead, in sync with the remote.** Measured with `git` on 2026-09-06.
-- **No pull request is open. 34 issues are open.** Both from `gh` on 2026-09-06.
-- **The 3d design is 2315 lines, and this session changed 366 and removed 44.** §19 holds 17
-  points and §20 holds six open gaps. Measured 2026-09-06.
+- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `bf9bba6`, ten commits ahead,
+  in sync with the remote, working tree clean.** From `git` on 2026-09-06.
+- **PR #107 is open and `MERGEABLE`. It is the only open pull request. 34 issues are open.** From
+  `gh` on 2026-09-06.
+- **The 3d design is 2348 lines. §19 holds 18 points and §20 holds six open gaps.** The branch
+  changes 491 lines and removes 173, across two files. Measured 2026-09-06.
 - **591 tests in six groups: 483, 52, 18, 24, 6, 8. Carried from `010765a`, not re-measured.**
   This session changed two Markdown files and ran no tests. **Re-run all six groups before merging
   anything that touches code.**
-- Blast-radius counts in §19's point 14 come from `grep -rn` over `crates/*/src`, `crates/*/tests`
-  and `crates/*/examples` on 2026-09-06: `SequencerService::new` 8 sites,
-  `SequencerHandle::spawn` 22, `SequencerHandle::subscribe` 28, `SubscribeRequest` literals 8.
+- **`~/.claude` is committed and clean**, on 2026-09-06. Its `git status` is trustworthy again.
 
 ## Open decisions
 
-**None.** Gyorgy delegated the three that were open on 2026-09-06, and all three are settled.
-
-1. **The pull request is open.** See "What this session did".
-2. **A spike comes before `plan`.** Decided 2026-09-06. Both review rounds found their decisive
-   defects in the code rather than the prose, and §19's points 14 and 17 were each rewritten once
-   after a code fact contradicted them. The spike's scope is below.
-3. **`validate_envelope` answers for no view when its store fails.** §19's eighteenth point
-   carries it, and it records what the code already does.
+**None.** Gyorgy delegated the three that were open and all three are settled: PR #107 is open, a
+spike comes before `plan`, and §19's eighteenth point settles `validate_envelope`.
 
 ## The spike, before `plan`
 
-**One question: does §19's fourteenth point compile and run end to end?** It is throwaway code, and
-keeping any of it is a new request that gets its own classification.
+**One question: does §19's fourteenth point compile and run end to end?** It is throwaway code.
+Keeping any of it is a new request that gets its own classification.
 
 Three things to find out, in this order.
 
 1. **`SubscribeRequest` gains `parties`, and `SequencerService` checks it.** The service needs a
-   participant-to-parties accessor that `Topology` does not have today. Write it, and see what the
-   eight `SequencerService::new` sites and the eight `SubscribeRequest` literals actually cost.
+   participant-to-parties accessor that `Topology` does not have. Write it, and see what the eight
+   `SequencerService::new` sites and the eight `SubscribeRequest` literals actually cost.
 2. **The submitter addresses a real envelope.** `decompose`, then `informee_tree` to the mediator,
-   then one `envelope_for` per recipient participant. All four functions exist and none has a
-   production caller. This is where a shape mismatch would show.
-3. **The demo starts.** It has no party map and no mediator today. Both are §14's items, and the
-   first B2 run refuses every subscription without them.
+   then one `envelope_for` per recipient participant. All four exist and none has a production
+   caller. A shape mismatch would show here.
+3. **The demo starts.** It has no party map and no mediator today, and the first B2 run refuses
+   every subscription without them.
 
-**Stop at the first answer that contradicts the design**, and amend §19 rather than working around
-it. That is the whole reason for spiking instead of planning.
+**Stop at the first answer that contradicts the design, and amend §19 rather than working around
+it.** That is the whole reason for spiking instead of planning.
 
 ## Loose ends
 
-None of these blocks B2.
+None of these blocks the spike.
 
 - **`backup/pre-reword-104` still exists locally.** PR #104 merged, so the branch it proved is
   spent. Delete it.
 - **#105 is the largest open gap and it is older than this session.** A verdict broadcasts
-  `CountedResponse` party names to every subscriber, so everyone learns which parties confirmed
-  which views of every transaction. §11's audit reads that field, so it cannot simply go. The
-  issue carries three candidate fixes and picks none.
+  `CountedResponse` party names to every subscriber. §11's audit reads that field, so it cannot
+  simply go. The issue carries three candidate fixes and picks none.
 - **#106 should follow #105, not precede it.** If the verdict stops broadcasting, the cost of
-  adding per-view counts changes.
-- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue
-  #74 carries it. The class needs a redaction design rather than two format strings.
+  per-view counts changes.
+- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue #74
+  carries it. The class needs a redaction design, not two format strings.
 - **`LockRegistry::release` has no production caller.** Grep finds only tests. B2 wires it.
 - **Issue #84 is open and re-scoped. Issue #96 has no owner.**
 - **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
@@ -124,13 +115,17 @@ audit check written unconditionally fires on every honest reject.
 **The rule that follows: two prose rounds is the limit.** If a second round still returns
 mechanism-level defects rather than wording, write a spike.
 
-**A subagent's verdict is reliable; its volunteered reasoning is not.** One agent argued that the
+**A subagent's verdict is reliable; its volunteered reasoning is not.** One agent argued the
 duplicate-request rejection kills the honest transaction. `Aggregator::on_response` guards on an
-`answered` set and the apply loop is serial in sequence order, so it does not. Open the struct
-before accepting the argument.
+`answered` set and the apply loop is serial, so it does not. Open the struct before accepting the
+argument.
 
 **Four of six agent reports truncated.** Every verdict line survived, because each agent was told
 to open with one. Order findings worst-first, ask once for the tail by name, then `TaskStop`.
+
+**`~/.claude` had drifted 22 uncommitted files, so `git status` there named other sessions' work.**
+It is committed now. Commit it per project at session end, and never infer authorship from its
+status.
 
 ## Evidence the tests can fail
 
