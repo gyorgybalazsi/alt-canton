@@ -9,101 +9,122 @@ this file is short.
 
 ## Where this stands right now — 2026-09-06
 
-**`main` is at `c0b418f`. One pull request is open: #104. 33 issues are open.** Both counts come
-from `gh` on 2026-09-06. **#104 is the last item owed before B2.** GitHub reports it `MERGEABLE`.
+**`main` is at `5a5837d`. No pull request is open. 32 issues are open.** Both counts come from
+`gh` on 2026-09-06. **PR #104 merged, so nothing is owed before B2**, and #78 closed with it —
+which is why the count fell from 33.
 
-**This session added no behaviour.** It reviewed PR #104 twice, fixed what the reviews found,
-reworded the first commit's subject, and scoped a company tool out of this machine's private repos.
+**This session wrote no code.** It merged #104, then ran a verification pass over the 3d design's
+B2 half against the code, and amended the design with what the pass found.
 
 ## What this session did
 
-The branch is `fix/store-error-in-check-4`, tip `010765a`, in sync with the remote.
+The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`.
 
-- `34610bb` — the reworded `f9b16ae`. Same tree, new subject. See "Open decisions" for the reason.
-- `9bde5cd` — two vacuous assertions closed, plus a test for `check_authorization`'s store arm.
-- `010765a` — three doc passages corrected to name the check each one actually reaches.
+- Committed the last session's `HANDOVER.md` rewrite onto #104, where this repo's convention puts
+  it, and merged #104 with `--squash --delete-branch`.
+- Ran the `scope` skill's verification pass over §7, §8, §11, §13, §14, §15 and §16.
+- `079f254` — the design amendment. §19 gains points 14 to 17; §7.1, §11, §13, §14 and §16 change
+  with them.
 
-**The history was rewritten and force-pushed with `--force-with-lease`.** `git diff
-backup/pre-reword-104 HEAD` came back empty, so the tree is byte-identical to the pre-rewrite
-branch. All three commits kept their trailers. The PR title on GitHub was changed to match.
+**B2 is scoped and not planned.** The next step is the `plan` skill against the amended design.
 
-## What the two review rounds found
+## What the verification pass found
 
-**Round one, `/code-review high --fix`: nine findings, eight fixed.**
+**Two load-bearing claims the code does not support.**
 
-- **Two assertions were vacuous.** The nested-`Result` refactor moved each verdict inward, and
-  `authorization.rs:122` and `consistency.rs:143` still read `.is_ok()` on the outer layer. No fake
-  store returns `Err`, so neither could go red. Each was proved green under sabotage before the fix
-  and red under the same sabotage after it.
-- **The authorization half of #78's fix had no test.** Restoring the `map_err` that `f9b16ae`
-  removed reddened nothing across `altcanton-validation`, `altcanton-testkit` and
-  `altcanton-participant`. Every store those suites pass answers rather than failing.
-  `a_broken_store_stops_the_node_rather_than_reading_as_unauthorized` now covers it.
-- **Three doc passages still taught the removed defect**, and the `CHANGELOG` tally read 20 where
-  the real figure is 37.
+- **The participant could not address an envelope.** §8's fourth step has the submitter build one
+  envelope per recipient participant. `ParticipantConfig` carries its own hosted parties alone,
+  and §13 gave the map to the synchronizer, so the two sections contradicted each other. This was
+  a blocker for B2's first task.
+- **§11 promised an audit the recipient cannot perform.** It said the participant recomputes
+  §10's rule over the counted responses. That rule quantifies over every view, and a recipient
+  holds informee data only for views it is an informee of. Every other view arrives as a hash.
+  **This is the same shape as the grounding defect** that fifteen prose review rounds missed and
+  one reading of a struct found.
 
-**Round two, `/code-review high`: four findings, three fixed.** The production code came back
-clean. Every call site of the six widened functions reads the inner `Result`, and no
-`StoreError → Rejection` conversion survives anywhere.
+**Three smaller finds.** The demo runs no mediator, so §14's "narration gains a verdict" has
+nothing to run. The demo's fifth transaction is rejected by Layer 1 at apply time today, and its
+narration says so; under B2 check 4 rejects it at confirmation time. And §15's second criterion
+needs two concurrent requests, which the demo's five sequential transactions never produce.
 
-- **Round one's own rewrite was false.** It wrote that the `StoreThatBreaksAfter::new(4)` arm lands
-  in check 4. It does not.
-- **`StoreThatBreaksAfter`'s doc claimed the count names which check failed.** That held before #78
-  closed. All three checks now answer with the same `StoreError`, so `new(2)` and `new(4)` assert
-  an identical value.
-- **§19's eighth point described check 8 alone**, and the rule now reaches every check that reads a
-  store.
+**Five citations checked out**, so the pass was not one-sided: `commit.rs:92`, `pipeline.rs:220`,
+`consistency.rs:23`, `projection.rs:45` and `config.rs:53` all land. `LockRegistry`'s API is
+sufficient for the two-phase loop, and `envelope_for`, `informee_tree` and the confirmation codec
+all exist with no production caller, exactly as §16 says.
+
+**One claim of my own was wrong, and the correction is in the design.** I first blamed a lock leak
+on the mediator's repeated-root arm. `LockRegistry::take` rejects a duplicate root before taking
+anything, so that arm cannot leak. The real path is a tree that never reaches the mediator.
+
+## The four decisions the pilot took on 2026-09-06
+
+They are §19's points 14 to 17. Each carries its own refusals in the design.
+
+1. **The participant declares its parties when it subscribes**, and reads the map and the
+   mediator's identifier from a new unary `Topology` call. The declaration rides on `Subscribe`
+   because it must fail closed at delivery; the map does not, because changing `Subscribe`'s
+   stream type would touch every consumer.
+2. **The verdict audit is partial**, and the gap is a named accept with a test that proves it is
+   an accept. Per-view expected counts in the verdict are deferred and **owe an issue**.
+3. **"Drop", not "reap".** A comment pass over `sequencer.rs`, `run.rs` and `sequencer_events.rs`.
+4. **The mediator is never dropped**, and a failed delivery to it stops the synchronizer.
+
+**The topology ledger stays deferred**, and the pilot confirmed the end goal is to replicate
+Canton Network's. Delivery is live-only, so sequenced topology events would never reach a
+participant that subscribed after they were ordered.
 
 ## Current measured state
 
-Each number below names the day it was taken and the command that produced it.
-
-- **591 tests in six groups: 483, 52, 18, 24, 6, 8.** The **483 is measured**, on 2026-09-06, with
-  `echo "CARGO_EXIT=$?"` immediately after cargo and nothing after it. The inflated-sum check came
-  back empty. **The other five carry from `f9b16ae`**, measured earlier the same day, because
-  nothing below group 1 changed but doc comments and one assertion message.
-- **`cargo test -p altcanton-participant --test confirm`: exit 0, 17 passed**, on 2026-09-06. That
-  is the only part of group 2 this session re-ran, and the only part it changed.
-- **The tree is clean and the branch is in sync with the remote**, on 2026-09-06.
-- `just lint` was not re-run. This session changed comments, one assertion message, one new test and
-  three documents.
-
-**A caveat worth stating.** Groups 2 to 6 were not re-run at the tip. Re-run all six before merging
-if you want a number measured at one commit.
+- **591 tests in six groups: 483, 52, 18, 24, 6, 8.** **Carried from `010765a`, not re-measured
+  here.** This session changed one Markdown file and ran no tests. Re-run all six at the branch
+  tip before merging anything that touches code.
+- **The tree is clean and the branch is one commit ahead of `main`**, on 2026-09-06.
+- Counts in §19's point 14 were measured on 2026-09-06 with `grep -rn` over `crates/*/src`,
+  `crates/*/tests` and `crates/*/examples`: `SequencerHandle::spawn` 22 sites, of which 2 sit
+  outside tests; `SequencerHandle::subscribe` 28; `SequencerService::new` 8; subscribes naming the
+  mediator 7.
 
 ## Open decisions
 
-**One. Gyorgy owns it.**
+**Two. Gyorgy owns both.**
 
-1. **Merge PR #104?** It closes #78, the last item owed before B2. GitHub reports it `MERGEABLE`.
-
-**One decision already taken, recorded because it broke a standing rule.** `CLAUDE.md` forbids
-`git commit --amend` after pushing. Gyorgy asked for the subject of `f9b16ae` to be reworded
-anyway, because it named §9's check 5, which reads no store and which the PR does not touch. The
-new subject is "Stop a broken store reading as a rejection in every check that reads one". The
-commit body was left alone: its "20 assertions" and "590 tests" were true of its own tree.
+1. **Run `plan` against the amended design?** That is the next step, and nothing blocks it.
+2. **File the issue point 15 owes**, for per-view expected counts in the verdict.
 
 ## Loose ends
 
 None of these blocks B2.
 
-- **`backup/pre-reword-104` still exists locally.** It is the pre-rewrite branch, kept as the proof
-  the trees match. Delete it once #104 merges.
-- **Three heads exist on the remote**, measured 2026-09-06: `main`, `fix/store-error-in-check-4`
-  which is #104 and still needed, and `fix/3d-spec-stale-claims` which PR #77 merged on 2026-09-04.
+- **`backup/pre-reword-104` can be deleted.** #104 has merged, so the branch it proved has served
+  its purpose.
 - **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** #99 fixed
   the mediator's own details and left this one, because the class needs a redaction design rather
   than two format strings. **Issue #74 carries it.**
-- **`LockRegistry::release` has no production caller** — grep finds only tests. **B2 must not wire
-  lock release solely to a verdict**, because §10 now has trees that draw no verdict at all.
+- **`LockRegistry::release` still has no production caller** — grep finds only tests. B2 wires it.
+  §19's seventeenth point removes the reason the handover previously gave for not keying release
+  on a verdict.
 - **Issue #84 is open and re-scoped.** §10 records why it is unreachable under total sequencer
   order.
 - **Issue #96 has no owner.**
 - **`validate_envelope` discards verdicts already computed for earlier tops** when a later top hits
   a store error. §19.8 asks for exactly that, and no production caller exists yet. **B2 should
-  decide deliberately** whether the mediator sees nothing or sees the earlier tops' answers.
+  decide deliberately** whether the mediator sees nothing or sees the earlier tops' answers. The
+  verification pass did not settle this one.
 - **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
   survived every kill. Run heavy commands with nothing else in flight.
+
+## What is next
+
+**PR B2 flips the protocol and measures it.** It carries the submitter that builds the request,
+the reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery,
+the two-phase apply path, the demo's verdict narration, and now §19's points 14 to 17. **Issue #74
+stays open until B2 measures that the plaintext broadcast stopped**, because #56's complaint was
+that the guarantee was asserted rather than measured.
+
+**Run `plan` first.** The design is amended and unplanned.
+
+**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
+#62, #63, #68, #71, #74, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.
 
 ## What not to relearn
 
@@ -155,19 +176,6 @@ stdin from inside alt-canton: `refs/heads/main` exits **1**, `refs/heads/fix/x` 
 
 **GitHub still protects nothing here**, because the repo is private on a free plan. This hook is
 the only gate.
-
-## What is next
-
-**PR B2 flips the protocol and measures it.** It carries the submitter that builds the request, the
-reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery, the
-two-phase apply path, and the demo's verdict narration. **Issue #74 stays open until B2 measures
-that the plaintext broadcast stopped**, because #56's complaint was that the guarantee was asserted
-rather than measured.
-
-**Merge #104 first.** After that nothing is owed before B2.
-
-**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
-#62, #63, #68, #71, #74, #78, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.
 
 ## Evidence the tests can fail
 
