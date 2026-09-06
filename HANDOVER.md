@@ -9,124 +9,114 @@ this file is short.
 
 ## What this session did
 
-**It wrote no code.** It merged one pull request, scoped PR B2 against the 3d design, amended that
-design over three passes, opened a pull request for the amendment, and filed two issues.
-**B2 is scoped and not planned. A spike comes before `plan`, and this file scopes it below.**
+**It ran the spike, amended the design with what the spike measured, and merged PR #107.** The
+3d design is settled. **The next step is `plan` for B2.**
 
-The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`, and it is **PR #107**.
-Measured 2026-09-06.
+- `5c831b4` — the spike. Throwaway, on branch `spike/3d-b2`, **deleted 2026-09-06**. It changed
+  17 files and answered one question.
+- `c786d59` — §19 amended with the spike's four findings, on `feature/3d-b2-design`.
+- `ac0f63b` — PR #107 squashed to `main`. Two files, +586 and -176. The branch is deleted.
 
-- `65335b4`, `83e1172`, `97f160a`, `aa080fa`, `bf9bba6` — handover updates, one per step of the work.
-- `079f254` — the first amendment. **Superseded. Do not read it as current.**
-- `b045b31` — the rewrite, after a review found fourteen defects in `079f254`.
-- `7b11f49` — the second-round fixes, after a review of the rewrite found two broken mechanisms.
-- `7f9911c` — the two conceded gaps gain their issue numbers.
-- `ecf514a` — §19's eighteenth point, settling the last open design question.
+**The spike's one question was whether §19's fourteenth point compiles and runs end to end.** It
+does. **Nothing in the spike contradicted the design.** It found four things the design did not
+carry, and §19 now carries all four.
 
-Before the branch, `5a5837d` merged PR #104 to `main`, closing issue #78.
-
-**§19 grows from 13 points to 18.** Gyorgy decided each new one on 2026-09-06.
-
-- **14 — the participant reads the party map from its own configuration** and declares its hosted
-  parties when it subscribes. A `Topology` RPC returning the map was designed and refused: it hands
-  the whole map to any caller, and it makes a participant trust the synchronizer for routing.
-- **15 — the verdict audit is partial**, with a named accept and a test that pins it.
-- **16 — the word is "drop", not "reap".**
-- **17 — withdrawn.** It stopped the synchronizer on a failed delivery to the mediator, and "stop
-  the synchronizer" had no mechanism behind it.
-- **18 — a participant whose store fails mid-validation answers for no view.** It records what the
-  code already does.
-
-**Nine other defects are fixed**, five of them older than this session. §7.2 kept a full-audit
-claim point 15 withdrew. §11 and §18.1 said "eight checks" where §9 has nine. §3A said none of the
-eight had a caller. §16's reason-code tally read fifteen against a sixteen-row table. §15's third
-criterion denied the divulgence §6.5 requires. §10 claimed an early reject saves interpretation
-work. §16 asserted a rejected view keeps its subviews, against §11's fold.
-
-**Issues #105 and #106 were filed.** `~/.claude`'s memory was committed, having drifted 22 files.
+1. **The blast radius undercounted by two symbols.** `altcanton_participant::run::subscribe` has
+   9 call sites and `SubmissionService::new` has 4. The design said "`subscribe`'s 28 sites" and
+   meant `SequencerHandle::subscribe`, a different function.
+2. **The map's flag collided.** Gyorgy chose `--party-map` in both binaries on 2026-09-06.
+3. **The startup check §19.14 proposes already exists**, in `SyncConfig::parse`, since PR #70.
+4. **`decompose` takes a `ContractIndex` and nothing in production builds one.** §19 gained a
+   nineteenth point for it.
 
 ## Current measured state
 
 Each number names the day it was taken and the command that produced it.
 
-- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `86b15ed`, eleven commits
-  ahead, in sync with the remote, working tree clean.** From `git` on 2026-09-06, counted after
-  the commit that wrote this line — which is why the count moves if you re-measure before reading.
-- **PR #107 is open and `MERGEABLE`. It is the only open pull request. 34 issues are open.** From
-  `gh` on 2026-09-06.
-- **The 3d design is 2348 lines. §19 holds 18 points and §20 holds six open gaps.** The branch
-  changes 491 lines and removes 173, across two files. Measured 2026-09-06.
+- **`main` is at `ac0f63b`, in sync with the remote, working tree clean.** `main` is the only
+  local branch. From `git` on 2026-09-06.
+- **No pull request is open. 30 issues are open.** From `gh` on 2026-09-06.
+- **The 3d design is 2444 lines. §19 holds 19 points and §20 holds 10 open gaps.** Counted on
+  2026-09-06.
 - **591 tests in six groups: 483, 52, 18, 24, 6, 8. Carried from `010765a`, not re-measured.**
-  This session changed two Markdown files and ran no tests. **Re-run all six groups before merging
-  anything that touches code.**
-- **`~/.claude` is committed and clean**, on 2026-09-06. Its `git status` is trustworthy again.
+  **No test ran against `ac0f63b`.** The spike measured 489 and 52 for groups 1 and 2. That
+  ran on the spike branch, whose six extra tests account for the 489. Re-run all six groups
+  before merging anything that touches code.
 
 ## Open decisions
 
-**None.** Gyorgy delegated the three that were open and all three are settled: PR #107 is open, a
-spike comes before `plan`, and §19's eighteenth point settles `validate_envelope`.
+**None.** Gyorgy settled the one this session raised: the party map's flag is `--party-map` in
+both binaries.
 
-## The spike, before `plan`
+## What `plan` must carry into B2
 
-**One question: does §19's fourteenth point compile and run end to end?** It is throwaway code.
-Keeping any of it is a new request that gets its own classification.
+B2 flips the protocol. These four come from the spike and would otherwise be rediscovered.
 
-Three things to find out, in this order.
-
-1. **`SubscribeRequest` gains `parties`, and `SequencerService` checks it.** The service needs a
-   participant-to-parties accessor that `Topology` does not have. Write it, and see what the eight
-   `SequencerService::new` sites and the eight `SubscribeRequest` literals actually cost.
-2. **The submitter addresses a real envelope.** `decompose`, then `informee_tree` to the mediator,
-   then one `envelope_for` per recipient participant. All four exist and none has a production
-   caller. A shape mismatch would show here.
-3. **The demo starts.** It has no party map and no mediator today, and the first B2 run refuses
-   every subscription without them.
-
-**Stop at the first answer that contradicts the design, and amend §19 rather than working around
-it.** That is the whole reason for spiking instead of planning.
+1. **The rename.** `altcanton-sync/src/config.rs` carries three `--parties` lines and
+   `tests/config.rs` carries seven. Neither the justfile nor the demo passes the flag.
+2. **The four call-site counts**, measured at `5a5837d`: `SequencerService::new` 8,
+   `SubscribeRequest` literals 8, `run::subscribe` 9, `SubmissionService::new` 4.
+3. **The submitter's `ContractIndex`.** Read each input contract through
+   `Neo4jStore::resolve_contract`. Skip targets the transaction creates itself.
+4. **The spike did not flip the wire**, so the two-phase apply path is unproven. `run.rs`'s apply
+   loop still matches exactly one envelope and decodes it as a `Transaction`.
 
 ## Loose ends
 
-None of these blocks the spike.
+None of these blocks `plan`.
 
-- **`backup/pre-reword-104` still exists locally.** PR #104 merged, so the branch it proved is
-  spent. Delete it.
+- **Nine stale remote-tracking refs would prune.** `git remote prune origin` clears them.
+  `origin/fix/3d-spec-stale-claims` still exists on GitHub; PR #77 merged it on 2026-09-04.
 - **#105 is the largest open gap and it is older than this session.** A verdict broadcasts
   `CountedResponse` party names to every subscriber. §11's audit reads that field, so it cannot
-  simply go. The issue carries three candidate fixes and picks none.
-- **#106 should follow #105, not precede it.** If the verdict stops broadcasting, the cost of
-  per-view counts changes.
-- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue #74
-  carries it. The class needs a redaction design, not two format strings.
-- **`LockRegistry::release` has no production caller.** Grep finds only tests. B2 wires it.
+  simply go. **#106 should follow #105, not precede it.**
+- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue
+  #74 carries it. The class needs a redaction design, not two format strings.
+- **`LockRegistry::release` has no production caller.** Grep finds only tests. B2 wires it, and
+  must not wire it solely to a verdict: §10 has trees that draw no verdict at all.
 - **Issue #84 is open and re-scoped. Issue #96 has no owner.**
-- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
-  survived every kill. Run heavy commands with nothing else in flight.
+- **Six Neo4j containers were running at session end**, aged 33 hours and 7 days. They predate
+  this session and were left alone.
+- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. Run heavy
+  commands with nothing else in flight.
 
 ## What not to relearn
 
-**A designed mechanism converges in code, not in prose.** Three passes over one amendment produced
-19 findings and then 19 more. Both rounds' decisive defects were facts about the code, not errors
-in reasoning. `SequencerHandle::spawn` detaches the actor with a bare `tokio::spawn` and drops the
-join handle, and `main` awaits `Server::serve` alone — so "stop the synchronizer" stopped nothing.
-`--parties` is optional and defaults to empty, so a rule refusing unknown identifiers silently
-retired 3a's transport-only mode. `Aggregator` truncates `counted` at the first rejection, so an
-audit check written unconditionally fires on every honest reject.
+**A spike converged what three prose passes could not.** Two review rounds and three amendment
+passes had run over §19's fourteenth point. The spike found four more defects in one session, and
+every one was a fact about existing code rather than an error in reasoning. **When a design
+invents a mechanism, stop reviewing prose and write a spike.**
 
-**The rule that follows: two prose rounds is the limit.** If a second round still returns
-mechanism-level defects rather than wording, write a spike.
+**A spike answers one question and stops.** This one deliberately left the wire alone. Flipping it needs the two-phase
+apply path, and that is B2's work. A spike that flipped it would have measured B2 rather than the
+decision under test.
 
-**A subagent's verdict is reliable; its volunteered reasoning is not.** One agent argued the
-duplicate-request rejection kills the honest transaction. `Aggregator::on_response` guards on an
-`answered` set and the apply loop is serial, so it does not. Open the struct before accepting the
-argument.
+**Name the type, not just the method.** "`subscribe`'s 28 sites" was true of
+`SequencerHandle::subscribe` and silent about `altcanton_participant::run::subscribe`. Two types
+carried one method name, the count read one of them, and nothing errored. §19's seventeenth point
+now writes the name in full and says why.
 
-**Four of six agent reports truncated.** Every verdict line survived, because each agent was told
-to open with one. Order findings worst-first, ask once for the tail by name, then `TaskStop`.
+**`cargo build --workspace` does not build test targets.** Two of the four missed call sites lived
+in tests and compiled only under `cargo check --all-targets`.
 
-**`~/.claude` had drifted 22 uncommitted files, so `git status` there named other sessions' work.**
-It is committed now. Commit it per project at session end, and never infer authorship from its
-status.
+**Read what an equal number means before repeating it.** Two recipients received envelopes of
+identical byte length. Comparing digests showed the payloads were byte-identical, and §6.5 says
+that is correct: an informee of a view receives every subview below it. The size alone would have
+supported either conclusion.
+
+**`ContractIndex` fails open, and one guard is the whole defence.** Its `LedgerStore` arm answers
+`Ok` with empty signatory and observer lists for an id it does not hold. A submitter that skipped
+a missing row would build a view omitting that contract's stakeholders, and nothing downstream
+would error.
+
+**A squash merge makes the PR body `main`'s commit message.** PR #107's body still said "nothing
+here is executed" after the spike had executed it. Correct a stale body before merging, not after.
+
+**A docs-only PR merges with no `CHANGELOG` entry.** Measured over PRs #100, #77 and #101. The
+`CHANGELOG` records behaviour, and a design amendment changes none.
+
+**`$?` after a pipe reads the last command in it.** `cargo check ... | tail` reported 0 while
+cargo had failed. Put `echo $?` straight after cargo, with nothing between.
 
 ## Evidence the tests can fail
 
