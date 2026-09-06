@@ -7,167 +7,130 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where this stands right now — 2026-09-06
-
-**`main` is at `5a5837d`. No pull request is open. 34 issues are open.** Both counts come from
-`gh` on 2026-09-06. **PR #104 merged and closed #78, so nothing is owed before B2.** #105 and #106
-were filed by this session and are the design's two conceded gaps.
-
-**This session wrote no code.** It merged #104, scoped B2 against the 3d design, and amended that
-design over three passes. **B2 is scoped and not planned.**
-
 ## What this session did
 
-The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`. Four commits.
+**It wrote no code.** It merged one pull request, scoped PR B2 against the 3d design, and amended
+that design over three passes. **B2 is scoped and not planned.**
+
+The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`. Eight commits, measured
+2026-09-06.
 
 - `65335b4` — the handover for the first amendment.
-- `079f254` — the first amendment. **Superseded; do not read it as current.**
+- `079f254` — the first amendment. **Superseded. Do not read it as current.**
 - `b045b31` — the rewrite, after a review found fourteen defects in `079f254`.
 - `7b11f49` — the second-round fixes, after a review of the rewrite found two broken mechanisms.
+- `83e1172` — the handover for the rewrite.
+- `7f9911c` — the two conceded gaps gain their issue numbers.
+- `97f160a`, `aa080fa` — the handover records those two issues.
 
-## The three passes, and why there were three
+Before the branch, `5a5837d` merged PR #104 to `main`, closing issue #78.
 
-**Pass 1, a verification pass over the design against the code.** It found two load-bearing
-claims the code did not support. The participant could not address an envelope: §8 asked it to
-and §13 gave the map to the synchronizer alone. And §11 promised the recipient recomputes §10's
-rule over every view, when every view it does not hold arrives as a hash. **The second is the
-grounding defect again** — a sentence that reads true until you open the struct it names.
+**§19 of the 3d design gains four points**, numbered 14 to 17. Gyorgy decided each one on
+2026-09-06.
 
-**Pass 2, three agents on the amendment: nineteen findings, fourteen in the amendment itself.**
-The mechanism did not work. The check sat where the mediator never passes; the data it needed did
-not exist; it admitted strangers; the `Topology` RPC was the topology oracle §10 rations; and it
-broke the demo. The design file was restored from `main` and rewritten rather than patched.
+- **14 — the participant reads the party map from its own configuration** and declares its hosted
+  parties when it subscribes. The synchronizer refuses a declaration that disagrees with its own
+  map. A `Topology` RPC returning the map was designed and refused twice over: it hands the whole
+  map to any caller, and it makes a participant trust the synchronizer for routing.
+- **15 — the verdict audit is partial**, with a named accept and a test that proves it is an
+  accept.
+- **16 — the word is "drop", not "reap".**
+- **17 — withdrawn.** It made the mediator undroppable and stopped the synchronizer on a failed
+  delivery to it. §10 already accepts that fault.
 
-**Pass 3, the same three lenses on the rewrite: nineteen more.** Two mechanisms still did not
-work, and both failed on a fact from the code rather than from the prose.
+**Nine other defects are fixed**, five of them older than this session. §7.2 kept a full-audit
+claim point 15 withdrew. §11 and §18.1 said "eight checks" where §9 has nine. §3A said none of the
+eight had a caller. §16's reason-code tally read fifteen against a sixteen-row table. §15's third
+criterion denied the divulgence §6.5 requires. §10 claimed an early reject saves interpretation
+work. §16 asserted a rejected view keeps its subviews, against §11's fold.
 
-**Both reviews found their sharpest defects in the code.** A detached `tokio::spawn`, an optional
-flag, a `counted` list §10 truncates. **The next round should be a spike, not a fourth read.**
-
-## What the design now says
-
-**§19 gains four points. The pilot took every decision on 2026-09-06.**
-
-1. **Point 14 — the participant reads the party map from its own configuration** and declares its
-   hosted parties at subscribe; the synchronizer refuses a declaration that disagrees with its own
-   map, or a subset. **A `Topology` RPC was designed and refused**: it hands the whole map to any
-   caller, and it makes a participant trust the synchronizer for confidentiality routing.
-   **Accepted: only the declaring participant's own row is checked**, while addressing reads every
-   other row. Neither mechanism closes that, and the topology ledger is what will.
-2. **Point 15 — the verdict audit is partial**, with a named accept and a test that proves it is
-   an accept. All three checks apply to an approve verdict and only the first to a reject, because
-   §10 truncates `counted` at the first rejection.
-3. **Point 16 — "drop", not "reap".** A comment pass over `sequencer.rs`, `run.rs` and
-   `sequencer_events.rs`.
-4. **Point 17 — withdrawn.** It made the mediator undroppable and stopped the synchronizer on a
-   failed delivery. **"Stop the synchronizer" stopped nothing:** `SequencerHandle::spawn` detaches
-   the actor and `main` awaits `Server::serve` alone, so the process never exits. §10 already
-   accepts that fault. The three refusals behind it are kept so nobody re-proposes them.
-
-**Nine other defects are fixed**, five of them pre-existing: §7.2's stale full-audit claim, §11
-and §18.1 saying "eight checks" where §9 has nine, §3A's "none of the eight has a caller", §16's
-reason-code tally, §15's criterion 3, §10's interpretation-work non-sequitur, and §16's subview
-line contradicting §11's fold.
-
-**§20 carries six open gaps.** The largest is pre-existing: **a verdict broadcasts
-`CountedResponse` party names to every subscriber**, so everyone learns which parties confirmed
-which views of every transaction. §11's audit reads that field, so it cannot simply go. **Issue
-#105 tracks it**, with three candidate fixes and why none is a one-line change. **#106 tracks**
-point 15's deferred per-view counts, and says it should follow #105 rather than precede it.
+**Two issues were filed**: #105 and #106.
 
 ## Current measured state
 
-- **591 tests in six groups: 483, 52, 18, 24, 6, 8.** **Carried from `010765a`, not re-measured
-  here.** This session changed two Markdown files and ran no tests.
-- **The tree is clean and the branch is four commits ahead of `main`**, on 2026-09-06.
-- Counts in §19's point 14 were measured on 2026-09-06 with `grep -rn` over `crates/*/src`,
-  `crates/*/tests` and `crates/*/examples`: `SequencerService::new` 8 sites,
+Each number names the day it was taken and the command that produced it.
+
+- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `aa080fa`, eight commits
+  ahead, in sync with the remote.** Measured with `git` on 2026-09-06.
+- **No pull request is open. 34 issues are open.** Both from `gh` on 2026-09-06.
+- **The 3d design is 2315 lines, and this session changed 366 and removed 44.** §19 holds 17
+  points and §20 holds six open gaps. Measured 2026-09-06.
+- **591 tests in six groups: 483, 52, 18, 24, 6, 8. Carried from `010765a`, not re-measured.**
+  This session changed two Markdown files and ran no tests. **Re-run all six groups before merging
+  anything that touches code.**
+- Blast-radius counts in §19's point 14 come from `grep -rn` over `crates/*/src`, `crates/*/tests`
+  and `crates/*/examples` on 2026-09-06: `SequencerService::new` 8 sites,
   `SequencerHandle::spawn` 22, `SequencerHandle::subscribe` 28, `SubscribeRequest` literals 8.
 
 ## Open decisions
 
-**Three. Gyorgy owns all three.**
+**None.** Gyorgy delegated the three that were open on 2026-09-06, and all three are settled.
 
-1. **Open the PR for `feature/3d-b2-design`?** Four commits, design only.
-2. **Spike or plan next?** The design recommends a spike, because both review rounds found their
-   real defects in the code.
+1. **The pull request is open.** See "What this session did".
+2. **A spike comes before `plan`.** Decided 2026-09-06. Both review rounds found their decisive
+   defects in the code rather than the prose, and §19's points 14 and 17 were each rewritten once
+   after a code fact contradicted them. The spike's scope is below.
+3. **`validate_envelope` answers for no view when its store fails.** §19's eighteenth point
+   carries it, and it records what the code already does.
+
+## The spike, before `plan`
+
+**One question: does §19's fourteenth point compile and run end to end?** It is throwaway code, and
+keeping any of it is a new request that gets its own classification.
+
+Three things to find out, in this order.
+
+1. **`SubscribeRequest` gains `parties`, and `SequencerService` checks it.** The service needs a
+   participant-to-parties accessor that `Topology` does not have today. Write it, and see what the
+   eight `SequencerService::new` sites and the eight `SubscribeRequest` literals actually cost.
+2. **The submitter addresses a real envelope.** `decompose`, then `informee_tree` to the mediator,
+   then one `envelope_for` per recipient participant. All four functions exist and none has a
+   production caller. This is where a shape mismatch would show.
+3. **The demo starts.** It has no party map and no mediator today. Both are §14's items, and the
+   first B2 run refuses every subscription without them.
+
+**Stop at the first answer that contradicts the design**, and amend §19 rather than working around
+it. That is the whole reason for spiking instead of planning.
 
 ## Loose ends
 
 None of these blocks B2.
 
-- **`backup/pre-reword-104` can be deleted.** #104 merged.
+- **`backup/pre-reword-104` still exists locally.** PR #104 merged, so the branch it proved is
+  spent. Delete it.
+- **#105 is the largest open gap and it is older than this session.** A verdict broadcasts
+  `CountedResponse` party names to every subscriber, so everyone learns which parties confirmed
+  which views of every transaction. §11's audit reads that field, so it cannot simply go. The
+  issue carries three candidate fixes and picks none.
+- **#106 should follow #105, not precede it.** If the verdict stops broadcasting, the cost of
+  adding per-view counts changes.
 - **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue
-  #74 carries it.
-- **`LockRegistry::release` still has no production caller** — grep finds only tests. B2 wires it.
-- **Issue #84 is open and re-scoped.** #96 has no owner.
-- **`validate_envelope` discards verdicts already computed for earlier tops** when a later top
-  hits a store error. §19.8 asks for that, no production caller exists, and **B2 should decide
-  deliberately**. None of the three passes settled it.
-- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. Run heavy
-  commands with nothing else in flight.
-
-## What is next
-
-**PR B2 flips the protocol and measures it.** The submitter that builds the request, the
-reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery, the
-two-phase apply path, the demo's verdict narration, and §19's points 14 to 17. **Issue #74 stays
-open until B2 measures that the plaintext broadcast stopped.**
-
-**A spike comes before the plan**, on the evidence of this session.
-
-**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61, #62, #63, #68, #71, #74, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96, #105, #106.
+  #74 carries it. The class needs a redaction design rather than two format strings.
+- **`LockRegistry::release` has no production caller.** Grep finds only tests. B2 wires it.
+- **Issue #84 is open and re-scoped. Issue #96 has no owner.**
+- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
+  survived every kill. Run heavy commands with nothing else in flight.
 
 ## What not to relearn
 
-**A `--fix` review pass writes new prose, and nothing checks it.** Round one replaced a false doc
-claim with a different false claim. Round two caught it. **Always run a plain review after a
-`--fix` review**, and read the sentences the fix pass wrote rather than only the code it changed.
+**A designed mechanism converges in code, not in prose.** Three passes over one amendment produced
+19 findings and then 19 more. Both rounds' decisive defects were facts about the code, not errors
+in reasoning. `SequencerHandle::spawn` detaches the actor with a bare `tokio::spawn` and drops the
+join handle, and `main` awaits `Server::serve` alone — so "stop the synchronizer" stopped nothing.
+`--parties` is optional and defaults to empty, so a rule refusing unknown identifiers silently
+retired 3a's transport-only mode. `Aggregator` truncates `counted` at the first rejection, so an
+audit check written unconditionally fires on every honest reject.
 
-**Measure which check a test reaches; do not reason it out.** A recording `LedgerStore` plus
-`std::backtrace::Backtrace::force_capture()` at each read gives the order and the caller in about
-five minutes. Over `a_two_view_envelope()` the five reads are `5#0`, `6#0`, `6#0`, `5#0`, `6#0`:
-reads 1 and 2 are per-view check 4, one per top; read 3 is check 8, which reads once because only
-the second top's lookup reaches the store; reads 4 and 5 are the envelope-wide consistency check.
+**The rule that follows: two prose rounds is the limit.** If a second round still returns
+mechanism-level defects rather than wording, write a spike.
 
-**A test whose every assertion is a passing call pins nothing.** #98 shipped
-`a_hosted_confirming_party_passes_at_the_requests_own_sequence` asserting two `Ok`s. Both hold for
-a check that reads no topology at all. Ask what edit makes a test red before writing it.
+**A subagent's verdict is reliable; its volunteered reasoning is not.** One agent argued that the
+duplicate-request rejection kills the honest transaction. `Aggregator::on_response` guards on an
+`answered` set and the apply loop is serial in sequence order, so it does not. Open the struct
+before accepting the argument.
 
-**Widening a `Result` leaves call sites that still compile and read the wrong layer.** #104 changed
-`Result<T, E1>` to `Result<Result<T, E1>, E2>`. Every call site failed to compile and named itself
-— except `altcanton-view/pipeline.rs`, where `if let Err(r)` then bound the `StoreError` and never
-read the rejection. **Every inconsistent transaction would have applied.** Separately, `.is_ok()`
-on the outer `Result` is vacuously true for a store that cannot fail, and 37 assertions needed
-unwrapping. **Reading found none of the misses**, across two review rounds. Sabotage found them.
-
-**A "second caller" is only a constraint if its arguments reach the changed line.** #78 sat open
-across two PRs because `altcanton-ledger::validate_and_commit` calls the same Layer 1 code. It
-passes a `SnapshotStore`, whose `contract_info` never returns `Err`.
-
-**A compound command reports its last command's exit code, not cargo's.** Put
-`echo "CARGO_EXIT=$?"` immediately after cargo and nothing after it.
-
-**Nothing may edit the shared checkout while you measure.** Copy the file to the scratchpad first,
-restore with `cp`, and verify with `shasum`. **Never `git checkout --`** when the tree holds
-uncommitted work. This session instrumented `confirm.rs` twice and restored it byte-identically
-both times.
-
-## Not in this repository, but it changed how pushes work here
-
-**Nanoclaw's git hooks no longer run in this repo, as of 2026-09-06.** `~/.gitconfig` set
-`core.hooksPath` globally, so a company `pre-push` wrapper ran in every private repo on this
-machine. It had displaced alt-canton's own main-push guard and discarded its exit code, so the
-guard printed its refusal and exited 0 from 2026-09-04.
-
-The hooks are now split by owner. `~/.config/git/hooks-personal` is the default and holds the
-alt-canton guard. Nanoclaw's chain stays in `~/.config/git/hooks`, reached only through
-`[includeIf "gitdir:~/nanoclaw-work/"]`. Measured after the change, feeding one ref-update line on
-stdin from inside alt-canton: `refs/heads/main` exits **1**, `refs/heads/fix/x` exits **0**, and
-`git push --dry-run` prints no warnings.
-
-**GitHub still protects nothing here**, because the repo is private on a free plan. This hook is
-the only gate.
+**Four of six agent reports truncated.** Every verdict line survived, because each agent was told
+to open with one. Order findings worst-first, ask once for the tail by name, then `TaskStop`.
 
 ## Evidence the tests can fail
 
