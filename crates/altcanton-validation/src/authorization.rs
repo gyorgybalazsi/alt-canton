@@ -12,6 +12,7 @@ fn reject(msg: impl Into<String>) -> Rejection {
 /// descending into an exercise's consequences adds the target's signatories and
 /// the exercise's actors. Each action's required authorizers must be a subset of
 /// the scope in force at that node.
+///
 /// **A store failure is not a rejection**, per §19's eighth point. It leaves as a
 /// `StoreError` and stops the node: nobody exceeded their authority, and a
 /// participant whose store is broken cannot resolve a target's signatories.
@@ -119,7 +120,8 @@ mod tests {
             Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} })
         ] };
-        assert!(check_authorization(&tx, &SigStore(HashMap::new())).is_ok());
+        assert!(check_authorization(&tx, &SigStore(HashMap::new()))
+            .expect("the fake store never fails").is_ok());
     }
 
     #[test]
@@ -182,5 +184,38 @@ mod tests {
                 actors: NonEmpty::one(p("carol")) })
         ] };
         assert!(check_authorization(&tx, &store).expect("the fake store never fails").is_err());
+    }
+
+    /// A store that fails every lookup. Same shape as `locks.rs`'s own, and the
+    /// only way to reach the store-failure arm: `SigStore` answers for a
+    /// contract it has never heard of rather than erroring.
+    struct FailingStore;
+    impl LedgerStore for FailingStore {
+        fn contract_info(&self, _id: &ContractId) -> Result<ContractInfo, StoreError> {
+            Err(StoreError::Backend("the store is broken".into()))
+        }
+    }
+
+    /// §19's eighth point, on the authorization half. Resolving an exercise
+    /// target's signatories is the only store read this check makes, and a
+    /// failure there is not an authorization fault: nobody exceeded their
+    /// authority, the node could not tell who held it.
+    ///
+    /// **Nothing else covers this arm.** Reverting `target_signatories` to the
+    /// `map_err(|e| reject(e.to_string()))` it carried before issue #78 reddens
+    /// no other test in `altcanton-validation`, `altcanton-testkit` or
+    /// `altcanton-participant`, because every other store those suites pass
+    /// answers rather than failing.
+    #[test]
+    fn a_broken_store_stops_the_node_rather_than_reading_as_unauthorized() {
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Do".into(),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+                consuming: false, consequences: vec![],
+            })
+        ] };
+        let err = check_authorization(&tx, &FailingStore)
+            .expect_err("a broken store stops the node");
+        assert!(matches!(err, StoreError::Backend(ref m) if m == "the store is broken"), "got {err:?}");
     }
 }

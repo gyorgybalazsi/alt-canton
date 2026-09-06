@@ -11,6 +11,7 @@ fn reject(msg: impl Into<String>) -> Rejection {
 /// Consistency against a given committed state (§7.1). Walks the transaction in
 /// preorder, tracking contracts created and consumed *within* this transaction,
 /// and consulting the store for pre-existing contracts.
+///
 /// **A store failure is not a rejection**, per §19's eighth point. It leaves as a
 /// `StoreError` and stops the node: nothing about the transaction is
 /// inconsistent, and a participant whose store is broken cannot judge it at all.
@@ -140,7 +141,8 @@ mod tests {
             ex_consuming(cid.clone()),
         ] };
         // created earlier in preorder, so consuming it is consistent against an empty store
-        assert!(check_consistency(&tx, &MapStore(Default::default())).is_ok());
+        assert!(check_consistency(&tx, &MapStore(Default::default()))
+            .expect("the fake store never fails").is_ok());
     }
 
     #[test]

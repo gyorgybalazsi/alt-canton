@@ -114,12 +114,12 @@ impl LedgerStore for FailingStore {
 /// A store that answers `remaining` lookups and fails every one after that —
 /// the Neo4j connection dropping partway through one envelope.
 ///
-/// **It exists because check 4 reads the store first and converts a failure.**
-/// `check_view_consistency` still returns a plain `Result<(), ViewRejection>`,
-/// so a store broken from the first lookup never reaches a check that would
-/// propagate one. Every consumed contract in this fixture is also an exercise
-/// target check 4 reads, so no envelope built here can reach check 8's lookup
-/// with a store that was already broken.
+/// **It exists to break the store at a chosen check rather than at the first
+/// lookup.** Check 4 reads the store first, so `FailingStore` above can only
+/// ever pin check 4; this one answers a measured number of lookups and so names
+/// which later check the failure left through. Every consumed contract in this
+/// fixture is also an exercise target check 4 reads, so the count is what
+/// distinguishes the checks — nothing else here does.
 struct StoreThatBreaksAfter { remaining: Cell<usize>, sound: FakeStore }
 
 impl StoreThatBreaksAfter {
@@ -441,9 +441,9 @@ fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
 ///
 /// **Both numbers were measured, not reasoned.** The count rose from three to
 /// five when the envelope-wide consistency check landed, and this test is what
-/// caught that. Breaking after three or four lands inside a check that converts
-/// a `StoreError` into a `Consistency` rejection, which is issue #78's gap on
-/// one more path than it had before.
+/// caught that. Breaking after four lands inside check 4, which since issue #78
+/// closed stops the node like every other check — the third arm below pins that,
+/// and it read a `Consistency` rejection before the fix.
 #[test]
 fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
     let (env, interp, _) = a_two_view_envelope();

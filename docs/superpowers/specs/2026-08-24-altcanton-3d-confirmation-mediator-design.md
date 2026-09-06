@@ -781,7 +781,8 @@ does.
 **PR B1 added it, and it was latent until then.** The submitter broadcast the whole transaction,
 so `altcanton_view::apply_sequenced` ran Layer 1's consistency over all of it and caught the
 double spend at apply time. B2 sends per-recipient view envelopes and that second reading goes
-away. **It inherits check 4's `StoreError` conversion**, so issue #78 now covers one more path.
+away. **It inherits check 4's store handling**, which issue #78 settled: a `StoreError` leaves as
+itself and stops the node rather than reading as an inconsistent transaction.
 
 **Checks 7 and 8 were implicit until now.** §18's third accept rests on the informee
 recomputation, and §18.1 lists informee-set correctness among the properties the theorem claims.
