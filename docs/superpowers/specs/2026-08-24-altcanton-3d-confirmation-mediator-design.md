@@ -8,6 +8,11 @@ reference below was read at that commit.
 on 2026-08-29, so §19 now records decisions and §20 records what stays open. Nothing blocks
 implementation.
 
+**Amended on 2026-09-06, before PR B2, by a verification pass over B2's half against the code.**
+The pass found two load-bearing claims the code did not support and three smaller ones. §19 gains
+points 14 to 17, and §7.1, §11, §13, §14 and §16 change with them. **Every code reference added
+by that amendment was read at `5a5837d`**, the merge of PR #104, not at the baseline below.
+
 **3d is the last sub-project of Layer 3.** 3a built the transport and the sequencer. 3b gave
 each participant a persistent partial view. 3c gave a participant a submission service. Each
 of those three stopped at the same line: a participant decides locally, and no global verdict
@@ -509,8 +514,19 @@ recipients, so one payload per submit no longer works.
 message SubmitRequest    { string sender = 1; repeated Envelope envelopes = 2; }
 message Envelope         { repeated string recipients = 1; bytes payload = 2; }
 message SubmitResponse   { uint64 sequence = 1; }
-message SubscribeRequest { string subscriber = 1; }
+// parties is the declaration of section 19 point 14. The synchronizer refuses a
+// subscription whose declared set is not exactly what its own map assigns this
+// subscriber. The mediator declares none, because the map assigns it none.
+message SubscribeRequest { string subscriber = 1; repeated string parties = 2; }
 message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; }
+
+// The map a submitter needs to address one envelope per recipient participant,
+// and the identifier it addresses the informee tree to. Section 19 point 14.
+service Sequencer { /* Submit and Subscribe, unchanged */
+                    rpc Topology(TopologyRequest) returns (TopologyResponse); }
+message TopologyRequest  {}
+message TopologyResponse { repeated PartyHost hosts = 1; string mediator = 2; }
+message PartyHost        { string party = 1; string participant = 2; }
 ```
 
 **The sequencer assigns one sequence to the whole batch.** A confirmation request must be one
@@ -540,6 +556,30 @@ travels in it, which is why §16's privacy test still closes issue #74.
 
 **`SequencedMessage` is final.** §19's first point rejected a per-subscriber counter, so no
 further field is coming.
+
+**The mediator is never dropped, and a failed delivery to it stops the synchronizer.** §7's
+slow-subscriber isolation removes a subscriber whose bounded channel answers `Full` or `Closed`.
+That rule is right for a participant, whose failure is its own. The mediator is the one
+subscriber whose failure is everyone's: dropping it ends `mediator::run` while the sequencer task
+lives on, so the network keeps ordering transactions that can no longer draw a verdict, and every
+recipient goes on locking contracts for them.
+
+**So the actor treats the mediator's identifier as a special case, and the special case is
+fatal.** `Full` or `Closed` on the mediator's channel raises an ERROR event and stops the
+synchronizer. The mediator is never removed from the subscriber list. A supervisor restarting the
+process is the recovery, and §10 already names it.
+
+**Blocking on a full mediator channel is refused, because it deadlocks.** The mediator awaits the
+actor's reply inside `submit_verdict`. An actor blocked on the mediator's full inbox never
+reaches the mediator's own `Submit` command, and the mediator never drains, because it is
+awaiting that reply. `try_send` is what stops the cycle forming, so it stays.
+
+**The cost is that a slow mediator now stops the synchronizer**, where it used to be removed in
+silence. The network halts either way. The difference is an ERROR event and a dead process rather
+than a live process doing nothing. §19's seventeenth point carries the decision.
+
+**The word is "drop", not "reap".** The actor's own event says `dropping subscriber`, so the
+prose and the log agree. §19's sixteenth point carries the rename.
 
 ### 7.2 A new `confirmation.proto`
 
@@ -1112,15 +1152,28 @@ rejects instead, and §10 turns one rejection into a reject verdict for everybod
 not alternatives.** A participant hosting both a confirming and a plain informee of one
 transaction rejects for the first and filters for the second.
 
-**A participant checks the verdict's arithmetic before acting on it.** §7.2 puts the counted
-responses inside the verdict, so the participant recomputes §10's rule over them and compares
-the answer against the verdict it received. **A verdict that disagrees with its own evidence is
-a reject**, under its own reason code, and the participant writes nothing.
+**A participant audits the verdict before acting on it, and the audit is partial.** §7.2 puts
+the counted responses inside the verdict. The participant checks three things over them. No
+counted entry rejects while the verdict approves. Every confirming party of every view this
+participant holds appears in the counted set, approving. Its own answers are present and
+unchanged. **A verdict that fails any of the three is a reject**, under its own reason code, and
+the participant writes nothing.
 
-**It also checks that its own answers are among the counted ones, and unchanged.** A response
-that never reached the mediator, or reached it altered, shows up as a counted set that disagrees
-with what this participant sent. **That detects a dropped or altered response**, which is more
-than the arithmetic check alone gives, and §18.4 records the assumption it partially covers.
+**It cannot check the fourth thing, and §19's fifteenth point is the accept.** Recomputing §10's
+rule in full needs the confirming parties of *every* view. A recipient holds informee data only
+for the views it is an informee of. Every other view reaches it as a hash — on an ancestor's
+spine, or in `root_view_hashes` — and nothing reads a party out of a hash. So it cannot
+enumerate the transaction's views, and it cannot tell whether the counted set is complete. **A
+fabricated approve for a view this participant does not hold is undetectable here.**
+
+**The own-answer check is the one §18.4 rests on, and it is unaffected.** A response that never
+reached the mediator, or reached it altered, shows up as a counted set that disagrees with what
+this participant sent. **That detects a dropped or altered response**, which is more than the
+arithmetic gives, and §18.4's fourth item records the assumption it partially covers.
+
+**A rejected batch's later entries are legitimately absent.** §10 settles on the first rejection
+and stops reading, so entries after it in the same batch were never used and never counted. The
+own-answer check must not read their absence as a dropped response.
 
 **A failed write after an approve stops the apply loop.** The node is behind a transaction
 the network committed, and live-only delivery gives it no way to catch up. Stopping matches
@@ -1184,12 +1237,16 @@ identifier cannot be derived from the party map.
 from one declaration rather than writing it twice.
 
 **An earlier revision of this section said the synchronizer reports a mismatch at startup. It
-cannot, and the sentence is withdrawn.** The two processes exchange no configuration. A
-participant subscribes by identifier, and `SequencerHandle::subscribe` learns a name and nothing
-else, so the synchronizer never sees a participant's party map and has nothing to compare. **The
-guarantee is that one declaration feeds both, and no check enforces it.** Closing the gap needs a
-participant to declare its parties when it subscribes, which is a wire change and therefore B2 at
-the earliest. Deriving both from one declaration is what prevents the mismatch until then.
+could not, and B2 makes it able to.** The sentence was withdrawn because the two processes
+exchanged no configuration: a participant subscribed by identifier, and
+`SequencerHandle::subscribe` learned a name and nothing else. **B2 closes that gap, and the pilot
+chose it on 2026-09-06.** §19's fourteenth point carries the design.
+
+**The participant keeps `--parties` and gains one call.** It declares those parties when it
+subscribes, and the synchronizer refuses a subscription whose declared set is not exactly the set
+its own map assigns that identifier. It reads the map and the mediator's identifier from a
+`Topology` call, so its submitter can address one envelope per recipient participant — which §8's
+fourth step needs, and which nothing gave it before.
 
 ---
 
@@ -1207,6 +1264,19 @@ change, and 3d changes behaviour.
 so nothing in it needs editing. It does read a Neo4j database that outlives a run, and
 `bootstrap()` never clears one. Run `just neo4j-layer3-stop` before the first demo run after that
 change.
+
+**The demo must run the mediator, and it does not today.** `examples/demo_layer3.rs` spawns its own
+sequencer and never calls `mediator::run`; only `altcanton-sync/src/main.rs` does. B2 wires the
+mediator and its configuration into the demo, or the narration above has no verdict to report.
+
+**The fifth transaction changes its reason, and the narration states the old one.** The demo
+archives one contract twice. Layer 1 rejects the replay at apply time today, and the line says
+so. Under B2 the submitter's own check 4 rejects it at confirmation time, and the mediator
+broadcasts a reject verdict. That sentence gets rewritten rather than kept.
+
+**§15's second criterion is a test, not a demo step.** A conflicting pair needs two concurrent
+requests, and the demo's five transactions run in sequence, so no lock is ever contended. §16
+already lists it among the participant's tests.
 
 ---
 
@@ -1251,14 +1321,35 @@ submitter's. A create
 moved to a different position derives a different id.
 
 **The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
-subscribe under, asserted to reach a timeout reject rather than a stall, which is the failure
-§13's fourth setting exists to make impossible in configuration. **The four delivery tests
+subscribe under, asserted to reach a timeout reject rather than a stall. §19's fourteenth point
+makes that misconfiguration unreachable in an assembled network, because the submitter reads the
+identifier from the synchronizer rather than from its own configuration; the test keeps the
+behaviour pinned for a hand-built fixture that can still produce it. **The four delivery tests
 below already exist**, added by PR #73 in `altcanton-sync/tests/sequencer_core.rs`: one sequence
 per batch (`one_sequence_covers_a_whole_batch`), a recipient receives only its own envelopes
 (`a_subscriber_receives_only_the_envelopes_addressed_to_it`), a subscriber that is party to
 nothing in a sequence still receives that sequence with an empty envelope list
 (`a_subscriber_addressed_nothing_still_receives_the_sequence`), and an empty recipient list
 reaches every subscriber (`an_empty_recipient_list_reaches_every_subscriber`).
+
+**Declared parties, and the map.** A participant declaring a party the synchronizer's map
+assigns to another participant, asserted refused at subscribe. One declaring a subset of its own
+mapped parties, refused the same way, because a subset is the silent-witness failure §13 names.
+One declaring exactly its mapped parties, asserted to subscribe. **The mediator declaring no
+parties, asserted to subscribe with no special case in the code**, since §7.1 keeps its
+identifier out of the party map and empty then equals empty — an arm asserted by construction is
+an arm nothing proves. A `Topology` call, asserted to return the configured map and the
+mediator's identifier. And the one that proves §13's gap closed: a node started with a misspelled
+`--parties` fails at startup rather than reaching a timeout.
+
+**The mediator is never dropped.** A participant that stops draining is still removed, so §7's
+isolation is intact and §19's seventeenth point is a narrow exception rather than a repeal. The
+mediator that stops draining is *not* removed, and the synchronizer stops with an ERROR event
+naming it. A mediator whose task has died produces that same stop rather than silence. **The
+deadlock regression: the mediator submits a verdict while further sequences are in flight, and
+the actor keeps serving both.** That is the test that would have caught the cycle §19's
+seventeenth point refuses. A handle built with the plain constructor behaves exactly as it does
+today, which is what keeps the 20 existing `spawn` tests meaningful.
 
 **The watermark against addressed delivery.** A participant that receives empty deliveries for
 a run of sequences keeps applying, and does not stop. Its watermark advances across them, so a
@@ -1316,12 +1407,22 @@ hashes, asserted rejected by check 1. An ancestor step whose field hashes do not
 the hash the step below expects, asserted rejected. An envelope holding two maximal views on
 different branches, asserted to carry a spine each and to verify both.
 
-**The verdict's evidence.** A verdict whose counted responses omit this participant's own
-rejection, asserted detected and rejected, which is the dropped-response case §18.4 names. A
-verdict whose counted responses do not satisfy §10's rule,
-asserted to be rejected by the recipient with nothing written. A verdict that agrees with its
-evidence, asserted to apply. This is what §18's second accept claims the `counted` field buys,
-and nothing else pins it.
+**The verdict's evidence, and the three checks §11 keeps.** A verdict whose counted responses
+omit this participant's own rejection, asserted detected and rejected, which is the
+dropped-response case §18.4 names. A verdict that approves while a counted entry rejects,
+asserted rejected. A verdict omitting a confirming party of a view **this participant holds**,
+asserted rejected. A verdict that agrees with its evidence, asserted to apply. This is what
+§18's second accept claims the `counted` field buys, and nothing else pins it.
+
+**A rejected batch's later entries are absent, and that is not a dropped response.** This
+participant sends [reject v1, approve v0]; §10 counts v1 alone and settles. The audit is asserted
+to accept the resulting verdict rather than to read v0's absence as tampering. Without this test
+the own-answer check rejects every verdict it caused.
+
+**The accept in §19's fifteenth point gets a test that proves it is an accept.** A verdict
+fabricating an approve for a view this participant does not hold, asserted to pass the audit and
+apply. It documents the concession rather than the guarantee, and a reader who later closes the
+gap turns this test red on purpose.
 
 **The mediator.** A tree whose parent hash does not commit to its children's hashes, asserted
 rejected before the mediator waits for any response. That is §10's first check and it gates
@@ -1953,6 +2054,101 @@ section still blocks implementation.
     `tokio::time` today, and `Aggregator` takes `now` and `backstop` as opaque `u64`s it only adds
     and compares. One `now_ms()` in `mediator.rs` feeds both `Aggregator::start` and the tick, so
     `deadline_at` and the timer cannot come from two different clocks.
+
+14. **The participant declares its parties, and reads the map from the synchronizer. The pilot
+    chose this on 2026-09-06.** §8's fourth step has the submitter build one envelope per
+    recipient participant, and nothing gave the participant a party-to-participant map.
+    `ParticipantConfig` carries its own hosted parties alone, and §13 assigned the map to the
+    synchronizer. The two sections contradicted each other, and the submitter could not address a
+    single envelope.
+
+    **`sequencer.proto` gains one RPC and one field.** `SubscribeRequest` carries the declaring
+    participant's parties. A new unary `Topology` returns the map and the mediator's identifier.
+
+    **The declaration rides on `Subscribe`, and the map does not.** A declaration must fail closed
+    where a mismatch costs something, and that place is delivery. A separate handshake a client
+    can skip closes nothing. The map is data the submitter reads rather than a gate, so a unary
+    call serves it and leaves `Subscribe`'s stream type alone. Changing that type would touch
+    every consumer.
+
+    **The check is equality, not containment.** A participant declaring fewer parties than the map
+    assigns silently never witnesses the rest, which is the failure this closes. One declaring
+    more addresses itself views the mediator never awaits an answer for.
+
+    **The check lives in `SequencerService`, not in the actor.** Measured on 2026-09-06 with
+    `grep -rn` over `crates/*/src`, `crates/*/tests` and `crates/*/examples`:
+    `SequencerHandle::spawn` has 22 call sites and `SequencerHandle::subscribe` has 28, almost
+    all of them tests with no opinion about parties. `SequencerService::new` has 8.
+
+    **The mediator needs no exemption.** §7.1 reserves its identifier and keeps it out of the
+    party map, so the map assigns it no parties and its empty declaration matches. That is a test
+    rather than a branch.
+
+    **§5's three rules stay true.** The participant holds a `Topology` and calls `hosts(party,
+    seq)` per request, which is the shape the synchronizer already uses.
+
+    **The submitter has no sequence when it addresses.** It passes its own watermark, the latest
+    order it knows. `hosts` ignores the argument today. Under a topology ledger the mediator
+    judges at the request's real sequence and could disagree, and that fails closed: §10 rejects a
+    confirming party it cannot resolve.
+
+    **Refused: the topology ledger itself.** The pilot confirmed on 2026-09-06 that it stays
+    deferred. Sequenced topology events would never reach a participant that subscribed after they
+    were ordered, and §17 keeps durable catch-up out of scope. Every B2 mechanism is therefore a
+    side channel by necessity rather than by preference.
+
+15. **The verdict audit is partial, and the gap is an accept. The pilot chose this on
+    2026-09-06.** An earlier revision of §11 said the participant recomputes §10's rule over the
+    counted responses. It cannot. §10's rule quantifies over every view, and a recipient holds
+    informee data only for the views it is an informee of. Every other view reaches it as a hash,
+    and nothing reads a party out of a hash.
+
+    **§11 now promises three checks and concedes the fourth.** The concession is that a fabricated
+    approve for a view this participant does not hold is undetectable. §18.4's fourth item is
+    unaffected, because it rests on the own-answer check alone.
+
+    **Refused: sending the informee tree to recipients.** It hands every recipient the informee
+    list of every view, which is exactly what §6.5 withholds and what issue #74 is about. §16's
+    privacy test would then fail by construction. It also collapses a deliberate asymmetry: §4's
+    fourth rule keeps the mediator away from content, and the tree is safe to give it *because* it
+    carries none.
+
+    **Deferred rather than refused: per-view expected counts in the verdict.** A count per view hash
+    would let a participant check the arithmetic in full while naming no party. It catches a
+    mediator that miscounts, and not a dishonest one, which authors the counts too. It also
+    broadcasts every view's confirmer count to every subscriber, since the verdict broadcasts. It
+    is a later hardening step, B2 does not carry it, and **it owes an issue of its own** — this
+    point is a record of the decision, not a tracked item.
+
+16. **The word is "drop", not "reap". The pilot chose this on 2026-09-06.** The rule against a
+    metaphor for an abstract thing decides it: removing an entry from a list is not a harvest. The
+    actor's own event says `dropping subscriber`, so the prose and the log agree, and one term
+    serves one concept. The rename is a comment pass over `sequencer.rs`, `run.rs` and
+    `sequencer_events.rs`.
+
+17. **The mediator is never dropped, and a failed delivery to it stops the synchronizer. The
+    pilot chose this on 2026-09-06.** §7.1 carries the rule and the reasoning. The defect it fixes
+    was never the drop itself: it was a synchronizer that kept sequencing while the function every
+    participant depends on had quietly gone.
+
+    **Refused: blocking the actor on a full mediator channel.** It deadlocks. The mediator awaits
+    the actor's reply inside `submit_verdict`, and an actor blocked on the mediator's inbox never
+    reaches the mediator's own `Submit`.
+
+    **Refused: an unbounded mediator channel.** It removes `Full` and the deadlock together, and
+    it trades one node's bounded failure for unbounded growth in the process every node depends
+    on. It also needs two channel types in the actor, which changes `subscribe`'s return type and
+    `mediator::run`'s signature.
+
+    **Refused: releasing a participant's locks on a deadline of its own.** It bounds the hold, and
+    it costs the guarantee that an approved transaction is written: a verdict arriving after the
+    release would have to be ignored. Fixing the cause leaves §11's guarantee intact.
+
+    **The blast radius stays small because the constructor splits.**
+    `SequencerHandle::spawn(sub_capacity)` keeps today's behaviour and its 20 test call sites. A
+    second constructor takes the mediator's identifier, and only `altcanton-sync/src/main.rs` and
+    the demo use it. `subscribe`'s return type does not change, so `mediator::run` and the 7
+    subscribe sites that name the mediator are untouched.
 
 ---
 
