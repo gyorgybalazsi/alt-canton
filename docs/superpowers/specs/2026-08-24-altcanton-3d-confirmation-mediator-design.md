@@ -1867,14 +1867,22 @@ section still blocks implementation.
    **Refused: three PRs, with the mediator as its own.** The mediator has no caller until the
    wire flips, so that middle PR ships code nothing runs, and a reviewer cannot exercise it.
 
-8. **A store failure inside check 8 stops the node, and raises no reason code.** The pilot chose
-   this on 2026-09-04. A broken store is not a reason to reject a transaction: nothing conflicted,
-   and the participant cannot do its job. §11 already stops the apply loop on a failed write after
-   an approve, and this is the same fault at an earlier point.
+8. **A store failure stops the node, wherever it happens, and raises no reason code.** The pilot
+   chose this on 2026-09-04. A broken store is not a reason to reject a transaction: nothing
+   conflicted, and the participant cannot do its job. §11 already stops the apply loop on a failed
+   write after an approve, and this is the same fault at an earlier point.
 
    **So §7.2's table stays closed as it is**, and it stays about the transaction rather than about
    the node. `check_view_conflict`'s signature changes: a `StoreError` propagates rather than
    becoming a `ViewRejection`, and `locks.rs:91`'s comment about borrowing `conflict` goes with it.
+
+   **The rule reaches every check that reads a store, not check 8 alone.** PR B1 gave checks 6, 7
+   and 8 the `Result<Result<(), Rejection>, StoreError>` shape, and issue #78 closed the rest:
+   check 4, the envelope-wide consistency check, and Layer 1's `check_consistency`,
+   `check_consistency_tolerant`, `check_authorization` and `validate`. **Check 4 is the one that
+   mattered**, because §9 runs it first and it reads the raw store, so a store broken from the
+   first lookup used to answer `consistency` for every view. Check 5 reads no store and does not
+   change.
 
    **Refused: a `store_error` row.** It puts a local fault on the wire, where the mediator would
    aggregate it and a submitter would read it. Refused too: accepting the imprecision, because a
