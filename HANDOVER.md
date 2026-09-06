@@ -10,118 +10,111 @@ this file is short.
 ## Where this stands right now — 2026-09-06
 
 **`main` is at `5a5837d`. No pull request is open. 32 issues are open.** Both counts come from
-`gh` on 2026-09-06. **PR #104 merged, so nothing is owed before B2**, and #78 closed with it —
-which is why the count fell from 33.
+`gh` on 2026-09-06. **PR #104 merged and closed #78, so nothing is owed before B2.**
 
-**This session wrote no code.** It merged #104, then ran a verification pass over the 3d design's
-B2 half against the code, and amended the design with what the pass found.
+**This session wrote no code.** It merged #104, scoped B2 against the 3d design, and amended that
+design over three passes. **B2 is scoped and not planned.**
 
 ## What this session did
 
-The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`.
+The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`. Four commits.
 
-- Committed the last session's `HANDOVER.md` rewrite onto #104, where this repo's convention puts
-  it, and merged #104 with `--squash --delete-branch`.
-- Ran the `scope` skill's verification pass over §7, §8, §11, §13, §14, §15 and §16.
-- `079f254` — the design amendment. §19 gains points 14 to 17; §7.1, §11, §13, §14 and §16 change
-  with them.
+- `65335b4` — the handover for the first amendment.
+- `079f254` — the first amendment. **Superseded; do not read it as current.**
+- `b045b31` — the rewrite, after a review found fourteen defects in `079f254`.
+- `7b11f49` — the second-round fixes, after a review of the rewrite found two broken mechanisms.
 
-**B2 is scoped and not planned.** The next step is the `plan` skill against the amended design.
+## The three passes, and why there were three
 
-## What the verification pass found
+**Pass 1, a verification pass over the design against the code.** It found two load-bearing
+claims the code did not support. The participant could not address an envelope: §8 asked it to
+and §13 gave the map to the synchronizer alone. And §11 promised the recipient recomputes §10's
+rule over every view, when every view it does not hold arrives as a hash. **The second is the
+grounding defect again** — a sentence that reads true until you open the struct it names.
 
-**Two load-bearing claims the code does not support.**
+**Pass 2, three agents on the amendment: nineteen findings, fourteen in the amendment itself.**
+The mechanism did not work. The check sat where the mediator never passes; the data it needed did
+not exist; it admitted strangers; the `Topology` RPC was the topology oracle §10 rations; and it
+broke the demo. The design file was restored from `main` and rewritten rather than patched.
 
-- **The participant could not address an envelope.** §8's fourth step has the submitter build one
-  envelope per recipient participant. `ParticipantConfig` carries its own hosted parties alone,
-  and §13 gave the map to the synchronizer, so the two sections contradicted each other. This was
-  a blocker for B2's first task.
-- **§11 promised an audit the recipient cannot perform.** It said the participant recomputes
-  §10's rule over the counted responses. That rule quantifies over every view, and a recipient
-  holds informee data only for views it is an informee of. Every other view arrives as a hash.
-  **This is the same shape as the grounding defect** that fifteen prose review rounds missed and
-  one reading of a struct found.
+**Pass 3, the same three lenses on the rewrite: nineteen more.** Two mechanisms still did not
+work, and both failed on a fact from the code rather than from the prose.
 
-**Three smaller finds.** The demo runs no mediator, so §14's "narration gains a verdict" has
-nothing to run. The demo's fifth transaction is rejected by Layer 1 at apply time today, and its
-narration says so; under B2 check 4 rejects it at confirmation time. And §15's second criterion
-needs two concurrent requests, which the demo's five sequential transactions never produce.
+**Both reviews found their sharpest defects in the code.** A detached `tokio::spawn`, an optional
+flag, a `counted` list §10 truncates. **The next round should be a spike, not a fourth read.**
 
-**Five citations checked out**, so the pass was not one-sided: `commit.rs:92`, `pipeline.rs:220`,
-`consistency.rs:23`, `projection.rs:45` and `config.rs:53` all land. `LockRegistry`'s API is
-sufficient for the two-phase loop, and `envelope_for`, `informee_tree` and the confirmation codec
-all exist with no production caller, exactly as §16 says.
+## What the design now says
 
-**One claim of my own was wrong, and the correction is in the design.** I first blamed a lock leak
-on the mediator's repeated-root arm. `LockRegistry::take` rejects a duplicate root before taking
-anything, so that arm cannot leak. The real path is a tree that never reaches the mediator.
+**§19 gains four points. The pilot took every decision on 2026-09-06.**
 
-## The four decisions the pilot took on 2026-09-06
+1. **Point 14 — the participant reads the party map from its own configuration** and declares its
+   hosted parties at subscribe; the synchronizer refuses a declaration that disagrees with its own
+   map, or a subset. **A `Topology` RPC was designed and refused**: it hands the whole map to any
+   caller, and it makes a participant trust the synchronizer for confidentiality routing.
+   **Accepted: only the declaring participant's own row is checked**, while addressing reads every
+   other row. Neither mechanism closes that, and the topology ledger is what will.
+2. **Point 15 — the verdict audit is partial**, with a named accept and a test that proves it is
+   an accept. All three checks apply to an approve verdict and only the first to a reject, because
+   §10 truncates `counted` at the first rejection.
+3. **Point 16 — "drop", not "reap".** A comment pass over `sequencer.rs`, `run.rs` and
+   `sequencer_events.rs`.
+4. **Point 17 — withdrawn.** It made the mediator undroppable and stopped the synchronizer on a
+   failed delivery. **"Stop the synchronizer" stopped nothing:** `SequencerHandle::spawn` detaches
+   the actor and `main` awaits `Server::serve` alone, so the process never exits. §10 already
+   accepts that fault. The three refusals behind it are kept so nobody re-proposes them.
 
-They are §19's points 14 to 17. Each carries its own refusals in the design.
+**Nine other defects are fixed**, five of them pre-existing: §7.2's stale full-audit claim, §11
+and §18.1 saying "eight checks" where §9 has nine, §3A's "none of the eight has a caller", §16's
+reason-code tally, §15's criterion 3, §10's interpretation-work non-sequitur, and §16's subview
+line contradicting §11's fold.
 
-1. **The participant declares its parties when it subscribes**, and reads the map and the
-   mediator's identifier from a new unary `Topology` call. The declaration rides on `Subscribe`
-   because it must fail closed at delivery; the map does not, because changing `Subscribe`'s
-   stream type would touch every consumer.
-2. **The verdict audit is partial**, and the gap is a named accept with a test that proves it is
-   an accept. Per-view expected counts in the verdict are deferred and **owe an issue**.
-3. **"Drop", not "reap".** A comment pass over `sequencer.rs`, `run.rs` and `sequencer_events.rs`.
-4. **The mediator is never dropped**, and a failed delivery to it stops the synchronizer.
-
-**The topology ledger stays deferred**, and the pilot confirmed the end goal is to replicate
-Canton Network's. Delivery is live-only, so sequenced topology events would never reach a
-participant that subscribed after they were ordered.
+**§20 carries six open gaps.** The largest is pre-existing: **a verdict broadcasts
+`CountedResponse` party names to every subscriber**, so everyone learns which parties confirmed
+which views of every transaction. §11's audit reads that field, so it cannot simply go. **It wants
+an issue of its own.**
 
 ## Current measured state
 
 - **591 tests in six groups: 483, 52, 18, 24, 6, 8.** **Carried from `010765a`, not re-measured
-  here.** This session changed one Markdown file and ran no tests. Re-run all six at the branch
-  tip before merging anything that touches code.
-- **The tree is clean and the branch is one commit ahead of `main`**, on 2026-09-06.
+  here.** This session changed two Markdown files and ran no tests.
+- **The tree is clean and the branch is four commits ahead of `main`**, on 2026-09-06.
 - Counts in §19's point 14 were measured on 2026-09-06 with `grep -rn` over `crates/*/src`,
-  `crates/*/tests` and `crates/*/examples`: `SequencerHandle::spawn` 22 sites, of which 2 sit
-  outside tests; `SequencerHandle::subscribe` 28; `SequencerService::new` 8; subscribes naming the
-  mediator 7.
+  `crates/*/tests` and `crates/*/examples`: `SequencerService::new` 8 sites,
+  `SequencerHandle::spawn` 22, `SequencerHandle::subscribe` 28, `SubscribeRequest` literals 8.
 
 ## Open decisions
 
-**Two. Gyorgy owns both.**
+**Three. Gyorgy owns all three.**
 
-1. **Run `plan` against the amended design?** That is the next step, and nothing blocks it.
-2. **File the issue point 15 owes**, for per-view expected counts in the verdict.
+1. **Open the PR for `feature/3d-b2-design`?** Four commits, design only.
+2. **File the two issues the design now owes** — the verdict's party-name broadcast, and point
+   15's deferred per-view counts.
+3. **Spike or plan next?** The design recommends a spike, because both review rounds found their
+   real defects in the code.
 
 ## Loose ends
 
 None of these blocks B2.
 
-- **`backup/pre-reword-104` can be deleted.** #104 has merged, so the branch it proved has served
-  its purpose.
-- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** #99 fixed
-  the mediator's own details and left this one, because the class needs a redaction design rather
-  than two format strings. **Issue #74 carries it.**
+- **`backup/pre-reword-104` can be deleted.** #104 merged.
+- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue
+  #74 carries it.
 - **`LockRegistry::release` still has no production caller** — grep finds only tests. B2 wires it.
-  §19's seventeenth point removes the reason the handover previously gave for not keying release
-  on a verdict.
-- **Issue #84 is open and re-scoped.** §10 records why it is unreachable under total sequencer
-  order.
-- **Issue #96 has no owner.**
-- **`validate_envelope` discards verdicts already computed for earlier tops** when a later top hits
-  a store error. §19.8 asks for exactly that, and no production caller exists yet. **B2 should
-  decide deliberately** whether the mediator sees nothing or sees the earlier tops' answers. The
-  verification pass did not settle this one.
-- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
-  survived every kill. Run heavy commands with nothing else in flight.
+- **Issue #84 is open and re-scoped.** #96 has no owner.
+- **`validate_envelope` discards verdicts already computed for earlier tops** when a later top
+  hits a store error. §19.8 asks for that, no production caller exists, and **B2 should decide
+  deliberately**. None of the three passes settled it.
+- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. Run heavy
+  commands with nothing else in flight.
 
 ## What is next
 
-**PR B2 flips the protocol and measures it.** It carries the submitter that builds the request,
-the reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery,
-the two-phase apply path, the demo's verdict narration, and now §19's points 14 to 17. **Issue #74
-stays open until B2 measures that the plaintext broadcast stopped**, because #56's complaint was
-that the guarantee was asserted rather than measured.
+**PR B2 flips the protocol and measures it.** The submitter that builds the request, the
+reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery, the
+two-phase apply path, the demo's verdict narration, and §19's points 14 to 17. **Issue #74 stays
+open until B2 measures that the plaintext broadcast stopped.**
 
-**Run `plan` first.** The design is amended and unplanned.
+**A spike comes before the plan**, on the evidence of this session.
 
 **Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
 #62, #63, #68, #71, #74, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.
