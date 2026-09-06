@@ -7,167 +7,126 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 Durable facts do not belong here. They were here, they went stale, and moving them out is why
 this file is short.
 
-## Where this stands right now — 2026-09-06
-
-**`main` is at `c0b418f`. One pull request is open: #104. 33 issues are open.** Both counts come
-from `gh` on 2026-09-06. **#104 is the last item owed before B2.** GitHub reports it `MERGEABLE`.
-
-**This session added no behaviour.** It reviewed PR #104 twice, fixed what the reviews found,
-reworded the first commit's subject, and scoped a company tool out of this machine's private repos.
-
 ## What this session did
 
-The branch is `fix/store-error-in-check-4`, tip `010765a`, in sync with the remote.
+**It wrote no code.** It merged one pull request, scoped PR B2 against the 3d design, amended that
+design over three passes, opened a pull request for the amendment, and filed two issues.
+**B2 is scoped and not planned. A spike comes before `plan`, and this file scopes it below.**
 
-- `34610bb` — the reworded `f9b16ae`. Same tree, new subject. See "Open decisions" for the reason.
-- `9bde5cd` — two vacuous assertions closed, plus a test for `check_authorization`'s store arm.
-- `010765a` — three doc passages corrected to name the check each one actually reaches.
+The branch is `feature/3d-b2-design`, cut from `main` at `5a5837d`, and it is **PR #107**.
+Measured 2026-09-06.
 
-**The history was rewritten and force-pushed with `--force-with-lease`.** `git diff
-backup/pre-reword-104 HEAD` came back empty, so the tree is byte-identical to the pre-rewrite
-branch. All three commits kept their trailers. The PR title on GitHub was changed to match.
+- `65335b4`, `83e1172`, `97f160a`, `aa080fa`, `bf9bba6` — handover updates, one per step of the work.
+- `079f254` — the first amendment. **Superseded. Do not read it as current.**
+- `b045b31` — the rewrite, after a review found fourteen defects in `079f254`.
+- `7b11f49` — the second-round fixes, after a review of the rewrite found two broken mechanisms.
+- `7f9911c` — the two conceded gaps gain their issue numbers.
+- `ecf514a` — §19's eighteenth point, settling the last open design question.
 
-## What the two review rounds found
+Before the branch, `5a5837d` merged PR #104 to `main`, closing issue #78.
 
-**Round one, `/code-review high --fix`: nine findings, eight fixed.**
+**§19 grows from 13 points to 18.** Gyorgy decided each new one on 2026-09-06.
 
-- **Two assertions were vacuous.** The nested-`Result` refactor moved each verdict inward, and
-  `authorization.rs:122` and `consistency.rs:143` still read `.is_ok()` on the outer layer. No fake
-  store returns `Err`, so neither could go red. Each was proved green under sabotage before the fix
-  and red under the same sabotage after it.
-- **The authorization half of #78's fix had no test.** Restoring the `map_err` that `f9b16ae`
-  removed reddened nothing across `altcanton-validation`, `altcanton-testkit` and
-  `altcanton-participant`. Every store those suites pass answers rather than failing.
-  `a_broken_store_stops_the_node_rather_than_reading_as_unauthorized` now covers it.
-- **Three doc passages still taught the removed defect**, and the `CHANGELOG` tally read 20 where
-  the real figure is 37.
+- **14 — the participant reads the party map from its own configuration** and declares its hosted
+  parties when it subscribes. A `Topology` RPC returning the map was designed and refused: it hands
+  the whole map to any caller, and it makes a participant trust the synchronizer for routing.
+- **15 — the verdict audit is partial**, with a named accept and a test that pins it.
+- **16 — the word is "drop", not "reap".**
+- **17 — withdrawn.** It stopped the synchronizer on a failed delivery to the mediator, and "stop
+  the synchronizer" had no mechanism behind it.
+- **18 — a participant whose store fails mid-validation answers for no view.** It records what the
+  code already does.
 
-**Round two, `/code-review high`: four findings, three fixed.** The production code came back
-clean. Every call site of the six widened functions reads the inner `Result`, and no
-`StoreError → Rejection` conversion survives anywhere.
+**Nine other defects are fixed**, five of them older than this session. §7.2 kept a full-audit
+claim point 15 withdrew. §11 and §18.1 said "eight checks" where §9 has nine. §3A said none of the
+eight had a caller. §16's reason-code tally read fifteen against a sixteen-row table. §15's third
+criterion denied the divulgence §6.5 requires. §10 claimed an early reject saves interpretation
+work. §16 asserted a rejected view keeps its subviews, against §11's fold.
 
-- **Round one's own rewrite was false.** It wrote that the `StoreThatBreaksAfter::new(4)` arm lands
-  in check 4. It does not.
-- **`StoreThatBreaksAfter`'s doc claimed the count names which check failed.** That held before #78
-  closed. All three checks now answer with the same `StoreError`, so `new(2)` and `new(4)` assert
-  an identical value.
-- **§19's eighth point described check 8 alone**, and the rule now reaches every check that reads a
-  store.
+**Issues #105 and #106 were filed.** `~/.claude`'s memory was committed, having drifted 22 files.
 
 ## Current measured state
 
-Each number below names the day it was taken and the command that produced it.
+Each number names the day it was taken and the command that produced it.
 
-- **591 tests in six groups: 483, 52, 18, 24, 6, 8.** The **483 is measured**, on 2026-09-06, with
-  `echo "CARGO_EXIT=$?"` immediately after cargo and nothing after it. The inflated-sum check came
-  back empty. **The other five carry from `f9b16ae`**, measured earlier the same day, because
-  nothing below group 1 changed but doc comments and one assertion message.
-- **`cargo test -p altcanton-participant --test confirm`: exit 0, 17 passed**, on 2026-09-06. That
-  is the only part of group 2 this session re-ran, and the only part it changed.
-- **The tree is clean and the branch is in sync with the remote**, on 2026-09-06.
-- `just lint` was not re-run. This session changed comments, one assertion message, one new test and
-  three documents.
-
-**A caveat worth stating.** Groups 2 to 6 were not re-run at the tip. Re-run all six before merging
-if you want a number measured at one commit.
+- **`main` is at `5a5837d`. The branch is `feature/3d-b2-design` at `86b15ed`, eleven commits
+  ahead, in sync with the remote, working tree clean.** From `git` on 2026-09-06, counted after
+  the commit that wrote this line — which is why the count moves if you re-measure before reading.
+- **PR #107 is open and `MERGEABLE`. It is the only open pull request. 34 issues are open.** From
+  `gh` on 2026-09-06.
+- **The 3d design is 2348 lines. §19 holds 18 points and §20 holds six open gaps.** The branch
+  changes 491 lines and removes 173, across two files. Measured 2026-09-06.
+- **591 tests in six groups: 483, 52, 18, 24, 6, 8. Carried from `010765a`, not re-measured.**
+  This session changed two Markdown files and ran no tests. **Re-run all six groups before merging
+  anything that touches code.**
+- **`~/.claude` is committed and clean**, on 2026-09-06. Its `git status` is trustworthy again.
 
 ## Open decisions
 
-**One. Gyorgy owns it.**
+**None.** Gyorgy delegated the three that were open and all three are settled: PR #107 is open, a
+spike comes before `plan`, and §19's eighteenth point settles `validate_envelope`.
 
-1. **Merge PR #104?** It closes #78, the last item owed before B2. GitHub reports it `MERGEABLE`.
+## The spike, before `plan`
 
-**One decision already taken, recorded because it broke a standing rule.** `CLAUDE.md` forbids
-`git commit --amend` after pushing. Gyorgy asked for the subject of `f9b16ae` to be reworded
-anyway, because it named §9's check 5, which reads no store and which the PR does not touch. The
-new subject is "Stop a broken store reading as a rejection in every check that reads one". The
-commit body was left alone: its "20 assertions" and "590 tests" were true of its own tree.
+**One question: does §19's fourteenth point compile and run end to end?** It is throwaway code.
+Keeping any of it is a new request that gets its own classification.
+
+Three things to find out, in this order.
+
+1. **`SubscribeRequest` gains `parties`, and `SequencerService` checks it.** The service needs a
+   participant-to-parties accessor that `Topology` does not have. Write it, and see what the eight
+   `SequencerService::new` sites and the eight `SubscribeRequest` literals actually cost.
+2. **The submitter addresses a real envelope.** `decompose`, then `informee_tree` to the mediator,
+   then one `envelope_for` per recipient participant. All four exist and none has a production
+   caller. A shape mismatch would show here.
+3. **The demo starts.** It has no party map and no mediator today, and the first B2 run refuses
+   every subscription without them.
+
+**Stop at the first answer that contradicts the design, and amend §19 rather than working around
+it.** That is the whole reason for spiking instead of planning.
 
 ## Loose ends
 
-None of these blocks B2.
+None of these blocks the spike.
 
-- **`backup/pre-reword-104` still exists locally.** It is the pre-rewrite branch, kept as the proof
-  the trees match. Delete it once #104 merges.
-- **Three heads exist on the remote**, measured 2026-09-06: `main`, `fix/store-error-in-check-4`
-  which is #104 and still needed, and `fix/3d-spec-stale-claims` which PR #77 merged on 2026-09-04.
-- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** #99 fixed
-  the mediator's own details and left this one, because the class needs a redaction design rather
-  than two format strings. **Issue #74 carries it.**
-- **`LockRegistry::release` has no production caller** — grep finds only tests. **B2 must not wire
-  lock release solely to a verdict**, because §10 now has trees that draw no verdict at all.
-- **Issue #84 is open and re-scoped.** §10 records why it is unreachable under total sequencer
-  order.
-- **Issue #96 has no owner.**
-- **`validate_envelope` discards verdicts already computed for earlier tops** when a later top hits
-  a store error. §19.8 asks for exactly that, and no production caller exists yet. **B2 should
-  decide deliberately** whether the mediator sees nothing or sees the earlier tops' answers.
+- **`backup/pre-reword-104` still exists locally.** PR #104 merged, so the branch it proved is
+  spent. Delete it.
+- **#105 is the largest open gap and it is older than this session.** A verdict broadcasts
+  `CountedResponse` party names to every subscriber. §11's audit reads that field, so it cannot
+  simply go. The issue carries three candidate fixes and picks none.
+- **#106 should follow #105, not precede it.** If the verdict stops broadcasting, the cost of
+  per-view counts changes.
+- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue #74
+  carries it. The class needs a redaction design, not two format strings.
+- **`LockRegistry::release` has no production caller.** Grep finds only tests. B2 wires it.
+- **Issue #84 is open and re-scoped. Issue #96 has no owner.**
 - **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. The tree
   survived every kill. Run heavy commands with nothing else in flight.
 
 ## What not to relearn
 
-**A `--fix` review pass writes new prose, and nothing checks it.** Round one replaced a false doc
-claim with a different false claim. Round two caught it. **Always run a plain review after a
-`--fix` review**, and read the sentences the fix pass wrote rather than only the code it changed.
+**A designed mechanism converges in code, not in prose.** Three passes over one amendment produced
+19 findings and then 19 more. Both rounds' decisive defects were facts about the code, not errors
+in reasoning. `SequencerHandle::spawn` detaches the actor with a bare `tokio::spawn` and drops the
+join handle, and `main` awaits `Server::serve` alone — so "stop the synchronizer" stopped nothing.
+`--parties` is optional and defaults to empty, so a rule refusing unknown identifiers silently
+retired 3a's transport-only mode. `Aggregator` truncates `counted` at the first rejection, so an
+audit check written unconditionally fires on every honest reject.
 
-**Measure which check a test reaches; do not reason it out.** A recording `LedgerStore` plus
-`std::backtrace::Backtrace::force_capture()` at each read gives the order and the caller in about
-five minutes. Over `a_two_view_envelope()` the five reads are `5#0`, `6#0`, `6#0`, `5#0`, `6#0`:
-reads 1 and 2 are per-view check 4, one per top; read 3 is check 8, which reads once because only
-the second top's lookup reaches the store; reads 4 and 5 are the envelope-wide consistency check.
+**The rule that follows: two prose rounds is the limit.** If a second round still returns
+mechanism-level defects rather than wording, write a spike.
 
-**A test whose every assertion is a passing call pins nothing.** #98 shipped
-`a_hosted_confirming_party_passes_at_the_requests_own_sequence` asserting two `Ok`s. Both hold for
-a check that reads no topology at all. Ask what edit makes a test red before writing it.
+**A subagent's verdict is reliable; its volunteered reasoning is not.** One agent argued the
+duplicate-request rejection kills the honest transaction. `Aggregator::on_response` guards on an
+`answered` set and the apply loop is serial, so it does not. Open the struct before accepting the
+argument.
 
-**Widening a `Result` leaves call sites that still compile and read the wrong layer.** #104 changed
-`Result<T, E1>` to `Result<Result<T, E1>, E2>`. Every call site failed to compile and named itself
-— except `altcanton-view/pipeline.rs`, where `if let Err(r)` then bound the `StoreError` and never
-read the rejection. **Every inconsistent transaction would have applied.** Separately, `.is_ok()`
-on the outer `Result` is vacuously true for a store that cannot fail, and 37 assertions needed
-unwrapping. **Reading found none of the misses**, across two review rounds. Sabotage found them.
+**Four of six agent reports truncated.** Every verdict line survived, because each agent was told
+to open with one. Order findings worst-first, ask once for the tail by name, then `TaskStop`.
 
-**A "second caller" is only a constraint if its arguments reach the changed line.** #78 sat open
-across two PRs because `altcanton-ledger::validate_and_commit` calls the same Layer 1 code. It
-passes a `SnapshotStore`, whose `contract_info` never returns `Err`.
-
-**A compound command reports its last command's exit code, not cargo's.** Put
-`echo "CARGO_EXIT=$?"` immediately after cargo and nothing after it.
-
-**Nothing may edit the shared checkout while you measure.** Copy the file to the scratchpad first,
-restore with `cp`, and verify with `shasum`. **Never `git checkout --`** when the tree holds
-uncommitted work. This session instrumented `confirm.rs` twice and restored it byte-identically
-both times.
-
-## Not in this repository, but it changed how pushes work here
-
-**Nanoclaw's git hooks no longer run in this repo, as of 2026-09-06.** `~/.gitconfig` set
-`core.hooksPath` globally, so a company `pre-push` wrapper ran in every private repo on this
-machine. It had displaced alt-canton's own main-push guard and discarded its exit code, so the
-guard printed its refusal and exited 0 from 2026-09-04.
-
-The hooks are now split by owner. `~/.config/git/hooks-personal` is the default and holds the
-alt-canton guard. Nanoclaw's chain stays in `~/.config/git/hooks`, reached only through
-`[includeIf "gitdir:~/nanoclaw-work/"]`. Measured after the change, feeding one ref-update line on
-stdin from inside alt-canton: `refs/heads/main` exits **1**, `refs/heads/fix/x` exits **0**, and
-`git push --dry-run` prints no warnings.
-
-**GitHub still protects nothing here**, because the repo is private on a free plan. This hook is
-the only gate.
-
-## What is next
-
-**PR B2 flips the protocol and measures it.** It carries the submitter that builds the request, the
-reason-code mapping for `InclusionError` and `SeedError`, addressed per-recipient delivery, the
-two-phase apply path, and the demo's verdict narration. **Issue #74 stays open until B2 measures
-that the plaintext broadcast stopped**, because #56's complaint was that the guarantee was asserted
-rather than measured.
-
-**Merge #104 first.** After that nothing is owed before B2.
-
-**Open issues carry the rest:** #16, #30, #37, #38, #39, #41, #47, #50, #54, #55, #58, #59, #61,
-#62, #63, #68, #71, #74, #78, #79, #81, #83, #84, #86, #87, #88, #89, #90, #91, #92, #93, #95, #96.
+**`~/.claude` had drifted 22 uncommitted files, so `git status` there named other sessions' work.**
+It is committed now. Commit it per project at session end, and never infer authorship from its
+status.
 
 ## Evidence the tests can fail
 
