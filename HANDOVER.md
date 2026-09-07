@@ -102,14 +102,28 @@ momentum is exactly where that gets skipped.
 
 ## Traps this session hit
 
-**This machine has no `timeout(1)`, and no `gtimeout`.** A first attempt to measure the red set
-reported eight `FAILED` at `rc=127`, which was the missing binary and not one real test result.
-The replacement is four lines: run one test in the background, poll `kill -0` in a
-`while` loop against a counter, and `pkill -f "deps/<binary>-"` when the counter passes the cap. **A hang is an expected outcome on this branch**, so a bounded runner is
-not optional.
+**Bound every run with `gtimeout`, and clean up after it.** **A hang is an expected outcome on
+this branch**, so a bounded runner is not optional:
 
-**Killing a test run orphans its Neo4j container.** One survived a `TaskStop` and had to be
-removed by hand before the next Docker group would start. `docker ps` before and after.
+```sh
+gtimeout 150 cargo test -p altcanton-participant --test <bin> -- --exact "<name>" \
+    --test-threads=1 > log 2>&1
+echo "rc=$?"      # 124 means it hit the cap
+docker ps -q | xargs -r docker rm -f > /dev/null 2>&1
+```
+
+This machine had no `timeout(1)` until 2026-09-07, and a first attempt to measure the red set with
+it reported eight `FAILED` at `rc=127` — the missing binary, and not one real test result.
+`brew install coreutils` fixed that. The binary is `gtimeout`, and **`gnubin` is deliberately not
+on `PATH`**: it would shadow every BSD core utility at once. Measured the same day, with
+`--foreground` as the control: `gtimeout` signals its own process group, so it kills the test
+binary as well as `cargo` and needs no `pkill`.
+
+**Killing a test run orphans its Neo4j container, and `gtimeout` does not save you.** Measured
+2026-09-07: a timed-out run left the container up, because a signal does not run Rust `Drop`, so
+testcontainers never cleans up. One also survived a `TaskStop` earlier the same day. It breaks the
+*next* Docker group rather than the run that caused it, which is what makes it expensive to
+diagnose. `docker ps` before and after.
 
 **A compound command ending in anything after `cargo` hides cargo's exit code.** Measured again
 this session: the harness reported exit 0 while cargo had exited 101 on a real failure. Write
