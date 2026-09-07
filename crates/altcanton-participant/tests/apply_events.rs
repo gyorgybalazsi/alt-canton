@@ -10,7 +10,7 @@
 
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_participant::{client, run};
 use altcanton_proto::{codec, Envelope, SequencerServer};
 use altcanton_sync::{SequencerHandle, SequencerService};
@@ -53,7 +53,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -110,7 +110,7 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     let (_container, store) = start_store().await;
     let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
     let mut c = client::connect(addr).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let _loop_handle = tokio::spawn(run::apply_stream(
         stream,
         store,

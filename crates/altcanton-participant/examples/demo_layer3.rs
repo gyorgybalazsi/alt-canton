@@ -40,7 +40,7 @@
 //! `Shared::MODULE`. That is what those helpers are for.
 
 use altcanton_contract::{create_args, exercise_args};
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, PartyId, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_participant::submission::SubmissionService;
@@ -437,7 +437,7 @@ async fn start_sequencer() -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let svc = SequencerService::new(handle, Topology::parse("alice=alice-node,bob=bob-node").unwrap());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -593,8 +593,8 @@ async fn main() -> Result<(), BoxError> {
     // would be gone, and sleeping and hoping is a race.
     let mut alice_client = client::connect(addr.clone()).await?;
     let mut bob_client = client::connect(addr.clone()).await?;
-    let alice_stream = run::subscribe(&mut alice_client, "alice-node").await?;
-    let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
+    let alice_stream = run::subscribe(&mut alice_client, "alice-node", &["alice".to_string()]).await?;
+    let bob_stream = run::subscribe(&mut bob_client, "bob-node", &["bob".to_string()]).await?;
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
 

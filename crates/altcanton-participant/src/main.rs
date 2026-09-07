@@ -89,7 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Delivery is live-only. A submission sequenced before this participant
         // subscribes never reaches it, and the request then waits for an outcome
         // that cannot arrive. So register first, and bind the listener only after.
-        let stream = run::subscribe(&mut c, &cfg.id)
+        let stream = run::subscribe(&mut c, &cfg.id, &cfg.parties)
             .await
             .map_err(|e| -> Box<dyn std::error::Error> { e })?;
         let mut apply = tokio::spawn(run::apply_stream(
@@ -143,7 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // unconfigured run is what settled the default level — see HANDOVER.md, "The
     // pilot's decision on the default level".
     let mut stream = c
-        .subscribe(SubscribeRequest { subscriber: cfg.id.clone() })
+        .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: cfg.parties.clone() })
         .await?
         .into_inner();
     if let Some(payload) = cfg.submit.clone() {

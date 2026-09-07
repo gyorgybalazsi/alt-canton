@@ -11,7 +11,7 @@
 //! through a `tests/common/mod.rs`. That extraction would rewrite three test
 //! files this branch otherwise leaves alone, so it is filed as a follow-up.
 
-use altcanton_model::PartyId;
+use altcanton_model::{PartyId, Topology};
 use altcanton_participant::{client, run};
 use altcanton_proto::SequencerServer;
 use altcanton_sync::{SequencerHandle, SequencerService};
@@ -62,7 +62,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -93,7 +93,7 @@ async fn start_participant(
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     tokio::spawn(run::apply_stream(
         stream,
         store,

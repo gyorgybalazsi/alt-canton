@@ -3,7 +3,7 @@
 
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_proto::{codec, Envelope, SequencerServer, SubmitRequest};
@@ -21,7 +21,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -70,7 +70,7 @@ async fn a_store_failure_stops_the_loop() {
     // Subscribe before submitting. The sequencer registers before it answers,
     // so this is exact — sleeping and hoping is not, and delivery is live-only.
     let mut subscriber = client::connect(addr.clone()).await.unwrap();
-    let stream = run::subscribe(&mut subscriber, "p1").await.unwrap();
+    let stream = run::subscribe(&mut subscriber, "p1", &["alice".to_string()]).await.unwrap();
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let loop_handle = tokio::spawn(run::apply_stream(
         stream,
@@ -107,7 +107,7 @@ async fn every_applied_sequence_is_published_to_subscribers() {
 
     let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
     let mut c = client::connect(addr).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let _loop_handle = tokio::spawn(run::apply_stream(
         stream,
         store,
@@ -156,7 +156,7 @@ async fn empty_deliveries_do_not_read_as_a_gap() {
 
     let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
     let mut c = client::connect(addr).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let _loop_handle = tokio::spawn(run::apply_stream(
         stream,
         store,
@@ -241,7 +241,7 @@ async fn start_participant(
     // `main.rs` avoids.
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let apply = tokio::spawn(run::apply_stream(
         stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes,
     ));

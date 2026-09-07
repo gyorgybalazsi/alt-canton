@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
-    let svc = SequencerService::new(handle);
+    let svc = SequencerService::new(handle, cfg.parties.clone());
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, "sequencer listening");
