@@ -13,9 +13,13 @@
 //! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
 //! and at least one `--component`.
 //! `--component <package>=<path>` adds a package and its wasm component (3c).
-//! Repeatable, required if `--listen` is given, and rejected without it — a
-//! component registers with the submission service, which is not bound without
-//! `--listen`.
+//! Repeatable, and required with `--store-uri`: from 3d a recipient
+//! re-interprets every view it receives, so a store-backed node with no
+//! component would reject every transaction it received.
+//! `--party-map <alice=p1,...>` is §13's party-to-participant map, the same one
+//! the synchronizer takes. Required with `--listen`, which is what makes a node
+//! a submitter.
+//! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
 
 #[derive(Debug)]
 pub struct ParticipantConfig {
@@ -32,6 +36,21 @@ pub struct ParticipantConfig {
     /// One package and the wasm component that serves it, repeatable (3c). Feeds
     /// `Interpreter::new` directly.
     pub components: Vec<(String, std::path::PathBuf)>,
+    /// §13's party-to-participant map, the same one the synchronizer takes.
+    /// **The map does not travel on the wire**, and §19 point 14 records why a
+    /// `Topology` RPC returning it was designed and refused: it hands the whole
+    /// map to any caller, and it makes this node trust the synchronizer for
+    /// confidentiality routing.
+    ///
+    /// This node's `--parties` names the parties it *hosts*; this names who
+    /// hosts *every* party. One concept, one name: the synchronizer spells this
+    /// map `--party-map` too.
+    pub party_map: altcanton_model::Topology,
+    /// §13's mediator identifier. A submitter addresses the informee tree to
+    /// it. One misspelling between the two processes sends every tree nowhere
+    /// and every transaction to a timeout, so the default matches
+    /// `SyncConfig`'s.
+    pub mediator: String,
 }
 
 impl ParticipantConfig {
@@ -46,6 +65,8 @@ impl ParticipantConfig {
         let mut store_pass = None;
         let mut listen = None;
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut party_map: Option<String> = None;
+        let mut mediator = "mediator".to_string();
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -78,6 +99,8 @@ impl ParticipantConfig {
                     }
                     components.push((pkg.to_string(), std::path::PathBuf::from(path)));
                 }
+                "--party-map" => party_map = Some(it.next().ok_or("--party-map needs a value")?),
+                "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
                 other => return Err(format!("unexpected arg: {other}")),
             }
         }
@@ -97,14 +120,44 @@ impl ParticipantConfig {
                 return Err("--listen requires at least one --component: a participant with none can interpret nothing".into());
             }
         }
-        // A `--component` with no `--listen` parses and does nothing: only the
-        // submission service reads `components`. Say so rather than accepting the
-        // flag and ignoring it.
-        if listen.is_none() && !components.is_empty() {
-            return Err("--component requires --listen: a component registers with the submission service, which is not bound without it".into());
+        // §9's check 3 has a recipient re-interpret every view it receives, and
+        // that needs an interpreter. A store-backed node is a recipient, so a
+        // node with a store and no component would start clean and then reject
+        // every transaction it received under `conformance`. Fail at startup
+        // instead, where the message can say why.
+        //
+        // **`--component` no longer requires `--listen`.** It did while only the
+        // submission service read `components`; from B2 the apply loop reads them
+        // too.
+        if store_uri.is_some() && components.is_empty() {
+            return Err("--store-uri requires at least one --component: a recipient re-interprets every view it receives".into());
+        }
+        let party_map = match party_map {
+            Some(spec) => altcanton_model::Topology::parse(&spec)
+                .map_err(|e| format!("--party-map: {e}"))?,
+            None => altcanton_model::Topology::from_pairs([]),
+        };
+        // A submitter addresses one envelope per recipient participant and
+        // resolves a recipient through this map, so a node that serves
+        // submissions cannot work without one. A recipient needs no map: it
+        // receives what it is sent and answers the mediator.
+        if listen.is_some() && party_map.is_empty() {
+            return Err("--listen requires --party-map: a submitter resolves every recipient through it".into());
+        }
+        // §19 point 14. The mediator's identifier must appear in no map value:
+        // a participant whose identifier collides with it receives every
+        // informee tree.
+        if !party_map.parties_of(&mediator, 0).is_empty() {
+            return Err(format!("--mediator {mediator} collides with a participant in --party-map"));
+        }
+        // The same collision seen from this node's own identifier. Nothing in
+        // the map need name it for the two to clash.
+        let id = id.ok_or("--id is required")?;
+        if mediator == id {
+            return Err(format!("--mediator {mediator} collides with this node's own --id"));
         }
         Ok(ParticipantConfig {
-            id: id.ok_or("--id is required")?,
+            id,
             parties,
             synchronizer: synchronizer.ok_or("--synchronizer is required")?,
             submit,
@@ -113,6 +166,8 @@ impl ParticipantConfig {
             store_pass,
             listen,
             components,
+            party_map,
+            mediator,
         })
     }
 }

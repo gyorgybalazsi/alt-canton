@@ -60,6 +60,10 @@ impl Topology {
             .map(|(party, _)| party.clone())
             .collect()
     }
+
+    /// Whether this map assigns no party at all. `--party-map` is optional, and
+    /// a node that serves submissions needs a real one.
+    pub fn is_empty(&self) -> bool { self.map.is_empty() }
 }
 
 #[cfg(test)]
