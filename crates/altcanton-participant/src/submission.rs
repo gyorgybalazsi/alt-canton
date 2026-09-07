@@ -139,6 +139,7 @@ pub fn validate_request(
 fn response_of(sequence: u64, outcome: ApplyOutcome) -> SubmitCommandsResponse {
     let (o, reason) = match outcome {
         ApplyOutcome::Applied => (Outcome::Applied, String::new()),
+        ApplyOutcome::PartiallyApplied { .. } => (Outcome::PartiallyApplied, String::new()),
         ApplyOutcome::Skipped => (Outcome::Skipped, String::new()),
         ApplyOutcome::Rejected(r) => (Outcome::Rejected, r.to_string()),
     };

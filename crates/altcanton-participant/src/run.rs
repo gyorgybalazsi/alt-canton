@@ -140,6 +140,20 @@ pub async fn apply_stream(
                                 ApplyOutcome::Skipped => {
                                     tracing::debug!(node = %id, seq = msg.sequence, "skipped")
                                 }
+                                // §11: a transaction applied in part is neither
+                                // applied whole nor skipped, and the event
+                                // reports how many views this participant
+                                // discarded. WARN rather than INFO: a discard
+                                // means this node's own checks rejected part of
+                                // a transaction the network committed, which
+                                // §18.1's contrapositive makes an alarm rather
+                                // than routine.
+                                ApplyOutcome::PartiallyApplied { discarded } => tracing::warn!(
+                                    node = %id,
+                                    seq = msg.sequence,
+                                    discarded,
+                                    "applied in part"
+                                ),
                                 // `node` is a field as well as the span's. The span
                                 // above reaches this event at every level, and the
                                 // field is what keeps the event readable on its own

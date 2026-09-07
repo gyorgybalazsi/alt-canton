@@ -62,4 +62,7 @@ enum Outcome {
   APPLIED = 1;
   REJECTED = 2;
   SKIPPED = 3;
+  // 3d. This participant wrote the views that passed its own checks and
+  // discarded the rest. Neither applied whole nor skipped.
+  PARTIALLY_APPLIED = 4;
 }

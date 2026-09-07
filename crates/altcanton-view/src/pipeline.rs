@@ -30,6 +30,14 @@ use std::collections::BTreeSet;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ApplyOutcome {
     Applied,
+    /// §11. Some views passed this participant's own checks and some did not,
+    /// so the transaction is neither applied whole nor skipped. `discarded`
+    /// counts the views that went, and the apply loop's event reports it. One
+    /// warning per transaction would hide how much of it went.
+    PartiallyApplied { discarded: usize },
+    /// §11 removes this outcome's "did not witness it" cause: a non-informee
+    /// receives no envelope. The undecodable-payload cause stays, and
+    /// `record_skipped`'s watermark bookkeeping stays with it.
     Skipped,
     /// The reason code and its free text, per §7.2. The code is the closed set
     /// the wire carries; §19's ninth point is why the log carries it too.
@@ -196,8 +204,84 @@ pub async fn apply_sequenced(
     }
 
     // Apply: materialize the witnessed sub-DAG.
-    write_projection(store, seq, tx, &witnessed, &snapshot).await?;
+    write_projection(store, seq, tx, &witnessed, &snapshot, None).await?;
     Ok(ApplyOutcome::Applied)
+}
+
+/// §11's write half. The views that passed this participant's own checks,
+/// reassembled into subtrees and written as one `Transaction` node carrying
+/// the root hash.
+///
+/// **There is no projection step, and that is not an omission.** §6.5 delivers
+/// a maximal view to a participant hosting one of its informees, and
+/// `walk_indexed`'s ancestor rule makes every action below it witnessed by
+/// that same party. `apply_sequenced` projects because it receives the whole
+/// transaction; this receives only its own subtrees.
+///
+/// **Layer 1's gates still run.** Check 4 ran at confirmation time against the
+/// store as it was then, and a verdict arrives later. The payload gates run
+/// here for the reason `check_payloads` gives: left to the write path they
+/// surface as store errors, and a store error stops the node.
+///
+/// `discarded` is how many views this participant's checks rejected. An empty
+/// `subtrees` with a positive `discarded` writes nothing and still advances
+/// the watermark: it was delivered, it just held nothing to apply.
+pub async fn apply_views(
+    store: &ParticipantStore,
+    seq: u64,
+    root_hash: altcanton_validation::Hash,
+    submitters: &[PartyId],
+    subtrees: Vec<Action>,
+    discarded: usize,
+) -> Result<ApplyOutcome, StoreError> {
+    if let Position::AlreadyPassed = check_watermark(store, seq).await? {
+        return Ok(ApplyOutcome::Skipped);
+    }
+    let outcome = if discarded == 0 {
+        ApplyOutcome::Applied
+    } else {
+        ApplyOutcome::PartiallyApplied { discarded }
+    };
+    if subtrees.is_empty() {
+        set_applied(store, seq).await?;
+        return Ok(outcome);
+    }
+
+    // A transaction whose roots are this participant's own subtrees. The seed
+    // is never written: §19 point 10 puts the root hash on the node instead,
+    // and `write_projection` takes it as an argument.
+    let tx = Transaction {
+        seed: altcanton_model::Seed::ZERO,
+        submitters: submitters.to_vec(),
+        roots: subtrees,
+    };
+    let witnessed: BTreeSet<usize> = tx.preorder_nodes().iter().map(|n| n.index).collect();
+    let snapshot = store.snapshot_for(&referenced_existing(&tx)).await?;
+
+    if let Err(r) = check_payloads(&tx, &witnessed) {
+        tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
+        set_applied(store, seq).await?;
+        return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
+    }
+    // An id this store already holds would violate the uniqueness constraint
+    // at write time, which stops the node. Reject instead. §9's check 2
+    // re-derives every id, so an honest request never reaches this arm.
+    let creates = witnessed_creates(&tx, &witnessed);
+    let held = store.snapshot_for(&creates).await?;
+    for cid in &creates {
+        if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
+            let reason = format!("contract {} already exists in this store", cid.0);
+            tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
+            set_applied(store, seq).await?;
+            return Ok(ApplyOutcome::Rejected(ViewRejection::new(
+                ReasonCode::DuplicateContract,
+                reason,
+            )));
+        }
+    }
+
+    write_projection(store, seq, &tx, &witnessed, &snapshot, Some(root_hash)).await?;
+    Ok(outcome)
 }
 
 /// Where a delivered sequence sits against this store's watermark.
@@ -286,12 +370,21 @@ async fn set_applied(store: &ParticipantStore, seq: u64) -> Result<(), StoreErro
         .map_err(|e| StoreError::Backend(e.to_string()))
 }
 
+/// Materialize the witnessed sub-DAG.
+///
+/// **`root_hash` selects the `Transaction` node's shape, per §19 point 10.**
+/// `Some` is the participant's B2 node: it carries the transaction's root hash
+/// and no seed, because a `ViewEnvelope` carries no transaction seed and this
+/// path could only write a lie there. `None` is today's shape, and
+/// `apply_sequenced` is its only caller — a test-only entry point the pilot
+/// kept on 2026-09-06.
 async fn write_projection(
     store: &ParticipantStore,
     seq: u64,
     tx: &Transaction,
     witnessed: &BTreeSet<usize>,
     snapshot: &altcanton_store::SnapshotStore,
+    root_hash: Option<altcanton_validation::Hash>,
 ) -> Result<(), StoreError> {
     let s = seq as i64;
     let mut txn = store.inner.graph.start_txn().await.map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -315,9 +408,26 @@ async fn write_projection(
     //    participant's slice and nothing more: the events below are only the
     //    witnessed ones. `offset` is the global sequence, which identifies the
     //    transaction in this store.
-    txn.run(query("CREATE (t:Transaction {offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})")
-        .param("s", s).param("seed", tx.seed.0.to_vec())).await
-        .map_err(|e| StoreError::Backend(e.to_string()))?;
+    match root_hash {
+        Some(h) => {
+            txn.run(query(
+                "CREATE (t:Transaction {offset:$s, root_hash:$rh, tmp_offset:$s, tmp_tx:true})",
+            )
+            .param("s", s)
+            .param("rh", h.0.to_vec()))
+            .await
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
+        None => {
+            txn.run(query(
+                "CREATE (t:Transaction {offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})",
+            )
+            .param("s", s)
+            .param("seed", tx.seed.0.to_vec()))
+            .await
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
+    }
     // 2. create the witnessed event nodes with transient markers
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
