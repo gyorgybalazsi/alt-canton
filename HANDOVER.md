@@ -43,6 +43,21 @@ flake inside a red window is unreadable.
 Then Task 9 (the demo) and Task 10 (privacy, the sabotage table, the six-group measurement, the
 PR).
 
+## What a fresh session will not inherit
+
+**The judgement behind the corrections below.** A cold session reads *that* the plan was wrong in
+three places. It does not get the feel for how a twice-reviewed plan still loses to the compiler,
+so it may trust Tasks 7 and 8's prose more than it should.
+
+**Those two tasks specify sixteen test bodies in prose rather than code** — seven in Task 7 step 1
+and nine in Task 8 step 1, each written as `{ /* ... */ }` with a doc comment saying what it
+asserts and which fixture shape it needs. Tasks 9 and 10 add one more each. **Task 5's five tests
+are written out in full Rust**, so the prose starts at Task 7 and not before.
+
+The plan says to stop and ask rather than guess, and this file says it again. **A fresh session
+under momentum is exactly where that gets skipped.** Treat a body you cannot write from its doc
+comment as a question for the pilot, not as a gap to fill in with something plausible.
+
 ## Current measured state
 
 Each number names the day it was taken and the command that produced it.
