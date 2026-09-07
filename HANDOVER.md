@@ -9,114 +9,135 @@ this file is short.
 
 ## What this session did
 
-**It ran the spike, amended the design with what the spike measured, and merged PR #107.** The
-3d design is settled. **The next step is `plan` for B2.**
+**It began executing the B2 plan and completed five of its ten tasks.** The branch is
+`feature/3d-b2-the-flip`, pushed, five commits ahead of `main`. **The suite is green at every one
+of them**, which is the whole reason the tasks were taken in this order.
 
-- `5c831b4` — the spike. Throwaway, on branch `spike/3d-b2`, **deleted 2026-09-06**. It changed
-  17 files and answered one question.
-- `c786d59` — §19 amended with the spike's four findings, on `feature/3d-b2-design`.
-- `ac0f63b` — PR #107 squashed to `main`. Two files, +586 and -176. The branch is deleted.
+- `b7780b9` — Task 1. `Topology::parse` and `Topology::parties_of`; the synchronizer's
+  `--parties` becomes `--party-map`.
+- `7eb2006` — Task 2. `SubscribeRequest` gains `repeated string parties`, and the synchronizer
+  refuses a declaration that disagrees with its own row.
+- `7bc8d70` — Task 3. The participant takes `--party-map` and `--mediator`, plus decision 4's
+  replaced `--component` rule.
+- `28debe4` — Task 4. `request::contract_index` — the submitter reads each input contract from
+  its own store.
+- `bc9200c` — **Task 6, taken out of order.** `apply_views`, `ApplyOutcome::PartiallyApplied`,
+  and the root hash on the participant's `Transaction` node.
 
-**The spike's one question was whether §19's fourteenth point compiles and runs end to end.** It
-does. **Nothing in the spike contradicted the design.** It found four things the design did not
-carry, and §19 now carries all four.
+**Task 6 ran before Task 5, and the pilot took that decision on 2026-09-07.** The plan's own
+dependency chain is 2→3, 4→5, 5→7, 6→7, 7→8: Tasks 1, 4 and 6 consume nothing, and the header
+says they could start together. They were sequenced for review convenience, not dependency. Task
+6 first buys one more green commit before the flip's red window opens.
 
-1. **The blast radius undercounted by two symbols.** `altcanton_participant::run::subscribe` has
-   9 call sites and `SubmissionService::new` has 4. The design said "`subscribe`'s 28 sites" and
-   meant `SequencerHandle::subscribe`, a different function.
-2. **The map's flag collided.** Gyorgy chose `--party-map` in both binaries on 2026-09-06.
-3. **The startup check §19.14 proposes already exists**, in `SyncConfig::parse`, since PR #70.
-4. **`decompose` takes a `ContractIndex` and nothing in production builds one.** §19 gained a
-   nineteenth point for it.
+## Where to start
+
+**Task 5, in `docs/superpowers/plans/2026-09-06-altcanton-3d-pr-b2-the-flip.md`.** Read the
+plan's header, then Task 5.
+
+**Tasks 5, 7 and 8 are one indivisible stretch, and this is the single most important thing to
+know before starting.** Task 5 leaves the suite red, Task 6 does not fix it — it is already
+done — and Task 7 leaves it red too. Green returns only when Task 8 lands. **Do not start Task 5
+without an uninterrupted window**, because a red suite mid-flip tells a reader nothing, and a
+flake inside a red window is unreadable.
+
+Then Task 9 (the demo) and Task 10 (privacy, the sabotage table, the six-group measurement, the
+PR).
 
 ## Current measured state
 
 Each number names the day it was taken and the command that produced it.
 
-- **`main` is at `ac0f63b`, in sync with the remote, working tree clean.** `main` is the only
-  local branch. From `git` on 2026-09-06.
-- **No pull request is open. 30 issues are open.** From `gh` on 2026-09-06.
-- **The 3d design is 2444 lines. §19 holds 19 points and §20 holds 10 open gaps.** Counted on
-  2026-09-06.
-- **591 tests in six groups: 483, 52, 18, 24, 6, 8. Carried from `010765a`, not re-measured.**
-  **No test ran against `ac0f63b`.** The spike measured 489 and 52 for groups 1 and 2. That
-  ran on the spike branch, whose six extra tests account for the 489. Re-run all six groups
-  before merging anything that touches code.
+- **`main` is at `76b1a43`.** `feature/3d-b2-the-flip` is at `bc9200c`, five commits ahead, and
+  **pushed to `origin`**. From `git` on 2026-09-07.
+- **No pull request is open. 35 issues are open.** From `gh` on 2026-09-07.
+- **Issue #110 is new this session**, filed by Task 2 step 1: the subscribe check reads topology
+  at sequence 0. Two code comments in `crates/altcanton-sync/src/service.rs` name it.
+- **`.claude/settings.json` holds 53 permission rules.** Counted on 2026-09-07.
+- **Per-crate counts at `bc9200c`:** `altcanton-model` 54, `altcanton-sync` 68,
+  `altcanton-participant` 52 plus 3 new in `request_index` and 20 in `config`,
+  `altcanton-view` 28 (was 24). `cargo check --workspace --all-targets` exits 0.
+  **The six-group total was not measured this session** — Task 10 step 5 is what measures it, and
+  no group beyond these ran.
+- **The sabotage table below is unchanged, byte for byte.** `just sabotage` was **not** run.
+  Crates did change, so **the table is stale until Task 10 step 4 regenerates it**. It was left
+  alone deliberately: the recipe edits a crate file in place, nothing may touch the checkout while
+  it runs, and Task 10 is where the plan schedules it.
 
-## Open decisions
+## Sixteen sabotages, all measured
 
-**None.** Gyorgy settled the one this session raised: the party map's flag is `--party-map` in
-both binaries.
+**Every new assertion in these five tasks was proved able to fail.** Each sabotage below reddened
+exactly the tests named and no others, and each was restored and re-verified green.
 
-## What `plan` must carry into B2
+- Task 1: inverting `parties_of`'s filter — 2 red in `altcanton-model`.
+- Task 2: disabling the set comparison — 2 red; comparing as lists — 2 red.
+- Task 3: four rules, one at a time — 1 red each.
+- Task 4: skipping a missing store row — 1 red; ignoring locally created targets — 1 red.
+- Task 6: writing `None` in place of the root hash — 1 red, **and the `apply_sequenced` shape
+  test stayed green**; reporting `Applied` unconditionally — 2 red.
 
-B2 flips the protocol. These four come from the spike and would otherwise be rediscovered.
+**That green/red pairing in Task 6 is the one worth remembering.** It is what makes the two
+`Transaction` node shapes deliberate rather than accidental.
 
-1. **The rename.** `altcanton-sync/src/config.rs` carries three `--parties` lines and
-   `tests/config.rs` carries seven. Neither the justfile nor the demo passes the flag.
-2. **The four call-site counts**, measured at `5a5837d`: `SequencerService::new` 8,
-   `SubscribeRequest` literals 8, `run::subscribe` 9, `SubmissionService::new` 4.
-3. **The submitter's `ContractIndex`.** Read each input contract through
-   `Neo4jStore::resolve_contract`. Skip targets the transaction creates itself.
-4. **The spike did not flip the wire**, so the two-phase apply path is unproven. `run.rs`'s apply
-   loop still matches exactly one envelope and decodes it as a `Transaction`.
+## Three places the plan was wrong, and what the code says instead
+
+The plan had two review rounds behind it and still carried these. **Believe the compiler and the
+test runner, not the document.**
+
+1. **Task 2 step 7 mispredicts both its own sabotages.** Disabling the set comparison reddens
+   **two** tests, not three — the step's own sentence says "three" and then names two. Comparing
+   as lists reddens **two**, not one: `a_node_naming_one_party_twice_subscribes` goes red with
+   `a_node_declaring_its_row_in_another_order_subscribes`, because a list of three cannot equal a
+   set of two.
+2. **Task 1 step 8 claims no `altcanton-sync` test may go red with the `parties_of` sabotage.
+   Five do.** Step 5 of that same task rewires `SyncConfig`'s mediator collision check to read
+   `parties_of`, so breaking the accessor must break the config tests. The claim contradicts the
+   step two above it.
+3. **Task 3's file list misses three existing tests its new rules invalidate.**
+   `parses_store_flags` needed a `--component` once `--store-uri` required one;
+   `parses_listen_and_repeated_components` needed a `--party-map` once `--listen` required one;
+   and `component_without_listen_is_rejected` asserted the retired rule outright. All three are
+   fixed in `7bc8d70`.
 
 ## Loose ends
 
-None of these blocks `plan`.
-
-- **Nine stale remote-tracking refs would prune.** `git remote prune origin` clears them.
-  `origin/fix/3d-spec-stale-claims` still exists on GitHub; PR #77 merged it on 2026-09-04.
-- **#105 is the largest open gap and it is older than this session.** A verdict broadcasts
-  `CountedResponse` party names to every subscriber. §11's audit reads that field, so it cannot
-  simply go. **#106 should follow #105, not precede it.**
-- **`grounding.rs:185` names a party in a rejection that can reach a broadcast verdict.** Issue
-  #74 carries it. The class needs a redaction design, not two format strings.
-- **`LockRegistry::release` has no production caller.** Grep finds only tests. B2 wires it, and
-  must not wire it solely to a verdict: §10 has trees that draw no verdict at all.
-- **Issue #84 is open and re-scoped. Issue #96 has no owner.**
-- **Six Neo4j containers were running at session end**, aged 33 hours and 7 days. They predate
-  this session and were left alone.
-- **This machine ran out of memory during long runs** on 2026-09-05 and 2026-09-06. Run heavy
-  commands with nothing else in flight.
+- **`altcanton-view`'s `a_rejection_names_the_gate_that_fired` is flaky, and the cause is not
+  established.** It failed once — captured 0 gate events where it expects 1 — in the run
+  immediately after an out-of-memory kill, then passed in **five** later runs, three of them the
+  identical command. Nothing in this branch touches `pipeline.rs`'s subject code. It is a
+  `set_default` event-capture test running beside neighbours that install subscribers at other
+  levels, which is a fragile shape, but **that is a suspicion and not a measurement**. Do not
+  manufacture a fix for it.
+- **Six orphaned `neo4j:5` testcontainers were leaking ~2.9 GB** — aged 36 hours and 7 days,
+  random names, ephemeral ports. They killed the first Docker group of this session outright. The
+  pilot approved removing them and they are gone. **Testcontainers is not reaping them, so they
+  accumulate.** Check `docker ps` before a long Docker run.
+- **The plan's code blocks still have not all been compiled.** Five tasks' worth now have. Tasks
+  5, 7, 8, 9 and 10 remain precise intent rather than tested code, and Task 7 step 1 and Task 8
+  step 1 specify seven and nine test bodies **in prose**. Each says to stop and ask rather than
+  guess.
+- **Task 2 step 1's issue is filed (#110); Task 10 step 8 still owes two more.**
 
 ## What not to relearn
 
-**A spike converged what three prose passes could not.** Two review rounds and three amendment
-passes had run over §19's fourteenth point. The spike found four more defects in one session, and
-every one was a fact about existing code rather than an error in reasoning. **When a design
-invents a mechanism, stop reviewing prose and write a spike.**
+**Nothing implements `LedgerStore` for the Neo4j store.** `grep -rn 'impl LedgerStore for'`
+returns `SnapshotStore`, `ContractIndex`, `LayeredStore`, `InMemoryContracts` and test fakes. Task
+7 step 3 adds `snapshot_for_subtrees` for exactly this. Three prose passes missed it; one grep
+found it.
 
-**A spike answers one question and stops.** This one deliberately left the wire alone. Flipping it needs the two-phase
-apply path, and that is B2's work. A spike that flipped it would have measured B2 rather than the
-decision under test.
+**`block_in_place` panics on a current-thread runtime.** B2 puts one in the apply loop for the
+first time. Every test that reaches a view envelope needs
+`#[tokio::test(flavor = "multi_thread")]`. The panic names nothing that would lead you here.
 
-**Name the type, not just the method.** "`subscribe`'s 28 sites" was true of
-`SequencerHandle::subscribe` and silent about `altcanton_participant::run::subscribe`. Two types
-carried one method name, the count read one of them, and nothing errored. §19's seventeenth point
-now writes the name in full and says why.
+**The apply loop's worker carries a `String` error**, and there is no `From<StoreError> for
+String`, so a bare `?` on a store call does not compile. Use `map_err`.
 
-**`cargo build --workspace` does not build test targets.** Two of the four missed call sites lived
-in tests and compiled only under `cargo check --all-targets`.
+**`msg.sender` is what tells a verdict from a view envelope.** Decode order cannot: a reject
+verdict with no reason omits fields 2 and 3 under proto3 and then shares `ViewEnvelope`'s wire
+types at those numbers.
 
-**Read what an equal number means before repeating it.** Two recipients received envelopes of
-identical byte length. Comparing digests showed the payloads were byte-identical, and §6.5 says
-that is correct: an informee of a view receives every subview below it. The size alone would have
-supported either conclusion.
-
-**`ContractIndex` fails open, and one guard is the whole defence.** Its `LedgerStore` arm answers
-`Ok` with empty signatory and observer lists for an id it does not hold. A submitter that skipped
-a missing row would build a view omitting that contract's stakeholders, and nothing downstream
-would error.
-
-**A squash merge makes the PR body `main`'s commit message.** PR #107's body still said "nothing
-here is executed" after the spike had executed it. Correct a stale body before merging, not after.
-
-**A docs-only PR merges with no `CHANGELOG` entry.** Measured over PRs #100, #77 and #101. The
-`CHANGELOG` records behaviour, and a design amendment changes none.
-
-**`$?` after a pipe reads the last command in it.** `cargo check ... | tail` reported 0 while
-cargo had failed. Put `echo $?` straight after cargo, with nothing between.
+**A compound command ending in anything after `cargo` hides cargo's exit code.** This session read
+`exit code 0` from the harness while cargo had exited 101 on a real failure. Write
+`cargo … >log 2>&1; echo $?` and **read the echoed number**, not the harness's status.
 
 ## Evidence the tests can fail
 
