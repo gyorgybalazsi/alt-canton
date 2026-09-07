@@ -571,3 +571,95 @@ fn a_verdict_for_an_unknown_root_settles_nothing() {
     // does name it still finds its subtrees.
     assert_eq!(state.pending(&env.root_hash).expect("still pending").passed.len(), 2);
 }
+
+/// **§15's second criterion.** A conflicting pair of transactions produces one
+/// commit and one reject, and both participants agree on which.
+///
+/// **Two states, not one, and that is the whole criterion.** A single
+/// `ApplyState` shows a lock working, which
+/// `a_second_request_touching_a_locked_contract_is_rejected_under_conflict`
+/// already does. Agreement is a claim about two participants reading one verdict
+/// stream, and 3b §6 recorded it as the limitation this criterion closes.
+///
+/// **The demo cannot show it, and §14 says why**: a conflicting pair needs two
+/// concurrent requests, and the demo's five transactions run in sequence, so no
+/// lock is ever contended. §14 then points at §16 for the test, and §16 does not
+/// carry one — the review of 2026-09-06 found the gap between the two sections.
+///
+/// It needs no sequencer. Both states read the same two verdicts in the same
+/// order, which is exactly what total sequencer order guarantees them.
+#[test]
+fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
+    let store = sound_store();
+    let hosts = hosted(&["alice", "bob"]);
+    // Two participants that both host both parties, so both hold every view of
+    // both requests and neither has to concede anything.
+    let mut first_node = ApplyState::new();
+    let mut second_node = ApplyState::new();
+
+    // Two requests, each consuming `a#0`. Different seeds, so different root
+    // hashes: this is a conflict, not the duplicate path.
+    let winner = envelope(&one_top_views("a#0", "bob", 21), &["alice", "bob"]);
+    let loser = envelope(&one_top_views("a#0", "carol", 22), &["alice", "bob"]);
+    assert_ne!(winner.root_hash, loser.root_hash);
+
+    // Phase one, in the same order at both nodes. The first takes the lock on
+    // `a#0`; the second finds it held.
+    let mut answers = Vec::new();
+    for state in [&mut first_node, &mut second_node] {
+        let w = state.on_envelope("node", &winner, &interp(), &hosts, &store)
+            .unwrap().expect("it confirms the first request");
+        let l = state.on_envelope("node", &loser, &interp(), &hosts, &store)
+            .unwrap().expect("it answers the second too, rejecting");
+        assert!(w.views.iter().all(|v| v.approve), "the first request passes: {:?}",
+            w.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+        assert!(
+            l.views.iter().any(|v|
+                v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::Conflict)),
+            "check 8's own code, and not check 4's: {:?}",
+            l.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>()
+        );
+        answers.push((w, l));
+    }
+
+    // §10 approves the first and rejects the second. Both nodes read the same
+    // two verdicts, in the same order.
+    let approve = approve_verdict(winner.root_hash,
+        honest_counted(&first_node, &winner.root_hash));
+    let reject = Verdict {
+        root_hash: loser.root_hash,
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Conflict, "a participant reported a conflict")),
+        counted: vec![CountedResponse {
+            view_hash: answers[0].1.views[0].view_hash,
+            party: answers[0].1.views[0].parties[0].clone(),
+            approve: false,
+        }],
+    };
+
+    let mut settled = Vec::new();
+    for state in [&mut first_node, &mut second_node] {
+        let w = state.on_verdict(&approve).expect("both nodes answered the first request");
+        let l = state.on_verdict(&reject).expect("and the second");
+        settled.push((w, l));
+    }
+
+    // The criterion: one commit, one reject, and the two nodes agree on which.
+    for (i, (w, l)) in settled.iter().enumerate() {
+        assert!(w.rejected.is_none(), "node {i} commits the first request: {:?}",
+            w.rejected.as_ref().map(|r| r.code));
+        assert_eq!(w.subtrees.len(), 1, "node {i} writes the first request's one top");
+        assert_eq!(l.rejected.as_ref().map(|r| r.code), Some(ReasonCode::Conflict),
+            "node {i} rejects the second under the verdict's own reason");
+        // **A control, and measured to be one.** The loser's single top failed
+        // check 8 in phase one, so its `passed` was already empty and this
+        // cannot fail: writing the passed subtrees even on a reject reddens four
+        // other tests in this file and leaves this one green. It stays because
+        // it states the intent, and the assertion above it is what has teeth.
+        assert!(l.subtrees.is_empty(), "node {i} writes nothing for the rejected request");
+    }
+    assert_eq!(settled[0].0.root_hash, settled[1].0.root_hash,
+        "both nodes committed the same transaction");
+    assert_eq!(settled[0].1.root_hash, settled[1].1.root_hash,
+        "and rejected the same one");
+}
