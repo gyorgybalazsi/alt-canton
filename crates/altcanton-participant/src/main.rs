@@ -107,6 +107,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let svc = SubmissionService::new(
             cfg.id.clone(),
             cfg.parties.clone(),
+            cfg.party_map.clone(),
+            cfg.mediator.clone(),
             submission_store,
             cfg.components.clone(),
             c.clone(),

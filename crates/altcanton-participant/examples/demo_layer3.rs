@@ -70,6 +70,13 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 const LAST_SEQ: i64 = 4;
 
+/// §13's party map, and the name the informee tree is addressed to. The
+/// synchronizer and both participants read these same two constants. A
+/// submitter that spells the mediator differently from the synchronizer
+/// addresses every tree to nobody, and every transaction then times out.
+const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
+const MEDIATOR: &str = "mediator";
+
 fn party(s: &str) -> PartyId {
     PartyId(s.into())
 }
@@ -437,7 +444,7 @@ async fn start_sequencer() -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle, Topology::parse("alice=alice-node,bob=bob-node").unwrap());
+    let svc = SequencerService::new(handle, Topology::parse(PARTY_MAP).unwrap());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -451,9 +458,13 @@ async fn start_sequencer() -> Result<String, BoxError> {
 /// Bind and serve one participant's 3c submission service on an ephemeral port,
 /// following `start_sequencer`'s bind-then-serve pattern above: binding before
 /// serving means the port is already listening when this returns.
+// Args are `SubmissionService::new`'s own, plus the address to bind.
+#[allow(clippy::too_many_arguments)]
 async fn start_submission(
     id: String,
     parties: Vec<String>,
+    party_map: altcanton_model::Topology,
+    mediator: String,
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: altcanton_proto::SequencerClient<Channel>,
@@ -461,7 +472,8 @@ async fn start_submission(
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let svc = SubmissionService::new(id, parties, store, components, sequencer, outcomes);
+    let svc =
+        SubmissionService::new(id, parties, party_map, mediator, store, components, sequencer, outcomes);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SubmissionServer::new(svc))
@@ -629,9 +641,12 @@ async fn main() -> Result<(), BoxError> {
     ));
 
     let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
+    let party_map = Topology::parse(PARTY_MAP).unwrap();
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
         vec!["alice".to_string()],
+        party_map.clone(),
+        MEDIATOR.to_string(),
         alice_submission_store,
         components.clone(),
         alice_client.clone(),
@@ -641,6 +656,8 @@ async fn main() -> Result<(), BoxError> {
     let bob_submission_addr = start_submission(
         "bob-node".to_string(),
         vec!["bob".to_string()],
+        party_map.clone(),
+        MEDIATOR.to_string(),
         bob_submission_store,
         components,
         bob_client.clone(),

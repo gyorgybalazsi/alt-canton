@@ -51,7 +51,7 @@ use altcanton_proto::participant::{
     submission_server::Submission, Arguments, Command as ProtoCommand, Outcome,
     SubmitCommandsRequest, SubmitCommandsResponse,
 };
-use altcanton_proto::{codec, transaction as tx, Envelope, SequencerClient};
+use altcanton_proto::{codec, transaction as tx, SequencerClient};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -149,6 +149,11 @@ fn response_of(sequence: u64, outcome: ApplyOutcome) -> SubmitCommandsResponse {
 pub struct SubmissionService {
     id: String,
     parties: Vec<String>,
+    /// §13's party map. The submitter resolves every recipient through it, and
+    /// §19 point 14 records why it is configuration rather than an RPC.
+    party_map: altcanton_model::Topology,
+    /// §13's mediator identifier, the name the informee tree is addressed to.
+    mediator: String,
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: SequencerClient<Channel>,
@@ -160,15 +165,20 @@ pub struct SubmissionService {
 }
 
 impl SubmissionService {
+    // Args mirror `SubmissionService`'s fields 1:1; grouping them into a struct
+    // isn't worth it. `builder.rs::record_exercise` draws the same line.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
         parties: Vec<String>,
+        party_map: altcanton_model::Topology,
+        mediator: String,
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
         sequencer: SequencerClient<Channel>,
         outcomes: Receiver<(u64, ApplyOutcome)>,
     ) -> Self {
-        Self { id, parties, store, components, sequencer, outcomes }
+        Self { id, parties, party_map, mediator, store, components, sequencer, outcomes }
     }
 }
 
@@ -253,23 +263,40 @@ impl Submission for SubmissionService {
                 interp.run_commands(submitters, seed, &commands).map_err(status_of)
             })?;
 
+            // §8's third step: build the index this decomposition needs. It reads the
+            // store, so it runs outside `block_in_place` — which holds no borrow
+            // across an await by construction.
+            let index = crate::request::contract_index(&self.store, &txn)
+                .await
+                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+            // §8's third step, second half. `require_inputs` is the backstop:
+            // `contract_index` has already failed for a target it could not read,
+            // with a message naming the contract.
+            let views = altcanton_validation::decompose(&txn, &index)
+                .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
+            // §8's fourth step. A party the map cannot place is a local rejection,
+            // before anything is sequenced.
+            let (root_hash, envelopes) = crate::request::confirmation_request(
+                &views,
+                &txn.submitters,
+                &self.party_map,
+                &self.mediator,
+            )
+            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+
             // Subscribe before submitting, and only after interpreting. The race cannot
-            // begin until the sequencer holds the transaction, and holding the receiver
+            // begin until the sequencer holds the request, and holding the receiver
             // open across the wasm compile would widen the window in which it can lag.
             // `resubscribe` starts from the channel's current tail, exactly as
             // `Sender::subscribe` does, so this request sees no earlier outcome.
             let mut rx = self.outcomes.resubscribe();
             let mut client = self.sequencer.clone();
-            let sequence = crate::client::submit(
-                &mut client,
-                self.id.clone(),
-                vec![Envelope::broadcast(codec::encode_bytes(&txn))],
-            )
-            .await
-            .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+            let sequence = crate::client::submit(&mut client, self.id.clone(), envelopes)
+                .await
+                .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
             tracing::Span::current().record("seq", sequence);
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
-            tracing::info!(node = %self.id, seq = sequence, "submitted");
+            tracing::info!(node = %self.id, seq = sequence, root_hash = %root_hash, "submitted");
 
             let outcome = wait_for_outcome(&mut rx, sequence).await?;
             Ok(Response::new(response_of(sequence, outcome)))

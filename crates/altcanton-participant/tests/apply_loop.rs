@@ -246,7 +246,14 @@ async fn start_participant(
         stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
-        "p1".to_string(), vec!["alice".to_string()], inner, components, c, submission_outcomes,
+        "p1".to_string(),
+        vec!["alice".to_string()],
+        altcanton_model::Topology::parse("alice=p1").unwrap(),
+        "mediator".to_string(),
+        inner,
+        components,
+        c,
+        submission_outcomes,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

@@ -104,6 +104,8 @@ async fn start_participant(
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         vec!["alice".to_string()],
+        altcanton_model::Topology::parse("alice=p1").unwrap(),
+        "mediator".to_string(),
         inner,
         components,
         c,

@@ -10,10 +10,13 @@
 //! halves are testable without tonic.
 
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, PartyId, Topology};
+use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
+use altcanton_proto::Envelope;
 use altcanton_store::Neo4jStore;
-use altcanton_validation::{ContractIndex, InputContract, StoreError};
-use std::collections::BTreeSet;
+use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
+    StoreError, View};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a submitter cannot build its index.
 ///
@@ -89,4 +92,91 @@ pub async fn contract_index(
         });
     }
     Ok(index)
+}
+
+/// Why a submitter cannot address its request.
+///
+/// One variant, and it is §8's fourth step: **every informee must resolve,
+/// plain as well as confirming.** §10 checks the confirming ones alone, so a
+/// plain informee the map cannot place would receive nothing while the
+/// transaction committed, and no check anywhere would notice.
+#[derive(Debug)]
+pub enum RequestError {
+    Unplaceable(PartyId),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequestError::Unplaceable(p) => write!(
+                f,
+                "this participant's --party-map places no participant for informee {}",
+                p.0
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+/// §8's fourth step. The informee tree addressed to the mediator, then one
+/// view envelope per recipient participant. Returns the transaction's root
+/// hash beside the batch, because the caller waits on that hash.
+///
+/// **The mediator's envelope is addressed and never broadcast.**
+/// `mediator::handle_payload` acts only on an envelope naming the mediator, so
+/// a broadcast tree would be read by nobody.
+///
+/// **Topology is read at sequence 0.** The sequencer has not assigned this
+/// request a sequence yet, and `hosts` ignores the argument today. Issue #110
+/// carries what a topology ledger would cost here.
+pub fn confirmation_request(
+    views: &[View],
+    submitters: &[PartyId],
+    topo: &Topology,
+    mediator: &str,
+) -> Result<(Hash, Vec<Envelope>), RequestError> {
+    // The parties each participant hosts, over every view in the transaction.
+    // A `BTreeMap` of `BTreeSet`s, so the envelope order is the participants'
+    // own order and a test can name it.
+    let mut by_participant: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    for v in all_views(views) {
+        for inf in &v.informees {
+            let host = topo
+                .hosts(&inf.party, 0)
+                .ok_or_else(|| RequestError::Unplaceable(inf.party.clone()))?;
+            by_participant.entry(host.to_string()).or_default().insert(inf.party.clone());
+        }
+    }
+
+    let tree = informee_tree(views, submitters);
+    let root_hash = tree.root_hash;
+    let mut envelopes = vec![Envelope::to(
+        vec![mediator.to_string()],
+        encode_informee_tree_bytes(&tree),
+    )];
+    for (participant, parties) in by_participant {
+        // §6.5's addressing: the maximal views whose informees meet this
+        // participant's parties, each with its own spine. The subviews travel
+        // inside them, so no view is sent twice.
+        let env = envelope_for(views, submitters, &parties);
+        envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
+    }
+    Ok((root_hash, envelopes))
+}
+
+/// Every view of the transaction, parents before their own subviews. The same
+/// order `informee_tree` walks, though nothing here depends on the order.
+fn all_views(roots: &[View]) -> Vec<&View> {
+    fn push<'a>(v: &'a View, out: &mut Vec<&'a View>) {
+        out.push(v);
+        for s in &v.subviews {
+            push(&s.view, out);
+        }
+    }
+    let mut out = Vec::new();
+    for v in roots {
+        push(v, &mut out);
+    }
+    out
 }
