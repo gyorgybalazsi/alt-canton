@@ -1,0 +1,124 @@
+//! §19 point 19: the submitter reads each input contract from its own store.
+//!
+//! Needs Docker, so this crate runs with `-- --test-threads=1`.
+
+use altcanton_model::fm;
+use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_participant::request::{contract_index, IndexError};
+use altcanton_validation::decompose;
+use altcanton_view::ParticipantStore;
+use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+
+async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
+    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    store.bootstrap().await.unwrap();
+    (container, store)
+}
+
+/// One create, applied, so the store holds the contract the next transaction
+/// exercises. `apply_views` is Task 6's; until then a create goes in through
+/// `apply_sequenced`, which is the entry point the pilot kept for exactly this.
+async fn commit_a_create(store: &ParticipantStore, cid: &str) {
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![p("alice")],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId(cid.into()),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(p("alice")),
+            observers: vec![p("bob")],
+            arguments: fm! {"amount" => 7i64},
+        })],
+    };
+    altcanton_view::apply_sequenced(store, 0, &tx, &[p("alice")]).await.unwrap();
+}
+
+fn an_exercise_on(target: &str) -> Transaction {
+    Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![p("alice")],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId(target.into()),
+            choice: "Archive".into(),
+            actors: NonEmpty::one(p("alice")),
+            choice_observers: vec![],
+            argument: fm! {},
+            consuming: true,
+            consequences: vec![],
+        })],
+    }
+}
+
+/// The index carries the contract's stakeholders, so `decompose` reads them
+/// rather than guessing an empty set.
+#[tokio::test]
+async fn a_transaction_exercising_a_held_contract_decomposes() {
+    let (_c, store) = start_store().await;
+    commit_a_create(&store, "c0").await;
+    let tx = an_exercise_on("c0");
+
+    let index = contract_index(&store.inner, &tx).await.unwrap();
+    assert_eq!(
+        index.get(&ContractId("c0".into())).map(|i| i.signatories.clone()),
+        Some(vec![p("alice")])
+    );
+    assert_eq!(
+        index.get(&ContractId("c0".into())).map(|i| i.observers.clone()),
+        Some(vec![p("bob")])
+    );
+    let views = decompose(&tx, &index).unwrap();
+    assert_eq!(views.len(), 1);
+}
+
+/// **This is the one that matters.** An index built by skipping a missing row
+/// decomposes against a contract nobody holds: `ContractIndex`'s `LedgerStore`
+/// arm answers `Ok` with empty stakeholders, so the view would address nobody
+/// on that contract's behalf and no check anywhere would notice.
+#[tokio::test]
+async fn a_transaction_exercising_a_contract_the_store_does_not_hold_fails_and_names_it() {
+    let (_c, store) = start_store().await;
+    let tx = an_exercise_on("missing-one");
+
+    let err = contract_index(&store.inner, &tx).await.unwrap_err();
+    assert!(matches!(&err, IndexError::Missing(id) if id.0 == "missing-one"), "{err:?}");
+    assert!(err.to_string().contains("missing-one"), "{err}");
+}
+
+/// A transaction's own creates reach `decompose` through the tree, and
+/// `require_inputs` skips a locally created target. Reading one from the store
+/// would fail, because the store has never heard of it — which is exactly what
+/// this store proves, holding nothing at all.
+#[tokio::test]
+async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
+    let (_c, store) = start_store().await;
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![p("alice")],
+        roots: vec![Action::Create(Create {
+            contract_id: ContractId("local".into()),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(p("alice")),
+            observers: vec![],
+            arguments: fm! {"amount" => 1i64},
+        }),
+        Action::Exercise(Exercise {
+            target: ContractId("local".into()),
+            choice: "Archive".into(),
+            actors: NonEmpty::one(p("alice")),
+            choice_observers: vec![],
+            argument: fm! {},
+            consuming: true,
+            consequences: vec![],
+        })],
+    };
+
+    let index = contract_index(&store.inner, &tx).await.unwrap();
+    assert!(index.get(&ContractId("local".into())).is_none());
+    assert_eq!(decompose(&tx, &index).unwrap().len(), 2);
+}
