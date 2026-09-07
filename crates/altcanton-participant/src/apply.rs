@@ -5,7 +5,7 @@
 //! and answer the mediator for the views it confirms.
 //!
 //! Phase two: a delivered verdict. Audit it, then write the views that passed
-//! and release the locks, or release them and write nothing. Task 8 adds it.
+//! and release the locks, or release them and write nothing.
 //!
 //! **Pending state and locks live in memory, keyed by root hash.** Delivery is
 //! live-only, so a restart already loses everything in flight. Persisting this
@@ -17,7 +17,8 @@ use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, PartyId};
 use altcanton_validation::view::CoreKind;
 use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, LedgerStore,
-    LockRegistry, ReasonCode, Role, StoreError, View, ViewEnvelope, ViewRejection, ViewResponse};
+    LockRegistry, ReasonCode, Role, StoreError, Verdict, View, ViewEnvelope, ViewRejection,
+    ViewResponse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What this participant needs at verdict time about one request it answered.
@@ -163,6 +164,123 @@ impl ApplyState {
     }
 }
 
+/// §11's verdict audit. **All three checks apply to an approve verdict, and
+/// only the first applies to a reject** — where it is vacuous, because the
+/// first check is about a verdict that approves.
+///
+/// **Scoping checks 2 and 3 to an approve is not tidiness.** §10 settles on the
+/// first rejection and stops reading, so a reject verdict's `counted` is
+/// truncated by construction: views after the rejecting entry have no parties
+/// in it, and this participant's own later answers are legitimately absent.
+/// Checks 2 and 3 would fail on both counts, and `verdict_evidence` would become
+/// the reason code on ordinary rejections — burying the dropped-response
+/// detector §18.4's fourth item depends on.
+///
+/// **Check 2 subsumes an omission, and check 3 catches only an alteration.**
+/// Check 2 quantifies over every confirming party of every held view, and check
+/// 3 over this participant's own answers, which are a strict subset of those
+/// pairs. So a `counted` missing an entry fails check 2 first, and what reaches
+/// check 3 is an entry that is present and says something else.
+/// `a_verdict_omitting_this_participants_own_answer_is_detected` is built on an
+/// alteration for exactly that reason.
+///
+/// **It cannot check the fourth thing.** Recomputing §10's rule in full needs
+/// the confirming parties of *every* view. This participant holds informee data
+/// only for the views it is an informee of; every other view reaches it as a
+/// hash, and nothing reads a party out of a hash. §19 point 15 is the accept,
+/// and a fabricated approve for a view it does not hold is undetectable here.
+///
+/// **No detail here names a party.** This rejection is local, but §10's rule is
+/// the one to follow when in doubt, and nothing an operator needs is lost: the
+/// view hash identifies the row.
+pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
+    if !v.approve {
+        return Ok(());
+    }
+    for c in &v.counted {
+        if !c.approve {
+            return Err(ViewRejection::new(
+                ReasonCode::VerdictEvidence,
+                format!("the verdict approves while its counted entry for view {} rejects",
+                    c.view_hash),
+            ));
+        }
+    }
+    for (view_hash, parties) in &p.confirming_by_view {
+        for party in parties {
+            let found = v.counted.iter()
+                .any(|c| c.view_hash == *view_hash && &c.party == party && c.approve);
+            if !found {
+                return Err(ViewRejection::new(
+                    ReasonCode::VerdictEvidence,
+                    format!("the verdict counts no approve for a confirming party of view {view_hash}"),
+                ));
+            }
+        }
+    }
+    for entry in &p.sent {
+        for party in &entry.parties {
+            match v.counted.iter()
+                .find(|c| c.view_hash == entry.view_hash && &c.party == party)
+            {
+                Some(c) if c.approve == entry.approve => {}
+                _ => {
+                    return Err(ViewRejection::new(
+                        ReasonCode::VerdictEvidence,
+                        format!("the verdict does not carry this participant's own answer for view {}",
+                            entry.view_hash),
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a settled verdict leaves the caller to do.
+pub struct Settled {
+    pub root_hash: Hash,
+    pub submitters: Vec<PartyId>,
+    pub subtrees: Vec<Action>,
+    /// One per view this participant's own checks rejected, carrying its gate.
+    /// The caller writes one warning each, per §11.
+    pub discarded: Vec<ViewRejection>,
+    pub tolerated: Vec<ContractId>,
+    /// `Some` when nothing is to be written: a reject verdict, or an audit this
+    /// verdict failed.
+    pub rejected: Option<ViewRejection>,
+}
+
+impl ApplyState {
+    /// Phase two. **The locks are released whichever way the verdict went**, and
+    /// before the write: a failed write stops the loop, and a lock held by a
+    /// stopped node is held by nobody.
+    ///
+    /// Returns `None` for a verdict naming a root this participant never had
+    /// pending. It still saw the verdict — §7.1 broadcasts one — and it has
+    /// nothing to write and nothing to release.
+    pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled> {
+        let p = self.pending.remove(&v.root_hash)?;
+        self.locks.release(v.root_hash);
+        let rejected = match audit_verdict(v, &p) {
+            Err(r) => Some(r),
+            Ok(()) if !v.approve => Some(v.reason.clone().unwrap_or_else(|| {
+                ViewRejection::new(ReasonCode::VerdictEvidence,
+                    "the verdict rejects and carries no reason")
+            })),
+            Ok(()) => None,
+        };
+        Some(Settled {
+            root_hash: v.root_hash,
+            submitters: p.submitters,
+            subtrees: if rejected.is_some() { Vec::new() } else { p.passed },
+            discarded: p.discarded,
+            tolerated: p.tolerated,
+            rejected,
+        })
+    }
+}
+
 /// A response, or `None` when there is nothing to say. §11: a participant that
 /// confirms nothing has nothing to reject with — it discards what failed,
 /// applies what passed, and warns.
@@ -225,6 +343,14 @@ fn confirming(v: &View) -> Vec<PartyId> {
 /// It walks `env.tops` with `views_in_order` in step with `verdicts`, exactly
 /// as `on_envelope` does above, so the two agree about which verdict belongs
 /// to which view.
+///
+/// **Untested, and issue #112 says why.** The case needs one transaction in
+/// which one view creates a contract another view consumes, and none of the six
+/// example contracts can express that: `disclosure` has no consuming choice on
+/// `Revealed`, and `counter`'s `Recur` exercises the child it creates
+/// non-consuming. A hand-built envelope cannot stand in either, because §9's
+/// check 3 re-interprets every view, so a fabricated view is discarded rather
+/// than kept — and only a kept view tolerates an input.
 fn tolerated_inputs(env: &ViewEnvelope, verdicts: &[crate::confirm::ViewVerdict])
     -> Vec<ContractId>
 {

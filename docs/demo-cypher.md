@@ -32,6 +32,9 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
   apart deliberately: this node's writer never learns the submission seed. `seed` is the
   submitter-supplied seed (`Seed::ZERO` in this demo) folded into every contract id minted by the
   transaction.
+  `offset` is the sequence at which **this participant applied** the transaction, which on the
+  confirmation path is the verdict's sequence and not the request's. `root_hash` is the identity
+  that is the same at every participant, and the one to join on.
 - `(:Party {party_id})` — a party (`"alice"`, `"bob"`).
 
 **What a payload property holds**

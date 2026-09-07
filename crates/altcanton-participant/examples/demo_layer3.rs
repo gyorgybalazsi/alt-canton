@@ -468,7 +468,7 @@ async fn start_submission(
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: altcanton_proto::SequencerClient<Channel>,
-    outcomes: tokio::sync::broadcast::Receiver<(u64, ApplyOutcome)>,
+    outcomes: tokio::sync::broadcast::Receiver<(altcanton_validation::Hash, u64, ApplyOutcome)>,
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;

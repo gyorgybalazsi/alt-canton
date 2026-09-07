@@ -13,6 +13,7 @@
 use crate::apply::ApplyState;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
+use altcanton_validation::Hash;
 use altcanton_proto::confirmation::{decode_verdict_bytes, decode_view_envelope_bytes,
     encode_confirmation_response_bytes};
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
@@ -84,7 +85,7 @@ pub async fn apply_stream(
     mediator: String,
     components: Vec<(String, std::path::PathBuf)>,
     sequencer: SequencerClient<Channel>,
-    outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
+    outcomes: tokio::sync::broadcast::Sender<(Hash, u64, ApplyOutcome)>,
 ) -> Result<(), BoxError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
 
@@ -124,11 +125,6 @@ pub async fn apply_stream(
             // task, which is what makes check-then-lock free of races.
             let mut state = ApplyState::new();
             let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
-            // Task 8's verdict arm publishes through it. Between here and
-            // there nothing reports an outcome, which is exactly why the
-            // submission tests hang rather than fail — a waiting request's
-            // channel stays open and silent.
-            let _ = &outcomes;
             while let Some(msg) = rx.recv().await {
                 // §7.1 delivers every sequence to every subscriber, carrying
                 // only that subscriber's envelopes. A subscriber addressed
@@ -152,13 +148,84 @@ pub async fn apply_stream(
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {
-                            // Task 8 fills this arm. Until then a verdict is
-                            // read, logged and dropped, and the watermark
-                            // moves below like any other delivery.
                             Ok(verdict) => {
                                 tracing::info!(node = %id, seq = msg.sequence,
                                     root_hash = %verdict.root_hash, approve = verdict.approve,
                                     "verdict");
+                                let Some(settled) = state.on_verdict(&verdict) else {
+                                    // A verdict for a root this node never had
+                                    // pending. The watermark still moves below.
+                                    tracing::debug!(node = %id, seq = msg.sequence,
+                                        root_hash = %verdict.root_hash,
+                                        "verdict for a request this node did not answer");
+                                    continue;
+                                };
+                                // One warning per discarded view, naming the
+                                // gate it failed. One per transaction would
+                                // hide how much of it went.
+                                for r in &settled.discarded {
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash,
+                                        gate = r.code.as_str(), reason = %r.detail,
+                                        "discarded a view");
+                                }
+                                if !settled.tolerated.is_empty() {
+                                    // §19 point 5. A kept view consuming a
+                                    // contract a discarded view created is
+                                    // treated as an input this participant does
+                                    // not hold, so `check_consistency_tolerant`
+                                    // passes it. Silence here would hide the one
+                                    // case where that tolerance stops being a
+                                    // partial-view convenience.
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash,
+                                        contracts = %settled.tolerated.iter()
+                                            .map(|c| c.0.as_str())
+                                            .collect::<Vec<_>>().join(","),
+                                        "applying a view whose input a discarded view created");
+                                }
+                                let outcome = match &settled.rejected {
+                                    Some(r) => {
+                                        tracing::warn!(node = %id, seq = msg.sequence,
+                                            root_hash = %settled.root_hash, reason = %r.detail,
+                                            "rejected");
+                                        ApplyOutcome::Rejected(r.clone())
+                                    }
+                                    // **A failed write stops the loop.** The
+                                    // node is behind a transaction the network
+                                    // committed, and live-only delivery gives it
+                                    // no way to catch up. §11.
+                                    None => {
+                                        let outcome = altcanton_view::apply_views(
+                                            &store,
+                                            msg.sequence,
+                                            settled.root_hash,
+                                            &settled.submitters,
+                                            settled.subtrees,
+                                            settled.discarded.len(),
+                                        )
+                                        .await
+                                        .map_err(|e| {
+                                            tracing::error!(node = %id, seq = msg.sequence,
+                                                error = ?e, "store error");
+                                            format!("[{}] store error at seq {}: {:?}",
+                                                id, msg.sequence, e)
+                                        })?;
+                                        // **The success arm has to speak too.** A
+                                        // node that says nothing did nothing, and
+                                        // the transaction path this replaced wrote
+                                        // one `applied` per sequence. `discarded`
+                                        // rather than the outcome's `Debug`: it is
+                                        // the number `PartiallyApplied` carries,
+                                        // and it stays a JSON number.
+                                        tracing::info!(node = %id, seq = msg.sequence,
+                                            root_hash = %settled.root_hash,
+                                            discarded = settled.discarded.len(),
+                                            "applied");
+                                        outcome
+                                    }
+                                };
+                                let _ = outcomes.send((settled.root_hash, msg.sequence, outcome));
                             }
                             Err(e) => tracing::warn!(node = %id, seq = msg.sequence,
                                 error = ?e, "undecodable verdict"),
@@ -227,8 +294,9 @@ pub async fn apply_stream(
                 // is the line that does it.** A confirmation request neither
                 // applies nor skips on its own, so without this the next
                 // delivery reads as a hole and `check_watermark` stops the
-                // node. Task 8's verdict arm writes through `apply_views`,
-                // which moves it instead.
+                // node. A verdict moves it through `apply_views` instead, and
+                // `record_skipped` answers `AlreadyPassed` for that sequence,
+                // so this line is idempotent behind it.
                 skip(&store, &id, msg.sequence).await?;
             }
             // Annotated: every `?` above yields `String`, and nothing else now

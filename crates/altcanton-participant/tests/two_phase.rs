@@ -1,4 +1,4 @@
-//! §11's first phase, over `ApplyState`. No Neo4j and no tonic: the state
+//! §11's two phases, over `ApplyState`. No Neo4j and no tonic: the state
 //! machine reads a `&dyn LedgerStore`, and `altcanton-testkit`'s `FakeStore`
 //! is one. The production path passes a `SnapshotStore` instead, which
 //! `tests/apply_loop.rs` exercises against a real container.
@@ -23,7 +23,8 @@ use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
 use altcanton_participant::apply::ApplyState;
 use altcanton_testkit::FakeStore;
 use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
-use altcanton_validation::{decompose, envelope_for, ReasonCode, ViewEnvelope};
+use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
+    Verdict, ViewEnvelope, ViewRejection};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -348,4 +349,225 @@ fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() {
     let after = state.pending(&env.root_hash).expect("the first request's entry survives");
     assert_eq!(after.passed.len(), passed_before,
         "the duplicate must not overwrite the first request's passed subtrees");
+}
+
+// ---------------------------------------------------------------------------
+// §11's second phase: the verdict audit, over the same fixture.
+// ---------------------------------------------------------------------------
+
+/// Drive one envelope through phase one, so the state carries a `Pending` for
+/// its root. Every test below needs one: `on_verdict` reads it, and a verdict
+/// for a root with no pending entry is a different case entirely — the last
+/// test here.
+fn answered(views: &[View], who: &[&str]) -> (ApplyState, ViewEnvelope) {
+    let env = envelope(views, who);
+    let mut state = ApplyState::new();
+    state
+        .on_envelope("node", &env, &interp(), &hosted(who), &sound_store())
+        .unwrap()
+        .expect("every fixture below hosts a confirming party, so there is an answer");
+    (state, env)
+}
+
+/// The evidence an honest mediator carries for a request every participant
+/// approved: every confirming party of every view this participant holds, each
+/// approving.
+///
+/// **Built from `confirming_by_view` rather than written out**, because check 2
+/// quantifies over exactly that map. A hand-written list would drift from the
+/// fixture the first time `decompose` changes a view's shape, and drift here
+/// reads as a passing audit rather than as a broken test.
+fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
+    state
+        .pending(root)
+        .expect("phase one recorded this root")
+        .confirming_by_view
+        .iter()
+        .flat_map(|(h, parties)| {
+            parties.iter().map(move |party| CountedResponse {
+                view_hash: *h,
+                party: party.clone(),
+                approve: true,
+            })
+        })
+        .collect()
+}
+
+fn approve_verdict(root: Hash, counted: Vec<CountedResponse>) -> Verdict {
+    Verdict { root_hash: root, approve: true, reason: None, counted }
+}
+
+/// §18.4's fourth item, and check 3. A response that never reached the mediator,
+/// or reached it altered, shows up as a counted set that disagrees with what
+/// this participant sent.
+///
+/// **The verdict alters this participant's answer rather than omitting it, and
+/// that is what makes this test about check 3.** The plan specified an
+/// omission. Measured 2026-09-07 against `audit_verdict`: check 2 quantifies
+/// over every confirming party of every held view, and check 3 over this
+/// participant's own answers, which are a strict subset. So an omission fails
+/// check 2 first, and a test built on one would pass while pinning check 2 —
+/// deleting check 3's loop would leave it green.
+///
+/// The alteration passes check 2 and fails check 3 alone: this participant
+/// rejected top 1's two views and told the mediator so, and the verdict counts
+/// those same views and parties as approving.
+#[test]
+fn a_verdict_omitting_this_participants_own_answer_is_detected() {
+    let mut views = two_top_views();
+    corrupt(&mut views, 1);
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+    // Both polarities are present in what this participant sent: top 0's two
+    // views approved and top 1's two did not.
+    let sent = &state.pending(&env.root_hash).expect("recorded").sent;
+    assert!(sent.iter().any(|e| e.approve) && sent.iter().any(|e| !e.approve),
+        "the fixture must carry both answers, or an altered one cannot be told from a dropped field");
+
+    let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
+    let settled = state.on_verdict(&verdict).expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence),
+        "the verdict carries an answer this participant did not give");
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+}
+
+/// Check 1. A verdict cannot approve while an answer it counted rejects.
+#[test]
+fn a_verdict_that_approves_while_a_counted_entry_rejects_is_rejected() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let mut counted = honest_counted(&state, &env.root_hash);
+    counted[0].approve = false;
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence));
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+}
+
+/// Check 2, over the views this participant holds.
+///
+/// **It hosts bob alone, and the omitted party is alice.** That is what makes
+/// this test about check 2 rather than check 3: alice's answers are not among
+/// this participant's own, so check 3 never reads the entry that is missing.
+#[test]
+fn a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected() {
+    let views = two_top_views();
+    let (mut state, env) = answered(&views, &["bob"]);
+    // Top 0's core view is one bob witnesses and alice confirms.
+    let alices = altcanton_validation::hash::view_hash(&views[0]);
+    let counted: Vec<CountedResponse> = honest_counted(&state, &env.root_hash)
+        .into_iter()
+        .filter(|c| !(c.view_hash == alices && c.party == p("alice")))
+        .collect();
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence));
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+}
+
+/// The positive case, and the control the three above need. A verdict whose
+/// evidence agrees with what this participant holds and with what it sent
+/// applies, and it applies every top that passed.
+#[test]
+fn a_verdict_that_agrees_with_its_evidence_applies() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
+
+    let settled = state.on_verdict(&verdict).expect("this root was pending");
+
+    assert!(settled.rejected.is_none(), "the audit passes: {:?}",
+        settled.rejected.as_ref().map(|r| r.code));
+    assert_eq!(settled.subtrees.len(), 2, "both tops passed, so both are written");
+    assert!(settled.discarded.is_empty(), "nothing was discarded");
+    assert_eq!(settled.submitters, submitters());
+    assert_eq!(settled.root_hash, env.root_hash);
+}
+
+/// §11 and §16. §10 settles on the first rejection and stops reading, so a
+/// reject verdict's `counted` is truncated by construction: this participant's
+/// own later answers are legitimately absent from it.
+///
+/// **Without this test the own-answer check rejects every verdict it caused.**
+/// This participant sends [reject, reject, approve, approve]; the mediator
+/// counts the first rejection and settles. The verdict must come back carrying
+/// its own reason, not `VerdictEvidence`.
+#[test]
+fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() {
+    let mut views = two_top_views();
+    // Top 0 is the one alice confirms, and it is the one that fails, so the
+    // rejecting entry comes first in what this participant sends.
+    corrupt(&mut views, 0);
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+    let sent = state.pending(&env.root_hash).expect("recorded").sent.clone();
+    assert!(!sent[0].approve && sent[3].approve,
+        "the fixture must reject before it approves, or the truncation is not the one §10 makes");
+
+    // §10's own evidence: the first rejecting answer, and nothing after it.
+    let counted = vec![CountedResponse {
+        view_hash: sent[0].view_hash,
+        party: p("alice"),
+        approve: false,
+    }];
+    let verdict = Verdict {
+        root_hash: env.root_hash,
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::ContractId, "a view failed its checks")),
+        counted,
+    };
+
+    let settled = state.on_verdict(&verdict).expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::ContractId),
+        "the verdict's own reason reaches the caller, and the audit does not overwrite it");
+    assert!(settled.subtrees.is_empty(), "a rejected request writes nothing");
+}
+
+/// **The accept in §19 point 15, pinned.** Recomputing §10's rule in full needs
+/// the confirming parties of every view, and this participant holds informee
+/// data only for the views it is an informee of. Every other view reaches it as
+/// a hash, and nothing reads a party out of a hash.
+///
+/// So a counted entry for a view absent from `confirming_by_view` passes the
+/// audit untouched. This test pins the concession rather than the guarantee,
+/// and a reader who later closes the gap turns it red.
+#[test]
+fn a_fabricated_approve_for_a_view_this_participant_does_not_hold_is_undetectable() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let mut counted = honest_counted(&state, &env.root_hash);
+    let fabricated = Hash([0xab; 32]);
+    assert!(!state.pending(&env.root_hash).expect("recorded")
+        .confirming_by_view.contains_key(&fabricated),
+        "the fabricated hash must name no view this participant holds");
+    counted.push(CountedResponse { view_hash: fabricated, party: p("carol"), approve: true });
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(), "undetectable here: {:?}",
+        settled.rejected.as_ref().map(|r| r.code));
+    assert_eq!(settled.subtrees.len(), 2, "and so it applies");
+}
+
+/// A verdict naming a root this participant never had pending. §7.1 broadcasts
+/// a verdict, so it sees one for every transaction on the network, including
+/// the ones it was addressed no view of. It has nothing to write and nothing to
+/// release.
+#[test]
+fn a_verdict_for_an_unknown_root_settles_nothing() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let unknown = Hash([0x77; 32]);
+    assert_ne!(unknown, env.root_hash);
+
+    let settled = state.on_verdict(&approve_verdict(unknown, Vec::new()));
+
+    assert!(settled.is_none(), "there is nothing to settle");
+    // The one that matters: the live entry is untouched, so the verdict that
+    // does name it still finds its subtrees.
+    assert_eq!(state.pending(&env.root_hash).expect("still pending").passed.len(), 2);
 }

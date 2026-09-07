@@ -9,23 +9,29 @@
 //! thread: tonic serves it inside a tokio task, and the runtime may move that task
 //! between worker threads at any await. The interpreter's lifetime turns on that.
 
+use altcanton_validation::Hash;
 use altcanton_view::ApplyOutcome;
 use tokio::sync::broadcast::Receiver;
 use tonic::Status;
 
-/// Wait for the apply loop's verdict on one sequence.
+/// Wait for the verdict on one request, by root hash.
+///
+/// **Not by sequence.** A verdict is a later sequenced message than the request
+/// it settles, so a wait keyed on the request's sequence would never resolve.
+/// §6.6 makes the root hash the transaction's identity, and the submitter
+/// computed it itself.
 ///
 /// A free function rather than code inside the service, so both failure paths have
 /// tests: code inlined into a request method cannot be driven past a channel's
 /// capacity from a test.
 pub async fn wait_for_outcome(
-    rx: &mut Receiver<(u64, ApplyOutcome)>,
-    sequence: u64,
-) -> Result<ApplyOutcome, Status> {
+    rx: &mut Receiver<(Hash, u64, ApplyOutcome)>,
+    root: Hash,
+) -> Result<(u64, ApplyOutcome), Status> {
     use tokio::sync::broadcast::error::RecvError;
     loop {
         match rx.recv().await {
-            Ok((seq, outcome)) if seq == sequence => return Ok(outcome),
+            Ok((h, seq, outcome)) if h == root => return Ok((seq, outcome)),
             Ok(_) => continue,
             // The apply loop stopped, so nothing will ever report this sequence.
             Err(RecvError::Closed) => {
@@ -136,14 +142,25 @@ pub fn validate_request(
     Ok((req.act_as.into_iter().map(PartyId).collect(), Seed(seed), commands))
 }
 
-fn response_of(sequence: u64, outcome: ApplyOutcome) -> SubmitCommandsResponse {
+/// §7.3. The response names which verdict settled this request and where that
+/// verdict landed in the order, beside the sequence the request itself was
+/// given. A client can pair either.
+fn response_of(sequence: u64, root_hash: Hash, verdict_sequence: u64, outcome: ApplyOutcome)
+    -> SubmitCommandsResponse
+{
     let (o, reason) = match outcome {
         ApplyOutcome::Applied => (Outcome::Applied, String::new()),
         ApplyOutcome::PartiallyApplied { .. } => (Outcome::PartiallyApplied, String::new()),
         ApplyOutcome::Skipped => (Outcome::Skipped, String::new()),
         ApplyOutcome::Rejected(r) => (Outcome::Rejected, r.to_string()),
     };
-    SubmitCommandsResponse { sequence, outcome: o as i32, reason }
+    SubmitCommandsResponse {
+        sequence,
+        outcome: o as i32,
+        reason,
+        root_hash: root_hash.0.to_vec(),
+        verdict_sequence,
+    }
 }
 
 pub struct SubmissionService {
@@ -161,7 +178,7 @@ pub struct SubmissionService {
     /// broadcast channel closes only when every sender drops, so a sender kept
     /// here would keep the channel open for as long as the service lives, and
     /// `wait_for_outcome`'s `Aborted` branch could never fire.
-    outcomes: Receiver<(u64, ApplyOutcome)>,
+    outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
 }
 
 impl SubmissionService {
@@ -176,7 +193,7 @@ impl SubmissionService {
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
         sequencer: SequencerClient<Channel>,
-        outcomes: Receiver<(u64, ApplyOutcome)>,
+        outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
     ) -> Self {
         Self { id, parties, party_map, mediator, store, components, sequencer, outcomes }
     }
@@ -298,8 +315,8 @@ impl Submission for SubmissionService {
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
             tracing::info!(node = %self.id, seq = sequence, root_hash = %root_hash, "submitted");
 
-            let outcome = wait_for_outcome(&mut rx, sequence).await?;
-            Ok(Response::new(response_of(sequence, outcome)))
+            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, root_hash).await?;
+            Ok(Response::new(response_of(sequence, root_hash, verdict_sequence, outcome)))
             }
             .await;
             // Four faults end this path, and each one is a `Status`: a request that
@@ -371,13 +388,23 @@ mod tests {
     use altcanton_validation::{ReasonCode, ViewRejection};
     use tokio::sync::broadcast;
 
+    /// A distinct root hash per byte. Nothing here hashes anything: the wait
+    /// compares identities, and these are identities.
+    fn root(b: u8) -> Hash { Hash([b; 32]) }
+
+    /// One root per request, and the wait ignores every other root's verdict.
+    ///
+    /// **The verdict sequences here are unrelated to the roots**, which is the
+    /// point of the rekey: a verdict is sequenced after the request it settles,
+    /// so nothing about the request's own sequence identifies it.
     #[tokio::test]
-    async fn returns_the_outcome_for_its_own_sequence_and_ignores_the_rest() {
+    async fn returns_the_outcome_for_its_own_root_and_ignores_the_rest() {
         let (tx, mut rx) = broadcast::channel(16);
-        tx.send((1, ApplyOutcome::Skipped)).unwrap();
-        tx.send((2, ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, "nope")))).unwrap();
-        tx.send((3, ApplyOutcome::Applied)).unwrap();
-        assert_eq!(wait_for_outcome(&mut rx, 3).await.unwrap(), ApplyOutcome::Applied);
+        tx.send((root(1), 11, ApplyOutcome::Skipped)).unwrap();
+        tx.send((root(2), 12,
+            ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, "nope")))).unwrap();
+        tx.send((root(3), 13, ApplyOutcome::Applied)).unwrap();
+        assert_eq!(wait_for_outcome(&mut rx, root(3)).await.unwrap(), (13, ApplyOutcome::Applied));
     }
 
     /// The apply loop stops when a store write fails. Nothing will ever report this
@@ -388,21 +415,21 @@ mod tests {
     /// `tests/apply_loop.rs` asserts it against a real service.
     #[tokio::test]
     async fn a_closed_channel_aborts_rather_than_hanging() {
-        let (tx, mut rx) = broadcast::channel::<(u64, ApplyOutcome)>(16);
+        let (tx, mut rx) = broadcast::channel::<(Hash, u64, ApplyOutcome)>(16);
         drop(tx);
-        let err = wait_for_outcome(&mut rx, 1).await.unwrap_err();
+        let err = wait_for_outcome(&mut rx, root(1)).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Aborted);
     }
 
-    /// The sequence being waited for is still in the buffer here. Reading past the
-    /// lag would answer with a later message's outcome, which is worse than failing.
+    /// The root being waited for is still in the buffer here. Reading past the
+    /// lag would answer with another root's outcome, which is worse than failing.
     #[tokio::test]
     async fn lagging_past_capacity_fails_rather_than_answering_wrongly() {
         let (tx, mut rx) = broadcast::channel(2);
         for seq in 0..5u64 {
-            tx.send((seq, ApplyOutcome::Applied)).unwrap();
+            tx.send((root(seq as u8), seq, ApplyOutcome::Applied)).unwrap();
         }
-        let err = wait_for_outcome(&mut rx, 4).await.unwrap_err();
+        let err = wait_for_outcome(&mut rx, root(4)).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Internal);
     }
 }
