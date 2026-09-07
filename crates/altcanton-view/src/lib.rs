@@ -5,5 +5,6 @@
 pub mod pipeline;
 pub mod store;
 
-pub use pipeline::{apply_sequenced, apply_views, record_skipped, ApplyOutcome};
+pub use pipeline::{apply_sequenced, apply_views, record_skipped, snapshot_for_subtrees,
+    ApplyOutcome};
 pub use store::ParticipantStore;

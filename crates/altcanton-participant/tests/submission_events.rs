@@ -99,6 +99,9 @@ async fn start_participant(
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        components.clone(),
+        c.clone(),
         outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(

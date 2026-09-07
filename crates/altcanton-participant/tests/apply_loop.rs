@@ -62,7 +62,12 @@ fn a_create(cid: &str) -> Transaction {
 /// The failure here is the database going away, which is a genuine store fault.
 /// A malformed payload is not: that is the sender's mistake and the pipeline
 /// rejects it, because otherwise any peer could halt every participant.
-#[tokio::test]
+// `multi_thread`, because the apply loop reaches `block_in_place` on a view
+// envelope and that panics on a current-thread runtime. This test feeds it
+// transaction bytes, which fail to decode before reaching that line — but a
+// test that stays green only because a decode fails is one wire change from a
+// panic naming nothing.
+#[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_stops_the_loop() {
     let addr = start_sequencer().await;
     let (container, store) = start_store().await;
@@ -77,6 +82,9 @@ async fn a_store_failure_stops_the_loop() {
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        vec![("counter".to_string(), COUNTER_WASM.into())],
+        subscriber.clone(),
         outcomes,
     ));
 
@@ -113,6 +121,9 @@ async fn every_applied_sequence_is_published_to_subscribers() {
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        vec![("counter".to_string(), COUNTER_WASM.into())],
+        c.clone(),
         outcomes,
     ));
 
@@ -162,6 +173,9 @@ async fn empty_deliveries_do_not_read_as_a_gap() {
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        vec![("counter".to_string(), COUNTER_WASM.into())],
+        c.clone(),
         outcomes,
     ));
 
@@ -243,7 +257,8 @@ async fn start_participant(
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let apply = tokio::spawn(run::apply_stream(
-        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes,
+        stream, store, "p1".to_string(), vec![PartyId("alice".into())],
+        "mediator".to_string(), components.clone(), c.clone(), outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),

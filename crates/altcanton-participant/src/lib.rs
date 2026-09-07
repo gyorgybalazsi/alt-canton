@@ -2,6 +2,7 @@
 //! owns a per-participant store and applies each sequenced transaction to its
 //! parties' view (`run`).
 
+pub mod apply;
 pub mod client;
 pub mod config;
 pub mod confirm;

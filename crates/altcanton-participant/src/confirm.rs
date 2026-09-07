@@ -211,7 +211,7 @@ fn whole_subtree_checks(
 
 /// Every view of this subtree, parent before its own subviews — `push_view`'s
 /// order in `informee.rs`, which is what makes the two lists line up.
-fn views_in_order(v: &View) -> Vec<&View> {
+pub fn views_in_order(v: &View) -> Vec<&View> {
     let mut out = vec![v];
     for s in &v.subviews { out.extend(views_in_order(&s.view)); }
     out

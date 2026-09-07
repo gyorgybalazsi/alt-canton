@@ -226,6 +226,32 @@ pub async fn apply_sequenced(
 /// `discarded` is how many views this participant's checks rejected. An empty
 /// `subtrees` with a positive `discarded` writes nothing and still advances
 /// the watermark: it was delivered, it just held nothing to apply.
+/// The committed contracts an envelope's views reference, prefetched into a
+/// `SnapshotStore` the recipient's checks can read.
+///
+/// **This is what gives §9's checks a store at all.** They take a
+/// `&dyn LedgerStore`; `Neo4jStore` and `ParticipantStore` do not implement it,
+/// and `SnapshotStore` does. Every B1 caller was a test passing a fake, so this
+/// gap only appears once a production caller exists.
+///
+/// **It reads the same set `apply_sequenced` prefetches** — every target the
+/// subtrees reference and do not themselves create — because the checks that
+/// read it are the same checks.
+pub async fn snapshot_for_subtrees(
+    store: &ParticipantStore,
+    subtrees: &[Action],
+) -> Result<altcanton_store::SnapshotStore, StoreError> {
+    // A shell transaction, so `referenced_existing` serves both paths rather
+    // than gaining a second copy that can drift. The seed and the submitters
+    // are unread: `referenced_existing` walks the roots alone.
+    let shell = Transaction {
+        seed: altcanton_model::Seed::ZERO,
+        submitters: Vec::new(),
+        roots: subtrees.to_vec(),
+    };
+    store.snapshot_for(&referenced_existing(&shell)).await
+}
+
 pub async fn apply_views(
     store: &ParticipantStore,
     seq: u64,

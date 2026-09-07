@@ -116,6 +116,11 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        // No components: this test feeds the loop transaction bytes, which the
+        // confirmation path rejects at decode and never re-interprets.
+        Vec::new(),
+        c.clone(),
         outcomes,
     ));
 

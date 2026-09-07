@@ -97,6 +97,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             store,
             cfg.id.clone(),
             parties,
+            cfg.mediator.clone(),
+            cfg.components.clone(),
+            c.clone(),
             outcomes,
         ));
 

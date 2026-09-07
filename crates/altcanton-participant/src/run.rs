@@ -10,9 +10,14 @@
 //! is not queued for this node. Issue #62 carries the fix, a non-blocking writer,
 //! and covers the sequencer and the submission service for the same reason.
 
+use crate::apply::ApplyState;
+use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
-use altcanton_proto::{codec, SequencerClient, SubscribeRequest};
-use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
+use altcanton_proto::confirmation::{decode_verdict_bytes, decode_view_envelope_bytes,
+    encode_confirmation_response_bytes};
+use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
+use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
+use std::collections::BTreeSet;
 use tokio::sync::mpsc::error::TrySendError;
 use tonic::transport::Channel;
 use tracing::Instrument;
@@ -60,11 +65,25 @@ async fn skip(store: &ParticipantStore, id: &str, seq: u64) -> Result<(), String
 }
 
 /// Drain an already-registered subscription and apply each message in order.
+///
+/// **`mediator` is §13's configured identifier**, and it does two jobs: a
+/// confirmation response is addressed to it, and a message whose sender is it
+/// is a verdict. **`components` are the wasm components §9's check 3
+/// re-interprets against**; `--store-uri` requires at least one, per decision
+/// 4, because a recipient that cannot re-interpret rejects every view it
+/// receives. **`sequencer` is a client of this node's own**, because a
+/// confirmation response is a submit like any other.
+// Args are the loop's own inputs, one per collaborator; grouping them into a
+// struct isn't worth it. `builder.rs::record_exercise` draws the same line.
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_stream(
     mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
+    mediator: String,
+    components: Vec<(String, std::path::PathBuf)>,
+    sequencer: SequencerClient<Channel>,
     outcomes: tokio::sync::broadcast::Sender<(u64, ApplyOutcome)>,
 ) -> Result<(), BoxError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
@@ -101,123 +120,121 @@ pub async fn apply_stream(
     // when a store write fails.
     let mut worker = tokio::spawn(
         async move {
+            // The worker owns it, and it is not shared: this is one serial
+            // task, which is what makes check-then-lock free of races.
+            let mut state = ApplyState::new();
+            let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
+            // Task 8's verdict arm publishes through it. Between here and
+            // there nothing reports an outcome, which is exactly why the
+            // submission tests hang rather than fail — a waiting request's
+            // channel stays open and silent.
+            let _ = &outcomes;
             while let Some(msg) = rx.recv().await {
-                // §7.1 delivers every sequence to every subscriber, carrying only
-                // that subscriber's envelopes. A subscriber addressed nothing
-                // receives the message with an empty list, and the watermark still
-                // has to move: `check_watermark` reads a hole as loss this node can
-                // never recover, which an empty delivery is not (§11, §19 point 1).
-                //
-                // PR A sends exactly one envelope per submit, always a broadcast.
-                // A batch of several is PR B's shape, and until the two-phase loop
-                // exists this node cannot say which one it should apply. It reports
-                // that and moves its watermark rather than guessing.
-                let payload = match msg.envelopes.as_slice() {
-                    [one] => one.payload.clone(),
-                    [] => {
-                        tracing::debug!(node = %id, seq = msg.sequence, "nothing addressed here");
-                        skip(&store, &id, msg.sequence).await?;
-                        continue;
-                    }
-                    many => {
-                        tracing::warn!(
-                            node = %id,
-                            seq = msg.sequence,
-                            envelopes = many.len(),
-                            "more than one envelope in a delivery"
-                        );
-                        skip(&store, &id, msg.sequence).await?;
-                        continue;
-                    }
-                };
-                match codec::decode_bytes(&payload) {
-                    Ok(txn) => match apply_sequenced(&store, msg.sequence, &txn, &parties).await {
-                        Ok(outcome) => {
-                            match &outcome {
-                                ApplyOutcome::Applied => {
-                                    tracing::info!(node = %id, seq = msg.sequence, "applied")
-                                }
-                                ApplyOutcome::Skipped => {
-                                    tracing::debug!(node = %id, seq = msg.sequence, "skipped")
-                                }
-                                // §11: a transaction applied in part is neither
-                                // applied whole nor skipped, and the event
-                                // reports how many views this participant
-                                // discarded. WARN rather than INFO: a discard
-                                // means this node's own checks rejected part of
-                                // a transaction the network committed, which
-                                // §18.1's contrapositive makes an alarm rather
-                                // than routine.
-                                ApplyOutcome::PartiallyApplied { discarded } => tracing::warn!(
-                                    node = %id,
-                                    seq = msg.sequence,
-                                    discarded,
-                                    "applied in part"
-                                ),
-                                // `node` is a field as well as the span's. The span
-                                // above reaches this event at every level, and the
-                                // field is what keeps the event readable on its own
-                                // if that ever stops being true.
-                                ApplyOutcome::Rejected(r) => tracing::warn!(
-                                    node = %id,
-                                    seq = msg.sequence,
-                                    reason = %r,
-                                    "rejected"
-                                ),
+                // §7.1 delivers every sequence to every subscriber, carrying
+                // only that subscriber's envelopes. A subscriber addressed
+                // nothing receives an empty list, and the watermark still has
+                // to move: `check_watermark` reads a hole as loss this node
+                // can never recover, which an empty delivery is not.
+                if msg.envelopes.is_empty() {
+                    tracing::debug!(node = %id, seq = msg.sequence, "nothing addressed here");
+                    skip(&store, &id, msg.sequence).await?;
+                    continue;
+                }
+                // **The sender is the discriminator, and decoding order is
+                // not.** A reject verdict with no reason omits `approve` and
+                // `reason` under proto3, leaving a 32-byte field 1 and a
+                // repeated message at field 4 — the same wire shapes
+                // `ViewEnvelope` has at those numbers, so it can decode as
+                // one. The mediator submits every verdict under its own
+                // configured identifier, and `mediator::run` tells its own
+                // traffic apart the same way.
+                let from_mediator = msg.sender == mediator;
+                for env in &msg.envelopes {
+                    if from_mediator {
+                        match decode_verdict_bytes(&env.payload) {
+                            // Task 8 fills this arm. Until then a verdict is
+                            // read, logged and dropped, and the watermark
+                            // moves below like any other delivery.
+                            Ok(verdict) => {
+                                tracing::info!(node = %id, seq = msg.sequence,
+                                    root_hash = %verdict.root_hash, approve = verdict.approve,
+                                    "verdict");
                             }
-                            // A submitting request waits on this. `send` fails only when
-                            // nothing is subscribed, which is the ordinary case for a
-                            // participant that never submits.
-                            let _ = outcomes.send((msg.sequence, outcome));
+                            Err(e) => tracing::warn!(node = %id, seq = msg.sequence,
+                                error = ?e, "undecodable verdict"),
                         }
-                        // A store failure leaves this sequence unapplied and the
-                        // watermark unmoved. Delivery is live-only, so nothing
-                        // redelivers it, and the next success would advance the
-                        // watermark past it. Stop rather than lose it in silence.
-                        //
-                        // Both the event and the returned error are wanted. The error
-                        // is the process's dying message on a terminal; the event is
-                        // what reaches a reader of the stream.
+                        continue;
+                    }
+                    let decoded = match decode_view_envelope_bytes(&env.payload) {
+                        Ok(v) => v,
+                        // The sender's fault, and this node cannot repair it.
+                        // §7.1 addresses envelopes, so this node cannot even
+                        // assume another subscriber received the same bytes.
                         Err(e) => {
-                            tracing::error!(
-                                node = %id,
-                                seq = msg.sequence,
-                                error = ?e,
-                                "store error"
-                            );
-                            return Err(format!(
-                                "[{}] store error at seq {}: {:?}",
-                                id, msg.sequence, e
-                            ));
+                            tracing::warn!(node = %id, seq = msg.sequence, error = ?e,
+                                "undecodable payload");
+                            continue;
                         }
-                    },
-                    // An undecodable payload is the sender's fault, and this node
-                    // cannot repair it. §7.1 addresses envelopes, so this node cannot
-                    // even assume another subscriber received the same bytes.
-                    // No outcome is published for this sequence: a well-formed submission
-                    // always encodes, so this arm never fires for a request this node's
-                    // own submission service is waiting on. That request waits on the
-                    // sequence it encoded itself, and the wait's timeout is the client's,
-                    // per the spec — not this loop's, so there is nothing here to answer.
-                    //
-                    // The watermark still has to move. It was delivered; it just held
-                    // nothing to apply. Left behind, the next sequence reads as a hole
-                    // and `apply_sequenced` stops the node for a delivery that was never
-                    // missed — so one sender's malformed bytes would take down every
-                    // store-backed participant, which is the opposite of what the
-                    // paragraph above says this arm is for.
-                    Err(e) => {
-                        tracing::warn!(
-                            node = %id,
-                            seq = msg.sequence,
-                            error = %e,
-                            "undecodable payload"
-                        );
-                        skip(&store, &id, msg.sequence).await?;
+                    };
+                    // The subtrees this envelope references, prefetched. §9's
+                    // checks read a `&dyn LedgerStore`, and `SnapshotStore` is
+                    // what implements it. A top that does not reassemble
+                    // contributes nothing here and `validate_envelope` rejects
+                    // it under `reassembly`.
+                    let subtrees: Vec<altcanton_model::transaction::Action> =
+                        decoded.tops.iter().filter_map(|t| t.view.subtree().ok()).collect();
+                    // **`map_err`, not `?`.** The worker's error type is
+                    // `String` and no `From<StoreError> for String` exists, so
+                    // a bare `?` on a `Result<_, StoreError>` does not compile.
+                    let snapshot = snapshot_for_subtrees(&store, &subtrees)
+                        .await
+                        .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
+                    // `Interpreter` is not `Send`: it holds `Rc`s. Building it
+                    // and dropping it with no await in between is what keeps
+                    // that legal, and `block_in_place` gives that shape —
+                    // `submission.rs`'s pattern, and §12's.
+                    let components = components.clone();
+                    let answered = tokio::task::block_in_place(|| {
+                        let interp = Interpreter::new(components)
+                            .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                        state
+                            .on_envelope(&id, &decoded, &interp, &hosted, &snapshot)
+                            .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
+                                msg.sequence))
+                    })?;
+                    if let Some(response) = answered {
+                        // §8's eighth step: through the sequencer, to the
+                        // mediator. **Addressed, never broadcast** — the
+                        // mediator acts only on an envelope naming it, for the
+                        // reason `handle_payload` records.
+                        let mut client = sequencer.clone();
+                        if let Err(e) = crate::client::submit(
+                            &mut client,
+                            id.clone(),
+                            vec![Envelope::to(
+                                vec![mediator.clone()],
+                                encode_confirmation_response_bytes(&response),
+                            )],
+                        )
+                        .await
+                        {
+                            tracing::error!(node = %id, seq = msg.sequence, error = %e,
+                                "the sequencer refused this participant's response");
+                        }
                     }
                 }
+                // **The watermark moves for every delivered sequence, and this
+                // is the line that does it.** A confirmation request neither
+                // applies nor skips on its own, so without this the next
+                // delivery reads as a hole and `check_watermark` stops the
+                // node. Task 8's verdict arm writes through `apply_views`,
+                // which moves it instead.
+                skip(&store, &id, msg.sequence).await?;
             }
-            Ok(())
+            // Annotated: every `?` above yields `String`, and nothing else now
+            // pins the worker's error type. The broadcast arm that used to
+            // `return Err(format!(...))` is gone with the transaction path.
+            Ok::<(), String>(())
         }
         .instrument(node.clone()),
     );

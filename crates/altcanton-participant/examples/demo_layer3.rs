@@ -625,11 +625,18 @@ async fn main() -> Result<(), BoxError> {
     // The handles are dropped rather than kept: `tokio::spawn` runs a task to
     // completion regardless, and this demo advertises both submission addresses
     // below and leaves them live while it parks, so it never aborts these.
+    // One list, read by both the apply loops and the submission services. §9's
+    // check 3 re-interprets every view a recipient receives, so a recipient
+    // holding no component would reject everything it is sent.
+    let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
     let _alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
         ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         vec![party("alice")],
+        MEDIATOR.to_string(),
+        components.clone(),
+        alice_client.clone(),
         alice_outcomes,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
@@ -637,10 +644,12 @@ async fn main() -> Result<(), BoxError> {
         ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         vec![party("bob")],
+        MEDIATOR.to_string(),
+        components.clone(),
+        bob_client.clone(),
         bob_outcomes,
     ));
 
-    let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
     let party_map = Topology::parse(PARTY_MAP).unwrap();
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
