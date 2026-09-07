@@ -59,7 +59,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    // Capacity 2, so `slow` fills and is reaped while `fast` keeps up. This is
+    // Capacity 2, so `slow` fills and is dropped while `fast` keeps up. This is
     // `sequencer_core.rs`'s slow-subscriber shape, driven for its events instead
     // of for its delivery.
     let h = SequencerHandle::spawn(2);
@@ -94,25 +94,25 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         "an event with no node on it cannot be read in the demo, where three nodes share one process"
     );
 
-    // The reap closes the channel rather than erroring it. That is why a reaped
+    // The drop closes the channel rather than erroring it. That is why a dropped
     // participant sees `Ok(None)` from its gRPC stream and not `Err`: the service
     // wraps this very receiver in a `ReceiverStream`, which ends cleanly when the
     // sequencer drops its sender. `run.rs`'s end-of-stream arm is the one that
     // fires, and this is the measurement behind that claim.
     //
-    // Bounded, because the failure mode is a hang: if the reap never happens the
+    // Bounded, because the failure mode is a hang: if the drop never happens the
     // sender is still alive and `recv` waits for ever. A hanging test blocks the
     // suite instead of reporting.
     let closed = tokio::time::timeout(std::time::Duration::from_secs(5), slow.recv())
         .await
-        .expect("a reaped subscriber's channel closes promptly");
+        .expect("a dropped subscriber's channel closes promptly");
     assert!(closed.is_none(), "the channel closes, it does not error");
 
     let dropped = with_message(&first_pass, "dropping subscriber");
     assert_eq!(dropped.len(), 1, "exactly the slow subscriber");
     assert_eq!(
         dropped[0]["level"], "WARN",
-        "a reaped subscriber stops receiving the ledger, which is not an informational fact"
+        "a dropped subscriber stops receiving the ledger, which is not an informational fact"
     );
     assert_eq!(
         dropped[0]["fields"]["subscriber"], "slow",
@@ -124,7 +124,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
          that from an orderly hangup, which reports `closed`"
     );
 
-    // The other reap cause, driven by dropping a receiver. It reaps on the next
+    // The other cause, driven by dropping a receiver. It drops on the next
     // submit like any other. It reports at WARN too: this actor sees the same
     // `Closed` whether the subscriber shut down or was killed, and `reason` carries
     // the only thing it does know.
@@ -138,7 +138,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
         .into_iter()
         .filter(|e| e["fields"]["reason"] == "closed")
         .collect();
-    assert_eq!(hangups.len(), 1, "one hangup, reaped on the next submit");
+    assert_eq!(hangups.len(), 1, "one hangup, dropped on the next submit");
     assert_eq!(
         hangups[0]["level"], "WARN",
         "a hangup reads the same to this actor whether the subscriber shut down or was \

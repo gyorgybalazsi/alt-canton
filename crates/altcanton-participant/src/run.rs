@@ -312,10 +312,10 @@ pub async fn apply_stream(
     loop {
         tokio::select! {
             // Two ways this subscription ends, and they are different events.
-            // A transport fault answers `Err`. A reaped subscriber answers `Ok(None)`
+            // A transport fault answers `Err`. A dropped subscriber answers `Ok(None)`
             // instead: the sequencer drops its `Subscriber`'s sender, the
             // `ReceiverStream` behind the gRPC service yields `None`, and the stream
-            // ends cleanly. Reaping is the common one, so the arm below matters more
+            // ends cleanly. Dropping is the common one, so the arm below matters more
             // than this one.
             //
             // Neither may be silent. The participant binary surfaces an `Err` through
@@ -344,7 +344,7 @@ pub async fn apply_stream(
                 // it was — `reason=full` against `reason=closed` — but that fact is
                 // in the other process.
                 //
-                // The consequence is that a participant reaped for lag exits 0, and
+                // The consequence is that a participant dropped for lag exits 0, and
                 // a supervisor does not restart it. Issue #61 carries that; changing
                 // the exit code is a behaviour change, not an observability one.
                 None => {
