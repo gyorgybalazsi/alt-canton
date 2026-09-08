@@ -19,7 +19,9 @@ closes issue #105.
   `bool approve = 3`. Removing `party` deletes the check §18.4 item 4 rests on, and §19 point 15
   already refused it.
 - `audit_verdict` in `crates/altcanton-participant/src/apply.rs` keeps its three checks and its
-  signature `fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection>`.
+  signature `fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection>`. **Check 2's
+  quantifier changes**, per section 5 — it skips a held view the verdict does not mention, rather
+  than rejecting the transaction. Checks 1 and 3 are untouched.
 - `ReasonCode` stays a closed set of 16 variants, listed in
   `crates/altcanton-validation/src/reason.rs:14`. This work adds none.
 - `Envelope`, `SubmitRequest`, `SubscribeRequest` and `SequencedMessage` do not change. §7.1 calls
@@ -120,10 +122,15 @@ has no topology of its own to pass. Giving `agg()` a fixture topology is part of
 It is built in two steps, and both mirror what the submitter already does.
 
 **Step one, each participant's parties.** For every informee of every view in the tree,
-`topo.hosts(&inf.party, seq)` names its participant, at the request's own sequence. This is
-`request.rs:141` line for line. **A party the map cannot place is skipped, with one warning.** No
-participant hosts it, so the skip strands nobody; the warning says the mediator's map and the
-submitter's disagree, which is the fault worth reporting.
+`topo.hosts(&inf.party, seq)` names its participant. This is `request.rs:141`'s grouping, with one
+difference worth naming rather than glossing: **the submitter reads topology at sequence 0** and
+the mediator reads the request's own sequence. `hosts` ignores the argument today
+(`topology.rs:27`), so the two agree; issue #110 is where they stop agreeing. **A party the map
+cannot place is skipped, with one warning.** No participant hosts it, so the skip strands nobody;
+the warning says the mediator's map and the submitter's disagree, which is the fault worth
+reporting. That warning is reachable in production, not merely defensive: `check_tree`'s check 4
+hosts-checks confirming parties alone, so an unplaceable *plain* informee passes every check and
+arrives here.
 
 **Do not use `Topology::parties_of` here.** It returns every party the map assigns a participant
 (`topology.rs:70`), not the ones this transaction names. The two give the same `meets` result, and
@@ -195,7 +202,13 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
                 None => r.detail.clone(),
             })),
         counted: v.counted.iter().filter(|c| views.contains(&c.view_hash)).cloned().collect(),
-        reject_view_hash: v.reject_view_hash,
+        // **Gated by the same test as the detail, and the hash is not opaque.**
+        // `AncestorStep` carries `pub subview_hashes: Vec<Hash>` (`spine.rs:23`),
+        // every child of that ancestor, so a recipient holding a middle view
+        // already sees its siblings' hashes. An ungated field would name which
+        // withheld sibling failed — the exact question §6.5 exists to refuse.
+        // Nothing on the recipient side reads it, so gating costs nothing.
+        reject_view_hash: v.reject_view_hash.filter(|h| views.contains(h)),
     }
 }
 ```
@@ -261,16 +274,71 @@ hold. The function, its signature and its three rejection details stay as they a
 `reason = %r.detail` — which is now empty for a recipient that does not hold the rejecting view,
 and unchanged for one that does.
 
+### 5. Check 2 skips a held view the verdict does not mention
+
+**The narrowing couples two configurations that nothing keeps in step, and without this section a
+single wrong line diverges the ledger.**
+
+Check 2 quantifies over `Pending::confirming_by_view`, which `apply.rs:136` fills from the envelope
+the **submitter** addressed. The narrowed `counted` covers `recipients[P]`, which the **mediator**
+computes. Three party maps exist and no two are compared for a third party's row: the participant's
+own `--parties` (`config.rs:102`), the synchronizer's `--party-map` (`altcanton-sync/src/config.rs:49`),
+and the submitter's `--party-map`, read only at `request.rs:146`.
+
+`service.rs:64` closes one half of this. A participant that can take a lock has `--store-uri`, which
+`config.rs:110` refuses without `--parties`, and `service.rs:64` then refuses its subscription
+unless that set equals `parties_of(subscriber)` under the synchronizer's map. **So a participant's
+own row is proved at subscribe time.** Nothing proves a submitter's row for someone else's party.
+
+A submitter holding `carol=p1` while the synchronizer holds `carol=p2` therefore sends p1 an
+envelope carrying carol's views. p1 subscribed legitimately for alice, so no guard fires;
+`apply.rs:136` records carol's views in `confirming_by_view` unconditionally, before the
+`mine.is_empty()` skip. Check 2 then demands counted entries the mediator credited to p2, and p1
+rejects the whole transaction — including alice's views, which were never in question. p2 and every
+other participant commit. **The divergence is permanent and the reason code says
+`verdict_evidence`.**
+
+**The fix, chosen by the pilot on 2026-09-08.** Check 2 skips a held view the verdict does not
+mention, warns, and drops that view from `passed`:
+
+```rust
+    for (view_hash, parties) in &p.confirming_by_view {
+        if !v.counted.iter().any(|c| c.view_hash == *view_hash) {
+            // The verdict credits this participant with no such view. It was
+            // sent a view the mediator did not address to it, which means two
+            // party maps disagree. One view is lost, not the transaction.
+            omitted.push(*view_hash);
+            continue;
+        }
+        for party in parties { /* unchanged */ }
+    }
+```
+
+The omitted views reach `Settled` so the apply loop writes one warning each, and every top holding
+one is dropped from `passed` exactly as a locally discarded view is.
+
+**What this costs, stated plainly.** Check 2 stops being a total quantifier. A mediator that
+silently drops a whole view from one recipient's map is no longer *rejected* by that recipient; it
+is warned about. The warning is the only detector, so it needs a test of its own, listed under
+Testing. **The pilot accepted that trade on 2026-09-08**, against the alternative of a
+misconfigured line diverging the ledger silently.
+
 ### The claim this design rests on
 
 **An addressed verdict reaches every participant that holds a lock for that root, and tells it
 about every view it holds.**
 
-**For an honest submitter it is true by construction.** Section 1 runs the submitter's own two
-computations over the same data: `request.rs:141`'s party grouping, then `collect_tops`'s
-selection. The submitter runs them over `&[View]` and the mediator over the informee tree built
-from those same views, so the two produce the same map. The agreement test under Testing is what
-holds that true as the code moves.
+**For an honest submitter with a matching map it is true by construction.** Section 1 runs the
+submitter's own two computations over the same data: `request.rs:141`'s party grouping, then
+`collect_tops`'s selection. The submitter runs them over `&[View]` and the mediator over the
+informee tree built from those same views, so the two produce the same map.
+
+**Both computations also read a `Topology`, and that is a third input this section used to omit.**
+They agree because `service.rs:64` refuses a subscription whose declared parties differ from the
+synchronizer's map for that subscriber, and `config.rs:110` makes a locking participant declare
+them. That guard covers a participant's own row and nothing else, which is why section 5 exists.
+The agreement test under Testing builds both sides from one `Topology` value, so it pins the
+selection rule and **cannot** exercise this assumption.
 
 **For a dishonest submitter the weaker half still holds.** A submitter can send a participant an
 envelope whose views name no party of its own. That participant records a `Pending` and receives no
@@ -329,17 +397,35 @@ Every count below is a claim to measure, not to assume. The suite runs in the si
 8. `crates/altcanton-sync/tests/` — a plain informee's participant is a recipient and settles on the
    addressed verdict. It is the test the fifth sabotage below must turn red.
 
-**Tests 7 and 8 live in `altcanton-sync`, not in `two_phase.rs`.** They need `narrow` and
-`audit_verdict` together. `altcanton-sync` dev-depends on `altcanton-participant`, and the reverse
-edge would be a dependency cycle, so `altcanton-sync/tests/` is the only place both are reachable.
-`Pending`'s fields are all `pub`, so such a test builds one directly rather than driving a
-participant.
+**Tests 7 and 8 live in `altcanton-sync`, not in `two_phase.rs`, and the reason is cost.**
+`altcanton-participant` runs as its own suite group at `--test-threads=1` behind Docker, so a test
+added there is slower to run than the same test in `altcanton-sync`. **An earlier revision gave a
+dependency cycle as the reason. That was false:** `altcanton-participant/Cargo.toml` already
+dev-depends on `altcanton-sync`, five of its test files use it, and cargo permits dev-dependency
+edges in both directions. `Pending`'s fields are all `pub`, so such a test builds one directly
+rather than driving a participant.
 
 **A plain informee needs no new fixture.** `Role::Plain` appears in no test under
 `crates/altcanton-participant`, but `decompose` produces one from `disclosure`'s `Reveal`: its
 choice observer is a plain informee of the core view and no informee of the subview.
 `two_phase.rs`'s own header records that, and two of its tests already turn on it.
-9. `crates/altcanton-proto/tests/confirmation_wire.rs` — a `Verdict` round trip whose
+9. `crates/altcanton-sync/tests/mediator_service.rs` — a subscriber hosting no party of the
+   transaction receives the `check_tree` rejection verdict. **The two tests that read one today
+   both subscribe as `p1` and submit as `p1`**, so addressing that verdict to its submitter would
+   leave both green, and section 2's broadcast decision is untested without this.
+10. `crates/altcanton-sync/tests/mediator_service.rs` — two recipients read the same verdict at the
+    same sequence. Nothing else pins "one verdict is one sequenced batch": a loop of one `submit`
+    per recipient satisfies every other test here.
+11. `crates/altcanton-sync/tests/mediator_service.rs` — a recipient that did not receive the
+    rejecting view reads `reject_view_hash: None`, and one that did reads `Some`. Without it
+    `narrow` could drop the field or pass it through ungated and nothing would notice.
+12. A new events file under `crates/altcanton-sync/tests/` — an unhosted plain informee draws one
+    warning carrying `node`, `seq` and `view_hash` and **not** the party, and adds no key to
+    `recipients()`. One test to the file, because it sets `set_global_default`.
+13. `crates/altcanton-participant/tests/two_phase.rs` — check 2 skips a view the verdict omits,
+    warns, and applies the rest. This is section 5's only detector, so it is the test that stops the
+    accept being a silence.
+14. `crates/altcanton-proto/tests/confirmation_wire.rs` — a `Verdict` round trip whose
    `reject_view_hash` is `Some`, beside the existing `None` fixture. **Both states, per the fixture
    rule in `CLAUDE.md`:** a `None`-only fixture is what a dropped field decodes to, so it proves
    nothing about the field.
@@ -371,10 +457,12 @@ the `just sabotage` table byte-identical, since nothing here calls `create_args`
 
 ## Open questions and accepted gaps
 
-- **Audit check 1 narrows to the reader's own views.** A counted entry that rejects under an
-  approving verdict is detectable only for a view the reader holds. §19 point 15 already accepts
-  this class, and this change moves check 1 into it rather than opening a new one. **Accepted by
-  the pilot on 2026-09-08.**
+- **Audit check 1 narrows to the reader's own views, and this is a new accept.** A counted entry
+  that rejects under an approving verdict is detectable only for a view the reader received. **§19
+  point 15 does not already cover it**, and an earlier revision of this document wrongly said it
+  did: that point accepts a *fabricated approve* for a view the reader does not hold, which is a
+  different message. This accepts a *visible rejection* the reader can no longer see. The two are
+  neighbours, not the same gap. **Accepted by the pilot on 2026-09-08.**
 - **A participant sent an envelope naming no party of its own never receives the verdict**, so its
   `Pending` entry lives for ever. Only a dishonest submitter produces that shape. By the claim
   above the participant holds no contract lock, so the residue is one map entry, bounded by memory.

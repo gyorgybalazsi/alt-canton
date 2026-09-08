@@ -9,8 +9,9 @@ whose reject detail is gated on a new `reject_view_hash` field. The `check_tree`
 keeps broadcasting, because its verdict names no party and its recipients would be attacker-authored.
 **Spec:** `docs/superpowers/specs/2026-09-08-altcanton-verdict-privacy-design.md`
 **Execution:** relay — Task 3 consumes both Task 1's `reject_view_hash` and Task 2's `recipients()`,
-Task 4 consumes Task 3's delivery, and Tasks 1, 2 and 3 all edit `crates/altcanton-sync/src/mediator.rs`,
-so nothing may run concurrently.
+Tasks 4 and 5 consume Task 3's delivery, and Tasks 1, 2 and 3 all edit
+`crates/altcanton-sync/src/mediator.rs`, so nothing may run concurrently. Task 5 changes
+`audit_verdict`'s signature, which Task 4 asserts against, so Task 4 must land first.
 
 ## Global Constraints
 
@@ -20,8 +21,9 @@ so nothing may run concurrently.
   `crates/altcanton-proto/proto/confirmation.proto`. Field numbers 1 to 4 keep their meanings.
 - `CountedResponse` keeps all three fields: `bytes view_hash = 1`, `string party = 2`,
   `bool approve = 3`.
-- `audit_verdict` in `crates/altcanton-participant/src/apply.rs` keeps its three checks and its
-  signature `fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection>`.
+- `audit_verdict` in `crates/altcanton-participant/src/apply.rs` keeps its three checks. **Task 5
+  changes check 2's quantifier and its return type** to
+  `Result<Vec<Hash>, ViewRejection>`, per design section 5. Checks 1 and 3 are untouched.
 - `ReasonCode` stays a closed set of 16 variants, listed in
   `crates/altcanton-validation/src/reason.rs:14`. This work adds none.
 - `Envelope`, `SubmitRequest`, `SubscribeRequest` and `SequencedMessage` do not change.
@@ -52,6 +54,8 @@ so nothing may run concurrently.
 - Test: `crates/altcanton-proto/tests/confirmation_wire.rs` (append two tests; update three
   constructions at lines 317, 346, 363)
 - Test: `crates/altcanton-sync/tests/mediator_aggregation.rs` (append two tests)
+- Test: `crates/altcanton-sync/tests/mediator_service.rs` — extend
+  `a_silent_network_times_out_on_the_wall_clock`, per the "cover the paths" step below
 - Modify: `crates/altcanton-participant/tests/two_phase.rs:397, 516, 629` — add
   `reject_view_hash: None` to three `Verdict` literals so the crate compiles.
 
@@ -174,7 +178,7 @@ message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReas
         reject_view_hash: p.reject_view_hash.as_ref().map(|b| hash_of(b)).transpose()?,
 ```
 
-`crates/altcanton-sync/src/mediator.rs`, `settle` and its three callers:
+`crates/altcanton-sync/src/mediator.rs`, `settle` and its **four** callers. `rg -n 'self\.settle\(' crates/altcanton-sync/src/mediator.rs` returns lines 330, 341, 349 and 358; miss any one and the crate fails with `error[E0061]: this method takes 3 arguments but 2 arguments were supplied`:
 
 ```rust
     fn settle(&mut self, approve: bool, reason: Option<ViewRejection>,
@@ -185,10 +189,17 @@ message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReas
     }
 ```
 
-In `on_response`, the rejecting arm names the entry's view:
+In `on_response`, the rejecting arm names the entry's view (line 330):
 
 ```rust
                 self.settle(false, entry.reason.clone(), Some(entry.view_hash));
+```
+
+**And the approving arm at line 341, which is the one an earlier revision of this plan missed.** It
+settles every successful transaction, so leaving it out breaks the build before any test runs:
+
+```rust
+            self.settle(true, None, None);
 ```
 
 In `on_sequence` and `on_clock`, the mediator's own rejection names none:
@@ -221,6 +232,7 @@ with no `..Default::default()`, so every one must name the field.
 ```sh
 cargo test -p altcanton-proto --test confirmation_wire
 cargo test -p altcanton-sync --test mediator_aggregation
+docker ps                       # leaked Neo4j containers killed a run on 2026-09-07
 cargo test -p altcanton-participant -- --test-threads=1
 ```
 
@@ -232,11 +244,14 @@ cargo test -p altcanton-participant -- --test-threads=1
       `assert_eq!(verdict.reject_view_hash, None);` so the third path is asserted rather than
       merely executed.
 
-- [ ] **Sabotage, and record each red.** Delete `reject_view_hash: v.reject_view_hash.map(h)` from
-      `encode_verdict`: `a_verdict_carries_the_view_whose_rejection_settled_it` must go red on the
-      `wire.reject_view_hash.as_deref()` assertion. Change `on_response`'s
-      `Some(entry.view_hash)` to `None`: `a_rejecting_answer_names_its_view_in_the_verdict` must go
-      red. Restore both.
+- [ ] **Sabotage, and record each red.** Two runs, each restored before the next.
+      **Deleting the encode line does not compile** — `conf::Verdict` is a struct literal, so
+      omitting a field is `error[E0063]`, not a failing assertion. Sabotage it as a dropped value
+      instead: change `encode_verdict`'s line to `reject_view_hash: None`, and
+      `a_verdict_carries_the_view_whose_rejection_settled_it` must go red on the
+      `wire.reject_view_hash.as_deref()` assertion. Then change `on_response`'s
+      `Some(entry.view_hash)` to `None`, and `a_rejecting_answer_names_its_view_in_the_verdict` must
+      go red. Restore both.
 
 - [ ] **Commit.**
 
@@ -247,6 +262,7 @@ git add crates/altcanton-proto/proto/confirmation.proto \
         crates/altcanton-sync/src/mediator.rs \
         crates/altcanton-proto/tests/confirmation_wire.rs \
         crates/altcanton-sync/tests/mediator_aggregation.rs \
+        crates/altcanton-sync/tests/mediator_service.rs \
         crates/altcanton-participant/tests/two_phase.rs
 git commit -m "Carry the rejecting view's hash on a verdict"
 ```
@@ -278,10 +294,11 @@ git commit -m "Carry the rejecting view's hash on a verdict"
 
 ```rust
 /// Three levels, and each is a different participant's. alice confirms the
-/// root, carol the middle view, bob the leaf. So bob's participant is reached
-/// only by descending past two views that name none of its parties, which is
-/// what `collect_tops` does and what a flat "the views it is an informee of"
-/// does not.
+/// root, carol the middle view, bob the leaf, and dave watches the middle view
+/// as a plain informee. So bob's participant is reached only by descending past
+/// two views that name none of its parties — what `collect_tops` does and what a
+/// flat "the views it is an informee of" does not — and dave's is reached only
+/// if step one keeps plain informees.
 fn three_level_views() -> Vec<View> {
     vec![View {
         core: vec![CoreAction { node_seed: seed(1), parent: None, kind: exercise("t") }],
@@ -293,7 +310,15 @@ fn three_level_views() -> Vec<View> {
             view: View {
                 core: vec![CoreAction { node_seed: seed(2), parent: None, kind: exercise("u") }],
                 inputs: vec![],
-                informees: vec![Informee { party: p("carol"), role: Role::Confirming }],
+                // **dave is plain, and he is what makes step one testable here.**
+                // `meets` (`spine.rs:66`) tests every informee regardless of
+                // role, so without a plain informee both sides of the agreement
+                // agree whether or not step one filters by role, and the test
+                // cannot catch a confirming-only step one.
+                informees: vec![
+                    Informee { party: p("carol"), role: Role::Confirming },
+                    Informee { party: p("dave"), role: Role::Plain },
+                ],
                 threshold: 1,
                 subviews: vec![Subview {
                     anchor: Anchor { core_index: 0, position: 0 },
@@ -316,6 +341,7 @@ fn three_party_topo() -> Topology {
         (p("alice"), "participant-a".to_string()),
         (p("bob"), "participant-b".to_string()),
         (p("carol"), "participant-c".to_string()),
+        (p("dave"), "participant-d".to_string()),
     ])
 }
 
@@ -334,9 +360,9 @@ fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
     let topo = three_party_topo();
     let a = Aggregator::start("mediator", &t, &topo, 10, 5, 1_000, 500);
 
-    assert_eq!(a.recipients().len(), 3, "each of the three parties is on its own participant");
+    assert_eq!(a.recipients().len(), 4, "each of the four parties is on its own participant");
 
-    for participant in ["participant-a", "participant-b", "participant-c"] {
+    for participant in ["participant-a", "participant-b", "participant-c", "participant-d"] {
         // The party set the submitter builds for this participant: the informee
         // parties this transaction names that topology hosts on it. This is
         // `request.rs:141`'s grouping, and deliberately not
@@ -532,10 +558,11 @@ fn agg(t: &InformeeTree) -> Aggregator {
 - [ ] **Sabotage, and record each red.** Replace `collect_subtree(h, by_hash, out)` with
       `out.insert(h);` — dropping the subtree — and
       `the_mediators_recipient_map_is_the_submitters_own_addressing` must go red on
-      `participant-a`'s set. Then change the informee filter to
-      `.filter(|i| i.role == Role::Confirming)` in step one, and confirm the test stays green: this
-      fixture has no plain informee, which is why Task 4 carries the test that catches it. Restore
-      both.
+      `participant-a`'s set. Then make step one skip plain informees — its body is a
+      `for inf in &v.informees` loop with a `match`, not a filter chain, so the sabotage is
+      `if inf.role != Role::Confirming { continue; }` at the top of that loop. With dave in the
+      fixture below, `the_mediators_recipient_map_is_the_submitters_own_addressing` goes red here,
+      where the defect lives. Restore both.
 
 - [ ] **Commit.**
 
@@ -831,6 +858,65 @@ async fn a_reject_detail_reaches_only_a_recipient_that_received_the_rejecting_vi
 }
 ```
 
+```rust
+/// `narrow` gates the rejecting view's hash by the same test as the detail.
+/// **The hash is not opaque to a recipient:** `AncestorStep` carries every child
+/// of an ancestor (`spine.rs:23`), so an ungated field names which withheld
+/// sibling failed. Nothing downstream reads it, so nothing else would notice.
+#[tokio::test]
+async fn a_recipient_that_did_not_receive_the_rejecting_view_reads_no_view_hash() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p1 = handle.subscribe("p1".into()).await;
+    let mut p2 = handle.subscribe("p2".into()).await;
+    let cfg = two_party_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = run_transaction(&handle, &two_root_views(), Some(p("bob"))).await;
+    let bobs_view = tree.views.iter()
+        .find(|v| v.informees[0].party == p("bob")).expect("bob confirms one root").view_hash;
+
+    let (seq1, for_p1) = read_verdict_at(&mut p1).await;
+    let (seq2, for_p2) = read_verdict_at(&mut p2).await;
+    // Without this, a `narrow` that dropped the field entirely would pass the
+    // p1 assertion below on a type default.
+    assert_eq!(for_p2.reject_view_hash, Some(bobs_view),
+        "p2 received the rejecting view, so its verdict names it");
+    assert_eq!(for_p1.reject_view_hash, None,
+        "p1 never received that view, so the hash must not travel to it");
+    // **One verdict is one sequenced batch**, per the Global Constraints. A loop
+    // of one `submit` per recipient satisfies every other test in this file.
+    assert_eq!(seq1, seq2, "both recipients read the verdict at one sequence");
+}
+
+/// Design section 2 keeps the `check_tree` rejection broadcasting, because its
+/// recipients would be an informee list the submitter authored and `check_tree`
+/// refused. **The two tests that read a malformed-tree verdict today both
+/// subscribe as `p1` and submit as `p1`**, so addressing that verdict to its
+/// submitter would leave both green. p3 hosts nobody, and that is the point.
+#[tokio::test]
+async fn a_malformed_tree_verdict_reaches_a_participant_hosting_nobody() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p3 = handle.subscribe("p3".into()).await;
+    let cfg = two_party_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    // A tree with no views: `check_tree`'s guard 0 refuses it before any
+    // aggregation starts, so this is the broadcast path.
+    let mut tree = informee_tree(&two_root_views(), &[p("alice")]);
+    tree.views.clear();
+    tree.root_view_hashes.clear();
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await;
+
+    let (_, verdict) = read_verdict_at(&mut p3).await;
+    assert!(!verdict.approve, "{verdict:?}");
+    assert_eq!(verdict.reason.as_ref().unwrap().code, ReasonCode::MalformedTree);
+    assert!(verdict.counted.is_empty(), "a refused tree counts nothing");
+}
+```
+
 Re-point the existing stall test. In `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting`
 (`crates/altcanton-sync/tests/mediator_service.rs:318`), replace
 
@@ -848,10 +934,15 @@ with
     let mut watcher = handle.subscribe("p1".to_string()).await;
 ```
 
-- [ ] **Run it, watch it fail.** `cargo test -p altcanton-sync --test mediator_service`. The four
-      new tests fail: `a_participant_with_no_part_in_the_transaction_receives_no_verdict` panics on
-      `assert!(verdicts_through(...).is_empty())` because the verdict still broadcasts, and the
-      other three read a full `counted` list and a full detail.
+- [ ] **Run it, watch it fail.** `cargo test -p altcanton-sync --test mediator_service`. **Three
+      of the four fail, not four.** `a_participant_with_no_part_in_the_transaction_receives_no_verdict`
+      panics on `assert!(verdicts_through(...).is_empty())` because the verdict still broadcasts;
+      `a_recipient_reads_no_counted_entry_for_a_view_it_did_not_receive` and
+      `a_reject_detail_reaches_only_a_recipient_that_received_the_rejecting_view` read a full
+      `counted` list and a full detail. **`a_recipient_is_told_about_a_subview_it_holds_and_is_no_informee_of`
+      passes against the unmodified mediator**, because today's broadcast already delivers both
+      entries. It is a guard against over-narrowing rather than a driver, and the sabotage list
+      below is where it earns its place.
 
 - [ ] **Write the minimal implementation.** In `crates/altcanton-sync/src/mediator.rs`, replace
       `submit_verdict`'s doc comment and add two functions beside it:
@@ -881,7 +972,13 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
                 _ => r.detail.clone(),
             })),
         counted: v.counted.iter().filter(|c| views.contains(&c.view_hash)).cloned().collect(),
-        reject_view_hash: v.reject_view_hash,
+        // **Gated by the same test as the detail.** The hash is not opaque to a
+        // recipient: `AncestorStep` carries `pub subview_hashes: Vec<Hash>`
+        // (`spine.rs:23`), every child of that ancestor, so a participant
+        // holding a middle view already sees its siblings' hashes. Passing this
+        // through ungated would name which withheld sibling failed. Nothing on
+        // the recipient side reads the field, so gating it costs nothing.
+        reject_view_hash: v.reject_view_hash.filter(|h| views.contains(h)),
     }
 }
 
@@ -943,16 +1040,27 @@ And in `settle_finished`, replace the final line of the loop body:
       extend it with `assert!(!verdict.reason.as_ref().unwrap().detail.is_empty());` so the arm is
       asserted rather than merely executed.
 
-- [ ] **Sabotage, and record each red.** Four runs, each restored before the next:
+- [ ] **Sabotage, and record each red.** Five runs, each restored before the next:
       replace `submit_addressed_verdict` with `submit_verdict` in `settle_finished` —
       `a_participant_with_no_part_in_the_transaction_receives_no_verdict` goes red;
       delete `narrow`'s `.filter(|c| views.contains(&c.view_hash))` —
       `a_recipient_reads_no_counted_entry_for_a_view_it_did_not_receive` goes red;
       make `narrow`'s reason arm always `r.detail.clone()` —
       `a_reject_detail_reaches_only_a_recipient_that_received_the_rejecting_view` goes red on p1;
-      and with the stall test re-pointed at `p1`, broadcast every verdict —
-      `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting` must go red, which is what
-      proves the re-pointing restored its grip.
+      drop `narrow`'s `.filter(|h| views.contains(h))` on `reject_view_hash` —
+      `a_recipient_that_did_not_receive_the_rejecting_view_reads_no_view_hash` goes red;
+      and in Task 2's `collect_addressed`, replace `collect_subtree(h, by_hash, out)` with
+      `out.insert(h);` — `a_recipient_is_told_about_a_subview_it_holds_and_is_no_informee_of` goes
+      red, which is the only red that test has.
+
+      **The re-pointing of `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting` gets a
+      positive control, not a sabotage.** An earlier revision of this plan asked for a sabotage that
+      cannot fire: that test submits its tree to `"not-the-mediator"`, `mediator.rs:449` calls
+      `handle_payload` only for an envelope naming the mediator, so no aggregation starts and **no
+      verdict exists on any path**. Broadcasting versus addressing changes nothing it can observe.
+      Prove the subscriber can see a verdict instead: after the marker, resubmit the same tree
+      addressed to `"mediator"` and assert p1 then reads one. That makes the subscriber name
+      load-bearing without depending on a race.
 
 - [ ] **Commit.**
 
@@ -969,15 +1077,19 @@ git commit -m "Address the verdict, and narrow its body to each recipient"
 - Create: `crates/altcanton-sync/tests/verdict_audit.rs`
 
 **Interfaces:**
-- Consumes: the addressed delivery from Task 3, `Aggregator::recipients()` from Task 2,
-  `altcanton_participant::apply::{audit_verdict, Pending}`, and
-  `altcanton_participant::confirm::views_in_order`.
+- Consumes: the addressed delivery from Task 3 — read off the wire, not through `narrow`, which
+  stays private. `altcanton_participant::apply::{audit_verdict, Pending}` and
+  `altcanton_participant::confirm::views_in_order`. It does **not** call
+  `Aggregator::recipients()`; an earlier revision listed it here and no test uses it.
 - Produces: nothing.
 
-**Why this file and not `two_phase.rs`.** The test needs the narrowed body and `audit_verdict`
-together. `altcanton-sync` dev-depends on `altcanton-participant`, and the reverse edge would be a
-dependency cycle, so `altcanton-sync/tests/` is the only place both are reachable. `Pending`'s
-fields are all `pub`, so the test builds one directly rather than driving a participant and a store.
+**Why this file and not `two_phase.rs`, and the reason is cost.** `altcanton-participant` runs as
+its own suite group at `--test-threads=1` behind Docker, so a test added there is slower than the
+same test in `altcanton-sync`. **An earlier revision of this plan gave a dependency cycle as the
+reason, and that was false:** `crates/altcanton-participant/Cargo.toml` already dev-depends on
+`altcanton-sync`, five of its test files use it, and cargo permits dev-dependency edges in both
+directions. `Pending`'s fields are all `pub`, so the test builds one directly rather than driving a
+participant and a store.
 
 - [ ] **Write the failing test.** Create `crates/altcanton-sync/tests/verdict_audit.rs`:
 
@@ -1004,7 +1116,10 @@ use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::mediator::{self, ConfirmationResponse, Verdict, ViewResponse};
 use altcanton_sync::SequencerHandle;
-use altcanton_validation::hash::{view_hash, Hash};
+use altcanton_validation::hash::view_hash;
+// **No `Hash` import.** Every use of the type here is inferred — `confirming_by_view`
+// from `BTreeMap::new()`, `root_hash` from `env`. Importing it is an unused_imports
+// warning, and this plan's Global Constraints forbid an eighth clippy location.
 use altcanton_validation::informee::informee_tree;
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
     Subview, View};
@@ -1094,8 +1209,11 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         submitters: submitters.to_vec(),
         passed: Vec::new(),
         discarded: Vec::new(),
-        // Check 3 reads this. Empty here, so this test is about check 2 alone;
-        // `two_phase.rs` already pins check 3 against an altered answer.
+        // **Check 3 reads this, and empty makes check 3 vacuous here.** That is
+        // deliberate and bounded: this test is about check 2's quantifier, and
+        // `two_phase.rs`'s `a_verdict_omitting_this_participants_own_answer_is_detected`
+        // already pins check 3 against an altered answer. Do not read an `Ok`
+        // below as evidence about check 3.
         sent: Vec::new(),
         confirming_by_view,
         tolerated: Vec::new(),
@@ -1142,8 +1260,11 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
     // below would mean the loop ran zero times.
     assert_eq!(pending.confirming_by_view.len(), 2,
         "p1 received both views, and check 2 quantifies over both");
-    assert_eq!(audit_verdict(&verdict, &pending), Ok(()),
-        "the body the mediator addressed p1 must satisfy p1's own audit");
+    // Task 5 changes this signature to `Result<Vec<Hash>, ViewRejection>`, where
+    // the `Ok` payload is the views the verdict did not credit. An empty vec is
+    // what "the mediator addressed exactly what the submitter sent" looks like.
+    assert_eq!(audit_verdict(&verdict, &pending), Ok(Vec::new()),
+        "the body the mediator addressed p1 must satisfy p1's own audit, omitting nothing");
 }
 
 /// **A plain informee is a recipient.** It receives an envelope, records a
@@ -1220,7 +1341,146 @@ git commit -m "Prove a narrowed verdict passes its recipient's own audit"
 
 ---
 
-### Task 5: measure the whole thing
+### Task 5: check 2 skips a held view the verdict does not mention
+
+**Files:**
+- Modify: `crates/altcanton-participant/src/apply.rs:209-220` — check 2's loop
+- Modify: `crates/altcanton-participant/src/apply.rs:24-45, 240-258` — `Pending` and `Settled` gain
+  `omitted`
+- Modify: `crates/altcanton-participant/src/run.rs:165-171` — one warning per omitted view
+- Test: `crates/altcanton-participant/tests/two_phase.rs` (append one test)
+
+**Interfaces:**
+- Consumes: the narrowed verdict from Task 3.
+- Produces: `Settled::omitted: Vec<Hash>`.
+
+**Why this task exists.** The narrowing couples two configurations that nothing keeps in step.
+Check 2 quantifies over `Pending::confirming_by_view`, which `apply.rs:136` fills from the envelope
+the **submitter** addressed; the narrowed `counted` covers what the **mediator** computed. A
+submitter holding `carol=p1` while the synchronizer holds `carol=p2` sends p1 an envelope carrying
+carol's views. `service.rs:64` does not catch it — that guard proves a subscriber's *own* row and
+nothing else — so p1 rejects the whole transaction, including views that were never in question,
+while every other participant commits. Design section 5 carries the analysis; the pilot chose this
+fix on 2026-09-08.
+
+- [ ] **Write the failing test.** Append to `crates/altcanton-participant/tests/two_phase.rs`:
+
+```rust
+/// **Design section 5.** A verdict that credits this participant with fewer
+/// views than it was sent means two party maps disagree. It costs that view,
+/// not the transaction: without this, one wrong `--party-map` line makes a node
+/// reject everything while the network commits, and the reason code says
+/// `verdict_evidence` rather than naming the cause.
+#[test]
+fn a_view_the_verdict_omits_is_dropped_and_the_rest_applies() {
+    let views = two_top_views();
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+    let all = honest_counted(&state, &env.root_hash);
+    let dropped = state.pending(&env.root_hash).expect("recorded")
+        .confirming_by_view.keys().next().copied().expect("at least one view");
+    // Every entry the mediator would send if it credited this participant with
+    // one view fewer, which is what a submitter/synchronizer map skew produces.
+    let counted: Vec<CountedResponse> =
+        all.iter().filter(|c| c.view_hash != dropped).cloned().collect();
+    // The fixture must actually lose something, or the assertions below hold
+    // for a transaction that was never narrowed.
+    assert!(counted.len() < all.len(), "the fixture must omit at least one entry");
+
+    let settled = state.on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(),
+        "an omitted view costs that view, not the transaction: {:?}", settled.rejected);
+    assert_eq!(settled.omitted, vec![dropped], "the omitted view is named for the warning");
+    assert!(!settled.subtrees.is_empty(), "the views the verdict did credit still apply");
+}
+```
+
+- [ ] **Run it, watch it fail.** `cargo test -p altcanton-participant --test two_phase -- --test-threads=1`.
+      It fails to compile first — `Settled` has no field `omitted` — and once that field exists it
+      fails on `settled.rejected.is_none()`, because today's check 2 returns
+      `ReasonCode::VerdictEvidence` for the omitted view.
+
+- [ ] **Write the minimal implementation.** In `crates/altcanton-participant/src/apply.rs`, replace
+      check 2's loop inside `audit_verdict` and return the omitted views beside the result:
+
+```rust
+/// §11's check 2, and design section 5's exception. A view this participant
+/// holds that the verdict does not mention at all is **not** evidence of a
+/// tampered verdict: it is what a submitter and a synchronizer disagreeing about
+/// one party's participant produces. Rejecting the transaction for it would make
+/// one misconfigured line diverge the ledger, so the view is dropped and named.
+///
+/// **A view the verdict does mention is checked exactly as before.** A missing
+/// approve for a party of a credited view is still a rejection.
+pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejection> {
+    // ... check 1 unchanged ...
+    let mut omitted = Vec::new();
+    for (view_hash, parties) in &p.confirming_by_view {
+        if !v.counted.iter().any(|c| c.view_hash == *view_hash) {
+            omitted.push(*view_hash);
+            continue;
+        }
+        for party in parties {
+            let found = v.counted.iter()
+                .any(|c| c.view_hash == *view_hash && &c.party == party && c.approve);
+            if !found {
+                return Err(ViewRejection::new(
+                    ReasonCode::VerdictEvidence,
+                    format!("the verdict counts no approve for a confirming party of view {view_hash}"),
+                ));
+            }
+        }
+    }
+    // ... check 3 unchanged ...
+    Ok(omitted)
+}
+```
+
+`Settled` gains `pub omitted: Vec<Hash>`, `on_verdict` carries it through from the `Ok` arm and
+leaves it empty on the `Err` arm, and every top holding an omitted view is dropped from `passed`
+the way a locally discarded view already is.
+
+In `crates/altcanton-participant/src/run.rs`, beside the existing per-discarded-view warning:
+
+```rust
+                                for h in &settled.omitted {
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash, view_hash = %h,
+                                        "the verdict credits this node with no such view; \
+                                         the submitter's party map and the synchronizer's disagree");
+                                }
+```
+
+**This warning is the only detector for the whole class**, which is what makes the next step a
+requirement rather than a nicety.
+
+- [ ] **Run it, watch it pass.** `cargo test -p altcanton-participant -- --test-threads=1`.
+
+- [ ] **Cover the paths, not just the outcome.** Check 2 now has three outcomes and each needs a
+      test: a credited view whose party approves (every existing green test), a credited view whose
+      party is missing (`a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected`, which
+      must stay red-capable — confirm it still fails when check 2's inner loop is deleted), and an
+      uncredited view (the new test). If the second no longer fails under that sabotage, the
+      exception has swallowed the check and the task is wrong.
+
+- [ ] **Sabotage, and record each red.** Replace `omitted.push(*view_hash); continue;` with
+      `continue;` alone — `a_view_the_verdict_omits_is_dropped_and_the_rest_applies` goes red on the
+      `settled.omitted` assertion. Then delete the `continue` so an uncredited view falls into the
+      party loop — the same test goes red on `settled.rejected.is_none()`, which is the old
+      behaviour this task replaces. Restore both.
+
+- [ ] **Commit.**
+
+```sh
+git add crates/altcanton-participant/src/apply.rs crates/altcanton-participant/src/run.rs \
+        crates/altcanton-participant/tests/two_phase.rs
+git commit -m "Let a verdict that omits a held view cost that view, not the transaction"
+```
+
+---
+
+### Task 6: measure the whole thing
 
 **Files:**
 - Modify: `CHANGELOG.md`
@@ -1250,7 +1510,10 @@ just test-contracts
 - [ ] **Sum the counts with a whole-line pattern.** `grep -oE '^test result: ok\. [0-9]+ passed'`
       over each group's log. Then check no child test binary inflated the sum:
       `grep 'test result' <log> | grep -v '0 filtered out'` must come back empty for every group.
-      The baseline is 640 at `dfd4273`; this work adds 11 tests, so expect 651.
+      The baseline is 640 at `dfd4273`. This work adds 15 tests — four in Task 1, one in Task 2,
+      six in Task 3, two in Task 4 and one in Task 5 — so expect **655**. Record the six group
+      counts individually, not only the total: the baseline reads 497, 83, 18, 28, 6 and 8, and a
+      total that matches while a group has moved hides a test that was lost and another gained.
 
 - [ ] **Lint.** `just lint` must exit 0 at the same seven pre-existing warning locations, and
       `cargo clippy -p altcanton-sync -- -D warnings` must exit 0. Do not pass `--all-targets` to
