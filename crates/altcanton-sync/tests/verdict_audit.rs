@@ -1,0 +1,218 @@
+//! §11's verdict audit, run against the body the mediator actually addresses.
+//!
+//! **This is the test that catches a narrowing that went too far.** Check 2
+//! quantifies over every view a participant received, and a `narrow` that
+//! dropped one of their counted entries would make every transaction reject
+//! with `verdict_evidence`. `mediator_aggregation.rs`'s agreement test pins the
+//! recipient map against `envelope_for`; this pins the consequence.
+//!
+//! It lives here rather than in `altcanton-participant`'s `two_phase.rs`
+//! because `altcanton-participant` runs as its own suite group at
+//! `--test-threads=1` behind Docker, so the same test is slower there.
+
+use altcanton_model::transaction::Create;
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
+use altcanton_participant::apply::{audit_verdict, Pending};
+use altcanton_participant::confirm::views_in_order;
+use altcanton_proto::confirmation::{decode_verdict_bytes, encode_confirmation_response_bytes,
+    encode_informee_tree_bytes};
+use altcanton_proto::{Envelope, SequencedMessage};
+use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::mediator::{self, ConfirmationResponse, Verdict, ViewResponse};
+use altcanton_sync::SequencerHandle;
+use altcanton_validation::envelope_for;
+use altcanton_validation::hash::view_hash;
+// **No `Hash` import.** Every use of the type here is inferred — `confirming_by_view`
+// from `BTreeMap::new()`, `root_hash` from `env`. Importing it is an unused_imports
+// warning, and this plan's Global Constraints forbid an eighth clippy location.
+use altcanton_validation::informee::informee_tree;
+use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
+    Subview, View};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+/// One root alice confirms, with one subview bob confirms. p1 receives both,
+/// and is an informee of only the first — the shape whose counted entries a
+/// too-narrow map would drop.
+fn nested_views() -> Vec<View> {
+    vec![View {
+        core: vec![CoreAction {
+            node_seed: seed(1), parent: None,
+            kind: CoreKind::Exercise(CoreExercise {
+                target: ContractId("t".into()), choice: "Do".into(),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+                consuming: false,
+            }),
+        }],
+        inputs: vec![],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 0, position: 0 },
+            view: View {
+                core: vec![CoreAction {
+                    node_seed: seed(2), parent: None,
+                    kind: CoreKind::Create(Create {
+                        contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+                        signatories: NonEmpty::one(p("bob")), observers: vec![],
+                        arguments: fm!{"n" => 1i64},
+                    }),
+                }],
+                inputs: vec![],
+                informees: vec![Informee { party: p("bob"), role: Role::Confirming }],
+                threshold: 1,
+                subviews: vec![],
+            },
+        }],
+    }]
+}
+
+fn config() -> MediatorConfig {
+    MediatorConfig {
+        mediator: "mediator".to_string(),
+        parties: Topology::from_pairs([
+            (p("alice"), "p1".to_string()),
+            (p("bob"), "p2".to_string()),
+        ]),
+        deadline_offset: 1_000,
+        deadline_backstop_ms: 30_000,
+    }
+}
+
+async fn read_verdict(rx: &mut mpsc::Receiver<SequencedMessage>) -> Verdict {
+    let read = async {
+        while let Some(msg) = rx.recv().await {
+            for env in &msg.envelopes {
+                if let Ok(v) = decode_verdict_bytes(&env.payload) { return v; }
+            }
+        }
+        panic!("the sequencer closed before a verdict arrived");
+    };
+    tokio::time::timeout(Duration::from_secs(5), read).await.expect("a verdict within 5s")
+}
+
+/// The `Pending` a participant hosting `parties` would have recorded for this
+/// transaction: `confirming_by_view` over every view it received, which is what
+/// `ApplyState::on_envelope` builds from `views_in_order` per top.
+fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyId>) -> Pending {
+    let env = envelope_for(views, submitters, parties);
+    let mut confirming_by_view = BTreeMap::new();
+    for top in &env.tops {
+        for v in views_in_order(&top.view) {
+            let confirmers: Vec<PartyId> = v.informees.iter()
+                .filter(|i| i.role == Role::Confirming).map(|i| i.party.clone()).collect();
+            confirming_by_view.insert(view_hash(v), confirmers);
+        }
+    }
+    Pending {
+        root_hash: env.root_hash,
+        submitters: submitters.to_vec(),
+        passed: Vec::new(),
+        discarded: Vec::new(),
+        // **Check 3 reads this, and empty makes check 3 vacuous here.** That is
+        // deliberate and bounded: this test is about check 2's quantifier, and
+        // `two_phase.rs`'s `a_verdict_omitting_this_participants_own_answer_is_detected`
+        // already pins check 3 against an altered answer. Do not read an `Ok`
+        // below as evidence about check 3.
+        sent: Vec::new(),
+        confirming_by_view,
+        tolerated: Vec::new(),
+    }
+}
+
+/// **§11's check 2, against the body the mediator addressed.** p1 received the
+/// subview it is no informee of, so check 2 demands bob's entry for it. A
+/// `narrow` that filtered on "the views p1 is an informee of" would drop that
+/// entry, and this audit would reject every transaction with
+/// `verdict_evidence`.
+#[tokio::test]
+async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed_to() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p1 = handle.subscribe("p1".into()).await;
+    let cfg = config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let views = nested_views();
+    let submitters = [p("alice")];
+    let tree = informee_tree(&views, &submitters);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await;
+    for v in &tree.views {
+        let party = v.informees[0].party.clone();
+        let sender = if party == p("alice") { "p1" } else { "p2" };
+        let response = ConfirmationResponse {
+            sender: sender.into(),
+            root_hash: tree.root_hash,
+            views: vec![ViewResponse {
+                view_hash: v.view_hash, parties: vec![party], approve: true, reason: None,
+            }],
+        };
+        handle.submit(sender.into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_confirmation_response_bytes(&response))]).await;
+    }
+
+    let verdict = read_verdict(&mut p1).await;
+    assert!(verdict.approve, "{verdict:?}");
+
+    let pending = pending_for(&views, &submitters, &BTreeSet::from([p("alice")]));
+    // The fixture must give check 2 something to quantify over, or an `Ok`
+    // below would mean the loop ran zero times.
+    assert_eq!(pending.confirming_by_view.len(), 2,
+        "p1 received both views, and check 2 quantifies over both");
+    // Task 5 widens this to `Result<Vec<Hash>, ViewRejection>`, whose `Ok`
+    // payload is the views the verdict did not credit, and rewrites this line
+    // to `Ok(Vec::new())`. An empty vec is what "the mediator addressed exactly
+    // what the submitter sent" looks like.
+    assert_eq!(audit_verdict(&verdict, &pending), Ok(()),
+        "the body the mediator addressed p1 must satisfy p1's own audit");
+}
+
+/// **A plain informee is a recipient.** It receives an envelope, records a
+/// `Pending` and takes a lock, so a recipient map built from confirming
+/// informees alone would leave it waiting for ever. carol confirms nothing here
+/// and hosts on p3.
+#[tokio::test]
+async fn a_plain_informees_participant_receives_the_verdict() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p3 = handle.subscribe("p3".into()).await;
+    let mut cfg = config();
+    cfg.parties = Topology::from_pairs([
+        (p("alice"), "p1".to_string()),
+        (p("bob"), "p2".to_string()),
+        (p("carol"), "p3".to_string()),
+    ]);
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    // carol joins the root view as a plain informee, so no response ever names
+    // her and §10 never waits for her.
+    let mut views = nested_views();
+    views[0].informees.push(Informee { party: p("carol"), role: Role::Plain });
+    let submitters = [p("alice")];
+    let tree = informee_tree(&views, &submitters);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await;
+    for v in &tree.views {
+        let party = v.informees.iter()
+            .find(|i| i.role == Role::Confirming).expect("every view has one").party.clone();
+        let sender = if party == p("alice") { "p1" } else { "p2" };
+        let response = ConfirmationResponse {
+            sender: sender.into(),
+            root_hash: tree.root_hash,
+            views: vec![ViewResponse {
+                view_hash: v.view_hash, parties: vec![party], approve: true, reason: None,
+            }],
+        };
+        handle.submit(sender.into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_confirmation_response_bytes(&response))]).await;
+    }
+
+    let verdict = read_verdict(&mut p3).await;
+    assert!(verdict.approve, "{verdict:?}");
+    assert_eq!(verdict.root_hash, tree.root_hash);
+}
