@@ -367,7 +367,7 @@ fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
     for participant in ["participant-a", "participant-b", "participant-c", "participant-d"] {
         // The party set the submitter builds for this participant: the informee
         // parties this transaction names that topology hosts on it. This is
-        // `request.rs:141`'s grouping, and deliberately not
+        // `request.rs:143-150`'s grouping, and deliberately not
         // `Topology::parties_of`, which returns parties this transaction never
         // names.
         let mut parties = BTreeSet::new();

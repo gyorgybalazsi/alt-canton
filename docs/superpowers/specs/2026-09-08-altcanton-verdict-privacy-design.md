@@ -52,7 +52,7 @@ views that recipient received, and no others.
 §7.1 says the mediator holds no recipient list, and that is true of the code rather than of the
 data. `InformeeTree.views[].informees` names a party and a role per view, and `MediatorConfig`
 carries the `Topology` that maps a party to its participant. That is the same computation
-`altcanton_participant::request::confirmation_request` runs at `request.rs:141` to address the view
+`altcanton_participant::request::confirmation_request` runs at `request.rs:143-150` to address the view
 envelopes, so the mediator's recipient set equals the submitter's by construction on an honest
 submission.
 
@@ -122,7 +122,7 @@ has no topology of its own to pass. Giving `agg()` a fixture topology is part of
 It is built in two steps, and both mirror what the submitter already does.
 
 **Step one, each participant's parties.** For every informee of every view in the tree,
-`topo.hosts(&inf.party, seq)` names its participant. This is `request.rs:141`'s grouping, with one
+`topo.hosts(&inf.party, seq)` names its participant. This is `request.rs:143-150`'s grouping, with one
 difference worth naming rather than glossing: **the submitter reads topology at sequence 0** and
 the mediator reads the request's own sequence. `hosts` ignores the argument today
 (`topology.rs:27`), so the two agree; issue #110 is where they stop agreeing. **A party the map
@@ -329,7 +329,7 @@ misconfigured line diverging the ledger silently.
 about every view it holds.**
 
 **For an honest submitter with a matching map it is true by construction.** Section 1 runs the
-submitter's own two computations over the same data: `request.rs:141`'s party grouping, then
+submitter's own two computations over the same data: `request.rs:143-150`'s party grouping, then
 `collect_tops`'s selection. The submitter runs them over `&[View]` and the mediator over the
 informee tree built from those same views, so the two produce the same map.
 
@@ -388,7 +388,7 @@ Every count below is a claim to measure, not to assume. The suite runs in the si
 6. **The agreement test**, in `crates/altcanton-sync/tests/mediator_aggregation.rs`. Over a tree of
    at least three levels whose informees differ per level, and for every participant in it, the
    aggregator's `recipients[P]` equals the hashes of every view in
-   `envelope_for(views, submitters, S)`, where `S` is the set `request.rs:141` builds for `P` — the
+   `envelope_for(views, submitters, S)`, where `S` is the set `request.rs:143-150` builds for `P` — the
    informee parties this transaction names that topology hosts on `P`, **not** `parties_of(P)`.
    This is the disposition for section 1's duplicated selection, and it is the test that fails when
    either side moves.
