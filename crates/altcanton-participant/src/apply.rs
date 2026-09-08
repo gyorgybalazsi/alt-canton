@@ -257,8 +257,11 @@ impl ApplyState {
     /// stopped node is held by nobody.
     ///
     /// Returns `None` for a verdict naming a root this participant never had
-    /// pending. It still saw the verdict — §7.1 broadcasts one — and it has
-    /// nothing to write and nothing to release.
+    /// pending. A settled verdict is addressed to the participants that
+    /// received a view, so normally this node never sees one for a root it did
+    /// not answer. `None` means the root was dropped here — a restart loses
+    /// pending state — or a `check_tree` rejection, which still broadcasts.
+    /// Either way there is nothing to write and nothing to release.
     pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled> {
         let p = self.pending.remove(&v.root_hash)?;
         self.locks.release(v.root_hash);

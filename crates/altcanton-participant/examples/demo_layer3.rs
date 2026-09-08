@@ -237,14 +237,16 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // The interpreter reads only a contract's code ref and arguments, not whether
     // it is still active, so an exercise on an archived contract interprets
     // cleanly here too. **Under B2 the rejection moves earlier**: alice's own
-    // check 4 refuses the view at confirmation time, and the mediator broadcasts
-    // a reject verdict rather than every holder rejecting it at apply time.
+    // check 4 refuses the view at confirmation time, and the mediator addresses
+    // a reject verdict to the participants that received the view rather than
+    // every holder rejecting it at apply time.
     let resp = submit(client, "alice", 4, vec![archive(shared.clone())]).await?;
     assert_eq!(resp.outcome, Outcome::Rejected as i32, "expected the replay to be rejected");
     println!(
         "seq {}: archive it again — the interpreter does not check activeness, so this \
          reaches the sequencer. Alice's own check 4 rejects it at confirmation time now, \
-         and the mediator broadcasts a reject verdict at seq {}: {}",
+         and the mediator addresses a reject verdict to the participants that received \
+         the view at seq {}: {}",
         resp.sequence, resp.verdict_sequence, resp.reason
     );
 

@@ -520,10 +520,11 @@ pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
                 // other traffic, and a mediator that excluded them would read a
                 // busy network as a silent one.
                 for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
-                // The mediator never acts on its own message. Its verdicts
-                // broadcast, so the envelope filter below already drops those;
-                // this check is what still holds if B2 addresses a message the
-                // mediator sends.
+                // The mediator never acts on its own message. The envelope
+                // filter below already drops a settled verdict, because that
+                // one names a participant rather than this mediator; the
+                // `check_tree` rejection still broadcasts, and this check is
+                // what drops that one.
                 if msg.sender != cfg.mediator {
                     for env in &msg.envelopes {
                         // **Only an envelope that names the mediator.** §7.1
@@ -626,9 +627,75 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
     }
 }
 
-/// **The verdict broadcasts.** §7.1's addressed delivery narrows a confirmation
-/// request; a verdict is for everyone who held a view, and the mediator holds no
-/// recipient list. B2 may narrow it once the submitter's recipient set exists.
+/// One recipient's copy of a verdict. **This is the whole privacy rule**, so it
+/// is one function and one test quantifies over it.
+///
+/// `counted` narrows to the views this recipient received. §11's audit check 2
+/// quantifies over exactly those and check 3 over a subset of them, so neither
+/// loses anything. Check 1 narrows with them, which is where §19 point 15's
+/// accept already puts a view this participant does not hold.
+///
+/// **The detail travels only to a recipient that received the rejecting view.**
+/// `checks.rs`'s check 7 builds a detail holding a whole view's informee map,
+/// and `grounding.rs` builds one naming a party. A rejection the mediator
+/// authored names no view, and its detail travels to everyone: §10 forbids one
+/// of those from naming a party, and `no_check_tree_rejection_names_a_party`
+/// pins it.
+fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
+    Verdict {
+        root_hash: v.root_hash,
+        approve: v.approve,
+        reason: v.reason.as_ref().map(|r| ViewRejection::new(r.code,
+            match v.reject_view_hash {
+                Some(h) if !views.contains(&h) => String::new(),
+                _ => r.detail.clone(),
+            })),
+        counted: v.counted.iter().filter(|c| views.contains(&c.view_hash)).cloned().collect(),
+        // **Gated by the same test as the detail.** The hash is not opaque to a
+        // recipient: `AncestorStep` carries `pub subview_hashes: Vec<Hash>`
+        // (`spine.rs:23`), every child of that ancestor, so a participant
+        // holding a middle view already sees its siblings' hashes. Passing this
+        // through ungated would name which withheld sibling failed. Nothing on
+        // the recipient side reads the field, so gating it costs nothing.
+        reject_view_hash: v.reject_view_hash.filter(|h| views.contains(h)),
+    }
+}
+
+/// **Addressed, one body per recipient.** Issue #105: a broadcast verdict told
+/// every subscriber which parties confirmed which views of every transaction.
+///
+/// **One `submit`, whatever the recipient count.** The sequencer assigns one
+/// sequence to a batch, and two recipients reading this verdict at different
+/// sequences would break what §11's watermark means.
+async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig,
+    verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
+{
+    tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
+        approve = verdict.approve, counted = verdict.counted.len(),
+        recipients = recipients.len(), "verdict");
+    if recipients.is_empty() {
+        // `check_tree`'s check 4 refuses a view with no confirming party and
+        // refuses one whose confirming party no participant hosts, so an
+        // aggregation that started has at least one recipient. Reported rather
+        // than asserted: this reads a map built from attacker-influenced data.
+        // The empty batch still goes out, so the sequence exists and every
+        // live aggregation's deadline still sees it.
+        tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
+            "a settled verdict addresses nobody");
+    }
+    let envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
+        Envelope::to(vec![participant.clone()], encode_verdict_bytes(&narrow(verdict, views)))
+    }).collect();
+    handle.submit(cfg.mediator.clone(), envelopes).await;
+}
+
+/// **The verdict broadcasts, and `handle_payload`'s `check_tree` arm is the only
+/// caller.** That verdict carries `counted: Vec::new()` and a mediator-authored
+/// detail, so it names no party and leaks nothing;
+/// `no_check_tree_rejection_names_a_party` pins that. Broadcasting it is what
+/// keeps a recipient of a rejected tree from waiting for a verdict addressed by
+/// an informee list the submitter authored and `check_tree` refused. Every
+/// settled aggregation goes out through `submit_addressed_verdict` instead.
 async fn submit_verdict(handle: &SequencerHandle, cfg: &MediatorConfig, verdict: &Verdict) {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
@@ -648,6 +715,6 @@ async fn settle_finished(handle: &SequencerHandle, cfg: &MediatorConfig,
     for root_hash in settled {
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
-        submit_verdict(handle, cfg, &verdict).await;
+        submit_addressed_verdict(handle, cfg, &verdict, agg.recipients()).await;
     }
 }
