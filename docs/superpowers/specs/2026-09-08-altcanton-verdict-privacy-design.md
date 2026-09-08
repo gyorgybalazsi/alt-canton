@@ -2,7 +2,7 @@
 
 **Goal:** the mediator delivers each verdict only to the participants that took part in the
 transaction, and tells each one only about the views it holds.
-**Status:** proposed
+**Status:** approved 2026-09-08
 
 **Every `§N` in this document names the 3d design spec**,
 `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
@@ -45,7 +45,7 @@ closes issue #105.
 
 **The mediator addresses each verdict and narrows its body per recipient.** It derives the
 recipients from the informee tree it already holds, and gives each one the counted entries for the
-views that recipient is an informee of, and no others.
+views that recipient received, and no others.
 
 §7.1 says the mediator holds no recipient list, and that is true of the code rather than of the
 data. `InformeeTree.views[].informees` names a party and a role per view, and `MediatorConfig`
@@ -324,15 +324,21 @@ Every count below is a claim to measure, not to assume. The suite runs in the si
    informee parties this transaction names that topology hosts on `P`, **not** `parties_of(P)`.
    This is the disposition for section 1's duplicated selection, and it is the test that fails when
    either side moves.
-7. `crates/altcanton-participant/tests/two_phase.rs` — a narrowed verdict passes `audit_verdict`
-   for the recipient it was narrowed to. It catches a `narrow` that dropped an entry check 2 or
-   check 3 needs.
-8. `crates/altcanton-participant/tests/two_phase.rs` — a plain informee's participant settles on
-   the addressed verdict. It is the test the fifth sabotage below must turn red. **The fixture does
-   not exist:** `Role::Plain` appears in no test under `crates/altcanton-participant`, only in
-   `crates/altcanton-sync/tests/mediator_tree.rs`. This test needs a new two-participant fixture
-   where one participant is a plain informee and no more, so the plan must size it as a fixture
-   rather than as an assertion.
+7. `crates/altcanton-sync/tests/` — a narrowed verdict passes `audit_verdict` for the recipient it
+   was narrowed to. It catches a `narrow` that dropped an entry check 2 or check 3 needs.
+8. `crates/altcanton-sync/tests/` — a plain informee's participant is a recipient and settles on the
+   addressed verdict. It is the test the fifth sabotage below must turn red.
+
+**Tests 7 and 8 live in `altcanton-sync`, not in `two_phase.rs`.** They need `narrow` and
+`audit_verdict` together. `altcanton-sync` dev-depends on `altcanton-participant`, and the reverse
+edge would be a dependency cycle, so `altcanton-sync/tests/` is the only place both are reachable.
+`Pending`'s fields are all `pub`, so such a test builds one directly rather than driving a
+participant.
+
+**A plain informee needs no new fixture.** `Role::Plain` appears in no test under
+`crates/altcanton-participant`, but `decompose` produces one from `disclosure`'s `Reveal`: its
+choice observer is a plain informee of the core view and no informee of the subview.
+`two_phase.rs`'s own header records that, and two of its tests already turn on it.
 9. `crates/altcanton-proto/tests/confirmation_wire.rs` — a `Verdict` round trip whose
    `reject_view_hash` is `Some`, beside the existing `None` fixture. **Both states, per the fixture
    rule in `CLAUDE.md`:** a `None`-only fixture is what a dropped field decodes to, so it proves
