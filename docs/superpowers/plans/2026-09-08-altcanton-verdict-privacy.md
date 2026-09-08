@@ -48,9 +48,10 @@ Tasks 4 and 5 consume Task 3's delivery, and Tasks 1, 2 and 3 all edit
 
 **Files:**
 - Modify: `crates/altcanton-proto/proto/confirmation.proto:81-83`
-- Modify: `crates/altcanton-validation/src/confirmation.rs:45-51`
+- Modify: `crates/altcanton-validation/src/confirmation.rs:46-52` — the `Verdict` struct
 - Modify: `crates/altcanton-proto/src/confirmation.rs:399-415`
-- Modify: `crates/altcanton-sync/src/mediator.rs:328-331, 340-346, 355-366, 510-511`
+- Modify: `crates/altcanton-sync/src/mediator.rs` — `settle` at 363-366 and its four callers at
+  330, 341, 349 and 358, plus the `check_tree` verdict literal at 510-511
 - Test: `crates/altcanton-proto/tests/confirmation_wire.rs` (append two tests; update three
   constructions at lines 317, 346, 363)
 - Test: `crates/altcanton-sync/tests/mediator_aggregation.rs` (append two tests)
@@ -272,7 +273,8 @@ git commit -m "Carry the rejecting view's hash on a verdict"
 ### Task 2: the aggregator knows who received which views
 
 **Files:**
-- Modify: `crates/altcanton-sync/src/mediator.rs:196-260` — the `Aggregator` struct and `start`
+- Modify: `crates/altcanton-sync/src/mediator.rs:193-260` — the `Aggregator` struct, which opens
+  at 193, and `start`
 - Modify: `crates/altcanton-sync/src/mediator.rs:516-517` — the one production `start` call
 - Modify: `crates/altcanton-sync/tests/mediator_aggregation.rs:61` — the `agg()` helper
 - Modify: `crates/altcanton-sync/tests/mediator_events.rs:129` — the other `start` call
@@ -579,6 +581,10 @@ git commit -m "Give the aggregator the recipient map the submitter addressed"
 
 **Files:**
 - Modify: `crates/altcanton-sync/src/mediator.rs:536-562` — `submit_verdict` and `settle_finished`
+- Modify: `crates/altcanton-sync/src/mediator.rs:433-435` — a comment this task makes false
+- Modify: `crates/altcanton-participant/src/apply.rs:260` — the same
+- Modify: `crates/altcanton-participant/examples/demo_layer3.rs:240-241, 246-248` — the demo's own
+  narration, which the pilot reads on stdout
 - Test: `crates/altcanton-sync/tests/mediator_service.rs` — two fixtures, three helpers, four new
   tests, and one existing test re-pointed
 
@@ -1062,10 +1068,30 @@ And in `settle_finished`, replace the final line of the loop body:
       addressed to `"mediator"` and assert p1 then reads one. That makes the subscriber name
       load-bearing without depending on a race.
 
+- [ ] **Update the comments the change makes false.** Four places assert that a verdict broadcasts,
+      and after this task three of them are wrong. CLAUDE.md requires inline comments to move with
+      behaviour.
+
+      `crates/altcanton-sync/src/mediator.rs:433-435` reads "Its verdicts broadcast, so the envelope
+      filter below already drops those". The conclusion still holds and the reason does not: an
+      addressed verdict names a participant, so the filter drops it for naming someone else. Say
+      that.
+
+      `crates/altcanton-participant/src/apply.rs:260` reads "It still saw the verdict — §7.1
+      broadcasts one". After this task a participant that never had the root pending normally
+      receives no verdict at all; `None` now means a verdict for a root this node dropped, or one
+      addressed to it in error. Rewrite it to say so.
+
+      `crates/altcanton-participant/examples/demo_layer3.rs:240-241` and `:246-248` narrate "the
+      mediator broadcasts a reject verdict" in a comment and in stdout the pilot reads. Both become
+      "the mediator addresses a reject verdict to the participants that received the view".
+
 - [ ] **Commit.**
 
 ```sh
-git add crates/altcanton-sync/src/mediator.rs crates/altcanton-sync/tests/mediator_service.rs
+git add crates/altcanton-sync/src/mediator.rs crates/altcanton-sync/tests/mediator_service.rs \
+        crates/altcanton-participant/src/apply.rs \
+        crates/altcanton-participant/examples/demo_layer3.rs
 git commit -m "Address the verdict, and narrow its body to each recipient"
 ```
 
