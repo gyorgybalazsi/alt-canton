@@ -1,0 +1,343 @@
+# Verdict Privacy Design
+
+**Goal:** the mediator delivers each verdict only to the participants that took part in the
+transaction, and tells each one only about the views it holds.
+**Status:** proposed
+
+**Every `§N` in this document names the 3d design spec**,
+`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
+`## 1.` to `## 20.`. This document amends what §7.1, §10 and §11 say about the verdict, and it
+closes issue #105.
+
+## Constraints
+
+- The toolchain is `rustc 1.97.1`, pinned in `rust-toolchain.toml` with components
+  `["rustfmt", "clippy"]` and target `wasm32-wasip1`. Do not raise it.
+- `Verdict` gains exactly one wire field: `optional bytes reject_view_hash = 5`, in
+  `crates/altcanton-proto/proto/confirmation.proto`. Field numbers 1 to 4 keep their meanings.
+- `CountedResponse` keeps all three fields: `bytes view_hash = 1`, `string party = 2`,
+  `bool approve = 3`. Removing `party` deletes the check §18.4 item 4 rests on, and §19 point 15
+  already refused it.
+- `audit_verdict` in `crates/altcanton-participant/src/apply.rs` keeps its three checks and its
+  signature `fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection>`.
+- `ReasonCode` stays a closed set of 16 variants, listed in
+  `crates/altcanton-validation/src/reason.rs:14`. This work adds none.
+- `Envelope`, `SubmitRequest`, `SubscribeRequest` and `SequencedMessage` do not change. §7.1 calls
+  `SequencedMessage` final.
+- One verdict is one sequenced batch. The mediator calls `SequencerHandle::submit` once per
+  verdict, whatever the recipient count, so no two recipients see the verdict at different
+  sequences.
+- The mediator reads topology at the request's own sequence, never a later one. That is the rule
+  `Aggregator::start` already follows for `confirming`.
+- The mediator's per-participant view selection must equal `envelope_for`'s for the same views and
+  the same party set — every hash, in both directions. A selection that is merely a subset drops
+  counted entries audit check 2 requires, and every transaction then rejects with
+  `verdict_evidence`.
+- The suite runs in the six groups `CLAUDE.md` lists, never one command. The baseline is 640 tests
+  passing at `dfd4273`, in groups of 497, 83, 18, 28, 6 and 8.
+- `just lint` must exit 0 at the seven pre-existing warning locations, and
+  `cargo clippy -p altcanton-sync -- -D warnings` must exit 0. This work adds no location.
+
+## Approach
+
+**The mediator addresses each verdict and narrows its body per recipient.** It derives the
+recipients from the informee tree it already holds, and gives each one the counted entries for the
+views that recipient is an informee of, and no others.
+
+§7.1 says the mediator holds no recipient list, and that is true of the code rather than of the
+data. `InformeeTree.views[].informees` names a party and a role per view, and `MediatorConfig`
+carries the `Topology` that maps a party to its participant. That is the same computation
+`altcanton_participant::request::confirmation_request` runs at `request.rs:141` to address the view
+envelopes, so the mediator's recipient set equals the submitter's by construction on an honest
+submission.
+
+**What it costs.** A verdict costs one encode per recipient where it cost one per transaction, and
+audit check 1 narrows to the reader's own views. Both are priced in "Open questions and accepted
+gaps" below.
+
+**What makes the narrowing safe for §11.** `audit_verdict`'s check 2 quantifies over
+`Pending::confirming_by_view`, which holds only the views this participant received. Check 3
+quantifies over `Pending::sent`, its own answers. Neither ever reads a counted entry for a view the
+reader does not hold, so neither loses anything. Only check 1 — no counted entry rejects while the
+verdict approves — reads the whole list today.
+
+### Considered and rejected
+
+- **Address the verdict but send every recipient the same full `counted` list.** It stops a
+  participant with no part in the transaction learning anything, and it needs one encode per
+  verdict rather than per recipient. It leaves the larger half of the leak standing: an informee of
+  one view still reads which parties confirmed every other view of the transaction, which is
+  exactly what §6.5's addressing withholds. Rejected by the pilot on 2026-09-08.
+- **Replace the party name with an approve count per view.** `CountedResponse` would carry
+  `{view_hash, approvals}` and the verdict could keep broadcasting. This is §19 point 15's deferred
+  hardening, and it deletes the own-answer check: a participant could no longer tell whether the
+  mediator dropped or altered its own response, which §18.4 item 4 rests on. Issue #105 calls it
+  the weak option. Rejected by the pilot on 2026-09-08.
+- **Strip every participant-authored `reason.detail` before the verdict goes out.** One line in
+  `settle`, no new wire field, and every recipient still learns the category because §7.2's code
+  set is closed. It costs the submitting client the free text that says which action or contract
+  failed, and only the rejecting participant's own log would still hold it. Rejected by the pilot
+  on 2026-09-08 in favour of the per-recipient gate below.
+- **Rewrite the detail strings at each source**, so `grounding.rs:185` stops naming the party and
+  `checks.rs:192` stops printing the two informee maps. It is the narrowest change and it leaves
+  the class open: every future detail string has to remember the rule, and no test can pin a rule
+  that lives in a habit. The same argument closed this option when issue #74 raised it.
+- **Give the participant its own deadline, so a verdict that never arrives releases its locks.**
+  §19 point 17 refused it, with the reason that releasing on a local deadline costs the guarantee
+  that an approved transaction is written: a verdict arriving after the release would have to be
+  ignored. This design does not reopen it.
+
+## Design
+
+### 1. The aggregator builds a recipient map
+
+`Aggregator::start` (`crates/altcanton-sync/src/mediator.rs`) already walks `tree.views` to build
+`confirming`. It gains a second map:
+
+```rust
+/// Per participant, every view hash that participant received. Not the views it
+/// is an informee of: `collect_tops` sends a maximal view with its whole
+/// subtree, so a recipient holds subviews it is no informee of.
+recipients: BTreeMap<String, BTreeSet<Hash>>,
+```
+
+It is built in two steps, and both mirror what the submitter already does.
+
+**Step one, each participant's parties.** For every informee of every view in the tree,
+`topo.hosts(&inf.party, seq)` names its participant, at the request's own sequence. This is
+`request.rs:141` line for line. **A party the map cannot place is skipped, with one warning.** No
+participant hosts it, so the skip strands nobody; the warning says the mediator's map and the
+submitter's disagree, which is the fault worth reporting.
+
+**Step two, each participant's views.** Walk the tree from `root_view_hashes`. A view whose
+informee list meets that participant's parties contributes its own hash and every hash in its
+subtree, and the walk stops descending there. A view that does not meet them contributes nothing,
+and the walk descends into its subviews. This is `collect_tops`
+(`crates/altcanton-validation/src/spine.rs:92`) expressed over the informee tree.
+
+**Step two is a second implementation of §6.5's selection, and that is the risk this section
+carries.** `envelope_for` decides what a recipient receives, and this walk decides what the verdict
+tells it about. The two must agree exactly: a mediator that selects fewer views drops counted
+entries audit check 2 requires, and **every transaction then rejects with `verdict_evidence`**. The
+disposition is a test that runs both over the same views and asserts the same hash set, listed
+under Testing. Sharing one function is not available: `envelope_for` takes `&[View]` and the
+mediator holds an `InformeeTree`, which is the whole point of §4's fourth rule.
+
+**Plain informees must be in this map.** `ApplyState::on_envelope`
+(`crates/altcanton-participant/src/apply.rs:72`) records a `Pending` and calls `locks.take` for any
+envelope it validates, whether or not it hosts a confirming party of any view in it. `meets`
+(`spine.rs:66`) tests every informee regardless of role, so mirroring it keeps plain informees in;
+a map built from `confirming` alone would leave a plain informee's participant holding its
+`Pending` for ever.
+
+### 2. The verdict goes out addressed, one body per recipient
+
+`settle_finished` reads the settled aggregator's verdict and its recipient map, and hands both to a
+new `submit_addressed_verdict`. That function builds one envelope per recipient and submits them as
+one batch:
+
+```rust
+async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig,
+    verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
+{
+    let envelopes = recipients.iter().map(|(participant, views)| {
+        Envelope::to(vec![participant.clone()],
+            encode_verdict_bytes(&narrow(verdict, views)))
+    }).collect();
+    handle.submit(cfg.mediator.clone(), envelopes).await;
+}
+```
+
+`narrow` is the whole of the privacy rule, and it is one function so that one test can quantify
+over it:
+
+```rust
+fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
+    Verdict {
+        root_hash: v.root_hash,
+        approve: v.approve,
+        reason: v.reason.as_ref().map(|r| ViewRejection::new(
+            r.code,
+            match v.reject_view_hash {
+                Some(h) if views.contains(&h) => r.detail.clone(),
+                Some(_) => String::new(),
+                None => r.detail.clone(),
+            })),
+        counted: v.counted.iter().filter(|c| views.contains(&c.view_hash)).cloned().collect(),
+        reject_view_hash: v.reject_view_hash,
+    }
+}
+```
+
+**`submit_verdict` stays, and broadcasts.** `handle_payload`'s `check_tree` arm becomes its only
+caller. That verdict carries `counted: Vec::new()` and a mediator-authored detail, and
+`no_check_tree_rejection_names_a_party` pins that no arm of `check_tree` names a party. So it leaks
+nothing, and broadcasting it is what keeps a recipient of a rejected tree from waiting for a
+verdict addressed by an informee list the submitter authored and `check_tree` refused.
+
+**One `submit` per verdict, whatever the recipient count.** Two recipients reading the verdict at
+different sequences would break §11's watermark, which is why the batch is built and submitted
+whole.
+
+### 3. `Verdict` gains the rejecting view's hash
+
+```proto
+message Verdict { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
+                  repeated CountedResponse counted = 4;
+                  optional bytes reject_view_hash = 5; }
+```
+
+The model type in `crates/altcanton-validation/src/confirmation.rs` gains
+`pub reject_view_hash: Option<Hash>`. `Aggregator::settle` takes it beside the reason, and
+`on_response` passes the rejecting entry's `view_hash` at `mediator.rs:330`.
+
+**A mediator-authored rejection carries none.** `on_sequence` and `on_clock` settle a `Timeout`
+with `None`, and the `check_tree` path never reaches `settle`. So `narrow`'s `None` arm keeps the
+detail, and that is safe because §10's rule already forbids a mediator-authored detail from naming
+a party.
+
+The codec follows the shape `reason` already has:
+
+```rust
+// encode
+reject_view_hash: v.reject_view_hash.map(h),
+// decode
+reject_view_hash: p.reject_view_hash.as_ref().map(|b| hash_of(b)).transpose()?,
+```
+
+`optional bytes` rather than plain `bytes`, because an approve verdict has no rejecting view, and
+`hash_of` refuses anything that is not 32 bytes.
+
+### 4. Nothing changes in `audit_verdict`
+
+Checks 2 and 3 already quantify over what the recipient holds. Check 1 narrows to the same set,
+which is where §19 point 15's accept already puts the reader's knowledge of a view it does not
+hold. The function, its signature and its three rejection details stay as they are.
+
+`run.rs`'s verdict arm does not change either. It decodes a verdict, calls `on_verdict`, and logs
+`reason = %r.detail` — which is now empty for a recipient that does not hold the rejecting view,
+and unchanged for one that does.
+
+### The claim this design rests on
+
+**An addressed verdict reaches every participant that holds a lock for that root, and tells it
+about every view it holds.**
+
+**For an honest submitter it is true by construction.** Section 1 runs the submitter's own two
+computations over the same data: `request.rs:141`'s party grouping, then `collect_tops`'s
+selection. The submitter runs them over `&[View]` and the mediator over the informee tree built
+from those same views, so the two produce the same map. The agreement test under Testing is what
+holds that true as the code moves.
+
+**For a dishonest submitter the weaker half still holds.** A submitter can send a participant an
+envelope whose views name no party of its own. That participant records a `Pending` and receives no
+verdict. It holds no contract lock: it locks only through `consumed_and_held`, and only for a top
+all of whose views passed, and check 7 (`crates/altcanton-validation/src/checks.rs:139`) recomputes
+the informee set from the core and rejects a view whose declared list differs. A consumed
+contract's stakeholders are informees of the view consuming it, so a view that survives check 7 and
+locks a contract names that participant's party. Section 1 then places its host in `recipients`.
+
+**The tree the mediator holds is the tree the recipient validated.** Check 1 grounds the received
+view's hash to the transaction's root hash along its spine; `check_tree`'s checks 2 and 3 make the
+tree the transitive closure under `root_view_hashes`, and its root hash the hash of those roots and
+the submitters. A view hash commits to `informee_hash(informees, threshold)`, so the tree's
+informee list for a given view hash is the one the recipient validated. Without this the two
+computations above would run over different informee lists and could disagree.
+
+### Error handling
+
+- **An unplaceable informee** is skipped with one warning naming the view hash and the sequence,
+  and never the party. It is the mediator's own detail, so §10's rule applies to it.
+- **An empty recipient map** cannot occur after `check_tree`: check 4 rejects a view with no
+  confirming party, and every confirming party must be hosted at the request's sequence. The code
+  still submits an empty batch rather than panicking, and writes one warning.
+- **A malformed tree** takes the broadcast path unchanged, as section 2 says.
+
+## Testing
+
+Every count below is a claim to measure, not to assume. The suite runs in the six groups
+`CLAUDE.md` lists.
+
+**New tests.**
+
+1. `crates/altcanton-sync/tests/mediator_service.rs` — a participant hosting no informee party
+   receives no verdict envelope. It subscribes under a third name, and reads its stream to the end
+   of the transaction.
+2. `crates/altcanton-sync/tests/mediator_service.rs` — a tree with two root views held by different
+   participants. The recipient of root A receives counted entries for A's subtree alone, and none
+   naming a party of root B.
+3. `crates/altcanton-sync/tests/mediator_service.rs` — a recipient of a maximal view receives the
+   counted entries for a subview it holds and is **no** informee of. This is the case section 1's
+   first draft got wrong, and without it the agreement test below is the only guard.
+4. `crates/altcanton-sync/tests/mediator_service.rs` — a reject verdict's detail reaches a
+   recipient holding the rejecting view in full, and reaches a second recipient as an empty string
+   with the same `reason.code`.
+5. `crates/altcanton-sync/tests/mediator_aggregation.rs` — `settle` records the rejecting entry's
+   view hash, and a timeout settles with `reject_view_hash: None`.
+6. **The agreement test**, in `crates/altcanton-sync/tests/mediator_aggregation.rs`. Over a tree of
+   at least three levels whose informees differ per level, and for every participant in it, the
+   aggregator's `recipients[P]` equals the hashes of every view in `envelope_for(views, submitters,
+   parties_of(P))`. This is the disposition for section 1's duplicated selection, and it is the
+   test that fails when either side moves.
+7. `crates/altcanton-participant/tests/two_phase.rs` — a narrowed verdict passes `audit_verdict`
+   for the recipient it was narrowed to. It catches a `narrow` that dropped an entry check 2 or
+   check 3 needs.
+8. `crates/altcanton-participant/tests/two_phase.rs` — a plain informee's participant settles on
+   the addressed verdict. It is the test the fourth sabotage below must turn red.
+9. `crates/altcanton-proto/tests/confirmation_wire.rs` — a `Verdict` round trip whose
+   `reject_view_hash` is `Some`, beside the existing `None` fixture. **Both states, per the fixture
+   rule in `CLAUDE.md`:** a `None`-only fixture is what a dropped field decodes to, so it proves
+   nothing about the field.
+
+**A test that must be re-pointed, not merely kept.**
+`a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting`
+(`crates/altcanton-sync/tests/mediator_service.rs:318`) watches under the subscriber name
+`"watcher"` and asserts that no verdict arrives. `"watcher"` hosts no party, so after this change
+it would see no verdict whether the mediator produced one or not, and the assertion would pass for
+the wrong reason. **Re-point it at `p1`**, which hosts alice and therefore receives an addressed
+verdict when one exists. The other six tests in that file already subscribe as `p1`.
+
+**Sabotage, each run and each red count recorded.**
+
+- Replace `submit_addressed_verdict` with a broadcast: test 1 goes red.
+- Delete `narrow`'s `counted` filter: test 2 goes red.
+- Stop the recipient walk at the maximal view, adding no subtree: tests 3, 6 and 7 go red. **Three
+  reds, and each one for a different reason** — the narrowing, the agreement with `envelope_for`,
+  and the audit that consumes the result.
+- Delete `narrow`'s detail gate: test 4 goes red.
+- Build `recipients` from confirming informees alone: test 8 goes red.
+- Re-point `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting` at `p1` and then
+  broadcast every verdict: it must go red, which is what proves the re-pointing restored its grip.
+
+**A passing state.** Six groups green with the counts stated at the commit they were measured at,
+`just lint` at seven warning locations, `cargo clippy -p altcanton-sync -- -D warnings` at 0, and
+the `just sabotage` table byte-identical, since nothing here calls `create_args` or
+`exercise_args`. The Layer 3 demo runs end to end with a verdict per transaction.
+
+## Open questions and accepted gaps
+
+- **Audit check 1 narrows to the reader's own views.** A counted entry that rejects under an
+  approving verdict is detectable only for a view the reader holds. §19 point 15 already accepts
+  this class, and this change moves check 1 into it rather than opening a new one. **Accepted by
+  the pilot on 2026-09-08.**
+- **A participant sent an envelope naming no party of its own never receives the verdict**, so its
+  `Pending` entry lives for ever. Only a dishonest submitter produces that shape. By the claim
+  above the participant holds no contract lock, so the residue is one map entry, bounded by memory.
+  That is §10's existing accept reached by a new route, and its recovery is the same: restart the
+  participant. **Accepted by the pilot on 2026-09-08.**
+- **A verdict costs one encode per recipient.** The recipient count is bounded by the participants
+  hosting an informee of the transaction. No budget is set, and none is measured today.
+  **Accepted by the pilot on 2026-09-08.**
+- **The mediator's own log still carries the full detail**, including a party name from
+  `grounding.rs:185` and an informee map from `checks.rs:192`. §5 makes the party map the
+  mediator's own, so its log discloses to its operator nothing the mediator was not already
+  trusted with. **Accepted by the pilot on 2026-09-08.** Nothing in this design changes it.
+- **#106 follows this, and its cost side has now changed.** A per-view expected count would travel
+  in an addressed, narrowed body rather than a broadcast, so its price is lower than #106 states.
+  #106 must be re-read against this document before it is scoped. **This document owes #106 a
+  comment saying so**, and posting it is part of the work.
+- **Issue #105's own option 1 asked what a participant does when it receives no verdict.** This
+  design answers it by construction rather than by mechanism: the mediator's recipient map is the
+  submitter's own addressing, recomputed. Test 6 is that answer's only guard, and it guards an
+  equality between two implementations rather than proving either correct. §18's obligations are
+  the precedent for saying so rather than for claiming more.
