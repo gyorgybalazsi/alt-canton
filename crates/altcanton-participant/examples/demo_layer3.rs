@@ -40,7 +40,7 @@
 //! `Shared::MODULE`. That is what those helpers are for.
 
 use altcanton_contract::{create_args, exercise_args};
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_participant::submission::SubmissionService;
@@ -53,6 +53,7 @@ use altcanton_proto::participant::{
 use altcanton_proto::transaction as tx;
 use altcanton_proto::{codec, SequencerServer};
 use altcanton_store::Neo4jStore;
+use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::{ApplyOutcome, ParticipantStore};
 use altcanton_contract::Template as _;
@@ -68,16 +69,26 @@ use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-const LAST_SEQ: i64 = 4;
+/// §13's party map, and the name the informee tree is addressed to. The
+/// synchronizer and both participants read these same two constants. A
+/// submitter that spells the mediator differently from the synchronizer
+/// addresses every tree to nobody, and every transaction then times out.
+const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
+const MEDIATOR: &str = "mediator";
 
-fn party(s: &str) -> PartyId {
-    PartyId(s.into())
-}
 
 /// The contract ids the scenario produced, for `describe` to look up in each
 /// participant's store afterward.
 struct Scenario {
     contracts: Vec<(&'static str, String)>,
+    /// The sequence of the last verdict this scenario drew. **Read from the
+    /// last response rather than written as a constant**: under the
+    /// confirmation path a request costs three sequences, not one, so the last
+    /// sequence moves with the scenario. A constant went stale at the flip —
+    /// it still said 4 while the last verdict landed at 14 — and `wait_for`
+    /// then returned during the second transaction, letting `describe` print
+    /// bob's store before bob had applied the rest.
+    last_seq: i64,
 }
 
 fn wasm_path() -> String {
@@ -153,8 +164,9 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let resp = submit(client, "alice", 0, vec![create_shared]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "create Shared: {}", resp.reason);
     println!(
-        "seq {}: create a Shared contract — alice signs it and bob watches, so both store it",
-        resp.sequence
+        "seq {}: create a Shared contract — alice signs it and bob watches, so both store it. \
+         The mediator approved it at seq {}",
+        resp.sequence, resp.verdict_sequence
     );
     let shared = active_contract_id(store, Shared::MODULE, Shared::NAME).await?;
 
@@ -170,8 +182,9 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let resp = submit(client, "alice", 1, vec![create_private]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "create Private: {}", resp.reason);
     println!(
-        "seq {}: create a Private contract — alice alone, so bob never sees it",
-        resp.sequence
+        "seq {}: create a Private contract — alice alone, so bob never sees it. \
+         The mediator approved it at seq {}",
+        resp.sequence, resp.verdict_sequence
     );
     let private = active_contract_id(store, Private::MODULE, Private::NAME).await?;
 
@@ -194,8 +207,8 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         "seq {}: exercise Reveal on the Private contract — it consumes that contract and \
          creates a Revealed one. Bob is a choice observer, so he witnesses the \
          exercise and, by divulgence, the contract it creates — even though he \
-         holds neither of them",
-        resp.sequence
+         holds neither of them. The mediator approved it at seq {}",
+        resp.sequence, resp.verdict_sequence
     );
     let revealed = active_contract_id(store, Revealed::MODULE, Revealed::NAME).await?;
 
@@ -216,20 +229,23 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     println!(
         "seq {}: archive the Shared contract — a consuming exercise informs the target's \
          stakeholders, signatories and observers alike, so bob sees the archival \
-         of a contract he watches and the two copies agree",
-        resp.sequence
+         of a contract he watches and the two copies agree. The mediator approved it \
+         at seq {}",
+        resp.sequence, resp.verdict_sequence
     );
 
     // The interpreter reads only a contract's code ref and arguments, not whether
     // it is still active, so an exercise on an archived contract interprets
-    // cleanly here too. Layer 1 is what rejects it, at every participant that
-    // holds the contract, once the sequencer delivers it.
+    // cleanly here too. **Under B2 the rejection moves earlier**: alice's own
+    // check 4 refuses the view at confirmation time, and the mediator broadcasts
+    // a reject verdict rather than every holder rejecting it at apply time.
     let resp = submit(client, "alice", 4, vec![archive(shared.clone())]).await?;
     assert_eq!(resp.outcome, Outcome::Rejected as i32, "expected the replay to be rejected");
     println!(
         "seq {}: archive it again — the interpreter does not check activeness, so this \
-         reaches the sequencer, and Layer 1 rejects it there: {}",
-        resp.sequence, resp.reason
+         reaches the sequencer. Alice's own check 4 rejects it at confirmation time now, \
+         and the mediator broadcasts a reject verdict at seq {}: {}",
+        resp.sequence, resp.verdict_sequence, resp.reason
     );
 
     Ok(Scenario {
@@ -239,6 +255,9 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             (Private::NAME, private),
             (Revealed::NAME, revealed),
         ],
+        // The last response's verdict is the last sequence either participant
+        // has to apply, so it is what `wait_for` waits for.
+        last_seq: resp.verdict_sequence as i64,
     })
 }
 
@@ -433,11 +452,30 @@ async fn serve_guides(port: u16) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// The sequencer, with §10's mediator running beside it.
+///
+/// **Without the mediator the demo commits nothing.** Under B2 a submitter
+/// addresses an informee tree to `MEDIATOR` and then waits for the verdict that
+/// tree draws. Nothing else produces one, so every one of the five transactions
+/// below would wait for ever.
 async fn start_sequencer() -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let parties = Topology::parse(PARTY_MAP)?;
+    // Subscribe, then spawn. Delivery is live-only, so a mediator that
+    // subscribed inside its own spawned future could miss a tree submitted
+    // meanwhile. `altcanton-sync/src/main.rs` states the rule and this follows
+    // it.
+    let cfg = MediatorConfig {
+        mediator: MEDIATOR.to_string(),
+        parties: parties.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    let inbox = handle.subscribe(MEDIATOR.to_string()).await;
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
+    let svc = SequencerService::new(handle, parties);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -451,17 +489,22 @@ async fn start_sequencer() -> Result<String, BoxError> {
 /// Bind and serve one participant's 3c submission service on an ephemeral port,
 /// following `start_sequencer`'s bind-then-serve pattern above: binding before
 /// serving means the port is already listening when this returns.
+// Args are `SubmissionService::new`'s own, plus the address to bind.
+#[allow(clippy::too_many_arguments)]
 async fn start_submission(
     id: String,
     parties: Vec<String>,
+    party_map: altcanton_model::Topology,
+    mediator: String,
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     sequencer: altcanton_proto::SequencerClient<Channel>,
-    outcomes: tokio::sync::broadcast::Receiver<(u64, ApplyOutcome)>,
+    outcomes: tokio::sync::broadcast::Receiver<(altcanton_validation::Hash, u64, ApplyOutcome)>,
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let svc = SubmissionService::new(id, parties, store, components, sequencer, outcomes);
+    let svc =
+        SubmissionService::new(id, parties, party_map, mediator, store, components, sequencer, outcomes);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SubmissionServer::new(svc))
@@ -593,8 +636,17 @@ async fn main() -> Result<(), BoxError> {
     // would be gone, and sleeping and hoping is a race.
     let mut alice_client = client::connect(addr.clone()).await?;
     let mut bob_client = client::connect(addr.clone()).await?;
-    let alice_stream = run::subscribe(&mut alice_client, "alice-node").await?;
-    let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
+    // §13: the map is one source of truth. Each node's hosted set is derived
+    // from `PARTY_MAP` rather than written a second time, so a change to the map
+    // cannot leave a node declaring parties it no longer hosts — which the
+    // synchronizer would then refuse at subscribe.
+    let map = Topology::parse(PARTY_MAP)?;
+    let alice_parties: Vec<String> =
+        map.parties_of("alice-node", 0).into_iter().map(|p| p.0).collect();
+    let bob_parties: Vec<String> =
+        map.parties_of("bob-node", 0).into_iter().map(|p| p.0).collect();
+    let alice_stream = run::subscribe(&mut alice_client, "alice-node", &alice_parties).await?;
+    let bob_stream = run::subscribe(&mut bob_client, "bob-node", &bob_parties).await?;
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
 
@@ -613,25 +665,36 @@ async fn main() -> Result<(), BoxError> {
     // The handles are dropped rather than kept: `tokio::spawn` runs a task to
     // completion regardless, and this demo advertises both submission addresses
     // below and leaves them live while it parks, so it never aborts these.
+    // One list, read by both the apply loops and the submission services. §9's
+    // check 3 re-interprets every view a recipient receives, so a recipient
+    // holding no component would reject everything it is sent.
+    let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
     let _alice_loop = tokio::spawn(run::apply_stream(
         alice_stream,
         ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
-        vec![party("alice")],
+        map.parties_of("alice-node", 0).into_iter().collect(),
+        MEDIATOR.to_string(),
+        components.clone(),
+        alice_client.clone(),
         alice_outcomes,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
         ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
-        vec![party("bob")],
+        map.parties_of("bob-node", 0).into_iter().collect(),
+        MEDIATOR.to_string(),
+        components.clone(),
+        bob_client.clone(),
         bob_outcomes,
     ));
 
-    let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
-        vec!["alice".to_string()],
+        alice_parties.clone(),
+        map.clone(),
+        MEDIATOR.to_string(),
         alice_submission_store,
         components.clone(),
         alice_client.clone(),
@@ -640,7 +703,9 @@ async fn main() -> Result<(), BoxError> {
     .await?;
     let bob_submission_addr = start_submission(
         "bob-node".to_string(),
-        vec!["bob".to_string()],
+        bob_parties.clone(),
+        map.clone(),
+        MEDIATOR.to_string(),
         bob_submission_store,
         components,
         bob_client.clone(),
@@ -656,8 +721,8 @@ async fn main() -> Result<(), BoxError> {
     let mut alice_submitter = SubmissionClient::connect(alice_submission_addr).await?;
     let scenario = scenario(&mut alice_submitter, &alice_store).await?;
 
-    wait_for(&alice_store, "alice", LAST_SEQ).await?;
-    wait_for(&bob_store, "bob", LAST_SEQ).await?;
+    wait_for(&alice_store, "alice", scenario.last_seq).await?;
+    wait_for(&bob_store, "bob", scenario.last_seq).await?;
 
     describe(&alice_store, "alice", &scenario.contracts).await?;
     describe(&bob_store, "bob", &scenario.contracts).await?;

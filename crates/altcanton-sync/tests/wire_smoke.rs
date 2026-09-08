@@ -1,4 +1,5 @@
 use altcanton_proto::{Envelope, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest};
+use altcanton_model::Topology;
 use altcanton_sync::{SequencerHandle, SequencerService};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -8,7 +9,7 @@ async fn start_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -28,7 +29,7 @@ async fn submit_then_receive_over_grpc() {
     // race-free. `into_inner()` drops the borrow of `client`, so the subsequent
     // `submit` on the same client needs no clone.
     let mut stream = client
-        .subscribe(SubscribeRequest { subscriber: "p1".into() })
+        .subscribe(SubscribeRequest { subscriber: "p1".into(), parties: vec![] })
         .await
         .unwrap()
         .into_inner();

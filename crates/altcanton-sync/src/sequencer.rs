@@ -147,11 +147,11 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                 // logged — it cannot stall the global order (§7). Global
                 // assignment stays gap-free regardless.
                 //
-                // Reaping is submit-driven: a hung/disconnected subscriber is
+                // Dropping is submit-driven: a hung/disconnected subscriber is
                 // removed only when a later Submit try-sends to it and observes
                 // Full/Closed. With no submit traffic, dropped subscribers linger
                 // in `subs`. That is acceptable for 3a (any submit bounds it, and
-                // the expected workload submits); independent liveness — reaping
+                // the expected workload submits); independent liveness — dropping
                 // on stream-drop or on a timer, plus the broader subscriber
                 // lifecycle — is a 3b concern (per the Layer 3 decomposition).
                 subs.retain(|s| {
@@ -174,7 +174,7 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                             // argument that a subscriber which hung up did so on
                             // purpose. It need not have: a participant killed by
                             // SIGKILL, by the OOM killer, or by a dropped link presents
-                            // to this actor as `Closed` too. A reap is the only record
+                            // to this actor as `Closed` too. A drop is the only record
                             // either process keeps of that, so it does not get a level
                             // that says nothing is wrong.
                             //

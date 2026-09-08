@@ -11,10 +11,11 @@
 //! through a `tests/common/mod.rs`. That extraction would rewrite three test
 //! files this branch otherwise leaves alone, so it is filed as a follow-up.
 
-use altcanton_model::PartyId;
+use altcanton_model::{PartyId, Topology};
 use altcanton_participant::{client, run};
 use altcanton_proto::SequencerServer;
-use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::{mediator, SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -58,11 +59,27 @@ fn with_message<'a>(events: &'a [serde_json::Value], message: &str) -> Vec<&'a s
     events.iter().filter(|e| e["fields"]["message"] == message).collect()
 }
 
+/// A sequencer with a mediator behind it. Under B2 a submission's outcome
+/// arrives only when a verdict does, and no verdict exists without
+/// `mediator::run`, so a harness without one makes a submitting test hang
+/// rather than fail.
 async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let parties = Topology::parse("alice=p1").unwrap();
+    // Subscribe, then spawn. Delivery is live-only, so a mediator that
+    // subscribed inside its own spawned future could miss a tree submitted
+    // meanwhile.
+    let cfg = MediatorConfig {
+        mediator: "mediator".to_string(),
+        parties: parties.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    let inbox = handle.subscribe("mediator".to_string()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+    let svc = SequencerService::new(handle, parties);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -93,17 +110,22 @@ async fn start_participant(
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     tokio::spawn(run::apply_stream(
         stream,
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        components.clone(),
+        c.clone(),
         outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         vec!["alice".to_string()],
+        altcanton_model::Topology::parse("alice=p1").unwrap(),
+        "mediator".to_string(),
         inner,
         components,
         c,
@@ -224,12 +246,27 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
         "a consumer filtering by party must not have to re-parse Rust Debug syntax"
     );
 
-    // The same sequence appears on the apply loop's own event, under its own span.
-    // That pair is the correlation 3d needs: one submission, two actors, one number.
+    // The apply loop's own event, under its own span. That pair is the
+    // correlation 3d needs — but **it is no longer one number**. A verdict is a
+    // later sequenced message than the request it settles, so the submitter's
+    // event carries the request's sequence and the apply loop's carries the
+    // verdict's. §7.3 is why the response reports both, and reading one event
+    // against each field is what pins that.
     let applied = with_message(&after_submit, "applied");
     assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0]["fields"]["seq"], response.sequence);
+    assert_eq!(applied[0]["fields"]["seq"], response.verdict_sequence,
+        "the apply loop names the verdict's sequence, not the request's");
+    assert!(response.verdict_sequence > response.sequence,
+        "a verdict is sequenced after the request it settles");
     assert_eq!(applied[0]["span"]["name"], "participant");
+    // The root hash is what actually pairs the two halves, because it is the one
+    // identity they share and the only one that is the same at every
+    // participant. §7.3 puts it on the response for that reason, and this reads
+    // the response's bytes against the event's hex.
+    let hex: String = response.root_hash.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex.len(), 64, "a root hash is 32 bytes");
+    assert_eq!(applied[0]["fields"]["root_hash"], hex,
+        "the response names the same transaction the apply loop applied");
 
     // A second request, this one refused. Four faults end this path and each is a
     // `Status`; before the review that closed this, three of the four answered the

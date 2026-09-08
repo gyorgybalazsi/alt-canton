@@ -50,9 +50,13 @@ message Arguments {
 }
 
 message SubmitCommandsResponse {
-  uint64 sequence = 1;   // the sequence the sequencer assigned, set for every outcome
+  uint64 sequence = 1;   // the sequence the sequencer assigned the request
   Outcome outcome = 2;
   string reason = 3;     // set only when outcome is REJECTED
+  // 3d, spec 7.3. This response reports the verdict, so it names which verdict
+  // and where that verdict landed in the order.
+  bytes root_hash = 4;
+  uint64 verdict_sequence = 5;
 }
 
 // Mirrors altcanton_view::ApplyOutcome. UNSPECIFIED holds tag 0 deliberately:
@@ -62,4 +66,7 @@ enum Outcome {
   APPLIED = 1;
   REJECTED = 2;
   SKIPPED = 3;
+  // 3d. This participant wrote the views that passed its own checks and
+  // discarded the rest. Neither applied whole nor skipped.
+  PARTIALLY_APPLIED = 4;
 }

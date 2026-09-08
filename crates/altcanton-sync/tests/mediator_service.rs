@@ -304,3 +304,53 @@ async fn a_silent_network_times_out_on_the_wall_clock() {
     assert_eq!(verdict.reason.as_ref().unwrap().code, ReasonCode::Timeout);
     assert_eq!(verdict.root_hash, tree.root_hash);
 }
+
+/// §16, and the gap §20 carries. A tree addressed to a name the mediator does
+/// not subscribe under **stalls**. It does not draw a timeout reject: no
+/// aggregation starts, so neither §13's sequence deadline nor its wall-clock
+/// backstop exists to fire, and nobody times out the mediator.
+///
+/// **No sleep, and the order is what makes that possible.** A verdict for this
+/// root could only be sequenced after the tree, so the marker below is a
+/// sequence every verdict that was ever going to exist precedes. Reading up to
+/// the marker and finding no verdict is a proof rather than a wait.
+#[tokio::test]
+async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut cfg = test_config();
+    // Low, so the sequences below carry the request past its deadline. The point
+    // is that even then nothing fires, because nothing is aggregating.
+    cfg.deadline_offset = 2;
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let mut watcher = handle.subscribe("watcher".to_string()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    // Addressed to a name nothing subscribes under. `handle_payload` runs only
+    // for an envelope naming the mediator, so this tree reaches no aggregation.
+    handle
+        .submit("p1".to_string(), vec![Envelope::to(vec!["not-the-mediator".to_string()],
+            encode_informee_tree_bytes(&tree))])
+        .await;
+    // Four further sequences, which is past `deadline_offset`. Every live
+    // aggregation sees every sequence; there is no live aggregation.
+    for _ in 0..4 {
+        handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await;
+    }
+    // The marker. Every verdict this run could ever emit precedes it.
+    handle.submit("p1".to_string(), vec![Envelope::broadcast(b"marker".to_vec())]).await;
+
+    loop {
+        let msg = watcher.recv().await.expect("the sequencer is alive");
+        for env in &msg.envelopes {
+            assert!(
+                decode_verdict_bytes(&env.payload).is_err(),
+                "a tree the mediator never received drew a verdict at seq {}",
+                msg.sequence
+            );
+        }
+        if msg.envelopes.iter().any(|e| e.payload == b"marker") {
+            break;
+        }
+    }
+}

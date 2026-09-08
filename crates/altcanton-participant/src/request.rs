@@ -1,0 +1,182 @@
+//! §8's third and fourth steps: what a submitter builds before it submits.
+//!
+//! Two halves. `contract_index` reads each input contract from this
+//! participant's own store, which is what `decompose` needs and what nothing
+//! in production built before (§19 point 19). `confirmation_request` turns the
+//! views into one envelope per recipient participant plus the informee tree,
+//! addressed to the mediator (§8's fourth step).
+//!
+//! Neither half talks to the sequencer. `submission.rs` does that, so both
+//! halves are testable without tonic.
+
+use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::{ContractId, PartyId, Topology};
+use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
+use altcanton_proto::Envelope;
+use altcanton_store::Neo4jStore;
+use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
+    StoreError, View};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Why a submitter cannot build its index.
+///
+/// **`Missing` is a fault and not an absent entry.** `ContractIndex`'s own
+/// `LedgerStore` arm answers `Ok` with an empty signatory list for an id it
+/// does not hold, and nothing downstream errors. So a submitter that inserted
+/// nothing for a missing row would build a view that omits that contract's
+/// stakeholders, `action_roles` would record no informee for it, and the view
+/// would address nobody on that contract's behalf. §9's checks run at the
+/// recipient, and a recipient never receives the envelope it was left out of.
+#[derive(Debug)]
+pub enum IndexError {
+    Store(StoreError),
+    Missing(ContractId),
+}
+
+impl std::fmt::Display for IndexError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IndexError::Store(e) => write!(f, "{e}"),
+            IndexError::Missing(id) => {
+                write!(f, "this participant's store holds no contract {}", id.0)
+            }
+        }
+    }
+}
+
+impl std::error::Error for IndexError {}
+
+/// §19 point 19. Every target this transaction exercises or fetches, and does
+/// not itself create, read from this participant's own store.
+///
+/// **`require_inputs` is the backstop, not the guard.** It catches a target
+/// this function left out, and it can only do that because this function
+/// leaves one out rather than inserting an empty entry.
+pub async fn contract_index(
+    store: &Neo4jStore,
+    tx: &Transaction,
+) -> Result<ContractIndex, IndexError> {
+    let created: BTreeSet<String> = tx
+        .preorder()
+        .iter()
+        .filter_map(|(_, a)| match a {
+            Action::Create(c) => Some(c.contract_id.0.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut index = ContractIndex::new();
+    // One row per target, however many actions name it.
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    for (_, a) in tx.preorder() {
+        let target = match a {
+            Action::Exercise(ex) => &ex.target,
+            Action::Fetch(f) => &f.target,
+            Action::Create(_) => continue,
+        };
+        // A target this transaction creates reaches `decompose` through the
+        // tree. The store has never heard of it, so reading it would fail.
+        if created.contains(&target.0) || !read.insert(target.0.clone()) {
+            continue;
+        }
+        let row = store
+            .resolve_contract(target)
+            .await
+            .map_err(IndexError::Store)?
+            .ok_or_else(|| IndexError::Missing(target.clone()))?;
+        index.insert(InputContract {
+            contract_id: target.clone(),
+            code_ref: row.code_ref,
+            signatories: row.signatories.into_iter().map(PartyId).collect(),
+            observers: row.observers.into_iter().map(PartyId).collect(),
+            arguments: row.arguments,
+        });
+    }
+    Ok(index)
+}
+
+/// Why a submitter cannot address its request.
+///
+/// One variant, and it is §8's fourth step: **every informee must resolve,
+/// plain as well as confirming.** §10 checks the confirming ones alone, so a
+/// plain informee the map cannot place would receive nothing while the
+/// transaction committed, and no check anywhere would notice.
+#[derive(Debug)]
+pub enum RequestError {
+    Unplaceable(PartyId),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequestError::Unplaceable(p) => write!(
+                f,
+                "this participant's --party-map places no participant for informee {}",
+                p.0
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+/// §8's fourth step. The informee tree addressed to the mediator, then one
+/// view envelope per recipient participant. Returns the transaction's root
+/// hash beside the batch, because the caller waits on that hash.
+///
+/// **The mediator's envelope is addressed and never broadcast.**
+/// `mediator::handle_payload` acts only on an envelope naming the mediator, so
+/// a broadcast tree would be read by nobody.
+///
+/// **Topology is read at sequence 0.** The sequencer has not assigned this
+/// request a sequence yet, and `hosts` ignores the argument today. Issue #110
+/// carries what a topology ledger would cost here.
+pub fn confirmation_request(
+    views: &[View],
+    submitters: &[PartyId],
+    topo: &Topology,
+    mediator: &str,
+) -> Result<(Hash, Vec<Envelope>), RequestError> {
+    // The parties each participant hosts, over every view in the transaction.
+    // A `BTreeMap` of `BTreeSet`s, so the envelope order is the participants'
+    // own order and a test can name it.
+    let mut by_participant: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    for v in all_views(views) {
+        for inf in &v.informees {
+            let host = topo
+                .hosts(&inf.party, 0)
+                .ok_or_else(|| RequestError::Unplaceable(inf.party.clone()))?;
+            by_participant.entry(host.to_string()).or_default().insert(inf.party.clone());
+        }
+    }
+
+    let tree = informee_tree(views, submitters);
+    let root_hash = tree.root_hash;
+    let mut envelopes = vec![Envelope::to(
+        vec![mediator.to_string()],
+        encode_informee_tree_bytes(&tree),
+    )];
+    for (participant, parties) in by_participant {
+        // §6.5's addressing: the maximal views whose informees meet this
+        // participant's parties, each with its own spine. The subviews travel
+        // inside them, so no view is sent twice.
+        let env = envelope_for(views, submitters, &parties);
+        envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
+    }
+    Ok((root_hash, envelopes))
+}
+
+/// Every view of the transaction, parents before their own subviews. The same
+/// order `informee_tree` walks, though nothing here depends on the order.
+fn all_views(roots: &[View]) -> Vec<&View> {
+    fn push<'a>(v: &'a View, out: &mut Vec<&'a View>) {
+        out.push(v);
+        for s in &v.subviews {
+            push(&s.view, out);
+        }
+    }
+    let mut out = Vec::new();
+    for v in roots {
+        push(v, &mut out);
+    }
+    out
+}

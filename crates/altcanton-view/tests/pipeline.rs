@@ -1,8 +1,8 @@
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
-use altcanton_validation::ReasonCode;
-use altcanton_view::{apply_sequenced, record_skipped, ApplyOutcome, ParticipantStore};
+use altcanton_validation::{Hash, ReasonCode};
+use altcanton_view::{apply_sequenced, apply_views, record_skipped, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
 /// Captures the JSON a real subscriber writes, so a test can assert on the events
@@ -79,6 +79,20 @@ async fn count_rel(store: &ParticipantStore, rel: &str) -> i64 {
         .execute(neo4rs::query(&format!("MATCH ()-[x:{rel}]->() RETURN count(x) AS c")))
         .await.unwrap();
     r.next().await.unwrap().unwrap().get::<i64>("c").unwrap()
+}
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+
+/// One root create, as an `Action` rather than a `Transaction`: `apply_views`
+/// takes reassembled subtrees, not a transaction.
+fn a_create_action(cid: &str) -> Action {
+    Action::Create(Create {
+        contract_id: ContractId(cid.into()),
+        code_ref: CodeRef::new("m", "T"),
+        signatories: NonEmpty::one(p("alice")),
+        observers: vec![],
+        arguments: fm! {"amount" => 1i64},
+    })
 }
 
 fn create_tx(cid: &str, sig: &str) -> Transaction {
@@ -718,4 +732,74 @@ async fn a_rejection_names_the_gate_that_fired() {
         apply_sequenced(&store, 5, &create_tx("c1", "alice"), &alice).await.unwrap();
     }
     assert_eq!(gate_of(&duplicate), "duplicate_contract");
+}
+
+/// §19 point 10. The participant's node carries the root hash, and it carries
+/// no seed: a ViewEnvelope holds one node seed per core action and no
+/// transaction seed, so this path could only ever write a lie there.
+#[tokio::test]
+async fn apply_views_writes_the_root_hash_and_no_seed() {
+    let (_c, store) = start().await;
+    let root = Hash([7u8; 32]);
+    let out = apply_views(&store, 0, root, &[p("alice")], vec![a_create_action("c0")], 0)
+        .await
+        .unwrap();
+    assert_eq!(out, ApplyOutcome::Applied);
+
+    let mut rows = store
+        .inner
+        .graph
+        .execute(neo4rs::query(
+            "MATCH (t:Transaction {offset:0}) RETURN t.root_hash AS rh, t.seed AS seed",
+        ))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<Vec<u8>>("rh").unwrap(), root.0.to_vec());
+    assert!(row.get::<Vec<u8>>("seed").is_err(), "the participant's node carries no seed");
+}
+
+/// §11: a transaction this participant applied in part is neither applied
+/// whole nor skipped, and the outcome names that case.
+#[tokio::test]
+async fn a_partly_applied_transaction_reports_how_many_views_went() {
+    let (_c, store) = start().await;
+    let out = apply_views(&store, 0, Hash([1u8; 32]), &[p("alice")],
+        vec![a_create_action("kept")], 2).await.unwrap();
+    assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
+
+    assert_eq!(count_label(&store, "Created").await, 1, "only the subtree that passed is written");
+}
+
+/// A participant whose every view failed writes nothing and still moves its
+/// watermark. Left behind, the next sequence reads as a hole and the node
+/// stops for a delivery that was never missed.
+#[tokio::test]
+async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
+    let (_c, store) = start().await;
+    let out = apply_views(&store, 0, Hash([2u8; 32]), &[p("alice")], vec![], 3).await.unwrap();
+    assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
+    assert_eq!(count_label(&store, "Created").await, 0);
+    assert_eq!(count_label(&store, "Transaction").await, 0);
+    assert_eq!(store.applied_seq().await.unwrap(), 0);
+}
+
+/// `apply_sequenced` keeps today's node shape. The pilot kept that entry point
+/// as a test-only one, and this is the assertion that says the two shapes are
+/// deliberate rather than accidental.
+#[tokio::test]
+async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
+    let (_c, store) = start().await;
+    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &[p("alice")]).await.unwrap();
+    let mut rows = store
+        .inner
+        .graph
+        .execute(neo4rs::query(
+            "MATCH (t:Transaction {offset:0}) RETURN t.seed AS seed, t.root_hash AS rh",
+        ))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert!(row.get::<Vec<u8>>("seed").is_ok());
+    assert!(row.get::<Vec<u8>>("rh").is_err());
 }

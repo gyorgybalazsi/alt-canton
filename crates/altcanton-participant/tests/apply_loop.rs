@@ -3,11 +3,12 @@
 
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_proto::{codec, Envelope, SequencerServer, SubmitRequest};
-use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::{mediator, SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
 use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
@@ -17,11 +18,30 @@ use tonic::transport::Server;
 
 const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
 
+/// A sequencer with a mediator behind it.
+///
+/// **Every test in this file needs the mediator, even the ones that never reach
+/// a verdict.** Under B2 a submission's outcome arrives only when a verdict
+/// does, so a harness without one makes a submitting test hang rather than
+/// fail — worse than either. A mediator with no tree to aggregate does nothing,
+/// and two spawn functions in one file is how the two drift apart.
 async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle);
+    let parties = Topology::parse("alice=p1").unwrap();
+    // Subscribe, then spawn. Delivery is live-only, so a mediator that
+    // subscribed inside its own spawned future could miss a tree submitted
+    // meanwhile.
+    let cfg = MediatorConfig {
+        mediator: "mediator".to_string(),
+        parties: parties.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    let inbox = handle.subscribe("mediator".to_string()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+    let svc = SequencerService::new(handle, parties);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -62,7 +82,12 @@ fn a_create(cid: &str) -> Transaction {
 /// The failure here is the database going away, which is a genuine store fault.
 /// A malformed payload is not: that is the sender's mistake and the pipeline
 /// rejects it, because otherwise any peer could halt every participant.
-#[tokio::test]
+// `multi_thread`, because the apply loop reaches `block_in_place` on a view
+// envelope and that panics on a current-thread runtime. This test feeds it
+// transaction bytes, which fail to decode before reaching that line — but a
+// test that stays green only because a decode fails is one wire change from a
+// panic naming nothing.
+#[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_stops_the_loop() {
     let addr = start_sequencer().await;
     let (container, store) = start_store().await;
@@ -70,13 +95,16 @@ async fn a_store_failure_stops_the_loop() {
     // Subscribe before submitting. The sequencer registers before it answers,
     // so this is exact — sleeping and hoping is not, and delivery is live-only.
     let mut subscriber = client::connect(addr.clone()).await.unwrap();
-    let stream = run::subscribe(&mut subscriber, "p1").await.unwrap();
+    let stream = run::subscribe(&mut subscriber, "p1", &["alice".to_string()]).await.unwrap();
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let loop_handle = tokio::spawn(run::apply_stream(
         stream,
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
+        "mediator".to_string(),
+        vec![("counter".to_string(), COUNTER_WASM.into())],
+        subscriber.clone(),
         outcomes,
     ));
 
@@ -97,126 +125,74 @@ async fn a_store_failure_stops_the_loop() {
     assert!(err.to_string().contains("store error"), "unexpected error: {err}");
 }
 
-/// A submitting request learns its own verdict from this channel and nothing else,
-/// so an outcome that is applied but never published leaves that request waiting
-/// forever. Assert the publish, not just the apply.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_applied_sequence_is_published_to_subscribers() {
-    let addr = start_sequencer().await;
-    let (_container, store) = start_store().await;
-
-    let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
-    let mut c = client::connect(addr).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let _loop_handle = tokio::spawn(run::apply_stream(
-        stream,
-        store,
-        "p1".to_string(),
-        vec![PartyId("alice".into())],
-        outcomes,
-    ));
-
-    let seq = client::submit(
-        &mut c,
-        "p1".into(),
-        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
-    )
-    .await
-    .unwrap();
-
-    let (got_seq, outcome) =
-        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
-            .await
-            .expect("the loop should publish this sequence, not leave a request waiting")
-            .unwrap();
-    assert_eq!(got_seq, seq);
-    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
-}
-
-/// §11 and §19 point 1. A participant that receives empty deliveries for a run
-/// of sequences keeps applying: its watermark advances across them, so a later
-/// real delivery is not read as a gap.
+/// §11 and §19 point 1. A participant that receives deliveries it cannot apply
+/// keeps applying: its watermark advances across them, so a later real delivery
+/// is not read as a gap.
 ///
-/// **Sequence 0 is what arms this test, and without it the test cannot fail.**
+/// **This test replaces a broadcast-`Transaction` one that the confirmation
+/// flip deleted.** The property is unchanged and nothing else covers it —
+/// measured 2026-09-07, `tolerated`-style, by grepping this crate's tests for
+/// the watermark. Task 7 step 7 names the same gap.
+///
+/// **The first request is what arms it, and without one the test cannot fail.**
 /// `check_watermark` exempts a fresh store from its gap check: `applied_seq`
 /// reads -1 until something is applied, and the gap branch is guarded by
-/// `applied >= 0` (`altcanton-view/src/pipeline.rs:208-243`,
-/// `altcanton-view/src/store.rs:76-92`). A test that sent only the three empty
-/// deliveries would meet that exemption on its next real delivery, apply it, and
-/// stay green with the empty arm deleted.
+/// `applied >= 0` (`altcanton-view/src/pipeline.rs`, `altcanton-view/src/store.rs`).
+/// A test that sent only the unreadable deliveries would meet that exemption on
+/// its next verdict, apply it, and stay green with the trailing `skip` deleted.
 ///
-/// With sequence 0 applied first, the watermark is 0. Delete the empty arm's
-/// `skip` and sequence 4 arrives against a watermark of 0, which is the hole
-/// `check_watermark` refuses. The node stops, the apply loop drops the broadcast
-/// sender, and `rx.recv()` returns a closed-channel error rather than an outcome.
+/// With one request applied first, the watermark sits at that verdict's
+/// sequence. Delete the trailing `skip` and the second request's verdict arrives
+/// against a stale watermark, which is the hole `check_watermark` refuses. The
+/// node stops, the apply loop drops the broadcast sender, and the second
+/// `submit_commands` answers `Aborted` rather than `Applied`.
+///
+/// **Both unreadable arms are here.** Two deliveries are addressed to another
+/// subscriber, so this node receives them empty; one is addressed to this node
+/// and carries bytes that decode as neither a view envelope nor a verdict.
 #[tokio::test(flavor = "multi_thread")]
-async fn empty_deliveries_do_not_read_as_a_gap() {
+async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
     let addr = start_sequencer().await;
     let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
 
-    let (outcomes, mut rx) = tokio::sync::broadcast::channel(16);
-    let mut c = client::connect(addr).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let _loop_handle = tokio::spawn(run::apply_stream(
-        stream,
-        store,
-        "p1".to_string(),
-        vec![PartyId("alice".into())],
-        outcomes,
-    ));
-
-    // Sequence 0 applies, which moves the watermark off -1 and arms the gap
-    // check for everything below.
-    client::submit(
-        &mut c,
-        "p1".into(),
-        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
-    )
-    .await
-    .unwrap();
-    let (first, outcome) =
-        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
-            .await
-            .expect("the first delivery must apply")
-            .unwrap();
-    assert_eq!(first, 0);
-    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
-
-    // Three deliveries carry nothing this node can apply: two are addressed
-    // to a subscriber that is not this one, and one carries more envelopes
-    // than this node can choose between.
-    client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
+    let first = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![7u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        })
         .await
-        .unwrap();
-    client::submit(&mut c, "p2".into(), vec![Envelope::to(vec!["p2".into()], vec![0xff])])
-        .await
-        .unwrap();
-    client::submit(
-        &mut c,
-        "p2".into(),
-        vec![
-            Envelope::to(vec!["p1".into()], vec![0xff]),
-            Envelope::to(vec!["p1".into()], vec![0xff]),
-        ],
-    )
-    .await
-    .unwrap();
-    let seq = client::submit(
-        &mut c,
-        "p1".into(),
-        vec![Envelope::broadcast(codec::encode_bytes(&a_create("c1")))],
-    )
-    .await
-    .unwrap();
-    assert_eq!(seq, 4, "the three unreadable deliveries were sequenced 1, 2 and 3");
+        .unwrap()
+        .into_inner();
+    assert_eq!(first.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "the first request must apply, or nothing arms the gap check: {}", first.reason);
 
-    let (got_seq, outcome) =
-        tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
-            .await
-            .expect("the fifth delivery must apply, not stop the node")
-            .unwrap();
-    assert_eq!(got_seq, seq);
-    assert_eq!(outcome, altcanton_view::ApplyOutcome::Applied);
+    // Three deliveries this node cannot apply. They are submitted straight to
+    // the sequencer rather than through the service, because the service only
+    // sends things this node can read.
+    let mut raw = client::connect(addr.clone()).await.unwrap();
+    for _ in 0..2 {
+        client::submit(&mut raw, "p2".into(),
+            vec![Envelope::to(vec!["p2".into()], vec![0xff])]).await.unwrap();
+    }
+    client::submit(&mut raw, "p2".into(),
+        vec![Envelope::to(vec!["p1".into()], vec![0xff])]).await.unwrap();
+
+    let second = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![8u8; 32],
+            commands: vec![create_counter("alice", 1)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(second.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "the unreadable deliveries must not stop the node: {}", second.reason);
+    assert!(second.verdict_sequence > second.sequence,
+        "a verdict is sequenced after the request it settles");
 }
 
 /// A participant with both halves running: the apply loop, and the submission
@@ -241,12 +217,20 @@ async fn start_participant(
     // `main.rs` avoids.
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let apply = tokio::spawn(run::apply_stream(
-        stream, store, "p1".to_string(), vec![PartyId("alice".into())], outcomes,
+        stream, store, "p1".to_string(), vec![PartyId("alice".into())],
+        "mediator".to_string(), components.clone(), c.clone(), outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
-        "p1".to_string(), vec!["alice".to_string()], inner, components, c, submission_outcomes,
+        "p1".to_string(),
+        vec!["alice".to_string()],
+        altcanton_model::Topology::parse("alice=p1").unwrap(),
+        "mediator".to_string(),
+        inner,
+        components,
+        c,
+        submission_outcomes,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -340,9 +324,15 @@ async fn a_second_command_targets_what_the_first_created() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
-    // The sequencer numbers from zero, and this client is its only submitter, so
-    // the assigned sequence is exact. Reporting it is the response's whole point.
+    // The sequencer numbers from zero and this is the run's first submission, so
+    // the first request's own sequence is exact. **No later one is.** Under B2 a
+    // request costs three sequences — itself, this participant's confirmation
+    // response, and the mediator's verdict — and this client is no longer the
+    // sequencer's only submitter.
     assert_eq!(resp.sequence, 0);
+    assert!(resp.verdict_sequence > resp.sequence,
+        "a verdict is sequenced after the request it settles");
+    let first_verdict = resp.verdict_sequence;
 
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
@@ -356,7 +346,8 @@ async fn a_second_command_targets_what_the_first_created() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
-    assert_eq!(resp.sequence, 1);
+    assert!(resp.sequence > first_verdict,
+        "the second request is submitted after the first one settled");
 }
 
 /// `Increment` is consuming, so the second command targets an archived contract.
@@ -395,7 +386,10 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
-    assert_eq!(resp.sequence, 1);
+    // Not an exact number: under B2 a request costs three sequences, and this
+    // client is not the sequencer's only submitter.
+    assert!(resp.verdict_sequence > resp.sequence,
+        "a verdict is sequenced after the request it settles");
 
     // The contract `id` names is now archived. The interpreter does not check
     // activeness, so this reaches the sequencer and Layer 1 rejects it on apply.
@@ -410,8 +404,12 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32);
     // The sequencer orders a rejected submission like any other, so it carries a
-    // sequence too.
-    assert_eq!(resp.sequence, 2);
+    // sequence too — and a rejected request still draws a verdict, at a sequence
+    // of its own. Neither number is exact under B2: a request costs three
+    // sequences and this client is not the only submitter.
+    assert!(resp.sequence > 0, "it was sequenced");
+    assert!(resp.verdict_sequence > resp.sequence,
+        "the mediator's reject verdict follows the request it settles");
     assert!(!resp.reason.is_empty(), "a rejection must carry a reason");
 }
 

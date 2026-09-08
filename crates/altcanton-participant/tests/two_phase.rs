@@ -1,0 +1,665 @@
+//! §11's two phases, over `ApplyState`. No Neo4j and no tonic: the state
+//! machine reads a `&dyn LedgerStore`, and `altcanton-testkit`'s `FakeStore`
+//! is one. The production path passes a `SnapshotStore` instead, which
+//! `tests/apply_loop.rs` exercises against a real container.
+//!
+//! **The fixture is `disclosure`, not `counter`, and that is deliberate.**
+//! §11 has this participant answer only for views where it hosts a
+//! *confirming* party, and two of the tests below turn on a party that is an
+//! informee without confirming. Measured on 2026-09-07: every informee of
+//! `confirm.rs`'s `counter` fixture is `Role::Confirming`, so no hosted set
+//! over it can express a plain informee, and its single root yields exactly
+//! one top. `disclosure`'s `Reveal` gives both — its choice observer is a
+//! plain informee, and two commands give two roots, so one envelope carries
+//! two tops.
+//!
+//! Needs the WASM fixtures (`just build-contracts`): check 3 re-interprets
+//! every view against the real `disclosure` guest, so a hand-built view could
+//! never pass this file.
+
+use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
+use altcanton_participant::apply::ApplyState;
+use altcanton_testkit::FakeStore;
+use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
+use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
+    Verdict, ViewEnvelope, ViewRejection};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+/// Anchored to the manifest rather than the working directory, as `confirm.rs`
+/// is and for the same reason: a bare relative path breaks when the binary
+/// runs straight from `target/debug/deps/`.
+const DISCLOSURE_WASM: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/disclosure.wasm");
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn hosted(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
+fn private_args(owner: &str, amount: i64) -> FieldMap { fm! {"owner" => owner, "amount" => amount} }
+
+fn interp() -> Interpreter {
+    Interpreter::new(vec![("disclosure".into(), DISCLOSURE_WASM.into())]).unwrap()
+}
+
+fn input(id: &str, owner: &str, amount: i64) -> InputContract {
+    InputContract {
+        contract_id: ContractId(id.into()),
+        code_ref: CodeRef::new("disclosure", "Private"),
+        signatories: vec![p(owner)],
+        observers: vec![],
+        arguments: private_args(owner, amount),
+    }
+}
+
+fn reveal(target: &str, to: &str) -> Command {
+    Command::Exercise {
+        target: target.to_string(),
+        code_ref: None,
+        choice: "Reveal".to_string(),
+        arg: fm! {"to" => to},
+    }
+}
+
+/// The two contracts every fixture below starts from, as the interpreter's
+/// reader sees them.
+fn own_contracts() -> InMemoryContracts {
+    let mut own = InMemoryContracts::new();
+    own.insert("a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
+        &["alice"], &[]);
+    own.insert("b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
+        &["bob"], &[]);
+    own
+}
+
+fn index() -> ContractIndex {
+    let mut ix = ContractIndex::new();
+    ix.insert(input("a#0", "alice", 10));
+    ix.insert(input("b#0", "bob", 20));
+    ix
+}
+
+/// Two roots, so one envelope carries two tops. Measured 2026-09-07:
+///
+/// - Top 0 — alice reveals her own `Private` to bob. Its core view informs
+///   `alice: Confirming, bob: Plain`, and its create folds into a subview
+///   informing `alice: Confirming` alone.
+/// - Top 1 — the mirror. Its core view informs `alice: Plain, bob: Confirming`,
+///   over a subview informing `bob: Confirming`.
+///
+/// **So a participant hosting bob alone confirms top 1 and only witnesses top
+/// 0**, which is what `a_plain_informee_sends_no_entry_for_that_view` reads.
+fn two_top_views() -> Vec<View> {
+    let tx = interp()
+        .with_reader(Rc::new(own_contracts()))
+        .run_commands(vec![p("alice"), p("bob")], Seed([9u8; 32]),
+            &[reveal("a#0", "bob"), reveal("b#0", "alice")])
+        .unwrap();
+    decompose(&tx, &index()).unwrap()
+}
+
+/// One root only, and the seed differs from `two_top_views`, so the root hash
+/// differs too. The second request in the lock tests below is built from this.
+fn one_top_views(target: &str, to: &str, seed: u8) -> Vec<View> {
+    let tx = interp()
+        .with_reader(Rc::new(own_contracts()))
+        .run_commands(vec![p("alice"), p("bob")], Seed([seed; 32]), &[reveal(target, to)])
+        .unwrap();
+    decompose(&tx, &index()).unwrap()
+}
+
+fn submitters() -> Vec<PartyId> { vec![p("alice"), p("bob")] }
+
+/// Both input contracts, active. Check 8 needs them: `consumed_and_held` keeps
+/// only what this participant holds, so a store that has never heard of them
+/// locks nothing and check 8 becomes vacuous.
+fn sound_store() -> FakeStore {
+    let mut s = FakeStore::new();
+    s.insert_active("a#0", &["alice"], &[]);
+    s.insert_active("b#0", &["bob"], &[]);
+    s
+}
+
+fn envelope(views: &[View], who: &[&str]) -> ViewEnvelope {
+    envelope_for(views, &submitters(), &hosted(who))
+}
+
+/// Break the contract id the create in `top`'s subview declares, so it no
+/// longer derives from that node's seed.
+///
+/// **It fails both of that top's views, and neither of the other top's.**
+/// Measured 2026-09-07: the subview holds the bad create, and the core view
+/// above it re-interprets the whole subtree, so both answer
+/// `ReasonCode::ContractId`. A `panic` rather than a silent no-op, so a change
+/// to the fixture's shape shows up here instead of as a test that stopped
+/// testing anything.
+fn corrupt(views: &mut [View], top: usize) {
+    match &mut views[top].subviews[0].view.core[0].kind {
+        CoreKind::Create(c) => c.contract_id = ContractId("not-derived-from-any-seed".into()),
+        other => panic!("top {top}'s subview holds a create at core[0], not {other:?}"),
+    }
+}
+
+/// §11: a view it witnesses as a plain informee alone gets no response entry,
+/// so the mediator writes no warning about it.
+///
+/// **The fixture carries a view this participant does confirm beside it.** An
+/// implementation that answered for nothing at all would pass a test whose
+/// every view is witnessed-only, and pin nothing.
+#[test]
+fn a_plain_informee_sends_no_entry_for_that_view() {
+    let views = two_top_views();
+    let env = envelope(&views, &["bob"]);
+    let mut state = ApplyState::new();
+    let answer = state
+        .on_envelope("bob-node", &env, &interp(), &hosted(&["bob"]), &sound_store())
+        .unwrap()
+        .expect("bob confirms top 1, so there is an answer");
+
+    // Top 0's two views are bob's to witness and not to confirm: he is a plain
+    // informee of its core view and not an informee of its subview at all.
+    // Top 1's two views are the ones he confirms.
+    assert_eq!(answer.views.len(), 2, "one entry per confirmed view, and no more");
+    let confirmed: BTreeSet<_> = views[1].subviews.iter()
+        .map(|s| altcanton_validation::hash::view_hash(&s.view))
+        .chain(std::iter::once(altcanton_validation::hash::view_hash(&views[1])))
+        .collect();
+    for entry in &answer.views {
+        assert!(confirmed.contains(&entry.view_hash),
+            "answered for a view bob does not confirm");
+        assert_eq!(entry.parties, vec![p("bob")]);
+    }
+    let witnessed_only = altcanton_validation::hash::view_hash(&views[0]);
+    assert!(!answer.views.iter().any(|e| e.view_hash == witnessed_only),
+        "bob is a plain informee of top 0's core view, so it earns no entry");
+}
+
+/// §11: it answers for the views it confirms.
+///
+/// **The fixture must carry one approved view and one rejected view.** With
+/// every entry `approve: true`, a codec or a builder that dropped the field
+/// would read as correct — the fixture-value trap CLAUDE.md records.
+#[test]
+fn a_confirming_participant_answers_approve_and_reject_per_view() {
+    let mut views = two_top_views();
+    corrupt(&mut views, 1);
+    // Hosting both parties, this participant confirms all four views: alice
+    // confirms top 0's pair and bob confirms top 1's.
+    let env = envelope(&views, &["alice", "bob"]);
+    let mut state = ApplyState::new();
+    let answer = state
+        .on_envelope("both-node", &env, &interp(), &hosted(&["alice", "bob"]), &sound_store())
+        .unwrap()
+        .expect("it confirms every view here");
+
+    assert_eq!(answer.views.len(), 4, "two tops of two views each");
+    let approved: Vec<bool> = answer.views.iter().map(|v| v.approve).collect();
+    assert_eq!(approved, vec![true, true, false, false],
+        "top 0 passes whole and top 1 fails whole");
+    // Both states present, so a dropped `approve` cannot read as correct.
+    assert!(approved.iter().any(|a| *a) && approved.iter().any(|a| !*a));
+    for entry in answer.views.iter().filter(|v| !v.approve) {
+        assert_eq!(entry.reason.as_ref().map(|r| r.code), Some(ReasonCode::ContractId),
+            "the corrupted create is what failed");
+    }
+    for entry in answer.views.iter().filter(|v| v.approve) {
+        assert!(entry.reason.is_none(), "an approval carries no reason");
+    }
+}
+
+/// §16 and §11: a confirming participant holding no valid view rejects.
+#[test]
+fn a_confirming_participant_holding_no_valid_view_rejects() {
+    let mut views = two_top_views();
+    // Top 1 is the one bob confirms, so corrupting it leaves him nothing valid.
+    corrupt(&mut views, 1);
+    let env = envelope(&views, &["bob"]);
+    let mut state = ApplyState::new();
+    let answer = state
+        .on_envelope("bob-node", &env, &interp(), &hosted(&["bob"]), &sound_store())
+        .unwrap()
+        .expect("he confirms two views, so he has a vote to cast");
+
+    assert_eq!(answer.views.len(), 2);
+    assert!(answer.views.iter().all(|v| !v.approve), "every view he confirms failed");
+    assert!(answer.views.iter().all(|v| v.reason.is_some()), "a rejection names its gate");
+}
+
+/// §16, and the sentence beside the one above: **a participant that confirms
+/// nothing and holds no valid view warns and does not reject**, because it has
+/// no vote to reject with. `on_envelope` answers `None`.
+///
+/// The hosted set here holds plain informees only, and every view fails.
+#[test]
+fn a_participant_that_confirms_nothing_and_holds_no_valid_view_sends_nothing() {
+    // One root: alice reveals to bob. Bob is the choice observer, so he is a
+    // plain informee of the core view and not an informee of the subview.
+    let mut views = one_top_views("a#0", "bob", 11);
+    corrupt(&mut views, 0);
+    let env = envelope(&views, &["bob"]);
+    let mut state = ApplyState::new();
+    let answer = state
+        .on_envelope("bob-node", &env, &interp(), &hosted(&["bob"]), &sound_store())
+        .unwrap();
+
+    assert!(answer.is_none(), "he confirms no view here, so he has nothing to reject with");
+}
+
+/// §16: a second request touching a locked contract is rejected by check 8,
+/// under its own reason code, and not by check 4.
+#[test]
+fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict() {
+    let store = sound_store();
+    let mut state = ApplyState::new();
+
+    let first = envelope(&two_top_views(), &["alice", "bob"]);
+    state
+        .on_envelope("both-node", &first, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("the first request is answered");
+
+    // A different transaction, so a different root hash, consuming a contract
+    // the first request holds.
+    let second = envelope(&one_top_views("a#0", "bob", 12), &["alice", "bob"]);
+    assert_ne!(second.root_hash, first.root_hash, "otherwise this is the duplicate path");
+    let answer = state
+        .on_envelope("both-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("alice confirms it, so there is an answer");
+
+    assert!(answer.views.iter().all(|v| !v.approve));
+    assert!(
+        answer.views.iter().any(|v|
+            v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::Conflict)),
+        "check 8's own code, not check 4's: {:?}",
+        answer.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>()
+    );
+}
+
+/// §16: **a contract locked only by a view this participant rejected is free
+/// for a second request.** §11 has it lock for the views it would apply and
+/// not for the ones it rejected, and this is the only test that reads that.
+///
+/// One envelope with two tops: the first passes, the second fails a check. A
+/// second envelope then consumes only the failed top's contract, and passes.
+/// An implementation that locked every consumed contract regardless of verdict
+/// passes every other test in this plan and fails this one.
+#[test]
+fn a_contract_locked_only_by_a_rejected_view_is_free_for_a_second_request() {
+    let store = sound_store();
+    let mut state = ApplyState::new();
+
+    let mut views = two_top_views();
+    // Top 1 consumes b#0. Corrupted, it is discarded, so b#0 must stay free.
+    corrupt(&mut views, 1);
+    let first = envelope(&views, &["alice", "bob"]);
+    state
+        .on_envelope("both-node", &first, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("the first request is answered");
+
+    let second = envelope(&one_top_views("b#0", "alice", 13), &["alice", "bob"]);
+    assert_ne!(second.root_hash, first.root_hash);
+    let answer = state
+        .on_envelope("both-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("bob confirms it");
+
+    assert!(
+        answer.views.iter().all(|v| v.approve),
+        "b#0 was consumed only by a discarded view, so nothing holds it: {:?}",
+        answer.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>()
+    );
+}
+
+/// §16: a second in-flight request carrying a root hash already pending is
+/// rejected **and does not disturb the first request's pending state**.
+///
+/// The second assertion is the one that matters: `pending` is keyed by root
+/// hash, so recording a `Pending` on the duplicate path would overwrite the
+/// live entry and lose the first request's `passed` subtrees.
+#[test]
+fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() {
+    let store = sound_store();
+    let mut state = ApplyState::new();
+    let env = envelope(&two_top_views(), &["alice", "bob"]);
+
+    state
+        .on_envelope("both-node", &env, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("the first request is answered");
+    let passed_before = state.pending(&env.root_hash)
+        .expect("the first request recorded a pending entry")
+        .passed
+        .len();
+    assert_eq!(passed_before, 2, "both tops passed, so both are held for the verdict");
+
+    let answer = state
+        .on_envelope("both-node", &env, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("the duplicate is refused, per view");
+    assert!(answer.views.iter().all(|v| !v.approve));
+    assert!(
+        answer.views.iter().all(|v|
+            v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::DuplicateRequest)),
+        "refused as a duplicate, not by a check"
+    );
+
+    // The one that matters: the live entry is untouched.
+    let after = state.pending(&env.root_hash).expect("the first request's entry survives");
+    assert_eq!(after.passed.len(), passed_before,
+        "the duplicate must not overwrite the first request's passed subtrees");
+}
+
+// ---------------------------------------------------------------------------
+// §11's second phase: the verdict audit, over the same fixture.
+// ---------------------------------------------------------------------------
+
+/// Drive one envelope through phase one, so the state carries a `Pending` for
+/// its root. Every test below needs one: `on_verdict` reads it, and a verdict
+/// for a root with no pending entry is a different case entirely — the last
+/// test here.
+fn answered(views: &[View], who: &[&str]) -> (ApplyState, ViewEnvelope) {
+    let env = envelope(views, who);
+    let mut state = ApplyState::new();
+    state
+        .on_envelope("node", &env, &interp(), &hosted(who), &sound_store())
+        .unwrap()
+        .expect("every fixture below hosts a confirming party, so there is an answer");
+    (state, env)
+}
+
+/// The evidence an honest mediator carries for a request every participant
+/// approved: every confirming party of every view this participant holds, each
+/// approving.
+///
+/// **Built from `confirming_by_view` rather than written out**, because check 2
+/// quantifies over exactly that map. A hand-written list would drift from the
+/// fixture the first time `decompose` changes a view's shape, and drift here
+/// reads as a passing audit rather than as a broken test.
+fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
+    state
+        .pending(root)
+        .expect("phase one recorded this root")
+        .confirming_by_view
+        .iter()
+        .flat_map(|(h, parties)| {
+            parties.iter().map(move |party| CountedResponse {
+                view_hash: *h,
+                party: party.clone(),
+                approve: true,
+            })
+        })
+        .collect()
+}
+
+fn approve_verdict(root: Hash, counted: Vec<CountedResponse>) -> Verdict {
+    Verdict { root_hash: root, approve: true, reason: None, counted }
+}
+
+/// §18.4's fourth item, and check 3. A response that never reached the mediator,
+/// or reached it altered, shows up as a counted set that disagrees with what
+/// this participant sent.
+///
+/// **The verdict alters this participant's answer rather than omitting it, and
+/// that is what makes this test about check 3.** The plan specified an
+/// omission. Measured 2026-09-07 against `audit_verdict`: check 2 quantifies
+/// over every confirming party of every held view, and check 3 over this
+/// participant's own answers, which are a strict subset. So an omission fails
+/// check 2 first, and a test built on one would pass while pinning check 2 —
+/// deleting check 3's loop would leave it green.
+///
+/// The alteration passes check 2 and fails check 3 alone: this participant
+/// rejected top 1's two views and told the mediator so, and the verdict counts
+/// those same views and parties as approving.
+#[test]
+fn a_verdict_omitting_this_participants_own_answer_is_detected() {
+    let mut views = two_top_views();
+    corrupt(&mut views, 1);
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+    // Both polarities are present in what this participant sent: top 0's two
+    // views approved and top 1's two did not.
+    let sent = &state.pending(&env.root_hash).expect("recorded").sent;
+    assert!(sent.iter().any(|e| e.approve) && sent.iter().any(|e| !e.approve),
+        "the fixture must carry both answers, or an altered one cannot be told from a dropped field");
+
+    let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
+    let settled = state.on_verdict(&verdict).expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence),
+        "the verdict carries an answer this participant did not give");
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+}
+
+/// Check 1. A verdict cannot approve while an answer it counted rejects.
+#[test]
+fn a_verdict_that_approves_while_a_counted_entry_rejects_is_rejected() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let mut counted = honest_counted(&state, &env.root_hash);
+    counted[0].approve = false;
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence));
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+}
+
+/// Check 2, over the views this participant holds.
+///
+/// **It hosts bob alone, and the omitted party is alice.** That is what makes
+/// this test about check 2 rather than check 3: alice's answers are not among
+/// this participant's own, so check 3 never reads the entry that is missing.
+#[test]
+fn a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected() {
+    let views = two_top_views();
+    let (mut state, env) = answered(&views, &["bob"]);
+    // Top 0's core view is one bob witnesses and alice confirms.
+    let alices = altcanton_validation::hash::view_hash(&views[0]);
+    let counted: Vec<CountedResponse> = honest_counted(&state, &env.root_hash)
+        .into_iter()
+        .filter(|c| !(c.view_hash == alices && c.party == p("alice")))
+        .collect();
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence));
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+}
+
+/// The positive case, and the control the three above need. A verdict whose
+/// evidence agrees with what this participant holds and with what it sent
+/// applies, and it applies every top that passed.
+#[test]
+fn a_verdict_that_agrees_with_its_evidence_applies() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
+
+    let settled = state.on_verdict(&verdict).expect("this root was pending");
+
+    assert!(settled.rejected.is_none(), "the audit passes: {:?}",
+        settled.rejected.as_ref().map(|r| r.code));
+    assert_eq!(settled.subtrees.len(), 2, "both tops passed, so both are written");
+    assert!(settled.discarded.is_empty(), "nothing was discarded");
+    assert_eq!(settled.submitters, submitters());
+    assert_eq!(settled.root_hash, env.root_hash);
+}
+
+/// §11 and §16. §10 settles on the first rejection and stops reading, so a
+/// reject verdict's `counted` is truncated by construction: this participant's
+/// own later answers are legitimately absent from it.
+///
+/// **Without this test the own-answer check rejects every verdict it caused.**
+/// This participant sends [reject, reject, approve, approve]; the mediator
+/// counts the first rejection and settles. The verdict must come back carrying
+/// its own reason, not `VerdictEvidence`.
+#[test]
+fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() {
+    let mut views = two_top_views();
+    // Top 0 is the one alice confirms, and it is the one that fails, so the
+    // rejecting entry comes first in what this participant sends.
+    corrupt(&mut views, 0);
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+    let sent = state.pending(&env.root_hash).expect("recorded").sent.clone();
+    assert!(!sent[0].approve && sent[3].approve,
+        "the fixture must reject before it approves, or the truncation is not the one §10 makes");
+
+    // §10's own evidence: the first rejecting answer, and nothing after it.
+    let counted = vec![CountedResponse {
+        view_hash: sent[0].view_hash,
+        party: p("alice"),
+        approve: false,
+    }];
+    let verdict = Verdict {
+        root_hash: env.root_hash,
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::ContractId, "a view failed its checks")),
+        counted,
+    };
+
+    let settled = state.on_verdict(&verdict).expect("this root was pending");
+
+    assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::ContractId),
+        "the verdict's own reason reaches the caller, and the audit does not overwrite it");
+    assert!(settled.subtrees.is_empty(), "a rejected request writes nothing");
+}
+
+/// **The accept in §19 point 15, pinned.** Recomputing §10's rule in full needs
+/// the confirming parties of every view, and this participant holds informee
+/// data only for the views it is an informee of. Every other view reaches it as
+/// a hash, and nothing reads a party out of a hash.
+///
+/// So a counted entry for a view absent from `confirming_by_view` passes the
+/// audit untouched. This test pins the concession rather than the guarantee,
+/// and a reader who later closes the gap turns it red.
+#[test]
+fn a_fabricated_approve_for_a_view_this_participant_does_not_hold_is_undetectable() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let mut counted = honest_counted(&state, &env.root_hash);
+    let fabricated = Hash([0xab; 32]);
+    assert!(!state.pending(&env.root_hash).expect("recorded")
+        .confirming_by_view.contains_key(&fabricated),
+        "the fabricated hash must name no view this participant holds");
+    counted.push(CountedResponse { view_hash: fabricated, party: p("carol"), approve: true });
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(), "undetectable here: {:?}",
+        settled.rejected.as_ref().map(|r| r.code));
+    assert_eq!(settled.subtrees.len(), 2, "and so it applies");
+}
+
+/// A verdict naming a root this participant never had pending. §7.1 broadcasts
+/// a verdict, so it sees one for every transaction on the network, including
+/// the ones it was addressed no view of. It has nothing to write and nothing to
+/// release.
+#[test]
+fn a_verdict_for_an_unknown_root_settles_nothing() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let unknown = Hash([0x77; 32]);
+    assert_ne!(unknown, env.root_hash);
+
+    let settled = state.on_verdict(&approve_verdict(unknown, Vec::new()));
+
+    assert!(settled.is_none(), "there is nothing to settle");
+    // The one that matters: the live entry is untouched, so the verdict that
+    // does name it still finds its subtrees.
+    assert_eq!(state.pending(&env.root_hash).expect("still pending").passed.len(), 2);
+}
+
+/// **§15's second criterion.** A conflicting pair of transactions produces one
+/// commit and one reject, and both participants agree on which.
+///
+/// **Two states, not one, and that is the whole criterion.** A single
+/// `ApplyState` shows a lock working, which
+/// `a_second_request_touching_a_locked_contract_is_rejected_under_conflict`
+/// already does. Agreement is a claim about two participants reading one verdict
+/// stream, and 3b §6 recorded it as the limitation this criterion closes.
+///
+/// **The demo cannot show it, and §14 says why**: a conflicting pair needs two
+/// concurrent requests, and the demo's five transactions run in sequence, so no
+/// lock is ever contended. §14 then points at §16 for the test, and §16 does not
+/// carry one — the review of 2026-09-06 found the gap between the two sections.
+///
+/// It needs no sequencer. Both states read the same two verdicts in the same
+/// order, which is exactly what total sequencer order guarantees them.
+#[test]
+fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
+    let store = sound_store();
+    let hosts = hosted(&["alice", "bob"]);
+    // Two participants that both host both parties, so both hold every view of
+    // both requests and neither has to concede anything.
+    let mut first_node = ApplyState::new();
+    let mut second_node = ApplyState::new();
+
+    // Two requests, each consuming `a#0`. Different seeds, so different root
+    // hashes: this is a conflict, not the duplicate path.
+    let winner = envelope(&one_top_views("a#0", "bob", 21), &["alice", "bob"]);
+    let loser = envelope(&one_top_views("a#0", "carol", 22), &["alice", "bob"]);
+    assert_ne!(winner.root_hash, loser.root_hash);
+
+    // Phase one, in the same order at both nodes. The first takes the lock on
+    // `a#0`; the second finds it held.
+    let mut answers = Vec::new();
+    for state in [&mut first_node, &mut second_node] {
+        let w = state.on_envelope("node", &winner, &interp(), &hosts, &store)
+            .unwrap().expect("it confirms the first request");
+        let l = state.on_envelope("node", &loser, &interp(), &hosts, &store)
+            .unwrap().expect("it answers the second too, rejecting");
+        assert!(w.views.iter().all(|v| v.approve), "the first request passes: {:?}",
+            w.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+        assert!(
+            l.views.iter().any(|v|
+                v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::Conflict)),
+            "check 8's own code, and not check 4's: {:?}",
+            l.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>()
+        );
+        answers.push((w, l));
+    }
+
+    // §10 approves the first and rejects the second. Both nodes read the same
+    // two verdicts, in the same order.
+    let approve = approve_verdict(winner.root_hash,
+        honest_counted(&first_node, &winner.root_hash));
+    let reject = Verdict {
+        root_hash: loser.root_hash,
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Conflict, "a participant reported a conflict")),
+        counted: vec![CountedResponse {
+            view_hash: answers[0].1.views[0].view_hash,
+            party: answers[0].1.views[0].parties[0].clone(),
+            approve: false,
+        }],
+    };
+
+    let mut settled = Vec::new();
+    for state in [&mut first_node, &mut second_node] {
+        let w = state.on_verdict(&approve).expect("both nodes answered the first request");
+        let l = state.on_verdict(&reject).expect("and the second");
+        settled.push((w, l));
+    }
+
+    // The criterion: one commit, one reject, and the two nodes agree on which.
+    for (i, (w, l)) in settled.iter().enumerate() {
+        assert!(w.rejected.is_none(), "node {i} commits the first request: {:?}",
+            w.rejected.as_ref().map(|r| r.code));
+        assert_eq!(w.subtrees.len(), 1, "node {i} writes the first request's one top");
+        assert_eq!(l.rejected.as_ref().map(|r| r.code), Some(ReasonCode::Conflict),
+            "node {i} rejects the second under the verdict's own reason");
+        // **A control, and measured to be one.** The loser's single top failed
+        // check 8 in phase one, so its `passed` was already empty and this
+        // cannot fail: writing the passed subtrees even on a reject reddens four
+        // other tests in this file and leaves this one green. It stays because
+        // it states the intent, and the assertion above it is what has teeth.
+        assert!(l.subtrees.is_empty(), "node {i} writes nothing for the rejected request");
+    }
+    assert_eq!(settled[0].0.root_hash, settled[1].0.root_hash,
+        "both nodes committed the same transaction");
+    assert_eq!(settled[0].1.root_hash, settled[1].1.root_hash,
+        "and rejected the same one");
+}

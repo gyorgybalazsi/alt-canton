@@ -3,7 +3,7 @@ use altcanton_sync::SyncConfig;
 
 #[test]
 fn parses_listen() {
-    let c = SyncConfig::parse(["--listen", "127.0.0.1:50051", "--parties", "alice=p1"]
+    let c = SyncConfig::parse(["--listen", "127.0.0.1:50051", "--party-map", "alice=p1"]
         .into_iter().map(String::from)).unwrap();
     assert_eq!(c.listen, "127.0.0.1:50051");
 }
@@ -21,7 +21,7 @@ fn unknown_arg_errors() {
 
 #[test]
 fn the_four_settings_parse_with_their_defaults() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1,bob=p2"]
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1,bob=p2"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.deadline_offset, 20);
     assert_eq!(cfg.deadline_backstop_ms, 30_000);
@@ -37,7 +37,7 @@ fn the_four_settings_parse_with_their_defaults() {
 /// values are what tell the two flags apart.
 #[test]
 fn each_setting_takes_the_value_its_own_flag_carries() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
         "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.deadline_offset, 7);
@@ -51,7 +51,7 @@ fn each_setting_takes_the_value_its_own_flag_carries() {
 /// above would still pass, because none of them reads it.
 #[test]
 fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
         "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
     let m = cfg.mediator_config();
@@ -63,15 +63,15 @@ fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
 
 #[test]
 fn a_mediator_name_colliding_with_a_participant_is_refused() {
-    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
         "--mediator", "p1"].map(String::from)).unwrap_err();
     assert!(err.contains("p1"), "{err}");
 }
 
 #[test]
-fn parties_are_required() {
+fn the_party_map_is_required() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000"].map(String::from)).unwrap_err();
-    assert!(err.contains("--parties"), "{err}");
+    assert!(err.contains("--party-map"), "{err}");
 }
 
 /// `sequencer.rs`'s `SYNCHRONIZER` constant is the `node` field every sequencer
@@ -81,7 +81,7 @@ fn parties_are_required() {
 /// event stream and not about delivery.
 #[test]
 fn the_reserved_synchronizer_identifier_is_refused() {
-    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--parties", "alice=p1",
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
         "--mediator", "synchronizer"].map(String::from)).unwrap_err();
     assert!(err.contains("synchronizer"), "{err}");
 }

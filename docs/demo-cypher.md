@@ -26,8 +26,15 @@ Handy queries for exploring the graph the demo produces. Run `just demo-layer2-u
   like `other`, so a real property looks like `` arg.other ``) so it can never collide with the node's
   structural properties.
 - `(:Fetched   {offset})` — a fetch action.
-- `(:Transaction {offset, seed})` — one committed transaction. `seed` is the submitter-supplied seed
-  (`Seed::ZERO` in this demo) folded into every contract id minted by the transaction.
+- `(:Transaction {offset, root_hash})` — one applied transaction, as this participant saw it.
+  `root_hash` is §6.6's transaction identity, the same value at every participant. **Layer 1 and
+  2's own `Transaction` node carries `seed` instead**, and §19's tenth point keeps the two shapes
+  apart deliberately: this node's writer never learns the submission seed. `seed` is the
+  submitter-supplied seed (`Seed::ZERO` in this demo) folded into every contract id minted by the
+  transaction.
+  `offset` is the sequence at which **this participant applied** the transaction, which on the
+  confirmation path is the verdict's sequence and not the request's. `root_hash` is the identity
+  that is the same at every participant, and the one to join on.
 - `(:Party {party_id})` — a party (`"alice"`, `"bob"`).
 
 **What a payload property holds**
@@ -67,7 +74,8 @@ destroyed rather than merely overwritten.
 
 **Relationships**
 - `(:Party)-[:REQUESTED]->(:Transaction)` — submitters.
-- `(:Transaction)-[:ACTION {index}]->(event)` — root actions of a transaction.
+- `(:Transaction)-[:ACTION {index}]->(event)` — root actions of a transaction. **`index` means
+  two different things on the two write paths**; see the note under "Two edge types" below.
 - `(event)-[:CONSEQUENCE {index}]->(event)` — the transaction tree (parent → child).
 - `(:Exercised|:Fetched)-[:TARGET]->(:Created)` — the contract acted on.
 - `(:Exercised)-[:CONSUMES]->(:Created)` — archival (only for a consuming exercise).
@@ -301,9 +309,15 @@ a transaction stores no node for it, so counting these nodes counts what a parti
 Two edge types carry the tree, and they mean different things:
 
 - `ACTION` points at a **root of the pruned sub-forest** — a witnessed event whose parent this
-  participant did not witness. Its `index` is the action's preorder position in the *original*
-  transaction. Pruning never renumbers it, so an `index` of 1 on a lone root tells you the
-  participant is holding a nested action whose parent it never saw.
+  participant did not witness. **`index` means two different things on the two write paths, and
+  decision 5 of the B2 plan is why.** On the Layer 1 and 2 path it is the action's preorder
+  position in the *original* transaction, and pruning does not renumber it — so an `index` of 1 on
+  a lone root tells you the participant is holding a nested action whose parent it never saw. On
+  the participant's confirmation path it is the position in **this participant's own applied
+  forest**: `apply_views` reassembles the views that passed into a synthetic transaction, and the
+  wire carries no transaction-wide index for it to recover — a `CoreAction` has core-local
+  `parent_index` and `parent_position` only. **So two participants may write different indices for
+  one action.**
 - `CONSEQUENCE` joins two events **the participant witnessed both of**.
 
 ```cypher
