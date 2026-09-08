@@ -69,8 +69,6 @@ use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-const LAST_SEQ: i64 = 4;
-
 /// §13's party map, and the name the informee tree is addressed to. The
 /// synchronizer and both participants read these same two constants. A
 /// submitter that spells the mediator differently from the synchronizer
@@ -83,6 +81,14 @@ const MEDIATOR: &str = "mediator";
 /// participant's store afterward.
 struct Scenario {
     contracts: Vec<(&'static str, String)>,
+    /// The sequence of the last verdict this scenario drew. **Read from the
+    /// last response rather than written as a constant**: under the
+    /// confirmation path a request costs three sequences, not one, so the last
+    /// sequence moves with the scenario. A constant went stale at the flip —
+    /// it still said 4 while the last verdict landed at 14 — and `wait_for`
+    /// then returned during the second transaction, letting `describe` print
+    /// bob's store before bob had applied the rest.
+    last_seq: i64,
 }
 
 fn wasm_path() -> String {
@@ -249,6 +255,9 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             (Private::NAME, private),
             (Revealed::NAME, revealed),
         ],
+        // The last response's verdict is the last sequence either participant
+        // has to apply, so it is what `wait_for` waits for.
+        last_seq: resp.verdict_sequence as i64,
     })
 }
 
@@ -712,8 +721,8 @@ async fn main() -> Result<(), BoxError> {
     let mut alice_submitter = SubmissionClient::connect(alice_submission_addr).await?;
     let scenario = scenario(&mut alice_submitter, &alice_store).await?;
 
-    wait_for(&alice_store, "alice", LAST_SEQ).await?;
-    wait_for(&bob_store, "bob", LAST_SEQ).await?;
+    wait_for(&alice_store, "alice", scenario.last_seq).await?;
+    wait_for(&bob_store, "bob", scenario.last_seq).await?;
 
     describe(&alice_store, "alice", &scenario.contracts).await?;
     describe(&bob_store, "bob", &scenario.contracts).await?;

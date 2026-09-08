@@ -31,6 +31,14 @@ impl Topology {
     /// Parse `alice=p1,bob=p2`. **The error names the pair and never a flag**:
     /// the synchronizer and the participant both read this map, and they spell
     /// their flags differently, so each caller prefixes its own name.
+    ///
+    /// **Neither half may be empty, and the failure it prevents is silent.** A
+    /// submitter resolves a recipient through this map and addresses one
+    /// envelope to the name it reads. No subscriber registers under `""`, and
+    /// `addressed_to` treats an empty *recipient list* as a broadcast rather
+    /// than an empty *name*, so `alice=` sends alice's view to nobody and the
+    /// transaction only ends at the mediator's deadline. `=p1` is the same
+    /// fault seen from the other side: an informee named `""`.
     pub fn parse(spec: &str) -> Result<Topology, String> {
         let pairs: Result<Vec<(PartyId, String)>, String> = spec
             .split(',')
@@ -38,6 +46,12 @@ impl Topology {
                 let (party, participant) = pair
                     .split_once('=')
                     .ok_or_else(|| format!("expected party=participant, got: {pair}"))?;
+                if party.is_empty() {
+                    return Err(format!("the party is empty in pair: {pair}"));
+                }
+                if participant.is_empty() {
+                    return Err(format!("the participant is empty in pair: {pair}"));
+                }
                 Ok((PartyId(party.to_string()), participant.to_string()))
             })
             .collect();
@@ -119,6 +133,23 @@ mod tests {
     fn parse_refuses_a_pair_with_no_equals_sign() {
         let err = Topology::parse("alice=p1,bob").unwrap_err();
         assert!(err.contains("bob"), "{err}");
+    }
+
+    /// A participant named `""` is addressable by nobody, so the envelope a
+    /// submitter builds from it reaches nobody and the transaction ends at the
+    /// mediator's deadline with nothing saying why. The parser refuses it here
+    /// instead, where the message can name the pair.
+    #[test]
+    fn parse_refuses_a_pair_whose_participant_is_empty() {
+        let err = Topology::parse("alice=p1,bob=").unwrap_err();
+        assert!(err.contains("bob="), "{err}");
+    }
+
+    /// The same fault seen from the other side: an informee named `""`.
+    #[test]
+    fn parse_refuses_a_pair_whose_party_is_empty() {
+        let err = Topology::parse("=p1").unwrap_err();
+        assert!(err.contains("=p1"), "{err}");
     }
 
     /// The sequence is ignored deliberately, and this says so. The day a

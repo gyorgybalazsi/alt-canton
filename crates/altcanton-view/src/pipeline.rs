@@ -208,24 +208,6 @@ pub async fn apply_sequenced(
     Ok(ApplyOutcome::Applied)
 }
 
-/// §11's write half. The views that passed this participant's own checks,
-/// reassembled into subtrees and written as one `Transaction` node carrying
-/// the root hash.
-///
-/// **There is no projection step, and that is not an omission.** §6.5 delivers
-/// a maximal view to a participant hosting one of its informees, and
-/// `walk_indexed`'s ancestor rule makes every action below it witnessed by
-/// that same party. `apply_sequenced` projects because it receives the whole
-/// transaction; this receives only its own subtrees.
-///
-/// **Layer 1's gates still run.** Check 4 ran at confirmation time against the
-/// store as it was then, and a verdict arrives later. The payload gates run
-/// here for the reason `check_payloads` gives: left to the write path they
-/// surface as store errors, and a store error stops the node.
-///
-/// `discarded` is how many views this participant's checks rejected. An empty
-/// `subtrees` with a positive `discarded` writes nothing and still advances
-/// the watermark: it was delivered, it just held nothing to apply.
 /// The committed contracts an envelope's views reference, prefetched into a
 /// `SnapshotStore` the recipient's checks can read.
 ///
@@ -252,6 +234,24 @@ pub async fn snapshot_for_subtrees(
     store.snapshot_for(&referenced_existing(&shell)).await
 }
 
+/// §11's write half. The views that passed this participant's own checks,
+/// reassembled into subtrees and written as one `Transaction` node carrying
+/// the root hash.
+///
+/// **There is no projection step, and that is not an omission.** §6.5 delivers
+/// a maximal view to a participant hosting one of its informees, and
+/// `walk_indexed`'s ancestor rule makes every action below it witnessed by
+/// that same party. `apply_sequenced` projects because it receives the whole
+/// transaction; this receives only its own subtrees.
+///
+/// **Layer 1's gates still run.** Check 4 ran at confirmation time against the
+/// store as it was then, and a verdict arrives later. The payload gates run
+/// here for the reason `check_payloads` gives: left to the write path they
+/// surface as store errors, and a store error stops the node.
+///
+/// `discarded` is how many views this participant's checks rejected. An empty
+/// `subtrees` with a positive `discarded` writes nothing and still advances
+/// the watermark: it was delivered, it just held nothing to apply.
 pub async fn apply_views(
     store: &ParticipantStore,
     seq: u64,
