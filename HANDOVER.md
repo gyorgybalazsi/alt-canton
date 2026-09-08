@@ -6,13 +6,19 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It executed Tasks 8, 9 and 10 of the B2 plan. All ten tasks are done, and the branch is
-green.** `feature/3d-b2-the-flip`, ten commits over `main` at `76b1a43`.
+**It executed Tasks 8, 9 and 10 of the B2 plan, then took a code review's fixes. All ten tasks
+are done and the branch is green.** `feature/3d-b2-the-flip`, eleven commits over `main` at
+`76b1a43`.
 
 - `4c8d3a5` — Task 8. The verdict audit, the rekeyed outcome broadcast, and a mediator in three
   test harnesses. **This is the commit that closes the red window Task 5 opened.**
 - `81ecb8f` — Task 9. The demo runs the mediator, and §15's second criterion gets a test.
 - `71aea39` — Task 10, first half. `tests/privacy.rs`, and §19 point 16's rename.
+- `3c5f0ab` — a review's three fixes. See "What a review found" below.
+
+**Every `§N` in this file, in the code comments and in the PR body names the design spec**,
+`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
+`## 1.` to `## 20.`. **`Task N` names the plan**, which has no §-numbered sections.
 
 ## Where to start
 
@@ -21,10 +27,11 @@ owed.** The §15 table below is what the PR body needs.
 
 ## Measured state, each number with its commit
 
-- **638 tests in six groups, 0 failed**, measured at `71aea39` plus the uncommitted changelog
-  and handover: **495, 83, 18, 28, 6, 8**. Each group ran as its own command with `docker rm -f`
-  between. The child-binary check is empty — no result line carries a non-zero filtered count.
-  The previous baseline was 591, carried from `010765a`.
+- **640 tests in six groups, 0 failed**, measured at `3c5f0ab`: **497, 83, 18, 28, 6, 8**. Each
+  group ran as its own command with `docker rm -f` between. The child-binary check is empty — no
+  result line carries a non-zero filtered count. The previous baseline was 591, carried from
+  `010765a`; the reading before the review's fixes was 638 at `71aea39`, and the two new
+  `Topology::parse` tests are the difference.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, and
   `cargo clippy -p altcanton-sync -- -D warnings` exits 0. This branch adds no location.
 - **`cargo check --workspace --all-targets` exits 0 with zero warnings.**
@@ -117,12 +124,47 @@ closes each already have a home: #105 (a verdict broadcasts party names), the lo
 informee tree holds for ever, the mediator identifier configured twice with nothing comparing
 the two, and #106.
 
+## What a review found, 2026-09-08
+
+**Five findings over the whole branch. Three are fixed in `3c5f0ab`; two are dispositioned.** The
+reviewer traced the two-phase machinery — the verdict/request discriminator, the lock registry's
+take/release symmetry, the verdict-to-view index alignment `on_envelope` and `tolerated_inputs`
+share, the watermark across the new trailing `skip`, and the mediator's `counted` against
+`audit_verdict` — and found no correctness defect in it.
+
+1. **The demo's `LAST_SEQ` went stale at the flip.** It said 4 while the last verdict lands at 14,
+   so `wait_for` returned during the second transaction and bob's store could be printed before
+   bob had applied the rest. **The run that measured this branch was correct only by luck** —
+   alice's `describe` gave bob time to catch up. `Scenario` now carries the last response's
+   `verdict_sequence`.
+2. **`Topology::parse` accepted an empty half.** `alice=` yields a participant named `""`, and
+   `addressed_to` treats an empty *recipient list* as a broadcast but an empty *name* as one
+   nobody matches — so the view reached nobody and the transaction ended at the mediator's
+   deadline with nothing saying why. Both halves are refused now.
+3. **A doc block sat on the wrong function**, leaving `apply_views` undocumented.
+4. **`--component` with neither `--listen` nor `--store-uri` is silently ignored.** Not fixed. The
+   gap is wider than the finding: `main.rs` puts every meaningful path inside
+   `if let Some(uri) = cfg.store_uri`, and `--listen` already requires `--store-uri`, so a node
+   with no store does nothing at all. The pilot chose issue **#115** over a narrow CLI rule.
+5. **A refused confirmation response is logged and dropped after locks are taken.** Not fixed, and
+   read as intended: it self-heals through the mediator's deadline, and stopping the node is worse.
+
+**Two things the review itself got wrong, both caught by measuring.** It said the fix adds *three*
+`Topology` tests and quoted 641; the diff adds **two**, and the measured group 1 is **497** against
+a 495 baseline, so the total is **640**. And its own group-1 run was **killed at its `gtimeout`
+bound** rather than completed, so no count from it was evidence either way — it said so itself.
+
+**A machine fact worth keeping: macOS Gatekeeper scans every freshly linked test binary**, stalling
+it in `dyld`, and that is why runs here die at their bound looking like hangs in different crates.
+`wire_smoke` timed out at 120 s on first exec and finished in 0.00 s on the second, same binary.
+Check `docker ps -a` first; if it is empty, this is the cause.
+
 ## Loose ends
 
 - **`altcanton-view`'s `a_rejection_names_the_gate_that_fired` is flaky, and the cause is not
   established.** Untouched this session. It passed in group 4. Do not manufacture a fix for it.
-- **The changelog and this file are the only uncommitted changes.** Commit them, push, and open
-  the PR.
+- **PR #111 is open and ready for review**, retitled and rewritten for the whole of B2. The branch
+  already carried a draft PR from the part-one session, and GitHub allows only one per branch.
 
 **`just sabotage` produces the table below. Re-run it whenever you add a test; do not edit a
 cell.** Regenerated 2026-09-07 and byte-identical to the table this branch inherited.
