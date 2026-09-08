@@ -169,6 +169,81 @@ fn recompute(v: &InformeeView) -> Hash {
     }, &v.subview_hashes)
 }
 
+/// §6.5's addressing, recomputed over the informee tree. **It must equal
+/// `envelope_for`'s selection for the same party set**, because §11's audit
+/// check 2 quantifies over every view a recipient received; a narrower map drops
+/// counted entries the audit requires and every transaction then rejects with
+/// `verdict_evidence`. `the_mediators_recipient_map_is_the_submitters_own_addressing`
+/// is what holds the two together.
+///
+/// **Every view in the tree is reachable from a root**, so this walk sees the
+/// same views `awaited` does. `check_tree`'s check 3 refuses a tree whose
+/// declared roots are not exactly the views nobody claims, check 2 gives a
+/// claimed view one parent, and a claim cycle would be a hash cycle because
+/// check 1 recomputes each hash from its own `subview_hashes`. Nothing checks
+/// acyclicity and nothing needs to.
+fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
+    -> BTreeMap<String, BTreeSet<Hash>>
+{
+    // Step one: each participant's parties, over every informee of every view,
+    // plain as well as confirming. A plain informee receives an envelope and
+    // records a `Pending`, so it needs the verdict to release it. This is
+    // `altcanton_participant::request::confirmation_request`'s own grouping.
+    let mut parties: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    for v in &tree.views {
+        for inf in &v.informees {
+            match topo.hosts(&inf.party, seq) {
+                Some(host) => {
+                    parties.entry(host.to_string()).or_default().insert(inf.party.clone());
+                }
+                // No participant hosts it, so the skip strands nobody. The
+                // warning says this mediator's map and the submitter's
+                // disagree, which is the fault worth reporting. It names the
+                // view and never the party: §10's rule.
+                None => tracing::warn!(node = %node, seq = seq, view_hash = %v.view_hash,
+                    "an informee of this view resolves to no participant"),
+            }
+        }
+    }
+
+    // Step two: each participant's views, by `collect_tops`'s rule. A view whose
+    // informees meet the parties contributes its whole subtree and the walk
+    // stops there; one that does not, the walk descends past.
+    let by_hash: BTreeMap<Hash, &InformeeView> =
+        tree.views.iter().map(|v| (v.view_hash, v)).collect();
+    let mut out = BTreeMap::new();
+    for (participant, ps) in parties {
+        let mut views = BTreeSet::new();
+        for root in &tree.root_view_hashes {
+            collect_addressed(*root, &by_hash, &ps, &mut views);
+        }
+        out.insert(participant, views);
+    }
+    out
+}
+
+fn collect_addressed(h: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
+    parties: &BTreeSet<PartyId>, out: &mut BTreeSet<Hash>)
+{
+    // `check_tree` puts every named hash in the tree, so this reads
+    // attacker-influenced data that has already been checked. Returning rather
+    // than unwrapping keeps that true if the order of the two ever changes.
+    let Some(v) = by_hash.get(&h) else { return };
+    if v.informees.iter().any(|i| parties.contains(&i.party)) {
+        collect_subtree(h, by_hash, out);
+        return;
+    }
+    for s in &v.subview_hashes { collect_addressed(*s, by_hash, parties, out); }
+}
+
+fn collect_subtree(h: Hash, by_hash: &BTreeMap<Hash, &InformeeView>, out: &mut BTreeSet<Hash>) {
+    let Some(v) = by_hash.get(&h) else { return };
+    // Also the recursion's own floor. A hash cycle is infeasible, and this does
+    // not rely on that being true.
+    if !out.insert(h) { return; }
+    for s in &v.subview_hashes { collect_subtree(*s, by_hash, out); }
+}
+
 pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse, Verdict,
     ViewResponse};
 
@@ -204,6 +279,12 @@ pub struct Aggregator {
     /// Per view, the confirming parties not yet counted. Shrinks as responses
     /// are counted; empty across every view is what settles an approval.
     awaited: BTreeMap<Hash, BTreeSet<PartyId>>,
+    /// Per participant, every view hash that participant received. **Not the
+    /// views it is an informee of:** `collect_tops`
+    /// (`altcanton-validation/src/spine.rs`) addresses a maximal view with its
+    /// whole subtree, so a recipient holds subviews it is no informee of, and
+    /// §11's audit check 2 quantifies over all of them. Fixed at `start`.
+    recipients: BTreeMap<String, BTreeSet<Hash>>,
     answered: BTreeSet<(Hash, PartyId)>,
     counted: Vec<CountedResponse>,
     verdict: Option<Verdict>,
@@ -226,9 +307,10 @@ impl Aggregator {
     /// guard it runs — parent commitments, root membership, answerability —
     /// never ran either. Answerability includes the hosting check, so skipping
     /// it also admits an `awaited` party no response can ever remove.
-    pub fn start(node: impl Into<String>, tree: &InformeeTree, seq: u64, offset: u64,
-        now: u64, backstop: u64) -> Aggregator
+    pub fn start(node: impl Into<String>, tree: &InformeeTree, topo: &Topology, seq: u64,
+        offset: u64, now: u64, backstop: u64) -> Aggregator
     {
+        let node = node.into();
         let mut confirming = BTreeMap::new();
         for v in &tree.views {
             let parties: BTreeSet<PartyId> = v.informees.iter()
@@ -236,19 +318,25 @@ impl Aggregator {
             confirming.insert(v.view_hash, parties);
         }
         let awaited = confirming.clone();
+        let recipients = recipient_views(tree, topo, seq, &node);
         Aggregator {
-            node: node.into(),
+            node,
             root_hash: tree.root_hash,
             seq,
             deadline_seq: seq.saturating_add(offset),
             deadline_at: now.saturating_add(backstop),
             confirming,
             awaited,
+            recipients,
             answered: BTreeSet::new(),
             counted: Vec::new(),
             verdict: None,
         }
     }
+
+    /// Per participant, the views it received. `settle_finished` reads it to
+    /// address the verdict and to narrow each recipient's body.
+    pub fn recipients(&self) -> &BTreeMap<String, BTreeSet<Hash>> { &self.recipients }
 
     /// The sequence this request was assigned. §10 reads topology as of this
     /// one, and `hosts` takes it on every call.
@@ -515,8 +603,9 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
             root_hash = %tree.root_hash, views = tree.views.len(), "aggregating");
-        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree, msg.sequence,
-            cfg.deadline_offset, now_ms(), cfg.deadline_backstop_ms));
+        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree,
+            &cfg.parties, msg.sequence, cfg.deadline_offset, now_ms(),
+            cfg.deadline_backstop_ms));
         return;
     }
     match decode_confirmation_response_bytes(payload, &msg.sender) {
