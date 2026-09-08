@@ -27,8 +27,11 @@ closes issue #105.
 - One verdict is one sequenced batch. The mediator calls `SequencerHandle::submit` once per
   verdict, whatever the recipient count, so no two recipients see the verdict at different
   sequences.
-- The mediator reads topology at the request's own sequence, never a later one. That is the rule
-  `Aggregator::start` already follows for `confirming`.
+- The mediator reads topology at the request's own sequence, never a later one — it passes
+  `self.seq` to every `hosts` call. **This is a rule the code follows, not a behaviour it gets:**
+  `Topology::hosts` ignores its `_seq` argument today (`topology.rs:27`), and issue #110 carries
+  what a topology ledger would cost. Passing the request's sequence is what makes the rule true the
+  day #110 lands.
 - The mediator's per-participant view selection must equal `envelope_for`'s for the same views and
   the same party set — every hash, in both directions. A selection that is merely a subset drops
   counted entries audit check 2 requires, and every transaction then rejects with
@@ -101,6 +104,19 @@ verdict approves — reads the whole list today.
 recipients: BTreeMap<String, BTreeSet<Hash>>,
 ```
 
+**`Aggregator::start` must gain a `&Topology` parameter to build it.** Its signature at
+`mediator.rs:229` is `start(node, tree, seq, offset, now, backstop)` and carries no topology today;
+`on_response` is the only method that takes one. The new signature is:
+
+```rust
+pub fn start(node: impl Into<String>, tree: &InformeeTree, topo: &Topology, seq: u64,
+    offset: u64, now: u64, backstop: u64) -> Aggregator
+```
+
+Three call sites move: `mediator.rs:516`, which passes `&cfg.parties`; `mediator_events.rs:129`;
+and the `agg()` helper at `mediator_aggregation.rs:61`, which 21 tests in that file call and which
+has no topology of its own to pass. Giving `agg()` a fixture topology is part of the work.
+
 It is built in two steps, and both mirror what the submitter already does.
 
 **Step one, each participant's parties.** For every informee of every view in the tree,
@@ -108,6 +124,11 @@ It is built in two steps, and both mirror what the submitter already does.
 `request.rs:141` line for line. **A party the map cannot place is skipped, with one warning.** No
 participant hosts it, so the skip strands nobody; the warning says the mediator's map and the
 submitter's disagree, which is the fault worth reporting.
+
+**Do not use `Topology::parties_of` here.** It returns every party the map assigns a participant
+(`topology.rs:70`), not the ones this transaction names. The two give the same `meets` result, and
+step one is still the set to use: it is what `request.rs` builds, so production and the agreement
+test then read the same input.
 
 **Step two, each participant's views.** Walk the tree from `root_view_hashes`. A view whose
 informee list meets that participant's parties contributes its own hash and every hash in its
@@ -122,6 +143,16 @@ entries audit check 2 requires, and **every transaction then rejects with `verdi
 disposition is a test that runs both over the same views and asserts the same hash set, listed
 under Testing. Sharing one function is not available: `envelope_for` takes `&[View]` and the
 mediator holds an `InformeeTree`, which is the whole point of §4's fourth rule.
+
+**The walk reaches every view the aggregation awaits, and check 3 is why.** `confirming` and
+`awaited` are built over `tree.views`, all of them; `recipients` is built by walking down from
+`root_view_hashes`. The two cover the same views only if no view in the tree is unreachable from a
+root. `check_tree`'s check 3 refuses a tree whose declared roots are not exactly the views nobody
+claims, so an orphan is rejected outright. Every other view is claimed, check 2 gives it at most
+one parent, and following parents upward terminates at an unclaimed view unless the claims form a
+cycle. **A cycle is a hash cycle**, because check 1 recomputes each view's hash from its own
+`subview_hashes`, so a view would have to commit to a hash that commits to it. Nothing checks
+acyclicity, and nothing needs to.
 
 **Plain informees must be in this map.** `ApplyState::on_envelope`
 (`crates/altcanton-participant/src/apply.rs:72`) records a `Pending` and calls `locks.take` for any
@@ -208,6 +239,18 @@ reject_view_hash: p.reject_view_hash.as_ref().map(|b| hash_of(b)).transpose()?,
 `optional bytes` rather than plain `bytes`, because an approve verdict has no rejecting view, and
 `hash_of` refuses anything that is not 32 bytes.
 
+**This is measured, not assumed.** No scalar field in the repository's four `.proto` files used the
+`optional` keyword before, so the generated shape was an assertion. Adding the field to
+`confirmation.proto` and building `altcanton-proto` at `462f19b`, under prost 0.14 with the
+vendored protoc, generated:
+
+```rust
+#[prost(bytes = "vec", optional, tag = "5")]
+pub reject_view_hash: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+```
+
+The probe was reverted. Measured 2026-09-08 on Darwin 25.5.0 arm64.
+
 ### 4. Nothing changes in `audit_verdict`
 
 Checks 2 and 3 already quantify over what the recipient holds. Check 1 narrows to the same set,
@@ -276,14 +319,20 @@ Every count below is a claim to measure, not to assume. The suite runs in the si
    view hash, and a timeout settles with `reject_view_hash: None`.
 6. **The agreement test**, in `crates/altcanton-sync/tests/mediator_aggregation.rs`. Over a tree of
    at least three levels whose informees differ per level, and for every participant in it, the
-   aggregator's `recipients[P]` equals the hashes of every view in `envelope_for(views, submitters,
-   parties_of(P))`. This is the disposition for section 1's duplicated selection, and it is the
-   test that fails when either side moves.
+   aggregator's `recipients[P]` equals the hashes of every view in
+   `envelope_for(views, submitters, S)`, where `S` is the set `request.rs:141` builds for `P` — the
+   informee parties this transaction names that topology hosts on `P`, **not** `parties_of(P)`.
+   This is the disposition for section 1's duplicated selection, and it is the test that fails when
+   either side moves.
 7. `crates/altcanton-participant/tests/two_phase.rs` — a narrowed verdict passes `audit_verdict`
    for the recipient it was narrowed to. It catches a `narrow` that dropped an entry check 2 or
    check 3 needs.
 8. `crates/altcanton-participant/tests/two_phase.rs` — a plain informee's participant settles on
-   the addressed verdict. It is the test the fourth sabotage below must turn red.
+   the addressed verdict. It is the test the fifth sabotage below must turn red. **The fixture does
+   not exist:** `Role::Plain` appears in no test under `crates/altcanton-participant`, only in
+   `crates/altcanton-sync/tests/mediator_tree.rs`. This test needs a new two-participant fixture
+   where one participant is a plain informee and no more, so the plan must size it as a fixture
+   rather than as an assertion.
 9. `crates/altcanton-proto/tests/confirmation_wire.rs` — a `Verdict` round trip whose
    `reject_view_hash` is `Some`, beside the existing `None` fixture. **Both states, per the fixture
    rule in `CLAUDE.md`:** a `None`-only fixture is what a dropped field decodes to, so it proves
