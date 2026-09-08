@@ -327,7 +327,7 @@ impl Aggregator {
                 // unchanged — must expect a participant's later entries in a
                 // rejected batch to be legitimately absent, not treat their
                 // absence as a dropped or altered response.
-                self.settle(false, entry.reason.clone());
+                self.settle(false, entry.reason.clone(), Some(entry.view_hash));
                 return ignored;
             }
             if let Some(set) = self.awaited.get_mut(&entry.view_hash) {
@@ -338,7 +338,7 @@ impl Aggregator {
         // awaited anything (a tree with no views, which `check_tree` should
         // have already rejected) must not settle an approve here too.
         if !self.awaited.is_empty() && self.awaited.values().all(|s| s.is_empty()) {
-            self.settle(true, None);
+            self.settle(true, None, None);
         }
         ignored
     }
@@ -347,7 +347,7 @@ impl Aggregator {
     pub fn on_sequence(&mut self, seq: u64) {
         if self.verdict.is_none() && seq >= self.deadline_seq {
             self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
-                format!("no verdict by sequence {}", self.deadline_seq))));
+                format!("no verdict by sequence {}", self.deadline_seq))), None);
         }
     }
 
@@ -356,13 +356,15 @@ impl Aggregator {
     pub fn on_clock(&mut self, now: u64) {
         if self.verdict.is_none() && now >= self.deadline_at {
             self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
-                format!("no verdict by time {}", self.deadline_at))));
+                format!("no verdict by time {}", self.deadline_at))), None);
         }
     }
 
-    fn settle(&mut self, approve: bool, reason: Option<ViewRejection>) {
-        self.verdict = Some(Verdict {
-            root_hash: self.root_hash, approve, reason, counted: self.counted.clone() });
+    fn settle(&mut self, approve: bool, reason: Option<ViewRejection>,
+        reject_view_hash: Option<Hash>)
+    {
+        self.verdict = Some(Verdict { root_hash: self.root_hash, approve, reason,
+            counted: self.counted.clone(), reject_view_hash });
     }
 
     /// Every event carries `node` as a field of its own, at every level. A span
@@ -508,7 +510,7 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
             submit_verdict(handle, cfg, &Verdict { root_hash: tree.root_hash, approve: false,
-                reason: Some(rejection), counted: Vec::new() }).await;
+                reason: Some(rejection), counted: Vec::new(), reject_view_hash: None }).await;
             return;
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,

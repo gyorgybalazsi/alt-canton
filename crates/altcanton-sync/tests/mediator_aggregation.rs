@@ -387,3 +387,31 @@ fn an_aggregator_with_no_views_never_approves_and_times_out() {
     assert_eq!(a.verdict().unwrap().reason.as_ref().unwrap().code, ReasonCode::Timeout,
         "the safe failure for a tree with nothing to await is a timeout reject");
 }
+
+/// §7.1's per-recipient narrowing gates a participant's reject detail on this
+/// field. A verdict that did not carry it would hand the detail to every
+/// recipient, because `narrow` would have nothing to compare against.
+#[test]
+fn a_rejecting_answer_names_its_view_in_the_verdict() {
+    let t = tree();
+    let (root, v0) = (t.root_hash, t.views[0].view_hash);
+    let mut a = agg(&t);
+    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
+    let v = a.verdict().expect("one rejection settles the verdict");
+    assert!(!v.approve, "{v:?}");
+    assert_eq!(v.reject_view_hash, Some(v0));
+}
+
+/// A deadline is the mediator's own rejection and it names no view. `narrow`
+/// then keeps the detail for every recipient, which is safe because §10 forbids
+/// a mediator-authored detail from naming a party.
+#[test]
+fn a_timeout_verdict_names_no_view() {
+    let t = tree();
+    let mut a = agg(&t);
+    // `agg` starts at sequence 10 with an offset of 5, so 15 is the deadline.
+    a.on_sequence(15);
+    let v = a.verdict().expect("the sequence deadline settles the verdict");
+    assert!(!v.approve, "{v:?}");
+    assert_eq!(v.reject_view_hash, None);
+}

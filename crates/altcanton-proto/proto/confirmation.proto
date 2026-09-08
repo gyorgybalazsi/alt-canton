@@ -79,7 +79,8 @@ message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views 
 message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
                                bool approve = 3; RejectReason reason = 4; }
 message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
-                               repeated CountedResponse counted = 4; }
+                               repeated CountedResponse counted = 4;
+                               optional bytes reject_view_hash = 5; }
 message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
 // The code is spec 7.2's closed set, so the mediator can aggregate on it. The
 // detail is free text and is never parsed: it is attacker-influenced.

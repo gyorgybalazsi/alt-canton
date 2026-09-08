@@ -48,4 +48,10 @@ pub struct Verdict {
     pub approve: bool,
     pub reason: Option<ViewRejection>,
     pub counted: Vec<CountedResponse>,
+    /// The view whose rejecting answer settled this verdict. `None` on an
+    /// approve, and `None` for a rejection the mediator authored itself — a
+    /// deadline, or a tree that failed §10's shape checks. §7.1's per-recipient
+    /// narrowing gates the reason's detail on it: a recipient that did not
+    /// receive this view reads the reason code with an empty detail.
+    pub reject_view_hash: Option<Hash>,
 }

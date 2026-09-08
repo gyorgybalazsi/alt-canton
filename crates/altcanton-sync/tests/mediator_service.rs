@@ -303,6 +303,9 @@ async fn a_silent_network_times_out_on_the_wall_clock() {
     assert!(!verdict.approve, "{verdict:?}");
     assert_eq!(verdict.reason.as_ref().unwrap().code, ReasonCode::Timeout);
     assert_eq!(verdict.root_hash, tree.root_hash);
+    // `on_clock` is the third path into `settle`, and it names no view: a
+    // deadline is the mediator's own rejection, not a participant's.
+    assert_eq!(verdict.reject_view_hash, None);
 }
 
 /// §16, and the gap §20 carries. A tree addressed to a name the mediator does

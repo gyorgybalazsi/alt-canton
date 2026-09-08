@@ -394,7 +394,7 @@ fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
 }
 
 fn approve_verdict(root: Hash, counted: Vec<CountedResponse>) -> Verdict {
-    Verdict { root_hash: root, approve: true, reason: None, counted }
+    Verdict { root_hash: root, approve: true, reason: None, counted, reject_view_hash: None }
 }
 
 /// §18.4's fourth item, and check 3. A response that never reached the mediator,
@@ -518,6 +518,7 @@ fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() {
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::ContractId, "a view failed its checks")),
         counted,
+        reject_view_hash: None,
     };
 
     let settled = state.on_verdict(&verdict).expect("this root was pending");
@@ -635,6 +636,7 @@ fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
             party: answers[0].1.views[0].parties[0].clone(),
             approve: false,
         }],
+        reject_view_hash: None,
     };
 
     let mut settled = Vec::new();

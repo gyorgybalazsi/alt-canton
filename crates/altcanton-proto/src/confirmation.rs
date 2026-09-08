@@ -402,6 +402,7 @@ pub fn encode_verdict(v: &Verdict) -> conf::Verdict {
         approve: v.approve,
         reason: v.reason.as_ref().map(reject_reason),
         counted: v.counted.iter().map(counted_response).collect(),
+        reject_view_hash: v.reject_view_hash.map(h),
     }
 }
 
@@ -411,6 +412,7 @@ pub fn decode_verdict(p: &conf::Verdict) -> Result<Verdict, CodecError> {
         approve: p.approve,
         reason: p.reason.as_ref().map(reject_reason_of).transpose()?,
         counted: p.counted.iter().map(counted_response_of).collect::<Result<_, _>>()?,
+        reject_view_hash: p.reject_view_hash.as_ref().map(|b| hash_of(b)).transpose()?,
     })
 }
 
