@@ -164,12 +164,12 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
     // below would mean the loop ran zero times.
     assert_eq!(pending.confirming_by_view.len(), 2,
         "p1 received both views, and check 2 quantifies over both");
-    // Task 5 widens this to `Result<Vec<Hash>, ViewRejection>`, whose `Ok`
-    // payload is the views the verdict did not credit, and rewrites this line
-    // to `Ok(Vec::new())`. An empty vec is what "the mediator addressed exactly
-    // what the submitter sent" looks like.
-    assert_eq!(audit_verdict(&verdict, &pending), Ok(()),
-        "the body the mediator addressed p1 must satisfy p1's own audit");
+    // The `Ok` payload is the views the verdict did not credit. An empty vec is
+    // what "the mediator addressed exactly what the submitter sent" looks like,
+    // and it is the half of this assertion that pins the two selections
+    // agreeing rather than merely not rejecting.
+    assert_eq!(audit_verdict(&verdict, &pending), Ok(Vec::new()),
+        "the body the mediator addressed p1 must satisfy p1's own audit, omitting nothing");
 }
 
 /// **A plain informee is a recipient.** It receives an envelope, records a

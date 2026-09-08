@@ -451,16 +451,24 @@ fn a_verdict_that_approves_while_a_counted_entry_rejects_is_rejected() {
 /// **It hosts bob alone, and the omitted party is alice.** That is what makes
 /// this test about check 2 rather than check 3: alice's answers are not among
 /// this participant's own, so check 3 never reads the entry that is missing.
+///
+/// **The verdict still credits the view, and that is what keeps this about
+/// check 2.** Design section 5 lets check 2 skip a view the verdict mentions
+/// nowhere, and this view's only confirming party is alice — so dropping her
+/// entry alone would leave the view uncredited and draw the skip rather than a
+/// rejection. The decoy entry below keeps the view credited, so check 2's inner
+/// loop runs and finds alice's approve missing.
 #[test]
 fn a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected() {
     let views = two_top_views();
     let (mut state, env) = answered(&views, &["bob"]);
     // Top 0's core view is one bob witnesses and alice confirms.
     let alices = altcanton_validation::hash::view_hash(&views[0]);
-    let counted: Vec<CountedResponse> = honest_counted(&state, &env.root_hash)
+    let mut counted: Vec<CountedResponse> = honest_counted(&state, &env.root_hash)
         .into_iter()
         .filter(|c| !(c.view_hash == alices && c.party == p("alice")))
         .collect();
+    counted.push(CountedResponse { view_hash: alices, party: p("mallory"), approve: true });
 
     let settled = state
         .on_verdict(&approve_verdict(env.root_hash, counted))
@@ -664,4 +672,41 @@ fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
         "both nodes committed the same transaction");
     assert_eq!(settled[0].1.root_hash, settled[1].1.root_hash,
         "and rejected the same one");
+}
+
+/// **Design section 5.** A verdict that credits this participant with fewer
+/// views than it was sent means two party maps disagree. It costs that view,
+/// not the transaction: without this, one wrong `--party-map` line makes a node
+/// reject everything while the network commits, and the reason code says
+/// `verdict_evidence` rather than naming the cause.
+#[test]
+fn a_view_the_verdict_omits_is_dropped_and_the_rest_applies() {
+    let views = two_top_views();
+    // **alice alone, and the reason is the shape section 5 describes.** The skew
+    // sends this node a view naming none of its own parties, so it holds that
+    // view and never answers for it. A node hosting every party answers for
+    // every view it holds, and dropping one of those trips check 3 — a different
+    // defect, and not the one this test is about.
+    let (mut state, env) = answered(&views, &["alice"]);
+    let all = honest_counted(&state, &env.root_hash);
+    let pending = state.pending(&env.root_hash).expect("recorded");
+    let answered_views: BTreeSet<Hash> = pending.sent.iter().map(|e| e.view_hash).collect();
+    let dropped = pending.confirming_by_view.keys()
+        .find(|h| !answered_views.contains(h)).copied()
+        .expect("the fixture must hold a view it does not answer for");
+    // Every entry the mediator would send if it credited this participant with
+    // one view fewer, which is what a submitter/synchronizer map skew produces.
+    let counted: Vec<CountedResponse> =
+        all.iter().filter(|c| c.view_hash != dropped).cloned().collect();
+    // The fixture must actually lose something, or the assertions below hold
+    // for a transaction that was never narrowed.
+    assert!(counted.len() < all.len(), "the fixture must omit at least one entry");
+
+    let settled = state.on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(),
+        "an omitted view costs that view, not the transaction: {:?}", settled.rejected);
+    assert_eq!(settled.omitted, vec![dropped], "the omitted view is named for the warning");
+    assert!(!settled.subtrees.is_empty(), "the views the verdict did credit still apply");
 }

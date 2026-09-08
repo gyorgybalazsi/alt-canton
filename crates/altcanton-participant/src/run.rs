@@ -169,6 +169,19 @@ pub async fn apply_stream(
                                         gate = r.code.as_str(), reason = %r.detail,
                                         "discarded a view");
                                 }
+                                // Design section 5. The verdict is addressed and
+                                // narrowed per recipient, so a view this node was
+                                // sent that the verdict never mentions means the
+                                // submitter's party map and the synchronizer's
+                                // disagree. **This warning is the only detector
+                                // for that class.**
+                                for h in &settled.omitted {
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash, view_hash = %h,
+                                        "the verdict credits this node with no such view; \
+                                         the submitter's party map and the synchronizer's \
+                                         disagree");
+                                }
                                 if !settled.tolerated.is_empty() {
                                     // §19 point 5. A kept view consuming a
                                     // contract a discarded view created is
