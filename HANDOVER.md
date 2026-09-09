@@ -39,10 +39,15 @@ Each number names the day it was taken.
   in `altcanton-sync`, two in `altcanton-participant`. Every group's
   `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
   inflated the sum.
-  **Four of the six were measured at `a847971`**, each group its own command with `docker rm -f`
-  between the Docker ones. **Groups 1 and 2 were re-measured after the two review passes**, which
-  added `mediator_depth.rs` to `altcanton-sync` and one test to `two_phase.rs`. Only those two
-  groups move; the other four are other crates.
+  Each group ran as its own command, with `docker rm -f` between the Docker ones.
+  **Groups 1, 2 and 4 were measured at `e1100d4`**, after the two review passes; groups 3, 5 and 6
+  still carry their `a847971` reading. **Group 4 is in that list because `altcanton-view`
+  dev-depends on `altcanton-sync`**, so its tests compile against the mediator this branch changed
+  — an earlier revision of this file said "the other four are other crates", which is true of
+  `altcanton-store`, `altcanton-ledger` and the contracts, and was never true of `altcanton-view`.
+  Its count is unchanged at 28. `crates/altcanton-store/Cargo.toml` and
+  `crates/altcanton-ledger/Cargo.toml` carry no edge to `altcanton-participant` or
+  `altcanton-sync`, and the contracts sit outside the workspace.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
   crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
   `altcanton-view/src/pipeline.rs:61` and `:508`,
