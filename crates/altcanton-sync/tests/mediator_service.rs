@@ -4,8 +4,8 @@
 
 use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
-use altcanton_proto::confirmation::{decode_verdict_bytes, encode_confirmation_response_bytes,
-    encode_informee_tree_bytes};
+use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
+    encode_confirmation_response_bytes, encode_informee_tree_bytes};
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::mediator::{self, ConfirmationResponse, Verdict, ViewResponse};
@@ -694,4 +694,75 @@ async fn a_malformed_tree_verdict_reaches_a_participant_hosting_nobody() {
     assert!(!verdict.approve, "{verdict:?}");
     assert_eq!(verdict.reason.as_ref().unwrap().code, ReasonCode::MalformedTree);
     assert!(verdict.counted.is_empty(), "a refused tree counts nothing");
+}
+
+/// **Issue #117.** A verdict is addressed now, so a participant the mediator
+/// does not place has no way to learn its request settled — and it may be
+/// holding contract locks for it, because `consumed_and_held` reads its store
+/// rather than its hosted parties. The notice broadcasts so that node releases.
+///
+/// p3 hosts nobody here, which is the same shape a `--party-map` skew produces
+/// on a node the submitter addressed and the mediator did not.
+#[tokio::test]
+async fn a_settlement_notice_broadcasts_to_a_participant_the_verdict_skips() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p1 = handle.subscribe("p1".into()).await;
+    let mut p3 = handle.subscribe("p3".into()).await;
+    let cfg = two_party_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = run_transaction(&handle, &two_root_views(), None).await;
+
+    let (seq, verdict) = read_verdict_at(&mut p1).await;
+    assert!(verdict.approve, "{verdict:?}");
+
+    // p3 reads the sequence that carried the verdict and finds a notice for the
+    // root, and no verdict.
+    let read = async {
+        while let Some(msg) = p3.recv().await {
+            let mut notice = None;
+            for env in &msg.envelopes {
+                assert!(decode_verdict_bytes(&env.payload).is_err(),
+                    "p3 hosts no party of this transaction, so no verdict is addressed to it");
+                if let Ok(h) = decode_settlement_notice_bytes(&env.payload) { notice = Some(h); }
+            }
+            if msg.sequence >= seq { return notice; }
+        }
+        panic!("the sequencer closed before sequence {seq}");
+    };
+    let notice = tokio::time::timeout(Duration::from_secs(5), read).await.expect("within 5s");
+    assert_eq!(notice, Some(tree.root_hash),
+        "the notice names the root, which is what lets p3 release its locks for it");
+}
+
+/// The notice rides in the **same batch** as the addressed verdicts, so no
+/// recipient sees the two at different sequences. A loop of separate submits
+/// would satisfy the test above and break §11's watermark.
+#[tokio::test]
+async fn the_notice_and_the_verdict_share_one_sequence() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p1 = handle.subscribe("p1".into()).await;
+    let cfg = two_party_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = run_transaction(&handle, &two_root_views(), None).await;
+
+    let read = async {
+        while let Some(msg) = p1.recv().await {
+            let mut v = None;
+            let mut n = None;
+            for env in &msg.envelopes {
+                if let Ok(x) = decode_verdict_bytes(&env.payload) { v = Some(x); }
+                if let Ok(x) = decode_settlement_notice_bytes(&env.payload) { n = Some(x); }
+            }
+            if v.is_some() || n.is_some() { return (v, n); }
+        }
+        panic!("the sequencer closed before the verdict arrived");
+    };
+    let (v, n) = tokio::time::timeout(Duration::from_secs(5), read).await.expect("within 5s");
+    assert!(v.is_some(), "p1 is addressed a verdict");
+    assert_eq!(n, Some(tree.root_hash),
+        "and the notice is in that same delivery, not a later one");
 }

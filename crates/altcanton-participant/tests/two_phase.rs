@@ -22,6 +22,9 @@ use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
 use altcanton_participant::apply::ApplyState;
 use altcanton_participant::confirm::views_in_order;
+use altcanton_sync::mediator::Aggregator;
+use altcanton_validation::informee::informee_tree;
+use altcanton_model::Topology;
 use altcanton_testkit::FakeStore;
 use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
 use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
@@ -770,4 +773,132 @@ fn a_verdict_dropping_every_entry_for_an_answered_view_is_rejected() {
     assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
     assert!(settled.omitted.is_empty(),
         "a rejected verdict reports no omissions: the transaction is refused whole");
+}
+
+/// **Issue #117, measured and then fixed.** A participant can hold a contract
+/// lock for a root the mediator addresses it no verdict for. §7.1's settlement
+/// notice is what releases it.
+///
+/// **What this settles.** The verdict-privacy design twice claimed such a
+/// participant "holds no contract lock", on the grounds that a view which locks
+/// a contract names a party its holder hosts. `consumed_and_held`
+/// (`altcanton-validation::locks`) does not read parties at all — it keeps a
+/// consumed contract when this participant's *store* holds it. This test runs
+/// the two halves against one fixture rather than arguing them.
+///
+/// **The shape.** `skewed-node` hosts carol, and carol takes no part in this
+/// transaction. The submitting node's `--party-map` wrongly places alice on it,
+/// so it receives alice's envelope. The synchronizer's map places alice and bob
+/// elsewhere, so the mediator addresses `skewed-node` nothing.
+///
+/// **The one link this takes as given** is that the node's store holds a#0.
+/// §6.5 is how that happens without any misconfiguration: `collect_tops`
+/// addresses a maximal view with its whole subtree, so a recipient writes
+/// contracts whose stakeholders it does not host. `sound_store` is that
+/// fixture, and this test does not re-derive it.
+///
+/// **Why it needed a fix.** `on_verdict` was the only production caller of
+/// `LockRegistry::release` — measured with `rg 'locks\.release' crates` — so
+/// with no verdict there was no release, and `LockRegistry` has no expiry. The
+/// contract stayed dead on that node for the process's life. On `main` this
+/// could not happen: the verdict broadcast, so every node holding that root
+/// released. This branch introduced it, and `on_settlement_notice` closes it.
+#[test]
+fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
+    let views = two_top_views();
+    let store = sound_store();
+
+    // Phase one, on a node hosting a party this transaction never names.
+    let mut state = ApplyState::new();
+    let env = envelope(&views, &["alice"]);
+    let answer = state
+        .on_envelope("skewed-node", &env, &interp(), &hosted(&["carol"]), &store)
+        .unwrap();
+    assert!(answer.is_none(),
+        "it confirms no view here, so §11 gives it nothing to say: {answer:?}");
+    assert!(state.pending(&env.root_hash).is_some(),
+        "it still records a Pending, which is what waits for a verdict");
+
+    // **The lock, read through its effect.** `ApplyState` keeps its registry
+    // private, so a later transaction consuming the same contract is how the
+    // lock is observable at all — and it is also the harm.
+    let second = envelope(&one_top_views("a#0", "bob", 12), &["alice", "bob"]);
+    assert_ne!(second.root_hash, env.root_hash, "otherwise this is the duplicate path");
+
+    // **The control, and without it the assertion below pins nothing.** The
+    // same second envelope against a state holding no lock must be approved.
+    // Otherwise a `Conflict` could be coming from check 4's consistency rules
+    // rather than from check 8 reading the registry.
+    let mut clean = ApplyState::new();
+    let free = clean
+        .on_envelope("clean-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("alice confirms it, so there is an answer");
+    assert!(free.views.iter().all(|v| v.approve),
+        "with nothing locked this envelope passes: {:?}",
+        free.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+
+    let blocked = state
+        .on_envelope("skewed-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("alice confirms it, so there is an answer");
+    assert!(blocked.views.iter().any(|v|
+        v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::Conflict)),
+        "the first request holds a#0, so check 8 refuses this one: {:?}",
+        blocked.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+
+    // The other half: the mediator, over the same transaction, addresses this
+    // node nothing. alice and bob are hosted, so `check_tree` would accept the
+    // tree and the aggregation would run normally for p1 and p2.
+    let tree = informee_tree(&views, &submitters());
+    let topo = Topology::from_pairs([
+        (p("alice"), "p1".to_string()),
+        (p("bob"), "p2".to_string()),
+        (p("carol"), "skewed-node".to_string()),
+    ]);
+    let agg = Aggregator::start("mediator", &tree, &topo, 10, 5, 1_000, 500);
+    assert!(agg.recipients().contains_key("p1") && agg.recipients().contains_key("p2"),
+        "the honest recipients are addressed, or this fixture proves nothing");
+    assert!(!agg.recipients().contains_key("skewed-node"),
+        "carol is no informee of this transaction, so no verdict is addressed to its host");
+
+    // **The fix, on the same fixture.** The notice broadcasts beside those
+    // addressed verdicts, so this node drops the entry and frees a#0.
+    assert!(state.on_settlement_notice(env.root_hash),
+        "the notice must find the entry it is for, or it released nothing");
+    assert!(state.pending(&env.root_hash).is_none(), "and the entry is gone");
+
+    // **A third root, not `second` again.** A refused envelope still records its
+    // own root as pending — `locks.take` runs with an empty contract list when
+    // every view failed — so resubmitting `second` draws `DuplicateRequest` and
+    // would prove nothing about the lock.
+    let third = envelope(&one_top_views("a#0", "bob", 13), &["alice", "bob"]);
+    assert_ne!(third.root_hash, second.root_hash);
+    let freed = state
+        .on_envelope("skewed-node", &third, &interp(), &hosted(&["alice", "bob"]), &store)
+        .unwrap()
+        .expect("alice confirms it, so there is an answer");
+    assert!(freed.views.iter().all(|v| v.approve),
+        "a#0 is free now, so a fresh request consuming it passes: {:?}",
+        freed.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+}
+
+/// **A notice must never be read as a verdict, nor a verdict as a notice.**
+/// `run.rs` tries the verdict decode first and falls through, so the two shapes
+/// carry the whole discrimination. A notice read as a verdict would be a
+/// reject with no reason, and every node would discard a transaction the
+/// network committed.
+#[test]
+fn a_settlement_notice_does_not_decode_as_a_verdict() {
+    let root = Hash([7; 32]);
+    let notice = altcanton_proto::confirmation::encode_settlement_notice_bytes(root);
+    assert!(altcanton_proto::confirmation::decode_verdict_bytes(&notice).is_err(),
+        "a notice's 7-byte `kind` sits where a verdict's 32-byte root hash goes");
+    assert_eq!(
+        altcanton_proto::confirmation::decode_settlement_notice_bytes(&notice).unwrap(), root);
+
+    let verdict = altcanton_proto::confirmation::encode_verdict_bytes(
+        &approve_verdict(root, vec![]));
+    assert!(altcanton_proto::confirmation::decode_settlement_notice_bytes(&verdict).is_err(),
+        "a verdict carries no `settled` tag, so it is not a notice");
 }

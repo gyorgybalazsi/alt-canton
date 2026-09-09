@@ -315,6 +315,28 @@ impl ApplyState {
     /// not answer. `None` means the root was dropped here — a restart loses
     /// pending state — or a `check_tree` rejection, which still broadcasts.
     /// Either way there is nothing to write and nothing to release.
+    /// §7.1's settlement notice. **This root settled and no verdict was
+    /// addressed here, so release and forget.**
+    ///
+    /// Issue #117, measured: a participant receives a view envelope this
+    /// transaction's mediator does not place it for — one disagreeing
+    /// `--party-map` line is enough — records a `Pending`, and locks every
+    /// consumed contract its store holds, because `consumed_and_held` reads the
+    /// store rather than the hosted parties. `on_verdict` is the only other
+    /// caller of `release`, so without this the contract stays locked for the
+    /// process's life and every later transaction consuming it fails with
+    /// `conflict`.
+    ///
+    /// **It writes nothing.** A node the verdict was not addressed to holds no
+    /// evidence that the transaction was approved, and §11 writes only against
+    /// a verdict it audited. Returns whether an entry was actually dropped, so
+    /// the caller warns exactly once and only when it means something.
+    pub fn on_settlement_notice(&mut self, root_hash: Hash) -> bool {
+        let had = self.pending.remove(&root_hash).is_some();
+        self.locks.release(root_hash);
+        had
+    }
+
     pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled> {
         let p = self.pending.remove(&v.root_hash)?;
         self.locks.release(v.root_hash);

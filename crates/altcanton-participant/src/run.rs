@@ -14,8 +14,8 @@ use crate::apply::ApplyState;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
 use altcanton_validation::Hash;
-use altcanton_proto::confirmation::{decode_verdict_bytes, decode_view_envelope_bytes,
-    encode_confirmation_response_bytes};
+use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
+    decode_view_envelope_bytes, encode_confirmation_response_bytes};
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
 use std::collections::BTreeSet;
@@ -145,6 +145,15 @@ pub async fn apply_stream(
                 // configured identifier, and `mediator::run` tells its own
                 // traffic apart the same way.
                 let from_mediator = msg.sender == mediator;
+                // **Collected here and acted on after the loop, so a notice
+                // cannot pre-empt the verdict beside it.** The mediator sends
+                // both in one batch, and a notice handled first would drop the
+                // `Pending` this node's own verdict is about to read — it would
+                // then write nothing for a transaction it was addressed and
+                // audited. Two passes make the order of `msg.envelopes`
+                // irrelevant, because `on_verdict` has already taken that root
+                // by the time the notice runs.
+                let mut notices: Vec<Hash> = Vec::new();
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {
@@ -252,8 +261,17 @@ pub async fn apply_stream(
                                 };
                                 let _ = outcomes.send((settled.root_hash, msg.sequence, outcome));
                             }
-                            Err(e) => tracing::warn!(node = %id, seq = msg.sequence,
-                                error = ?e, "undecodable verdict"),
+                            // Not a verdict. §7.1's settlement notice is the
+                            // other thing the mediator sends, and it is
+                            // broadcast rather than addressed. Its `kind` field
+                            // is what keeps these two apart:
+                            // `a_settlement_notice_does_not_decode_as_a_verdict`
+                            // measures both directions.
+                            Err(e) => match decode_settlement_notice_bytes(&env.payload) {
+                                Ok(root_hash) => notices.push(root_hash),
+                                Err(_) => tracing::warn!(node = %id, seq = msg.sequence,
+                                    error = ?e, "undecodable verdict"),
+                            },
                         }
                         continue;
                     }
@@ -313,6 +331,21 @@ pub async fn apply_stream(
                             tracing::error!(node = %id, seq = msg.sequence, error = %e,
                                 "the sequencer refused this participant's response");
                         }
+                    }
+                }
+                // §7.1's settlement notice, after every verdict in this batch.
+                // A root this node was addressed a verdict for is gone already,
+                // so this reaches only the entries nothing else will settle.
+                for root_hash in notices {
+                    if state.on_settlement_notice(root_hash) {
+                        // Issue #117. This node held a request the mediator
+                        // addressed no verdict to, which means the submitter's
+                        // party map and the synchronizer's disagree about a
+                        // party. The locks are released and nothing is written:
+                        // it holds no verdict it audited.
+                        tracing::warn!(node = %id, seq = msg.sequence, root_hash = %root_hash,
+                            "released a request this node was sent but the mediator did not \
+                             address; the submitter's party map and the synchronizer's disagree");
                     }
                 }
                 // **The watermark moves for every delivered sequence, and this

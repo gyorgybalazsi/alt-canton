@@ -416,6 +416,31 @@ pub fn decode_verdict(p: &conf::Verdict) -> Result<Verdict, CodecError> {
     })
 }
 
+/// The tag every notice carries. It is what stops these bytes decoding as a
+/// `Verdict`, whose field 1 is a 32-byte hash.
+pub const SETTLEMENT_NOTICE_KIND: &str = "settled";
+
+/// §7.1's settlement notice: this root settled, and nothing else.
+pub fn encode_settlement_notice_bytes(root_hash: Hash) -> Vec<u8> {
+    use prost::Message;
+    conf::SettlementNotice {
+        kind: SETTLEMENT_NOTICE_KIND.to_string(),
+        root_hash: h(root_hash),
+    }.encode_to_vec()
+}
+
+/// **A wrong `kind` is a decode failure, not a notice.** The field is the whole
+/// discriminator, so accepting any string would let a `Verdict`'s root hash
+/// arrive here as a 32-byte `kind` and be read as a settlement.
+pub fn decode_settlement_notice_bytes(b: &[u8]) -> Result<Hash, CodecError> {
+    use prost::Message;
+    let n = conf::SettlementNotice::decode(b)?;
+    if n.kind != SETTLEMENT_NOTICE_KIND {
+        return Err(CodecError::MissingField("SettlementNotice.kind"));
+    }
+    hash_of(&n.root_hash)
+}
+
 pub fn encode_verdict_bytes(v: &Verdict) -> Vec<u8> {
     use prost::Message;
     encode_verdict(v).encode_to_vec()

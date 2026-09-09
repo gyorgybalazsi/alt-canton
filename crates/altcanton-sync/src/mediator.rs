@@ -8,7 +8,7 @@ use crate::config::MediatorConfig;
 use crate::sequencer::SequencerHandle;
 use altcanton_model::{PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
-    decode_informee_tree_bytes, encode_verdict_bytes};
+    decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
     FieldHashes, Hash};
@@ -718,9 +718,24 @@ async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig
         tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
             "a settled verdict addresses nobody");
     }
-    let envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
+    let mut envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
         Envelope::to(vec![participant.clone()], encode_verdict_bytes(&narrow(verdict, views)))
     }).collect();
+    // **The settlement notice, broadcast in this same batch.** Issue #117,
+    // measured: a participant can receive a view envelope this mediator's map
+    // does not place it for — a submitter's `--party-map` disagreeing about one
+    // party is enough — and it then records a `Pending` and locks every
+    // consumed contract its store holds. `consumed_and_held` reads the store,
+    // not the hosted parties. `ApplyState::on_verdict` is the only caller of
+    // `LockRegistry::release`, so without this the contract is wedged on that
+    // node for the process's life.
+    //
+    // **It carries the root and nothing else**, and it costs almost no privacy:
+    // §7.1 already delivers every sequence to every subscriber, so a
+    // transaction's existence and timing are visible whatever this does. A
+    // recipient that was addressed a verdict ignores the notice, because
+    // `on_verdict` has already taken that root's entry.
+    envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(verdict.root_hash)));
     handle.submit(cfg.mediator.clone(), envelopes).await;
 }
 
