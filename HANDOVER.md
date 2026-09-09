@@ -32,36 +32,31 @@ Each number names the day it was taken.
 
 - **The branch is `feature/verdict-privacy-design`, thirteen commits over `main` at `dfd4273`**,
   this rewrite included, and it has no pull request. **Every measurement below was taken at
-  `a847971`**, the last commit that changes code. The working tree was clean throughout.
+  `a565529`**, the last commit that changes code. The working tree was clean throughout.
   Measured 2026-09-09.
-- **The suite reads 656 tests in six groups: 511, 85, 18, 28, 6 and 8.** The baseline was 640
-  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **16**: two in `altcanton-proto`, twelve
-  in `altcanton-sync`, two in `altcanton-participant`. Every group's
-  `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
+- **The suite reads 660 tests in six groups: 513, 87, 18, 28, 6 and 8.** The baseline was 640
+  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **20**: two in `altcanton-proto`,
+  fourteen in `altcanton-sync`, four in `altcanton-participant`. **All six were measured at
+  `a565529`**, each as its own command with `docker rm -f` between the Docker ones, and every
+  group's `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
   inflated the sum.
-  Each group ran as its own command, with `docker rm -f` between the Docker ones.
-  **Groups 1, 2 and 4 were measured at `e1100d4`**, after the two review passes; groups 3, 5 and 6
-  still carry their `a847971` reading. **Group 4 is in that list because `altcanton-view`
-  dev-depends on `altcanton-sync`**, so its tests compile against the mediator this branch changed
-  — an earlier revision of this file said "the other four are other crates", which is true of
-  `altcanton-store`, `altcanton-ledger` and the contracts, and was never true of `altcanton-view`.
-  Its count is unchanged at 28. `crates/altcanton-store/Cargo.toml` and
-  `crates/altcanton-ledger/Cargo.toml` carry no edge to `altcanton-participant` or
-  `altcanton-sync`, and the contracts sit outside the workspace.
+- **`just sabotage` reproduced the table below byte-identical at `a565529`**, in a 41-minute run
+  that left the tree clean. Nothing this work adds calls `create_args` or `exercise_args`.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
   crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
   `altcanton-view/src/pipeline.rs:61` and `:508`,
   `altcanton-view/tests/e2e_multi_participant.rs:73`, `altcanton-ledger/src/lib.rs:28`, and
   `altcanton-ledger/examples/demo.rs:5` and `:7`.
-  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Measured 2026-09-09.
-- **`just sabotage` reproduced the table below byte-identical.** It ran 40 minutes at `a847971`
-  and left the tree clean. Nothing this work added calls `create_args` or `exercise_args`.
+  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Both measured at `a565529`.
 - **The demo runs end to end, and it measures the change.** Five transactions, five mediator
   verdicts — four approving and the fifth rejecting — with recipient counts 2, 1, 2, 2 and 2.
   **alice's node read five verdicts and bob's read four.** Bob is no recipient of the alice-only
   transaction, and under the old broadcast he read that one too. No node logged an omitted view.
   The demo's rebuild left the six `.wasm` fixtures byte-identical here, so nothing needed
-  restoring. Measured 2026-09-09.
+  restoring. **Re-run at `a565529` after the settlement notice landed, with the same shape** —
+  alice's node read five verdicts and applied four, bob's read four and applied three, and no node
+  logged an unaddressed release. That is the only end-to-end evidence that a notice does not
+  pre-empt the verdict beside it in the same batch. Measured 2026-09-09.
 - **36 issues are open**, measured 2026-09-09. #105 is closed by this work and is still open on
   GitHub: closing it is the next action.
 
@@ -120,6 +115,18 @@ hashes beside its reassembled subtree.
   (an unplaceable plain informee leaves a `Pending` no verdict settles), **#118** (a dropped top is
   reported to the client as `Applied`) and **#119** (the unplaceable-informee warning is unbounded
   on submitter-authored data).
+- **#117 is measured, confirmed and fixed, and it was the one thing standing between this branch
+  and a merge.** A participant that receives a view envelope the mediator's map does not place it
+  for records a `Pending` **and locks every consumed contract its store holds** —
+  `consumed_and_held` reads the store, not the hosted parties. `on_verdict` was the only caller of
+  `LockRegistry::release`, which has no expiry, so that contract was dead on that node for the
+  process's life. `main` cannot reach this, because the verdict broadcast there; **this branch
+  introduced it.** The fix is a `SettlementNotice` broadcast in the same batch as the addressed
+  verdicts, carrying the root and nothing else.
+  `a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for` measures the whole path,
+  with a control proving the `Conflict` came from the lock rather than from check 4.
+  **`run.rs` handles every verdict in a batch before any notice**, because a notice taken first
+  would drop the `Pending` the verdict beside it is about to read.
 - **A second `/code-review high` pass on 2026-09-09 found a defect this work introduced, and it is
   fixed here.** `collect_addressed` and `collect_subtree` recursed over a submitter-authored tree.
   Measured: `check_tree` **accepts** a chain of 20 000 views — every hash valid, every view
