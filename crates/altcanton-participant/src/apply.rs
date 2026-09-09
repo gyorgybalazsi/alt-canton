@@ -246,6 +246,17 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
             }
         }
     }
+    // **Check 3 does not follow check 2's skip, and that is deliberate.** An
+    // uncredited view this participant *answered for* cannot come from two party
+    // maps disagreeing: it answers only where it hosts a confirming party, it
+    // declares that set on subscribe (`run.rs`), and `service.rs` refuses the
+    // subscription unless the set equals the synchronizer's map for this node —
+    // which is the map the mediator builds `recipients` from. So the only cause
+    // is a mediator that dropped a view it should have credited, and §18.4 item
+    // 4's own-answer check is what exists to catch that. Design section 5's
+    // reason — one misconfigured line must not diverge the ledger — does not
+    // reach this shape, so the tolerance stops here. The pilot settled it on
+    // 2026-09-09, against a review that proposed skipping here too.
     for entry in &p.sent {
         for party in &entry.parties {
             match v.counted.iter()

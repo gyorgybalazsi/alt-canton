@@ -483,10 +483,17 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
                 Some(host) => {
                     parties.entry(host.to_string()).or_default().insert(inf.party.clone());
                 }
-                // No participant hosts it, so the skip strands nobody. The
-                // warning says this mediator's map and the submitter's
+                // The warning says this mediator's map and the submitter's
                 // disagree, which is the fault worth reporting. It names the
                 // view and never the party: §10's rule.
+                //
+                // **The skip is not free, and saying "nobody hosts it" reads
+                // the wrong map.** The submitter's may have placed the party,
+                // so a participant can hold a `Pending` for a view no verdict
+                // will ever mention. That is the residue the design accepts;
+                // it is not a contract lock, because a view that locks one
+                // names a party its holder hosts and the subscribe guard
+                // proves this map places that party. Issue #117.
                 None => tracing::warn!(node = %node, seq = seq, view_hash = %v.view_hash,
                     "an informee of this view resolves to no participant"),
             }

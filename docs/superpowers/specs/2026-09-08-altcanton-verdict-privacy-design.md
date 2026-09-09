@@ -126,11 +126,20 @@ It is built in two steps, and both mirror what the submitter already does.
 difference worth naming rather than glossing: **the submitter reads topology at sequence 0** and
 the mediator reads the request's own sequence. `hosts` ignores the argument today
 (`topology.rs:27`), so the two agree; issue #110 is where they stop agreeing. **A party the map
-cannot place is skipped, with one warning.** No participant hosts it, so the skip strands nobody;
-the warning says the mediator's map and the submitter's disagree, which is the fault worth
-reporting. That warning is reachable in production, not merely defensive: `check_tree`'s check 4
-hosts-checks confirming parties alone, so an unplaceable *plain* informee passes every check and
-arrives here.
+cannot place is skipped, with one warning.** The warning says the mediator's map and the
+submitter's disagree, which is the fault worth reporting. That warning is reachable in production,
+not merely defensive: `check_tree`'s check 4 hosts-checks confirming parties alone, so an
+unplaceable *plain* informee passes every check and arrives here.
+
+**An earlier revision said "no participant hosts it, so the skip strands nobody", and that reason
+is wrong.** It reads only the mediator's map. The *submitter's* map may have placed the party, in
+which case some participant did receive the view, recorded a `Pending`, and now receives no
+verdict. What the skip leaves behind is the `Pending` entry this document already accepts under
+"Open questions and accepted gaps", reached by a second route. It is not a contract lock: the
+argument under "For a dishonest submitter the weaker half still holds" applies unchanged, because a
+view that survives check 7 and locks a contract names a party that participant hosts, and the
+subscribe guard then proves the mediator's map places it. Issue #117 carries what closing the shape
+at its source would cost.
 
 **Do not use `Topology::parties_of` here.** It returns every party the map assigns a participant
 (`topology.rs:70`), not the ones this transaction names. The two give the same `meets` result, and
@@ -316,6 +325,18 @@ mention, warns, and drops that view from `passed`:
 
 The omitted views reach `Settled` so the apply loop writes one warning each, and every top holding
 one is dropped from `passed` exactly as a locally discarded view is.
+
+**Check 3 does not get the same exception, and the asymmetry is the point.** A view this
+participant answered for cannot be uncredited because two party maps disagree: it answers only
+where it hosts a confirming party of that view, `run.rs` declares that set on subscribe, and
+`service.rs` refuses the subscription unless the set equals the synchronizer's map for this node —
+the same map the mediator builds `recipients` from. So the only cause of an uncredited *answered*
+view is a mediator that dropped one it should have credited, and §18.4 item 4's own-answer check
+exists for exactly that. Extending the skip to check 3 would delete the detector for the easier
+attack, which is dropping every entry for a view rather than altering one. **The pilot settled this
+on 2026-09-09**, against a review pass that proposed the extension. Issue #110 is where it needs
+re-reading: once topology is a ledger, the subscribe guard's sequence 0 and the mediator's request
+sequence can disagree, and a benign cause reappears.
 
 **What this costs, stated plainly.** Check 2 stops being a total quantifier. A mediator that
 silently drops a whole view from one recipient's map is no longer *rejected* by that recipient; it

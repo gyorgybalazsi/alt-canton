@@ -98,8 +98,18 @@ hashes beside its reassembled subtree.
 - **#105 is not closed on GitHub yet.** The work that closes it is committed; closing the issue is
   the pilot's to call. **#106 already carries its comment**, posted 2026-09-08 in the design
   session, so nothing is owed there.
-- **The branch has no PR.** `main` protection is local-only here, so a PR buys review rather than
-  enforcement.
+- **PR #116 is open**, and #105 is closed against it. `main` protection is local-only here, so a PR
+  buys review rather than enforcement.
+- **A `/code-review high --fix` pass raised four findings on 2026-09-09, and the pilot took three
+  decisions.** Its one applied fix — audit check 3 skipping a view check 2 omitted — was
+  **reverted**: its justification was measured false, because the subscribe guard means a party-map
+  skew cannot leave a view both uncredited and answered for, so the only cause is a mediator
+  dropping a view it should have credited and §18.4 item 4 is what catches that. The asymmetry is
+  now written at check 3 and in design section 5. The other three findings are filed as **#117**
+  (an unplaceable plain informee leaves a `Pending` no verdict settles — the design's stated reason
+  was wrong and is corrected, but its lock claim does not follow), **#118** (a dropped top is
+  reported to the client as `Applied`) and **#119** (the unplaceable-informee warning is unbounded
+  on submitter-authored data).
 - **`altcanton-view`'s `a_rejection_names_the_gate_that_fired` is flaky.** Nobody has established
   the cause. It passed in group 4 on 2026-09-09. Do not manufacture a fix for it.
 - **Five test files hold near-identical `start_participant` helpers.** Issue #59 predates this work.
