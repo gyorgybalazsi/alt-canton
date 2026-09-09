@@ -95,9 +95,9 @@ hashes beside its reassembled subtree.
 
 ## Loose ends
 
-- **#105 is not closed on GitHub yet**, and **#106 has not been given the comment the design owes
-  it** — that a per-view expected count now travels in an addressed, narrowed body, so its cost
-  side is lower than #106 states.
+- **#105 is not closed on GitHub yet.** The work that closes it is committed; closing the issue is
+  the pilot's to call. **#106 already carries its comment**, posted 2026-09-08 in the design
+  session, so nothing is owed there.
 - **The branch has no PR.** `main` protection is local-only here, so a PR buys review rather than
   enforcement.
 - **`altcanton-view`'s `a_rejection_names_the_gate_that_fired` is flaky.** Nobody has established
