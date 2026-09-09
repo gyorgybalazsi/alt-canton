@@ -10,96 +10,125 @@ to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 
 ## What this session did
 
-**It cleared the pilot's first two queue items and wrote no code.** Seven commits on
-`feature/verdict-privacy-design`, over `main` at `dfd4273`. Measured 2026-09-09:
-`git diff --stat dfd4273..HEAD` touches three files — `HANDOVER.md` and two documents — and no
-crate source at all.
+**It executed the #105 plan in full: six tasks, six commits, and the mediator's verdict is now
+addressed and narrowed.** Six commits over the seven the design and plan already carried, this
+rewrite included, on `feature/verdict-privacy-design`, over `main` at `dfd4273`.
 
-- **#83 and #89 are closed on GitHub**, each with its verification re-measured against `main`
-  first. A repo-wide ripgrep for `parse_parties` returns no match, and `demo_layer3.rs:477` spawns
-  the mediator.
-- `462f19b` — the #105 design,
-  `docs/superpowers/specs/2026-09-08-altcanton-verdict-privacy-design.md`.
-- `aa65b17` — a self-verification of that design against the code. One false claim, five
-  unsupported ones.
-- `32a1568` — the previous handover rewrite.
-- `dc63df3` — the implementation plan,
-  `docs/superpowers/plans/2026-09-08-altcanton-verdict-privacy.md`, and the design marked approved.
-- `9d5586e` — the revision after five verification lenses. This is the commit that matters.
-- `1c26098` — four line citations, and the stale comments the delivery change invalidates.
-- `ff3e7cd` — five more citations, pointing at a loop rather than at its comment.
-- **#106 carries a comment** saying its cost side changed now that a verdict is addressed.
+- `3e922bb` — Task 1. `Verdict` carries `reject_view_hash`, the view whose rejecting answer settled
+  it. One new wire field, `optional bytes reject_view_hash = 5`.
+- `7ad3c62` — Task 2. `Aggregator::start` takes the mediator's `Topology` and builds
+  `recipients`: per participant, every view hash it received.
+- `7766cc1` — Task 3. `settle_finished` sends one envelope per recipient in one sequenced batch,
+  each carrying a `Verdict` that `narrow` cut to that recipient's views.
+- `fd81733` — Task 4. `crates/altcanton-sync/tests/verdict_audit.rs`, which runs §11's audit over
+  the body the mediator actually addressed.
+- `a847971` — Task 5. Check 2 skips a held view the verdict never credits, warns, and drops the
+  top holding it.
+- Task 6 is this rewrite, plus the `CHANGELOG.md` entry.
 
 ## Current measured state
 
 Each number names the day it was taken.
 
-- **The branch is `feature/verdict-privacy-design` at `ff3e7cd`, seven commits over `main`, and it
-  has no pull request.** The working tree is clean. Measured 2026-09-09.
-- **The design is approved**, dated 2026-09-08 in its own Status line. The plan holds **six tasks**,
-  runs as a **relay**, and adds **15 tests** against a 640 baseline, so the suite should read
-  **655**. Measured 2026-09-09 by `grep -c '^### Task'`.
-- **No test has been run this session, and none needed to be.** No crate source changed, so every
-  number `main` carries at `dfd4273` still holds: 640 tests in six groups reading 497, 83, 18, 28,
-  6 and 8; `just lint` at seven pre-existing warning locations; the sabotage table byte-identical.
-  Those were measured 2026-09-08 at `3c5f0ab` and are restated, not re-taken.
-- **36 issues are open**, measured 2026-09-09 with `gh issue list --state open`. The reading was 38
-  before #83 and #89 closed.
+- **The branch is `feature/verdict-privacy-design`, thirteen commits over `main` at `dfd4273`**,
+  this rewrite included, and it has no pull request. **Every measurement below was taken at
+  `a847971`**, the last commit that changes code. The working tree was clean throughout.
+  Measured 2026-09-09.
+- **The suite reads 654 tests in six groups: 510, 84, 18, 28, 6 and 8.** Measured 2026-09-09 at
+  `a847971`, each group its own command, with `docker rm -f` between the Docker ones. The baseline
+  was 640 (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **14**: two in
+  `altcanton-proto`, eleven in `altcanton-sync`, one in `altcanton-participant`. Every group's
+  `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
+  inflated the sum.
+- **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
+  crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
+  `altcanton-view/src/pipeline.rs:61` and `:508`,
+  `altcanton-view/tests/e2e_multi_participant.rs:73`, `altcanton-ledger/src/lib.rs:28`, and
+  `altcanton-ledger/examples/demo.rs:5` and `:7`.
+  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Measured 2026-09-09.
+- **`just sabotage` reproduced the table below byte-identical.** It ran 40 minutes at `a847971`
+  and left the tree clean. Nothing this work added calls `create_args` or `exercise_args`.
+- **The demo runs end to end, and it measures the change.** Five transactions, five mediator
+  verdicts — four approving and the fifth rejecting — with recipient counts 2, 1, 2, 2 and 2.
+  **alice's node read five verdicts and bob's read four.** Bob is no recipient of the alice-only
+  transaction, and under the old broadcast he read that one too. No node logged an omitted view.
+  The demo's rebuild left the six `.wasm` fixtures byte-identical here, so nothing needed
+  restoring. Measured 2026-09-09.
+- **36 issues are open**, measured 2026-09-09. #105 is closed by this work and is still open on
+  GitHub: closing it is the next action.
 
 ## Open decisions
 
-**None.** The pilot took three decisions on 2026-09-08 and all three are written into the design:
-address the verdict with one body per recipient; gate a participant-authored reject detail on a new
-`Verdict.reject_view_hash`; and let check 2 skip a held view the verdict does not mention rather
-than reject the transaction.
+**None.** The design's three pilot decisions of 2026-09-08 are all implemented: the verdict is
+addressed with one body per recipient; a participant-authored reject detail is gated on
+`Verdict.reject_view_hash`; and check 2 skips a held view the verdict does not mention.
 
-**What waits on him is a choice of next action, not a decision.** Execute the plan, open a pull
-request for the two documents first, or start the Solana layer, which is the queue's third item.
+## What the plan got wrong, and what changed because of it
+
+The plan was verified by five fresh-context lenses and still carried three defects that only
+running it exposed. Each is worth remembering, because none of them is a typo.
+
+- **Task 4's test asserted Task 5's signature, so its own commit could not compile.** The plan's
+  execution note said "Task 4 must land first" while Task 4's code read
+  `assert_eq!(audit_verdict(...), Ok(Vec::new()))` — a shape Task 5 creates. Task 4 landed
+  asserting `Ok(())`, and Task 5 widened the line with its other call sites. **A plan that orders
+  two tasks by a signature must say which task the assertion compiles against.**
+- **Task 5's fixture dropped a view the node had also answered for, so check 3 rejected it.**
+  Design section 5's scenario is a view the node *holds and never answers for* — the skew sends it
+  carol's views while it hosts alice alone. The plan's fixture used `answered(&views, &["alice",
+  "bob"])`, which answers for every view it holds. The test now hosts alice alone and picks a
+  `confirming_by_view` key absent from `sent`. **Ask which views a fixture answers for, not only
+  which it holds.**
+- **The exception swallowed an existing check-2 test outright, with no sabotage needed.**
+  `a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected` drops alice's entry for a view
+  whose only confirming party is alice, so after Task 5 the verdict credits that view nowhere and
+  check 2 skips it. The plan predicted this class — "if the second no longer fails under that
+  sabotage, the exception has swallowed the check" — but expected it under a sabotage rather than
+  outright. That test now pushes a decoy entry so the view stays credited, and deleting check 2's
+  inner loop still turns it red. **An omitted party and an omitted view are the same shape whenever
+  a view has one confirming party.**
+
+One thing the plan left to the implementer, and it needed a type. Task 5 says "every top holding an
+omitted view is dropped from `passed`", and `Pending::passed` was a `Vec<Action>` with no record of
+which views a top covered. It is now `Vec<PassedTop>`, where a `PassedTop` carries the top's view
+hashes beside its reassembled subtree.
 
 ## Loose ends
 
-None of these blocks execution.
-
-- **The branch has no PR.** Nothing depends on one; `main` protection is local-only here, so a PR
-  buys review rather than enforcement.
-- **`CHANGELOG.md` is untouched.** Task 6 writes it. This work changes behaviour, so it earns an
-  entry, unlike the documents-only PRs that skip it.
-- **Five verification agents are idle in this session.** They edited nothing and ran no cargo
-  command, which was checked before and after: `git status` is clean.
-- **The demo's stdout narration still says the mediator broadcasts a reject verdict.** Task 3 fixes
-  it, along with two code comments. Until then the demo describes the old behaviour correctly.
+- **#105 is not closed on GitHub yet**, and **#106 has not been given the comment the design owes
+  it** — that a per-view expected count now travels in an addressed, narrowed body, so its cost
+  side is lower than #106 states.
+- **The branch has no PR.** `main` protection is local-only here, so a PR buys review rather than
+  enforcement.
 - **`altcanton-view`'s `a_rejection_names_the_gate_that_fired` is flaky.** Nobody has established
-  the cause. It passed in group 4 on 2026-09-08. Do not manufacture a fix for it.
+  the cause. It passed in group 4 on 2026-09-09. Do not manufacture a fix for it.
 - **Five test files hold near-identical `start_participant` helpers.** Issue #59 predates this work.
-- **The 3d B2 session's four loose ends are all filed and still open**: #112 (§11's tolerated-input
-  warning has no test), #113 (`apply_sequenced` has no production caller), #114 (a verdict for an
-  unknown root logs at DEBUG only) and #115 (a participant with no `--store-uri` starts and does
-  nothing). Read the issues rather than a copy of them here.
+- **The 3d B2 session's four loose ends are all filed and still open**: #112, #113, #114 and #115.
+  Read the issues rather than a copy of them here.
 
 ## What not to relearn
 
-**A self-reviewed plan ships blockers, and the fifth lens is the one nobody runs.** Five
-fresh-context lenses read this plan and returned 51 findings, four of them blockers. The `plan`
-skill's four lenses hold the spec fixed by design, so none of them attacks the design itself. A
-fifth lens, briefed with the `scope` skill's verification section and told to assume the design is
-wrong, found the worst defect of the run: the narrowing coupled two party maps that nothing keeps
-in step, so one wrong `--party-map` line would make a node reject every transaction while the
-network committed. **Run five lenses whenever one session wrote both the spec and the plan.**
+**A settled verdict and a `check_tree` rejection take different paths on purpose.**
+`submit_addressed_verdict` sends one envelope per recipient; `submit_verdict` still broadcasts, and
+`handle_payload`'s `check_tree` arm is its only caller. That verdict's recipients would be an
+informee list the submitter authored and `check_tree` refused, so there is nobody honest to address
+it to. `a_malformed_tree_verdict_reaches_a_participant_hosting_nobody` is what pins that, and it
+subscribes as `p3` precisely because the two tests that read such a verdict before both subscribed
+and submitted as `p1`.
 
-**Two of the four blockers were claims stated confidently, not omissions.** One said a dependency
-cycle made a test placement impossible — `crates/altcanton-participant/Cargo.toml` already carries
-`altcanton-sync` under `[dev-dependencies]`, and five of its test files use it. The other was a
-`narrow()` that gated a reject *detail* by recipient while passing the rejecting view's *hash*
-through ungated, inside a design whose whole purpose was to stop that leak; `AncestorStep` carries
-every child of an ancestor, so a recipient could match that hash against a sibling it never
-received. **Before writing "cannot" or "does not exist", run the command that would refute it.**
+**The recipient map is a second implementation of §6.5's selection, and one test is the whole
+disposition.** `envelope_for` takes `&[View]` and the mediator holds an `InformeeTree`, so they
+cannot share a function. A mediator selecting fewer views drops counted entries §11's check 2
+requires, and **every transaction then rejects with `verdict_evidence`**.
+`the_mediators_recipient_map_is_the_submitters_own_addressing` asserts the two hash sets are equal
+in both directions, and `verdict_audit.rs` asserts the consequence.
 
-**Three sabotages in that plan could never have gone red, and one is worth remembering.**
-`a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting` submits its tree to
-`"not-the-mediator"`, and `mediator.rs:449` calls `handle_payload` only for an envelope naming the
-mediator. No aggregation starts, so **no verdict exists on any path**, and no change to how
-verdicts are delivered can make that test fail. It now carries a positive control instead. **Ask
-what edit makes a test red before writing the sabotage that claims to.**
+**A test that asserts an absence needs a positive control, and the plan was right to refuse the
+sabotage it first asked for.** `a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting`
+submits its tree to `"not-the-mediator"`, so no aggregation starts and **no verdict exists on any
+path** — addressing versus broadcasting changes nothing it can observe. Re-pointing its watcher
+from `"watcher"` to `"p1"` was still necessary, because a bystander now sees no verdict either way.
+The control resubmits the same tree to the mediator and reads the verdict that follows.
 
 ## The sabotage table
 
