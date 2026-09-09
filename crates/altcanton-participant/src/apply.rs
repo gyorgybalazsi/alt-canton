@@ -201,6 +201,16 @@ impl ApplyState {
 /// hash, and nothing reads a party out of a hash. §19 point 15 is the accept,
 /// and a fabricated approve for a view it does not hold is undetectable here.
 ///
+/// **Check 1 reads this recipient's own views and no others, since the verdict
+/// went addressed.** `narrow` (`altcanton-sync::mediator`) filters `counted` to
+/// the views this participant received, so a verdict that approves while
+/// carrying a rejecting entry for a view addressed elsewhere is caught by that
+/// view's recipients rather than by everyone. **This is a neighbour of §19
+/// point 15 and not the same statement:** that point accepts a fabricated
+/// *approve* for a view this participant does not hold, and this accepts a
+/// visible *rejection* it can no longer see. The verdict-privacy design records
+/// it as its own accept, taken by the pilot on 2026-09-08.
+///
 /// **No detail here names a party.** This rejection is local, but §10's rule is
 /// the one to follow when in doubt, and nothing an operator needs is lost: the
 /// view hash identifies the row.

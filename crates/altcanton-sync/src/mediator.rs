@@ -203,10 +203,14 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
                 // **The skip is not free, and saying "nobody hosts it" reads
                 // the wrong map.** The submitter's may have placed the party,
                 // so a participant can hold a `Pending` for a view no verdict
-                // will ever mention. That is the residue the design accepts;
-                // it is not a contract lock, because a view that locks one
-                // names a party its holder hosts and the subscribe guard
-                // proves this map places that party. Issue #117.
+                // will ever mention. **It may also hold a contract lock.** An
+                // earlier revision said it could not, on the grounds that a
+                // view that locks a contract names a party its holder hosts.
+                // `consumed_and_held` (`altcanton-validation::locks`) does not
+                // support that: it keeps a consumed contract when this
+                // participant's *store* holds it, with no reference to hosted
+                // parties or to informee role. Issue #117 carries the open
+                // question and the disposition.
                 None => tracing::warn!(node = %node, seq = seq, view_hash = %v.view_hash,
                     "an informee of this view resolves to no participant"),
             }
@@ -229,26 +233,50 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
     out
 }
 
-fn collect_addressed(h: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
+/// **Iterative, and the stack is explicit because the tree is the submitter's.**
+/// A recursive walk here overflowed the thread stack and aborted the process:
+/// `check_tree` accepted a chain of 20 000 views — every hash valid, every view
+/// answerable — and `Aggregator::start` then died with
+/// `fatal runtime error: stack overflow`. The synchronizer hosts the sequencer,
+/// so that abort takes the network down from one submitted message.
+/// `check_tree` bounds neither the depth nor the view count, and it is itself
+/// flat, so these two walks are the only place the mediator's depth follows the
+/// submitter's. `a_deep_chain_does_not_overflow_the_mediators_stack` pins it.
+/// Measured 2026-09-09 on a 2 MB thread; the heap `Vec` below is bounded by the
+/// number of views, which the message size already bounds.
+fn collect_addressed(root: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
     parties: &BTreeSet<PartyId>, out: &mut BTreeSet<Hash>)
 {
-    // `check_tree` puts every named hash in the tree, so this reads
-    // attacker-influenced data that has already been checked. Returning rather
-    // than unwrapping keeps that true if the order of the two ever changes.
-    let Some(v) = by_hash.get(&h) else { return };
-    if v.informees.iter().any(|i| parties.contains(&i.party)) {
-        collect_subtree(h, by_hash, out);
-        return;
+    let mut stack = vec![root];
+    while let Some(h) = stack.pop() {
+        // `check_tree` puts every named hash in the tree, so this reads
+        // attacker-influenced data that has already been checked. Skipping
+        // rather than unwrapping keeps that true if the order of the two ever
+        // changes.
+        let Some(v) = by_hash.get(&h) else { continue };
+        if v.informees.iter().any(|i| parties.contains(&i.party)) {
+            collect_subtree(h, by_hash, out);
+            continue;
+        }
+        stack.extend(v.subview_hashes.iter().copied());
     }
-    for s in &v.subview_hashes { collect_addressed(*s, by_hash, parties, out); }
 }
 
-fn collect_subtree(h: Hash, by_hash: &BTreeMap<Hash, &InformeeView>, out: &mut BTreeSet<Hash>) {
-    let Some(v) = by_hash.get(&h) else { return };
-    // Also the recursion's own floor. A hash cycle is infeasible, and this does
-    // not rely on that being true.
-    if !out.insert(h) { return; }
-    for s in &v.subview_hashes { collect_subtree(*s, by_hash, out); }
+/// Iterative for the same reason as `collect_addressed`, and `out` is what
+/// stops a revisit. **The order differs from a recursive walk and nothing reads
+/// it:** `out` is a `BTreeSet`, so the result is the same set either way, which
+/// is what `the_mediators_recipient_map_is_the_submitters_own_addressing`
+/// compares against `envelope_for`.
+fn collect_subtree(root: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
+    out: &mut BTreeSet<Hash>)
+{
+    let mut stack = vec![root];
+    while let Some(h) = stack.pop() {
+        let Some(v) = by_hash.get(&h) else { continue };
+        // A hash cycle is infeasible, and this does not rely on that being true.
+        if !out.insert(h) { continue; }
+        stack.extend(v.subview_hashes.iter().copied());
+    }
 }
 
 pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse, Verdict,

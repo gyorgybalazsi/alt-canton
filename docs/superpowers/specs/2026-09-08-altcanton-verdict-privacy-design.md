@@ -134,12 +134,17 @@ unplaceable *plain* informee passes every check and arrives here.
 **An earlier revision said "no participant hosts it, so the skip strands nobody", and that reason
 is wrong.** It reads only the mediator's map. The *submitter's* map may have placed the party, in
 which case some participant did receive the view, recorded a `Pending`, and now receives no
-verdict. What the skip leaves behind is the `Pending` entry this document already accepts under
-"Open questions and accepted gaps", reached by a second route. It is not a contract lock: the
-argument under "For a dishonest submitter the weaker half still holds" applies unchanged, because a
-view that survives check 7 and locks a contract names a party that participant hosts, and the
-subscribe guard then proves the mediator's map places it. Issue #117 carries what closing the shape
-at its source would cost.
+verdict. What the skip leaves behind is at least the `Pending` entry this document already accepts
+under "Open questions and accepted gaps", reached by a second route.
+
+**It may also leave a contract lock, and this document twice said it could not.** The reason given
+was that a view surviving check 7 and locking a contract names a party its holder hosts.
+`consumed_and_held` (`altcanton-validation::locks`) does not support that: it keeps a consumed
+contract when the participant's *store* holds it — `contract_info(&id).status != Unknown` — with no
+reference to hosted parties or to informee role. **The claim is retracted rather than reversed:**
+nothing has measured whether the lock actually strands, and issue #117 carries that measurement as
+its first task. The same correction applies to the paragraph "For a dishonest submitter the weaker
+half still holds", whose second sentence rests on the same inference.
 
 **Do not use `Topology::parties_of` here.** It returns every party the map assigns a participant
 (`topology.rs:70`), not the ones this transaction names. The two give the same `meets` result, and
@@ -363,11 +368,18 @@ selection rule and **cannot** exercise this assumption.
 
 **For a dishonest submitter the weaker half still holds.** A submitter can send a participant an
 envelope whose views name no party of its own. That participant records a `Pending` and receives no
-verdict. It holds no contract lock: it locks only through `consumed_and_held`, and only for a top
-all of whose views passed, and check 7 (`crates/altcanton-validation/src/checks.rs:139`) recomputes
-the informee set from the core and rejects a view whose declared list differs. A consumed
-contract's stakeholders are informees of the view consuming it, so a view that survives check 7 and
-locks a contract names that participant's party. Section 1 then places its host in `recipients`.
+verdict.
+
+**An earlier revision said "it holds no contract lock", and that claim is retracted.** Its argument
+was that a participant locks only through `consumed_and_held`, only for a top all of whose views
+passed, and that check 7 (`crates/altcanton-validation/src/checks.rs:139`) recomputes the informee
+set — so a consumed contract's stakeholders are informees of the consuming view, and a view that
+locks a contract therefore names a party that participant hosts. **`consumed_and_held` does not
+read parties at all.** It keeps a consumed contract when this participant's *store* holds it
+(`contract_info(&id).status != Unknown`), regardless of which parties the participant hosts or what
+role they take. The step from "the store holds it" to "this participant hosts a stakeholder of it"
+is the one that has to be argued, and no test establishes it. Issue #117 carries the measurement.
+Until it is taken, treat the residue as a `Pending` entry **and possibly a lock**.
 
 **The tree the mediator holds is the tree the recipient validated.** Check 1 grounds the received
 view's hash to the transaction's root hash along its spine; `check_tree`'s checks 2 and 3 make the

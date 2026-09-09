@@ -199,8 +199,20 @@ pub async fn apply_stream(
                                 }
                                 let outcome = match &settled.rejected {
                                     Some(r) => {
+                                        // **`gate` as well as `reason`, and the
+                                        // narrowing is why.** A verdict's detail
+                                        // is now empty for a recipient that did
+                                        // not receive the rejecting view, so a
+                                        // line carrying `reason` alone tells
+                                        // that operator nothing at all — not
+                                        // even that the text was withheld
+                                        // rather than absent. The code is
+                                        // §7.2's closed set and always travels.
+                                        // The `discarded a view` warning above
+                                        // already logs both.
                                         tracing::warn!(node = %id, seq = msg.sequence,
-                                            root_hash = %settled.root_hash, reason = %r.detail,
+                                            root_hash = %settled.root_hash,
+                                            gate = r.code.as_str(), reason = %r.detail,
                                             "rejected");
                                         ApplyOutcome::Rejected(r.clone())
                                     }

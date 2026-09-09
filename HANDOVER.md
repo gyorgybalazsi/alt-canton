@@ -34,16 +34,15 @@ Each number names the day it was taken.
   this rewrite included, and it has no pull request. **Every measurement below was taken at
   `a847971`**, the last commit that changes code. The working tree was clean throughout.
   Measured 2026-09-09.
-- **The suite reads 655 tests in six groups: 510, 85, 18, 28, 6 and 8.** The baseline was 640
-  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **15**: two in `altcanton-proto`, eleven
+- **The suite reads 656 tests in six groups: 511, 85, 18, 28, 6 and 8.** The baseline was 640
+  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **16**: two in `altcanton-proto`, twelve
   in `altcanton-sync`, two in `altcanton-participant`. Every group's
   `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
   inflated the sum.
-  **Five of the six were measured at `a847971`**, each group its own command with `docker rm -f`
-  between the Docker ones. **Group 2 was re-measured after the review pass**, because
-  `a_verdict_dropping_every_entry_for_an_answered_view_is_rejected` was added to
-  `two_phase.rs` and it is the only group that moved: group 1 excludes `altcanton-participant`,
-  and the other four are other crates.
+  **Four of the six were measured at `a847971`**, each group its own command with `docker rm -f`
+  between the Docker ones. **Groups 1 and 2 were re-measured after the two review passes**, which
+  added `mediator_depth.rs` to `altcanton-sync` and one test to `two_phase.rs`. Only those two
+  groups move; the other four are other crates.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
   crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
   `altcanton-view/src/pipeline.rs:61` and `:508`,
@@ -113,10 +112,22 @@ hashes beside its reassembled subtree.
   `a_verdict_dropping_every_entry_for_an_answered_view_is_rejected` pins it — the review's revert
   left that path with no test, and the pre-existing own-answer test does not reach it, which was
   measured by sabotage. The other three findings are filed as **#117**
-  (an unplaceable plain informee leaves a `Pending` no verdict settles — the design's stated reason
-  was wrong and is corrected, but its lock claim does not follow), **#118** (a dropped top is
+  (an unplaceable plain informee leaves a `Pending` no verdict settles), **#118** (a dropped top is
   reported to the client as `Applied`) and **#119** (the unplaceable-informee warning is unbounded
   on submitter-authored data).
+- **A second `/code-review high` pass on 2026-09-09 found a defect this work introduced, and it is
+  fixed here.** `collect_addressed` and `collect_subtree` recursed over a submitter-authored tree.
+  Measured: `check_tree` **accepts** a chain of 20 000 views — every hash valid, every view
+  answerable — and `Aggregator::start` then died with `fatal runtime error: stack overflow,
+  aborting`. The synchronizer hosts the sequencer, so one message took the network down. Both walks
+  are iterative now, and `crates/altcanton-sync/tests/mediator_depth.rs` pins it at depth 50 000;
+  restoring either recursion aborts that test binary with SIGABRT. That pass also corrected #117:
+  **the claim that such a participant holds no contract lock is retracted**, because
+  `consumed_and_held` keeps a consumed contract on *store* presence alone, with no reference to
+  hosted parties. Nothing has measured whether the lock strands, and #117 carries that as its first
+  task. Its two other findings are the already-filed #118 and #119; two small ones are fixed here —
+  the `rejected` warning now logs its reason code, which the narrowing made necessary, and check
+  1's doc comment records that it reads this recipient's own views alone.
 - **`altcanton-view`'s `a_rejection_names_the_gate_that_fired` is flaky.** Nobody has established
   the cause. It passed in group 4 on 2026-09-09. Do not manufacture a fix for it.
 - **Five test files hold near-identical `start_participant` helpers.** Issue #59 predates this work.
