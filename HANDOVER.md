@@ -34,12 +34,16 @@ Each number names the day it was taken.
   this rewrite included, and it has no pull request. **Every measurement below was taken at
   `a847971`**, the last commit that changes code. The working tree was clean throughout.
   Measured 2026-09-09.
-- **The suite reads 654 tests in six groups: 510, 84, 18, 28, 6 and 8.** Measured 2026-09-09 at
-  `a847971`, each group its own command, with `docker rm -f` between the Docker ones. The baseline
-  was 640 (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **14**: two in
-  `altcanton-proto`, eleven in `altcanton-sync`, one in `altcanton-participant`. Every group's
+- **The suite reads 655 tests in six groups: 510, 85, 18, 28, 6 and 8.** The baseline was 640
+  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **15**: two in `altcanton-proto`, eleven
+  in `altcanton-sync`, two in `altcanton-participant`. Every group's
   `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
   inflated the sum.
+  **Five of the six were measured at `a847971`**, each group its own command with `docker rm -f`
+  between the Docker ones. **Group 2 was re-measured after the review pass**, because
+  `a_verdict_dropping_every_entry_for_an_answered_view_is_rejected` was added to
+  `two_phase.rs` and it is the only group that moved: group 1 excludes `altcanton-participant`,
+  and the other four are other crates.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
   crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
   `altcanton-view/src/pipeline.rs:61` and `:508`,
@@ -105,7 +109,10 @@ hashes beside its reassembled subtree.
   **reverted**: its justification was measured false, because the subscribe guard means a party-map
   skew cannot leave a view both uncredited and answered for, so the only cause is a mediator
   dropping a view it should have credited and §18.4 item 4 is what catches that. The asymmetry is
-  now written at check 3 and in design section 5. The other three findings are filed as **#117**
+  now written at check 3 and in design section 5, and
+  `a_verdict_dropping_every_entry_for_an_answered_view_is_rejected` pins it — the review's revert
+  left that path with no test, and the pre-existing own-answer test does not reach it, which was
+  measured by sabotage. The other three findings are filed as **#117**
   (an unplaceable plain informee leaves a `Pending` no verdict settles — the design's stated reason
   was wrong and is corrected, but its lock claim does not follow), **#118** (a dropped top is
   reported to the client as `Applied`) and **#119** (the unplaceable-informee warning is unbounded

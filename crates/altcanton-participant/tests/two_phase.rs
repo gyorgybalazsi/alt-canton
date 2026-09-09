@@ -21,6 +21,7 @@ use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
 use altcanton_participant::apply::ApplyState;
+use altcanton_participant::confirm::views_in_order;
 use altcanton_testkit::FakeStore;
 use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
 use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
@@ -709,4 +710,64 @@ fn a_view_the_verdict_omits_is_dropped_and_the_rest_applies() {
         "an omitted view costs that view, not the transaction: {:?}", settled.rejected);
     assert_eq!(settled.omitted, vec![dropped], "the omitted view is named for the warning");
     assert!(!settled.subtrees.is_empty(), "the views the verdict did credit still apply");
+}
+
+/// **Check 3 keeps its grip where check 2 let go, and this is the test that says
+/// so.** Design section 5 lets check 2 skip a view the verdict credits nowhere,
+/// because two party maps disagreeing produces that shape and rejecting for it
+/// would diverge the ledger over one misconfigured line. **That reason does not
+/// reach a view this participant answered for.** It answers only where it hosts
+/// a confirming party of the view; `run.rs` declares that set on subscribe and
+/// `service.rs` refuses the subscription unless it equals the synchronizer's
+/// map, which is the map the mediator builds `recipients` from. So the only
+/// thing that drops such a view is a mediator dropping one it should have
+/// credited, and §18.4 item 4 is what catches that.
+///
+/// A review pass proposed extending check 2's skip to check 3 on 2026-09-09.
+/// The pilot refused it, because it would delete the detector for the easier
+/// attack: dropping every entry for a view rather than altering one.
+/// **Re-read this when #110 lands** — once topology is a ledger the subscribe
+/// guard's sequence 0 and the mediator's request sequence can disagree, and a
+/// benign cause reappears.
+#[test]
+fn a_verdict_dropping_every_entry_for_an_answered_view_is_rejected() {
+    let views = two_top_views();
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+    // A whole top, because that is the granularity a mediator addresses at:
+    // `collect_tops` gives a recipient a maximal view with its whole subtree.
+    let dropped: BTreeSet<Hash> = views_in_order(&env.tops[0].view)
+        .into_iter()
+        .map(altcanton_validation::hash::view_hash)
+        .collect();
+    {
+        let pending = state.pending(&env.root_hash).expect("phase one recorded this root");
+        // **Both guards, and neither is decoration.** Without the first, check 3
+        // never reads a dropped view and the rejection below would come from
+        // somewhere else. Without the second, the fixture would not be the
+        // shape check 2 tolerates, and this test would not be about the
+        // asymmetry at all.
+        assert!(pending.sent.iter().any(|e| dropped.contains(&e.view_hash)),
+            "this participant must have answered for a dropped view, or check 3 is vacuous");
+        assert!(dropped.iter().all(|h| pending.confirming_by_view.contains_key(h)),
+            "it must hold every dropped view, or check 2 never sees the omission");
+    }
+    let counted: Vec<CountedResponse> = honest_counted(&state, &env.root_hash)
+        .into_iter()
+        .filter(|c| !dropped.contains(&c.view_hash))
+        .collect();
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    let r = settled.rejected.as_ref().expect("a dropped own answer is evidence of a tampered verdict");
+    assert_eq!(r.code, ReasonCode::VerdictEvidence);
+    // **The detail is what says check 3 fired rather than check 2.** Check 2
+    // skips first and says "counts no approve for a confirming party"; only
+    // check 3 names this participant's own answer.
+    assert!(r.detail.contains("own answer"),
+        "check 3 must be the gate that fired, not check 2: {}", r.detail);
+    assert!(settled.subtrees.is_empty(), "a failed audit writes nothing");
+    assert!(settled.omitted.is_empty(),
+        "a rejected verdict reports no omissions: the transaction is refused whole");
 }
