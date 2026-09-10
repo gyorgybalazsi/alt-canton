@@ -204,7 +204,8 @@ pub async fn apply_stream(
                                         contracts = %settled.tolerated.iter()
                                             .map(|c| c.0.as_str())
                                             .collect::<Vec<_>>().join(","),
-                                        "applying a view whose input a discarded view created");
+                                        "applying a view whose input a view this node will \
+                                         not write created");
                                 }
                                 let outcome = match &settled.rejected {
                                     Some(r) => {
