@@ -24,6 +24,9 @@ beside it is about to read, and the node then writes nothing.
   can leave `mediator::run` unspawned.
 - `55db4e2` — a `/code-review high` finding. The test asserts that every view of the confirmation
   response approved, before it builds the verdict that credits them.
+- `ea6fc35` — a second `/code-review high` finding, over the commit above. The test now selects
+  over the mediator inbox and the submission's own handle, so a failed submission reports its
+  `Status` rather than a timeout blaming the response.
 
 **`submit_addressed_verdict` always pushes the notice last, so the real mediator cannot produce
 this order.** The test plays the mediator itself. It reads the participant's confirmation response
@@ -31,22 +34,29 @@ off its own inbox, builds the approving verdict that response earns, and submits
 first. `addressed_to` preserves a batch's order per subscriber, which is what makes that the order
 `p1` reads.
 
-### Measured on this branch
+### Measured at `ea6fc35`
 
-- **The test fails with the two passes collapsed into one**, at `40a00c5`. The request answers
-  `Skipped` where `Applied` is required, over a graph holding nothing. It passes with `run.rs`
-  restored byte-identical.
-- **The `altcanton-participant` group reads 89 tests**, at `40a00c5`, single-threaded. That is one
-  more than the 88 this file records for `e40baf1`, and
+**Every number below was retaken at `ea6fc35`**, the last commit that changes code. An earlier set
+was taken at `40a00c5` and two review passes changed the test after it.
+
+- **The test fails with the two passes collapsed into one.** The request answers `Skipped` where
+  `Applied` is required, over a graph holding nothing. It passes in 7.90 s with `run.rs` restored
+  byte-identical.
+- **Both of the test's own panic arms fire.** Swapping the command for one the submission service
+  refuses makes the select's handle arm name `InvalidArgument` and `_lock`. Without that probe the
+  arm is unreachable in a passing run, and an unreachable arm proves nothing.
+- **The `altcanton-participant` group reads 89 tests**, single-threaded, exit 0. That is one more
+  than the 88 this file records for `e40baf1`, and
   `grep 'test result' | grep -v '0 filtered out'` came back empty. **The other five groups did not
   run**, and the suite total below is therefore unremeasured. This branch changes no library or
-  binary source.
-- **`just lint` exits 0 at the same seven pre-existing warning locations**, at `40a00c5`. None is
-  in a file this branch touches.
+  binary source: its diff against `e40baf1` touches this file and `apply_loop.rs` alone.
+- **`just lint` exits 0 at the same seven pre-existing warning locations.** None is in a file this
+  branch touches.
 - **The sabotage table is unchanged, and `just sabotage` did not run.** The branch's diff against
   `e40baf1` names neither `create_args` nor `exercise_args`, in a call or in a comment, so the
   recipe's grep finds nothing new. Measured by grepping that diff, which returned zero matches.
-- **PR #122 is open**, and it closes #120.
+- **PR #122 is open**, and it closes #120. Two `/code-review high` passes ran over it. The first
+  read `40a00c5` and the second read `55db4e2`, the commit written to fix the first.
 
 ## What this session did
 
