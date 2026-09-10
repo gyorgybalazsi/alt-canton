@@ -79,8 +79,27 @@ message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views 
 message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
                                bool approve = 3; RejectReason reason = 4; }
 message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
-                               repeated CountedResponse counted = 4; }
+                               repeated CountedResponse counted = 4;
+                               optional bytes reject_view_hash = 5; }
 message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
+// Broadcast beside a settled verdict, so a participant holding a Pending for
+// this root that the verdict was NOT addressed to still releases its locks.
+// Without it a party-map skew wedges that contract on that node for the
+// process's life: on_verdict is the only caller of LockRegistry::release.
+//
+// A node that was not addressed the verdict has nothing to apply, so it drops
+// the entry and releases. **approve and reason_code exist so it can still
+// answer its own client**: wait_for_outcome has no timeout, so a submitting
+// node with no outcome to report hangs that RPC for ever. It carries the code
+// and never the detail: 7.2's code set is closed and names no party, which is
+// the same reason narrow keeps the code for every recipient and drops the text.
+// reason_code is empty when approve is true.
+//
+// **kind exists to keep this from decoding as a Verdict.** Field 1 of a Verdict
+// is its 32-byte root_hash, and hash_of refuses the 7 bytes of "settled".
+// a_settlement_notice_does_not_decode_as_a_verdict measures both directions.
+message SettlementNotice     { string kind = 1; bytes root_hash = 2;
+                               bool approve = 3; string reason_code = 4; }
 // The code is spec 7.2's closed set, so the mediator can aggregate on it. The
 // detail is free text and is never parsed: it is attacker-influenced.
 message RejectReason         { string code = 1; string detail = 2; }

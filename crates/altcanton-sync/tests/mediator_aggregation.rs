@@ -6,8 +6,12 @@ use altcanton_sync::mediator::{Aggregator, ConfirmationResponse, Ignored, ViewRe
 use altcanton_validation::hash::Hash;
 use altcanton_validation::informee::{informee_tree, InformeeTree};
 use altcanton_validation::reason::{ReasonCode, ViewRejection};
+use altcanton_validation::envelope_for;
+use altcanton_validation::hash::view_hash;
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
     Subview, View};
+use altcanton_participant::confirm::views_in_order;
+use std::collections::BTreeSet;
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
@@ -58,7 +62,9 @@ fn topo() -> Topology {
     ])
 }
 
-fn agg(t: &InformeeTree) -> Aggregator { Aggregator::start("mediator", t, 10, 5, 1_000, 500) }
+fn agg(t: &InformeeTree) -> Aggregator {
+    Aggregator::start("mediator", t, &topo(), 10, 5, 1_000, 500)
+}
 
 fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
     -> ConfirmationResponse
@@ -386,4 +392,138 @@ fn an_aggregator_with_no_views_never_approves_and_times_out() {
     a.on_sequence(15);
     assert_eq!(a.verdict().unwrap().reason.as_ref().unwrap().code, ReasonCode::Timeout,
         "the safe failure for a tree with nothing to await is a timeout reject");
+}
+
+/// §7.1's per-recipient narrowing gates a participant's reject detail on this
+/// field. A verdict that did not carry it would hand the detail to every
+/// recipient, because `narrow` would have nothing to compare against.
+#[test]
+fn a_rejecting_answer_names_its_view_in_the_verdict() {
+    let t = tree();
+    let (root, v0) = (t.root_hash, t.views[0].view_hash);
+    let mut a = agg(&t);
+    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
+    let v = a.verdict().expect("one rejection settles the verdict");
+    assert!(!v.approve, "{v:?}");
+    assert_eq!(v.reject_view_hash, Some(v0));
+}
+
+/// A deadline is the mediator's own rejection and it names no view. `narrow`
+/// then keeps the detail for every recipient, which is safe because §10 forbids
+/// a mediator-authored detail from naming a party.
+#[test]
+fn a_timeout_verdict_names_no_view() {
+    let t = tree();
+    let mut a = agg(&t);
+    // `agg` starts at sequence 10 with an offset of 5, so 15 is the deadline.
+    a.on_sequence(15);
+    let v = a.verdict().expect("the sequence deadline settles the verdict");
+    assert!(!v.approve, "{v:?}");
+    assert_eq!(v.reject_view_hash, None);
+}
+
+/// Three levels, and each is a different participant's. alice confirms the
+/// root, carol the middle view, bob the leaf, and dave watches the middle view
+/// as a plain informee. So bob's participant is reached only by descending past
+/// two views that name none of its parties — what `collect_tops` does and what a
+/// flat "the views it is an informee of" does not — and dave's is reached only
+/// if step one keeps plain informees.
+fn three_level_views() -> Vec<View> {
+    vec![View {
+        core: vec![CoreAction { node_seed: seed(1), parent: None, kind: exercise("t") }],
+        inputs: vec![],
+        informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
+        threshold: 1,
+        subviews: vec![Subview {
+            anchor: Anchor { core_index: 0, position: 0 },
+            view: View {
+                core: vec![CoreAction { node_seed: seed(2), parent: None, kind: exercise("u") }],
+                inputs: vec![],
+                // **dave is plain, and he is what makes step one testable here.**
+                // `meets` (`spine.rs:66`) tests every informee regardless of
+                // role, so without a plain informee both sides of the agreement
+                // agree whether or not step one filters by role, and the test
+                // cannot catch a confirming-only step one.
+                informees: vec![
+                    Informee { party: p("carol"), role: Role::Confirming },
+                    Informee { party: p("dave"), role: Role::Plain },
+                ],
+                threshold: 1,
+                subviews: vec![Subview {
+                    anchor: Anchor { core_index: 0, position: 0 },
+                    view: View {
+                        core: vec![CoreAction {
+                            node_seed: seed(3), parent: None, kind: create("c1") }],
+                        inputs: vec![],
+                        informees: vec![Informee { party: p("bob"), role: Role::Confirming }],
+                        threshold: 1,
+                        subviews: vec![],
+                    },
+                }],
+            },
+        }],
+    }]
+}
+
+fn three_party_topo() -> Topology {
+    Topology::from_pairs([
+        (p("alice"), "participant-a".to_string()),
+        (p("bob"), "participant-b".to_string()),
+        (p("carol"), "participant-c".to_string()),
+        (p("dave"), "participant-d".to_string()),
+    ])
+}
+
+/// **The disposition for the duplicated selection.** `envelope_for` decides what
+/// a recipient receives and the aggregator decides what its verdict tells it
+/// about. A mediator that selected fewer views would drop counted entries §11's
+/// audit check 2 requires, and every transaction would then reject with
+/// `verdict_evidence`. The two cannot share a function — `envelope_for` takes
+/// `&[View]` and the mediator holds an `InformeeTree` — so this equality is the
+/// only thing holding them together.
+#[test]
+fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
+    let views = three_level_views();
+    let submitters = [p("alice")];
+    let t = informee_tree(&views, &submitters);
+    let topo = three_party_topo();
+    let a = Aggregator::start("mediator", &t, &topo, 10, 5, 1_000, 500);
+
+    assert_eq!(a.recipients().len(), 4, "each of the four parties is on its own participant");
+
+    for participant in ["participant-a", "participant-b", "participant-c", "participant-d"] {
+        // The party set the submitter builds for this participant: the informee
+        // parties this transaction names that topology hosts on it. This is
+        // `request.rs:143-150`'s grouping, and deliberately not
+        // `Topology::parties_of`, which returns parties this transaction never
+        // names.
+        let mut parties = BTreeSet::new();
+        for v in &t.views {
+            for inf in &v.informees {
+                if topo.hosts(&inf.party, 10) == Some(participant) {
+                    parties.insert(inf.party.clone());
+                }
+            }
+        }
+        let env = envelope_for(&views, &submitters, &parties);
+        let mut expected = BTreeSet::new();
+        for top in &env.tops {
+            for v in views_in_order(&top.view) {
+                expected.insert(view_hash(v));
+            }
+        }
+        // A fixture that addressed a participant nothing would satisfy the
+        // equality below with two empty sets and pin nothing at all.
+        assert!(!expected.is_empty(), "the fixture must address {participant} something");
+        assert_eq!(a.recipients().get(participant), Some(&expected),
+            "{participant}'s verdict views must be the views it was addressed");
+    }
+
+    // The shape the flat reading would have got wrong, named so a reader of a
+    // failure knows which half moved.
+    let a_views = a.recipients().get("participant-a").expect("alice is hosted");
+    assert_eq!(a_views.len(), 3,
+        "participant-a holds the whole subtree, including two views it is no informee of");
+    assert_eq!(a.recipients().get("participant-b").map(|s| s.len()), Some(1),
+        "participant-b is addressed the leaf alone");
 }

@@ -12,7 +12,7 @@
 //! runs it.
 
 use crate::hash::Hash;
-use crate::reason::ViewRejection;
+use crate::reason::{ReasonCode, ViewRejection};
 use altcanton_model::PartyId;
 
 /// One participant's answer about one view. §7.2 batches a participant's
@@ -42,10 +42,29 @@ pub struct CountedResponse {
     pub approve: bool,
 }
 
+/// §7.1's settlement notice: this root settled, and whether it approved.
+///
+/// **It carries no detail and no counted list.** A recipient of this and
+/// nothing else was addressed no verdict, so it writes nothing; the fields are
+/// what let it answer its own client rather than hang. `rejected` holds §7.2's
+/// closed code, which names no party.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SettlementNotice {
+    pub root_hash: Hash,
+    /// `None` when the transaction approved.
+    pub rejected: Option<ReasonCode>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Verdict {
     pub root_hash: Hash,
     pub approve: bool,
     pub reason: Option<ViewRejection>,
     pub counted: Vec<CountedResponse>,
+    /// The view whose rejecting answer settled this verdict. `None` on an
+    /// approve, and `None` for a rejection the mediator authored itself — a
+    /// deadline, or a tree that failed §10's shape checks. §7.1's per-recipient
+    /// narrowing gates the reason's detail on it: a recipient that did not
+    /// receive this view reads the reason code with an empty detail.
+    pub reject_view_hash: Option<Hash>,
 }

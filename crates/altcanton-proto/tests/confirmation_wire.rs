@@ -333,6 +333,7 @@ fn a_verdict_round_trips_with_its_evidence() {
                 approve: true,
             },
         ],
+        reject_view_hash: None,
     };
     let back = decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap();
     assert_eq!(back, v);
@@ -348,6 +349,7 @@ fn a_reject_reason_outside_the_closed_set_is_rejected() {
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout, "no answer")),
         counted: vec![],
+        reject_view_hash: None,
     });
     wire.reason.as_mut().unwrap().code = "made_up".into();
     assert!(matches!(
@@ -360,8 +362,51 @@ fn a_reject_reason_outside_the_closed_set_is_rejected() {
 // message field is how that travels.
 #[test]
 fn an_approving_verdict_carries_no_reason() {
-    let v = Verdict { root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![] };
+    let v = Verdict { root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![],
+        reject_view_hash: None };
     let wire = encode_verdict(&v);
     assert!(wire.reason.is_none());
+    assert_eq!(decode_verdict(&wire).unwrap(), v);
+}
+
+// §7.1's per-recipient narrowing gates a participant's reject detail on this
+// field, so a verdict that lost it would hand the detail to every recipient.
+// **The `Some` fixture is the one that proves the field travels.** An absent
+// `optional bytes` decodes to `None`, which is exactly what a dropped field
+// produces, so a `None`-only fixture would prove nothing — the rule this file
+// already follows for `CountedResponse.approve`.
+#[test]
+fn a_verdict_carries_the_view_whose_rejection_settled_it() {
+    let v = Verdict {
+        root_hash: Hash([1; 32]),
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Grounding, "core action 0 needs authority")),
+        counted: vec![CountedResponse {
+            view_hash: Hash([2; 32]),
+            party: PartyId("bob".into()),
+            approve: false,
+        }],
+        reject_view_hash: Some(Hash([2; 32])),
+    };
+    let wire = encode_verdict(&v);
+    assert_eq!(wire.reject_view_hash.as_deref(), Some(&[2u8; 32][..]),
+        "the encoder must write the field, not merely accept it");
+    assert_eq!(decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap(), v);
+}
+
+// A rejection the mediator authored names no view: §13's timeout, or a tree
+// that failed §10's shape checks. The field is absent rather than an empty byte
+// string, because `hash_of` refuses anything that is not 32 bytes.
+#[test]
+fn a_mediator_authored_rejection_carries_no_view_hash() {
+    let v = Verdict {
+        root_hash: Hash([3; 32]),
+        approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Timeout, "no verdict by sequence 15")),
+        counted: vec![],
+        reject_view_hash: None,
+    };
+    let wire = encode_verdict(&v);
+    assert!(wire.reject_view_hash.is_none());
     assert_eq!(decode_verdict(&wire).unwrap(), v);
 }

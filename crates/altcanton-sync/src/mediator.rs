@@ -8,7 +8,7 @@ use crate::config::MediatorConfig;
 use crate::sequencer::SequencerHandle;
 use altcanton_model::{PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
-    decode_informee_tree_bytes, encode_verdict_bytes};
+    decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
     FieldHashes, Hash};
@@ -169,8 +169,134 @@ fn recompute(v: &InformeeView) -> Hash {
     }, &v.subview_hashes)
 }
 
-pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse, Verdict,
-    ViewResponse};
+/// §6.5's addressing, recomputed over the informee tree. **It must equal
+/// `envelope_for`'s selection for the same party set**, because §11's audit
+/// check 2 quantifies over every view a recipient received; a narrower map drops
+/// counted entries the audit requires and every transaction then rejects with
+/// `verdict_evidence`. `the_mediators_recipient_map_is_the_submitters_own_addressing`
+/// is what holds the two together.
+///
+/// **Every view in the tree is reachable from a root**, so this walk sees the
+/// same views `awaited` does. `check_tree`'s check 3 refuses a tree whose
+/// declared roots are not exactly the views nobody claims, check 2 gives a
+/// claimed view one parent, and a claim cycle would be a hash cycle because
+/// check 1 recomputes each hash from its own `subview_hashes`. Nothing checks
+/// acyclicity and nothing needs to.
+fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
+    -> BTreeMap<String, BTreeSet<Hash>>
+{
+    // Step one: each participant's parties, over every informee of every view,
+    // plain as well as confirming. A plain informee receives an envelope and
+    // records a `Pending`, so it needs the verdict to release it. This is
+    // `altcanton_participant::request::confirmation_request`'s own grouping.
+    let mut parties: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    // **Counted here and reported in one line after the loop, not one line per
+    // informee.** A tree is the submitter's, `check_tree` bounds neither the
+    // view count nor the informee count, and its check 4 refuses only an
+    // unhosted *confirming* party — so a plain informee list is attacker-chosen
+    // and a warning per informee lets a sender choose how many lines this
+    // mediator writes. The subscriber writes stderr synchronously, so that is a
+    // stall of the process hosting the sequencer, not just noise. `on_response`
+    // draws the same line for `entry.parties` and for the same reason.
+    let mut unplaced = 0usize;
+    let mut unplaced_views: BTreeSet<Hash> = BTreeSet::new();
+    for v in &tree.views {
+        for inf in &v.informees {
+            match topo.hosts(&inf.party, seq) {
+                Some(host) => {
+                    parties.entry(host.to_string()).or_default().insert(inf.party.clone());
+                }
+                None => {
+                    unplaced += 1;
+                    unplaced_views.insert(v.view_hash);
+                }
+            }
+        }
+    }
+    // The warning says this mediator's map and the submitter's disagree, which
+    // is the fault worth reporting. It counts and never names a party: §10's
+    // rule.
+    //
+    // **The skip is not free, and saying "nobody hosts it" reads the wrong
+    // map.** The submitter's may have placed the party, so a participant can
+    // hold a `Pending` for a view no verdict will ever mention. **It may also
+    // hold a contract lock.** An earlier revision said it could not, on the
+    // grounds that a view that locks a contract names a party its holder hosts.
+    // `consumed_and_held` (`altcanton-validation::locks`) does not support
+    // that: it keeps a consumed contract when this participant's *store* holds
+    // it, with no reference to hosted parties or to informee role. §7.1's
+    // settlement notice is what releases that lock, and issue #117 carries the
+    // measurement.
+    if unplaced > 0 {
+        tracing::warn!(node = %node, seq = seq, informees = unplaced,
+            views = unplaced_views.len(), root_hash = %tree.root_hash,
+            "informees of this tree resolve to no participant");
+    }
+
+    // Step two: each participant's views, by `collect_tops`'s rule. A view whose
+    // informees meet the parties contributes its whole subtree and the walk
+    // stops there; one that does not, the walk descends past.
+    let by_hash: BTreeMap<Hash, &InformeeView> =
+        tree.views.iter().map(|v| (v.view_hash, v)).collect();
+    let mut out = BTreeMap::new();
+    for (participant, ps) in parties {
+        let mut views = BTreeSet::new();
+        for root in &tree.root_view_hashes {
+            collect_addressed(*root, &by_hash, &ps, &mut views);
+        }
+        out.insert(participant, views);
+    }
+    out
+}
+
+/// **Iterative, and the stack is explicit because the tree is the submitter's.**
+/// A recursive walk here overflowed the thread stack and aborted the process:
+/// `check_tree` accepted a chain of 20 000 views — every hash valid, every view
+/// answerable — and `Aggregator::start` then died with
+/// `fatal runtime error: stack overflow`. The synchronizer hosts the sequencer,
+/// so that abort takes the network down from one submitted message.
+/// `check_tree` bounds neither the depth nor the view count, and it is itself
+/// flat, so these two walks are the only place the mediator's depth follows the
+/// submitter's. `a_deep_chain_does_not_overflow_the_mediators_stack` pins it.
+/// Measured 2026-09-09 on a 2 MB thread; the heap `Vec` below is bounded by the
+/// number of views, which the message size already bounds.
+fn collect_addressed(root: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
+    parties: &BTreeSet<PartyId>, out: &mut BTreeSet<Hash>)
+{
+    let mut stack = vec![root];
+    while let Some(h) = stack.pop() {
+        // `check_tree` puts every named hash in the tree, so this reads
+        // attacker-influenced data that has already been checked. Skipping
+        // rather than unwrapping keeps that true if the order of the two ever
+        // changes.
+        let Some(v) = by_hash.get(&h) else { continue };
+        if v.informees.iter().any(|i| parties.contains(&i.party)) {
+            collect_subtree(h, by_hash, out);
+            continue;
+        }
+        stack.extend(v.subview_hashes.iter().copied());
+    }
+}
+
+/// Iterative for the same reason as `collect_addressed`, and `out` is what
+/// stops a revisit. **The order differs from a recursive walk and nothing reads
+/// it:** `out` is a `BTreeSet`, so the result is the same set either way, which
+/// is what `the_mediators_recipient_map_is_the_submitters_own_addressing`
+/// compares against `envelope_for`.
+fn collect_subtree(root: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
+    out: &mut BTreeSet<Hash>)
+{
+    let mut stack = vec![root];
+    while let Some(h) = stack.pop() {
+        let Some(v) = by_hash.get(&h) else { continue };
+        // A hash cycle is infeasible, and this does not rely on that being true.
+        if !out.insert(h) { continue; }
+        stack.extend(v.subview_hashes.iter().copied());
+    }
+}
+
+pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse,
+    SettlementNotice, Verdict, ViewResponse};
 
 /// Why a response entry, or part of one, changed nothing. §10 names three, and a
 /// response for another transaction is the fourth a real inbox produces.
@@ -204,6 +330,12 @@ pub struct Aggregator {
     /// Per view, the confirming parties not yet counted. Shrinks as responses
     /// are counted; empty across every view is what settles an approval.
     awaited: BTreeMap<Hash, BTreeSet<PartyId>>,
+    /// Per participant, every view hash that participant received. **Not the
+    /// views it is an informee of:** `collect_tops`
+    /// (`altcanton-validation/src/spine.rs`) addresses a maximal view with its
+    /// whole subtree, so a recipient holds subviews it is no informee of, and
+    /// §11's audit check 2 quantifies over all of them. Fixed at `start`.
+    recipients: BTreeMap<String, BTreeSet<Hash>>,
     answered: BTreeSet<(Hash, PartyId)>,
     counted: Vec<CountedResponse>,
     verdict: Option<Verdict>,
@@ -226,9 +358,10 @@ impl Aggregator {
     /// guard it runs — parent commitments, root membership, answerability —
     /// never ran either. Answerability includes the hosting check, so skipping
     /// it also admits an `awaited` party no response can ever remove.
-    pub fn start(node: impl Into<String>, tree: &InformeeTree, seq: u64, offset: u64,
-        now: u64, backstop: u64) -> Aggregator
+    pub fn start(node: impl Into<String>, tree: &InformeeTree, topo: &Topology, seq: u64,
+        offset: u64, now: u64, backstop: u64) -> Aggregator
     {
+        let node = node.into();
         let mut confirming = BTreeMap::new();
         for v in &tree.views {
             let parties: BTreeSet<PartyId> = v.informees.iter()
@@ -236,19 +369,25 @@ impl Aggregator {
             confirming.insert(v.view_hash, parties);
         }
         let awaited = confirming.clone();
+        let recipients = recipient_views(tree, topo, seq, &node);
         Aggregator {
-            node: node.into(),
+            node,
             root_hash: tree.root_hash,
             seq,
             deadline_seq: seq.saturating_add(offset),
             deadline_at: now.saturating_add(backstop),
             confirming,
             awaited,
+            recipients,
             answered: BTreeSet::new(),
             counted: Vec::new(),
             verdict: None,
         }
     }
+
+    /// Per participant, the views it received. `settle_finished` reads it to
+    /// address the verdict and to narrow each recipient's body.
+    pub fn recipients(&self) -> &BTreeMap<String, BTreeSet<Hash>> { &self.recipients }
 
     /// The sequence this request was assigned. §10 reads topology as of this
     /// one, and `hosts` takes it on every call.
@@ -327,7 +466,7 @@ impl Aggregator {
                 // unchanged — must expect a participant's later entries in a
                 // rejected batch to be legitimately absent, not treat their
                 // absence as a dropped or altered response.
-                self.settle(false, entry.reason.clone());
+                self.settle(false, entry.reason.clone(), Some(entry.view_hash));
                 return ignored;
             }
             if let Some(set) = self.awaited.get_mut(&entry.view_hash) {
@@ -338,7 +477,7 @@ impl Aggregator {
         // awaited anything (a tree with no views, which `check_tree` should
         // have already rejected) must not settle an approve here too.
         if !self.awaited.is_empty() && self.awaited.values().all(|s| s.is_empty()) {
-            self.settle(true, None);
+            self.settle(true, None, None);
         }
         ignored
     }
@@ -347,7 +486,7 @@ impl Aggregator {
     pub fn on_sequence(&mut self, seq: u64) {
         if self.verdict.is_none() && seq >= self.deadline_seq {
             self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
-                format!("no verdict by sequence {}", self.deadline_seq))));
+                format!("no verdict by sequence {}", self.deadline_seq))), None);
         }
     }
 
@@ -356,13 +495,15 @@ impl Aggregator {
     pub fn on_clock(&mut self, now: u64) {
         if self.verdict.is_none() && now >= self.deadline_at {
             self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
-                format!("no verdict by time {}", self.deadline_at))));
+                format!("no verdict by time {}", self.deadline_at))), None);
         }
     }
 
-    fn settle(&mut self, approve: bool, reason: Option<ViewRejection>) {
-        self.verdict = Some(Verdict {
-            root_hash: self.root_hash, approve, reason, counted: self.counted.clone() });
+    fn settle(&mut self, approve: bool, reason: Option<ViewRejection>,
+        reject_view_hash: Option<Hash>)
+    {
+        self.verdict = Some(Verdict { root_hash: self.root_hash, approve, reason,
+            counted: self.counted.clone(), reject_view_hash });
     }
 
     /// Every event carries `node` as a field of its own, at every level. A span
@@ -430,10 +571,11 @@ pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
                 // other traffic, and a mediator that excluded them would read a
                 // busy network as a silent one.
                 for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
-                // The mediator never acts on its own message. Its verdicts
-                // broadcast, so the envelope filter below already drops those;
-                // this check is what still holds if B2 addresses a message the
-                // mediator sends.
+                // The mediator never acts on its own message. The envelope
+                // filter below already drops a settled verdict, because that
+                // one names a participant rather than this mediator; the
+                // `check_tree` rejection still broadcasts, and this check is
+                // what drops that one.
                 if msg.sender != cfg.mediator {
                     for env in &msg.envelopes {
                         // **Only an envelope that names the mediator.** §7.1
@@ -508,13 +650,14 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
             submit_verdict(handle, cfg, &Verdict { root_hash: tree.root_hash, approve: false,
-                reason: Some(rejection), counted: Vec::new() }).await;
+                reason: Some(rejection), counted: Vec::new(), reject_view_hash: None }).await;
             return;
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
             root_hash = %tree.root_hash, views = tree.views.len(), "aggregating");
-        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree, msg.sequence,
-            cfg.deadline_offset, now_ms(), cfg.deadline_backstop_ms));
+        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree,
+            &cfg.parties, msg.sequence, cfg.deadline_offset, now_ms(),
+            cfg.deadline_backstop_ms));
         return;
     }
     match decode_confirmation_response_bytes(payload, &msg.sender) {
@@ -535,9 +678,100 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
     }
 }
 
-/// **The verdict broadcasts.** §7.1's addressed delivery narrows a confirmation
-/// request; a verdict is for everyone who held a view, and the mediator holds no
-/// recipient list. B2 may narrow it once the submitter's recipient set exists.
+/// One recipient's copy of a verdict. **This is the whole privacy rule**, so it
+/// is one function and one test quantifies over it.
+///
+/// `counted` narrows to the views this recipient received. §11's audit check 2
+/// quantifies over exactly those and check 3 over a subset of them, so neither
+/// loses anything. Check 1 narrows with them, which is where §19 point 15's
+/// accept already puts a view this participant does not hold.
+///
+/// **The detail travels only to a recipient that received the rejecting view.**
+/// `checks.rs`'s check 7 builds a detail holding a whole view's informee map,
+/// and `grounding.rs` builds one naming a party. A rejection the mediator
+/// authored names no view, and its detail travels to everyone: §10 forbids one
+/// of those from naming a party, and `no_check_tree_rejection_names_a_party`
+/// pins it.
+fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
+    Verdict {
+        root_hash: v.root_hash,
+        approve: v.approve,
+        reason: v.reason.as_ref().map(|r| ViewRejection::new(r.code,
+            match v.reject_view_hash {
+                Some(h) if !views.contains(&h) => String::new(),
+                _ => r.detail.clone(),
+            })),
+        counted: v.counted.iter().filter(|c| views.contains(&c.view_hash)).cloned().collect(),
+        // **Gated by the same test as the detail.** The hash is not opaque to a
+        // recipient: `AncestorStep` carries `pub subview_hashes: Vec<Hash>`
+        // (`spine.rs:23`), every child of that ancestor, so a participant
+        // holding a middle view already sees its siblings' hashes. Passing this
+        // through ungated would name which withheld sibling failed. Nothing on
+        // the recipient side reads the field, so gating it costs nothing.
+        reject_view_hash: v.reject_view_hash.filter(|h| views.contains(h)),
+    }
+}
+
+/// **Addressed, one body per recipient.** Issue #105: a broadcast verdict told
+/// every subscriber which parties confirmed which views of every transaction.
+///
+/// **One `submit`, whatever the recipient count.** The sequencer assigns one
+/// sequence to a batch, and two recipients reading this verdict at different
+/// sequences would break what §11's watermark means.
+async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig,
+    verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
+{
+    tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
+        approve = verdict.approve, counted = verdict.counted.len(),
+        recipients = recipients.len(), "verdict");
+    if recipients.is_empty() {
+        // `check_tree`'s check 4 refuses a view with no confirming party and
+        // refuses one whose confirming party no participant hosts, so an
+        // aggregation that started has at least one recipient. Reported rather
+        // than asserted: this reads a map built from attacker-influenced data.
+        // The empty batch still goes out, so the sequence exists and every
+        // live aggregation's deadline still sees it.
+        tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
+            "a settled verdict addresses nobody");
+    }
+    let mut envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
+        Envelope::to(vec![participant.clone()], encode_verdict_bytes(&narrow(verdict, views)))
+    }).collect();
+    // **The settlement notice, broadcast in this same batch.** Issue #117,
+    // measured: a participant can receive a view envelope this mediator's map
+    // does not place it for — a submitter's `--party-map` disagreeing about one
+    // party is enough — and it then records a `Pending` and locks every
+    // consumed contract its store holds. `consumed_and_held` reads the store,
+    // not the hosted parties. `ApplyState::on_verdict` is the only caller of
+    // `LockRegistry::release`, so without this the contract is wedged on that
+    // node for the process's life.
+    //
+    // **It carries the root, the outcome and §7.2's code**, and it costs almost
+    // no privacy:
+    // §7.1 already delivers every sequence to every subscriber, so a
+    // transaction's existence and timing are visible whatever this does. A
+    // recipient that was addressed a verdict ignores the notice, because
+    // `on_verdict` has already taken that root's entry. **The outcome fields
+    // are what let an unaddressed submitter answer its own client**:
+    // `wait_for_outcome` has no timeout, so a node with nothing to report hangs
+    // that RPC for ever.
+    envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&SettlementNotice {
+        root_hash: verdict.root_hash,
+        // The code and never the detail. §7.2's set is closed and names no
+        // party, which is the same split `narrow` makes for a recipient that
+        // did not receive the rejecting view.
+        rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
+    })));
+    handle.submit(cfg.mediator.clone(), envelopes).await;
+}
+
+/// **The verdict broadcasts, and `handle_payload`'s `check_tree` arm is the only
+/// caller.** That verdict carries `counted: Vec::new()` and a mediator-authored
+/// detail, so it names no party and leaks nothing;
+/// `no_check_tree_rejection_names_a_party` pins that. Broadcasting it is what
+/// keeps a recipient of a rejected tree from waiting for a verdict addressed by
+/// an informee list the submitter authored and `check_tree` refused. Every
+/// settled aggregation goes out through `submit_addressed_verdict` instead.
 async fn submit_verdict(handle: &SequencerHandle, cfg: &MediatorConfig, verdict: &Verdict) {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
@@ -557,6 +791,6 @@ async fn settle_finished(handle: &SequencerHandle, cfg: &MediatorConfig,
     for root_hash in settled {
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
-        submit_verdict(handle, cfg, &verdict).await;
+        submit_addressed_verdict(handle, cfg, &verdict, agg.recipients()).await;
     }
 }

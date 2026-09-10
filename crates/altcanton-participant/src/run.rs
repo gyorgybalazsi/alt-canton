@@ -13,9 +13,9 @@
 use crate::apply::ApplyState;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
-use altcanton_validation::Hash;
-use altcanton_proto::confirmation::{decode_verdict_bytes, decode_view_envelope_bytes,
-    encode_confirmation_response_bytes};
+use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
+use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
+    decode_view_envelope_bytes, encode_confirmation_response_bytes};
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
 use std::collections::BTreeSet;
@@ -145,6 +145,15 @@ pub async fn apply_stream(
                 // configured identifier, and `mediator::run` tells its own
                 // traffic apart the same way.
                 let from_mediator = msg.sender == mediator;
+                // **Collected here and acted on after the loop, so a notice
+                // cannot pre-empt the verdict beside it.** The mediator sends
+                // both in one batch, and a notice handled first would drop the
+                // `Pending` this node's own verdict is about to read — it would
+                // then write nothing for a transaction it was addressed and
+                // audited. Two passes make the order of `msg.envelopes`
+                // irrelevant, because `on_verdict` has already taken that root
+                // by the time the notice runs.
+                let mut notices: Vec<SettlementNotice> = Vec::new();
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {
@@ -169,6 +178,19 @@ pub async fn apply_stream(
                                         gate = r.code.as_str(), reason = %r.detail,
                                         "discarded a view");
                                 }
+                                // Design section 5. The verdict is addressed and
+                                // narrowed per recipient, so a view this node was
+                                // sent that the verdict never mentions means the
+                                // submitter's party map and the synchronizer's
+                                // disagree. **This warning is the only detector
+                                // for that class.**
+                                for h in &settled.omitted {
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash, view_hash = %h,
+                                        "the verdict credits this node with no such view; \
+                                         the submitter's party map and the synchronizer's \
+                                         disagree");
+                                }
                                 if !settled.tolerated.is_empty() {
                                     // §19 point 5. A kept view consuming a
                                     // contract a discarded view created is
@@ -186,8 +208,20 @@ pub async fn apply_stream(
                                 }
                                 let outcome = match &settled.rejected {
                                     Some(r) => {
+                                        // **`gate` as well as `reason`, and the
+                                        // narrowing is why.** A verdict's detail
+                                        // is now empty for a recipient that did
+                                        // not receive the rejecting view, so a
+                                        // line carrying `reason` alone tells
+                                        // that operator nothing at all — not
+                                        // even that the text was withheld
+                                        // rather than absent. The code is
+                                        // §7.2's closed set and always travels.
+                                        // The `discarded a view` warning above
+                                        // already logs both.
                                         tracing::warn!(node = %id, seq = msg.sequence,
-                                            root_hash = %settled.root_hash, reason = %r.detail,
+                                            root_hash = %settled.root_hash,
+                                            gate = r.code.as_str(), reason = %r.detail,
                                             "rejected");
                                         ApplyOutcome::Rejected(r.clone())
                                     }
@@ -202,7 +236,14 @@ pub async fn apply_stream(
                                             settled.root_hash,
                                             &settled.submitters,
                                             settled.subtrees,
-                                            settled.discarded.len(),
+                                            // **Both, or a node that dropped a
+                                            // whole top reports `Applied` for a
+                                            // strictly partial projection.**
+                                            // `PartiallyApplied` already means
+                                            // exactly this, and the client acts
+                                            // on the outcome rather than on the
+                                            // warning above.
+                                            settled.discarded.len() + settled.dropped_views,
                                         )
                                         .await
                                         .map_err(|e| {
@@ -227,8 +268,17 @@ pub async fn apply_stream(
                                 };
                                 let _ = outcomes.send((settled.root_hash, msg.sequence, outcome));
                             }
-                            Err(e) => tracing::warn!(node = %id, seq = msg.sequence,
-                                error = ?e, "undecodable verdict"),
+                            // Not a verdict. §7.1's settlement notice is the
+                            // other thing the mediator sends, and it is
+                            // broadcast rather than addressed. Its `kind` field
+                            // is what keeps these two apart:
+                            // `a_settlement_notice_does_not_decode_as_a_verdict`
+                            // measures both directions.
+                            Err(e) => match decode_settlement_notice_bytes(&env.payload) {
+                                Ok(notice) => notices.push(notice),
+                                Err(_) => tracing::warn!(node = %id, seq = msg.sequence,
+                                    error = ?e, "undecodable verdict"),
+                            },
                         }
                         continue;
                     }
@@ -289,6 +339,39 @@ pub async fn apply_stream(
                                 "the sequencer refused this participant's response");
                         }
                     }
+                }
+                // §7.1's settlement notice, after every verdict in this batch.
+                // A root this node was addressed a verdict for is gone already,
+                // so this reaches only the entries nothing else will settle.
+                for notice in notices {
+                    if !state.on_settlement_notice(&notice) { continue; }
+                    // Issue #117. This node held a request the mediator
+                    // addressed no verdict to, which means the submitter's
+                    // party map and the synchronizer's disagree about a party.
+                    // The locks are released and nothing is written: it holds
+                    // no verdict it audited.
+                    tracing::warn!(node = %id, seq = msg.sequence,
+                        root_hash = %notice.root_hash,
+                        rejected = notice.rejected.is_some(),
+                        "released a request this node was sent but the mediator did not \
+                         address; the submitter's party map and the synchronizer's disagree");
+                    // **And it answers its own client.** `wait_for_outcome` has
+                    // no timeout, so a submitting node that reported nothing
+                    // here would hang that RPC for ever. `Skipped` rather than
+                    // `Applied` on an approve: this node wrote nothing, because
+                    // it holds no verdict it audited.
+                    // **The detail says whose rejection this is.** The code is
+                    // the network's, off the notice; the detail must not read
+                    // as if this node judged the transaction, or an operator
+                    // pairs a gate like `contract_id` with a sentence about
+                    // addressing and learns nothing from either.
+                    let outcome = match notice.rejected {
+                        Some(code) => ApplyOutcome::Rejected(ViewRejection::new(code,
+                            "the network rejected this transaction under this code; \
+                             this node was addressed no verdict and wrote nothing")),
+                        None => ApplyOutcome::Skipped,
+                    };
+                    let _ = outcomes.send((notice.root_hash, msg.sequence, outcome));
                 }
                 // **The watermark moves for every delivered sequence, and this
                 // is the line that does it.** A confirmation request neither

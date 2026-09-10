@@ -19,7 +19,8 @@ pub mod view;
 pub use checks::{check_envelope_consistency, check_view_consistency, check_view_informees,
     check_view_root_authorization,
     LayeredStore};
-pub use confirmation::{ConfirmationResponse, CountedResponse, Verdict, ViewResponse};
+pub use confirmation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict,
+    ViewResponse};
 pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use decompose::{decompose, DecomposeError};
 pub use error::{Rejection, RejectionReason};

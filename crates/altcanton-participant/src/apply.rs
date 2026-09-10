@@ -17,16 +17,26 @@ use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, PartyId};
 use altcanton_validation::view::CoreKind;
 use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, LedgerStore,
-    LockRegistry, ReasonCode, Role, StoreError, Verdict, View, ViewEnvelope, ViewRejection,
-    ViewResponse};
+    LockRegistry, ReasonCode, Role, SettlementNotice, StoreError, Verdict, View, ViewEnvelope,
+    ViewRejection, ViewResponse};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// One top every check passed, reassembled, beside the view hashes it covers.
+///
+/// **The hashes are what design section 5 needs.** A verdict that credits this
+/// participant with none of a top's views drops that top, and an `Action` alone
+/// cannot say which views it came from.
+pub struct PassedTop {
+    pub views: Vec<Hash>,
+    pub subtree: Action,
+}
 
 /// What this participant needs at verdict time about one request it answered.
 pub struct Pending {
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
     /// The tops that passed every check, reassembled. Written on an approve.
-    pub passed: Vec<Action>,
+    pub passed: Vec<PassedTop>,
     /// One entry per view this participant's own checks rejected, carrying the
     /// gate it failed. **Not a count**: §11 has the apply path write one
     /// warning per discarded view naming that view's failed gate, and a count
@@ -97,14 +107,15 @@ impl ApplyState {
         // order `validate_envelope` built it, which is `views_in_order` per
         // top — the two orders agree by construction, which is why
         // `views_in_order` is public rather than duplicated here.
-        let mut passed: Vec<Action> = Vec::new();
+        let mut passed: Vec<PassedTop> = Vec::new();
         let mut lock_ids: Vec<ContractId> = Vec::new();
         let mut at = 0usize;
         for top in &env.tops {
             let n = views_in_order(&top.view).len();
             let all_ok = verdicts[at..at + n].iter().all(|v| v.outcome.is_ok());
             if all_ok && let Ok(sub) = top.view.subtree() {
-                passed.push(sub);
+                let views = verdicts[at..at + n].iter().map(|v| v.view_hash).collect();
+                passed.push(PassedTop { views, subtree: sub });
                 lock_ids.extend(consumed_and_held(&top.view, store)?);
             }
             at += n;
@@ -190,12 +201,31 @@ impl ApplyState {
 /// hash, and nothing reads a party out of a hash. §19 point 15 is the accept,
 /// and a fabricated approve for a view it does not hold is undetectable here.
 ///
+/// **Check 1 reads this recipient's own views and no others, since the verdict
+/// went addressed.** `narrow` (`altcanton-sync::mediator`) filters `counted` to
+/// the views this participant received, so a verdict that approves while
+/// carrying a rejecting entry for a view addressed elsewhere is caught by that
+/// view's recipients rather than by everyone. **This is a neighbour of §19
+/// point 15 and not the same statement:** that point accepts a fabricated
+/// *approve* for a view this participant does not hold, and this accepts a
+/// visible *rejection* it can no longer see. The verdict-privacy design records
+/// it as its own accept, taken by the pilot on 2026-09-08.
+///
 /// **No detail here names a party.** This rejection is local, but §10's rule is
 /// the one to follow when in doubt, and nothing an operator needs is lost: the
 /// view hash identifies the row.
-pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
+/// §11's check 2 carries design section 5's exception. A view this participant
+/// holds that the verdict does not mention at all is **not** evidence of a
+/// tampered verdict: it is what a submitter and a synchronizer disagreeing about
+/// one party's participant produces. Rejecting the transaction for it would make
+/// one misconfigured line diverge the ledger, so the view is dropped and named
+/// in the `Ok` payload.
+///
+/// **A view the verdict does mention is checked exactly as before.** A missing
+/// approve for a party of a credited view is still a rejection.
+pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejection> {
     if !v.approve {
-        return Ok(());
+        return Ok(Vec::new());
     }
     for c in &v.counted {
         if !c.approve {
@@ -206,7 +236,15 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
             ));
         }
     }
+    let mut omitted = Vec::new();
     for (view_hash, parties) in &p.confirming_by_view {
+        if !v.counted.iter().any(|c| c.view_hash == *view_hash) {
+            // The verdict credits this participant with no such view. It was
+            // sent a view the mediator did not address to it, which means two
+            // party maps disagree. One view is lost, not the transaction.
+            omitted.push(*view_hash);
+            continue;
+        }
         for party in parties {
             let found = v.counted.iter()
                 .any(|c| c.view_hash == *view_hash && &c.party == party && c.approve);
@@ -218,6 +256,17 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
             }
         }
     }
+    // **Check 3 does not follow check 2's skip, and that is deliberate.** An
+    // uncredited view this participant *answered for* cannot come from two party
+    // maps disagreeing: it answers only where it hosts a confirming party, it
+    // declares that set on subscribe (`run.rs`), and `service.rs` refuses the
+    // subscription unless the set equals the synchronizer's map for this node —
+    // which is the map the mediator builds `recipients` from. So the only cause
+    // is a mediator that dropped a view it should have credited, and §18.4 item
+    // 4's own-answer check is what exists to catch that. Design section 5's
+    // reason — one misconfigured line must not diverge the ledger — does not
+    // reach this shape, so the tolerance stops here. The pilot settled it on
+    // 2026-09-09, against a review that proposed skipping here too.
     for entry in &p.sent {
         for party in &entry.parties {
             match v.counted.iter()
@@ -234,7 +283,7 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<(), ViewRejection> {
             }
         }
     }
-    Ok(())
+    Ok(omitted)
 }
 
 /// What a settled verdict leaves the caller to do.
@@ -249,6 +298,16 @@ pub struct Settled {
     /// `Some` when nothing is to be written: a reject verdict, or an audit this
     /// verdict failed.
     pub rejected: Option<ViewRejection>,
+    /// Views this participant holds that the verdict does not mention. Design
+    /// section 5: two party maps disagree, and the caller writes one warning
+    /// each.
+    pub omitted: Vec<Hash>,
+    /// Views lost because the top holding them was dropped whole. **The caller
+    /// counts these into `apply_views`' `discarded`**, or a node that wrote a
+    /// strictly partial projection reports `Applied` to its client — the
+    /// `discarded == 0` branch — and `PartiallyApplied` exists for exactly this
+    /// meaning.
+    pub dropped_views: usize,
 }
 
 impl ApplyState {
@@ -257,26 +316,67 @@ impl ApplyState {
     /// stopped node is held by nobody.
     ///
     /// Returns `None` for a verdict naming a root this participant never had
-    /// pending. It still saw the verdict — §7.1 broadcasts one — and it has
-    /// nothing to write and nothing to release.
+    /// pending. A settled verdict is addressed to the participants that
+    /// received a view, so normally this node never sees one for a root it did
+    /// not answer. `None` means the root was dropped here — a restart loses
+    /// pending state — or a `check_tree` rejection, which still broadcasts.
+    /// Either way there is nothing to write and nothing to release.
+    /// §7.1's settlement notice. **This root settled and no verdict was
+    /// addressed here, so release and forget.**
+    ///
+    /// Issue #117, measured: a participant receives a view envelope this
+    /// transaction's mediator does not place it for — one disagreeing
+    /// `--party-map` line is enough — records a `Pending`, and locks every
+    /// consumed contract its store holds, because `consumed_and_held` reads the
+    /// store rather than the hosted parties. `on_verdict` is the only other
+    /// caller of `release`, so without this the contract stays locked for the
+    /// process's life and every later transaction consuming it fails with
+    /// `conflict`.
+    ///
+    /// **It writes nothing.** A node the verdict was not addressed to holds no
+    /// evidence that the transaction was approved, and §11 writes only against
+    /// a verdict it audited. Returns whether an entry was actually dropped, so
+    /// the caller warns exactly once and only when it means something.
+    pub fn on_settlement_notice(&mut self, n: &SettlementNotice) -> bool {
+        let had = self.pending.remove(&n.root_hash).is_some();
+        self.locks.release(n.root_hash);
+        had
+    }
+
     pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled> {
         let p = self.pending.remove(&v.root_hash)?;
         self.locks.release(v.root_hash);
-        let rejected = match audit_verdict(v, &p) {
-            Err(r) => Some(r),
-            Ok(()) if !v.approve => Some(v.reason.clone().unwrap_or_else(|| {
+        let (rejected, omitted) = match audit_verdict(v, &p) {
+            Err(r) => (Some(r), Vec::new()),
+            Ok(_) if !v.approve => (Some(v.reason.clone().unwrap_or_else(|| {
                 ViewRejection::new(ReasonCode::VerdictEvidence,
                     "the verdict rejects and carries no reason")
-            })),
-            Ok(()) => None,
+            })), Vec::new()),
+            Ok(omitted) => (None, omitted),
+        };
+        // A top holding a view the verdict never credited is dropped whole,
+        // exactly as a top holding a locally discarded view already is: no
+        // verdict blessed it for this participant.
+        let mut dropped_views = 0usize;
+        let subtrees = if rejected.is_some() { Vec::new() } else {
+            p.passed.into_iter()
+                .filter(|t| {
+                    let keep = !t.views.iter().any(|h| omitted.contains(h));
+                    if !keep { dropped_views += t.views.len(); }
+                    keep
+                })
+                .map(|t| t.subtree)
+                .collect()
         };
         Some(Settled {
             root_hash: v.root_hash,
             submitters: p.submitters,
-            subtrees: if rejected.is_some() { Vec::new() } else { p.passed },
+            subtrees,
             discarded: p.discarded,
             tolerated: p.tolerated,
             rejected,
+            omitted,
+            dropped_views,
         })
     }
 }
