@@ -69,9 +69,26 @@ executor who substitutes a shorter filter will read an empty run as a green one.
   - `fn effects_of(top: &View) -> TopEffects`
   - the `token_views` / `token_interp` / `token_submitters` / `mint` helpers in `two_phase.rs`
 
+- [ ] **Widen the module docstring first.** `two_phase.rs:6` opens a paragraph reading
+      `**The fixture is `disclosure`, not `counter`, and that is deliberate.**`, and it
+      explains why. After this task the file loads a second guest, so that paragraph is no
+      longer the whole story. **Keep every word of it** and insert this paragraph after it,
+      before the blank `//!` line at 15:
+
+```rust
+//!
+//! **One fixture below is `token` instead, and issue #121 is why.** That case
+//! needs one top to create a contract another top consumes, with the creating
+//! top held but never answered for. `Token` signs with its issuer and observes
+//! with its owner, so a mint gives a view whose owner is a *plain* informee;
+//! `Transfer` is consuming, so a second root consuming that mint gives the
+//! second top. `disclosure` gives the plain informee and no consuming choice,
+//! and `counter` gives the consuming choice and no plain informee.
+```
+
 - [ ] **Add the fixture helpers.** Append to `two_phase.rs`, above its tests. `Action` needs
-      importing: add `use altcanton_model::transaction::Action;` to the use block, which ends
-      at line 34.
+      importing: add `use altcanton_model::transaction::Action;` to the use block, which runs
+      from line 20 to line 34, ending with `use std::rc::Rc;`.
 
 ```rust
 const TOKEN_WASM: &str =
