@@ -34,20 +34,20 @@ Each number names the day it was taken.
   this rewrite included, and it has no pull request. **Every measurement below was taken at
   `a565529`**, the last commit that changes code. The working tree was clean throughout.
   Measured 2026-09-09.
-- **The suite reads 660 tests in six groups: 513, 87, 18, 28, 6 and 8.** The baseline was 640
-  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **20**: two in `altcanton-proto`,
-  fourteen in `altcanton-sync`, four in `altcanton-participant`. **All six were measured at
-  `a565529`**, each as its own command with `docker rm -f` between the Docker ones, and every
+- **The suite reads 661 tests in six groups: 514, 87, 18, 28, 6 and 8.** The baseline was 640
+  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **21**: two in `altcanton-proto`,
+  fifteen in `altcanton-sync`, four in `altcanton-participant`. **All six were measured at
+  `cc16fdc`**, each as its own command with `docker rm -f` between the Docker ones, and every
   group's `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
   inflated the sum.
 - **`just sabotage` reproduced the table below byte-identical at `a565529`**, in a 41-minute run
-  that left the tree clean. Nothing this work adds calls `create_args` or `exercise_args`.
+  that left the tree clean, at `a565529`. Nothing since touches `altcanton-contract`. Nothing this work adds calls `create_args` or `exercise_args`.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
   crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
   `altcanton-view/src/pipeline.rs:61` and `:508`,
   `altcanton-view/tests/e2e_multi_participant.rs:73`, `altcanton-ledger/src/lib.rs:28`, and
   `altcanton-ledger/examples/demo.rs:5` and `:7`.
-  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Both measured at `a565529`.
+  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Both measured at `cc16fdc`.
 - **The demo runs end to end, and it measures the change.** Five transactions, five mediator
   verdicts — four approving and the fifth rejecting — with recipient counts 2, 1, 2, 2 and 2.
   **alice's node read five verdicts and bob's read four.** Bob is no recipient of the alice-only
@@ -127,6 +127,19 @@ hashes beside its reassembled subtree.
   with a control proving the `Conflict` came from the lock rather than from check 4.
   **`run.rs` handles every verdict in a batch before any notice**, because a notice taken first
   would drop the `Pending` the verdict beside it is about to read.
+- **A third `/code-review high` pass on 2026-09-10 found two client-visible defects, both in code
+  this branch added, and both are fixed.** The settlement notice released the lock and warned but
+  reported no outcome; `wait_for_outcome` loops with no timeout, so a submitting node the mediator
+  addressed no verdict blocked its `SubmitCommands` RPC for ever. **A node's `--parties` is proved
+  at subscribe time and its `--party-map` is not**, so a node can address itself views for parties
+  it does not host and reach that state with no malice. The notice now carries `approve` and §7.2's
+  `reason_code`, and the node reports `Rejected` under that code or `Skipped` on an approve — never
+  `Applied`, because it wrote nothing. **Carrying the code is one step past what the pilot chose**,
+  and it is what makes `Rejected` truthful: the alternative was inventing a code the node does not
+  know. The second defect is #118, fixed rather than deferred: a top dropped because the verdict
+  credited none of its views did not reach `apply_views`' `discarded` count, so a node that wrote a
+  strictly partial projection reported `Applied` to its client. That pass's third finding is #119,
+  still open.
 - **A second `/code-review high` pass on 2026-09-09 found a defect this work introduced, and it is
   fixed here.** `collect_addressed` and `collect_subtree` recursed over a submitter-authored tree.
   Measured: `check_tree` **accepts** a chain of 20 000 views — every hash valid, every view
