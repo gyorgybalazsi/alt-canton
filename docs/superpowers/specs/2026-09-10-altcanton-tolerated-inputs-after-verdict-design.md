@@ -174,7 +174,7 @@ The fixture is the `token` guest, and every step of it is verified against the c
   amount: 5 }`; command 1 exercises `Transfer { to: bob }` on it.
 - `Interpreter::run_commands` (`altcanton-execution/src/interp.rs:274`) runs both against one
   builder, and `resolve` (`interp.rs:122`) reads the in-transaction table before the store, so
-  command 1 reaches command 0's create. `decompose.rs:186` documents that case.
+  command 1 reaches command 0's create. `decompose.rs:188` documents that case.
 - The test learns the contract id by running command 0 alone first and reading
   `tx.roots[0]`'s `contract_id`. The id derives from the transaction seed and the root
   position (`altcanton-model/src/ids.rs:58`), both unchanged, so the second run mints the same
@@ -193,10 +193,21 @@ The fixture is the `token` guest, and every step of it is verified against the c
   of root 1's subview. That is design section 5's shape — a view it holds and never answers
   for — and it is why the omission is tolerated instead of rejected.
 
-The verdict credits every entry for root 1 and none for root 0, built the way
-`a_view_the_verdict_omits_is_dropped_and_the_rest_applies` already builds one. `audit_verdict`
-returns root 0's view in `omitted` rather than rejecting, because check 2 carries section 5's
-exception and check 3 quantifies over `p.sent`, which holds root 1 alone.
+The store is `FakeStore::new()`, empty. Nothing this transaction touches is committed, so
+`contract_info` answers `Unknown` and `check_consistency_tolerant` passes root 1's input.
+
+The verdict credits every entry except root 0's view. **Root 0's view is named by
+`altcanton_validation::hash::view_hash(&views[0])`, and never by "the view this node did not
+answer for".** Measured 2026-09-10: that heuristic matches two views here, root 0's
+(`18cc21e5`) and root 1's subview (`a351c941`), because the subview's only confirming party is
+`acme`. `a_view_the_verdict_omits_is_dropped_and_the_rest_applies` uses `find` over a
+`BTreeMap`, so it would pick whichever hash sorts first. Picking root 1's subview drops top 1
+instead, leaves top 0 written, and the tolerated set is empty for the wrong reason — a test
+that passes by hash ordering.
+
+`audit_verdict` returns root 0's view in `omitted` rather than rejecting, because check 2
+carries section 5's exception and check 3 quantifies over `p.sent`, which holds root 1's core
+view alone.
 
 The assertions:
 
@@ -211,9 +222,11 @@ pasted before the fix is claimed.
 
 **Test 2: a locally dropped top's creates reach phase two.** This is defect 2's attribution
 rule, and it uses the `disclosure` fixture the file already carries. `corrupt(&mut views, 1)`
-makes top 1 fail check 3; the test then asserts that `Pending.dropped` holds the contract that
-top's subview creates. Sabotage: route a failing top's effects nowhere, and the set comes back
-empty.
+makes both of top 1's views fail check 3; the test then asserts that `Pending.dropped` holds
+the contract that top's subview creates. **That id is the literal
+`"not-derived-from-any-seed"`**, because that is what `corrupt` writes, so the assertion reads
+oddly and a comment says why. Sabotage: route a failing top's effects nowhere, and the set
+comes back empty.
 
 ### What is not covered, and its disposition
 
@@ -231,11 +244,18 @@ own, because a test that captures events calls `set_global_default`. `run.rs` do
 in this work, and `settled.tolerated` is asserted directly. **Accepted by the pilot on
 2026-09-10.**
 
-**A passing suite does not prove the composition of the fixture.** Every step above is
-verified against the code it names, but no run has yet built that transaction. The first
-implementation task is to build it and assert two tops with the create in one and the consume
-in the other, before any production code changes. If that assertion cannot be made, this
-design's testing section is void and the work returns to the pilot.
+**The fixture's composition is measured, not argued.** A throwaway probe built the
+transaction on 2026-09-10, at `03cbe0a`, and was deleted. It reported: two roots, the second
+consuming the first's create, with the id identical across the two runs; `decompose` giving
+root 0 `[acme:Confirming, alice:Plain]` over one `Create`, and root 1
+`[acme:Confirming, alice:Confirming]` over one consuming `Exercise` with one subview
+`[acme:Confirming, bob:Plain]`; `envelope_for` giving **two tops** for a node hosting `alice`;
+and phase one giving **one response entry** for `alice`, `passed_tops=2`, `discarded=0`,
+`confirming_by_view=3` and `tolerated=[]`.
+
+`passed_tops=2` is the load-bearing number. Both tops pass every local check, so root 0 can
+only be dropped by the verdict, which is exactly the shape #121 describes. `tolerated=[]` at
+phase one is correct there and is the value that wrongly survives into phase two.
 
 ## Open questions and accepted gaps
 
