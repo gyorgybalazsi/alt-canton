@@ -1122,3 +1122,37 @@ fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
     assert!(settled.tolerated.is_empty(),
         "and nothing is tolerated: {:?}", settled.tolerated);
 }
+
+/// **A top this node's own checks dropped leaves its create named too.**
+///
+/// This is the local path, and issue #112 called it untestable: it needs one
+/// transaction where one view creates a contract another view consumes, and no
+/// example contract expresses that inside a single choice body. Two root
+/// commands do, because `resolve` reads the in-transaction table before the
+/// store.
+///
+/// **Green against the code this branch replaced**, because the old per-view
+/// question happens to be right on this path. Its sabotage is what proves it.
+#[test]
+fn a_top_this_node_dropped_leaves_its_create_named_as_tolerated() {
+    let (views, minted) = token_views_with_a_locally_failing_top();
+    let who = hosted(&["alice"]);
+    let env = envelope_for(&views, &token_submitters(), &who);
+    let mut state = ApplyState::new();
+    state
+        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .unwrap()
+        .expect("alice confirms the transfer view");
+    let pending = state.pending(&env.root_hash).expect("phase one recorded this root");
+    assert_eq!(pending.passed.len(), 1, "root 0 failed check 7, so only the transfer passed");
+    assert_eq!(pending.dropped.len(), 1, "and root 0's effects are kept for phase two");
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
+    assert!(!settled.subtrees.is_empty(), "the transfer applies");
+    assert_eq!(settled.tolerated, vec![minted],
+        "the transfer consumes a contract the locally dropped top created");
+}
