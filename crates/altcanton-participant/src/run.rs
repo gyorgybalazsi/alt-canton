@@ -360,9 +360,15 @@ pub async fn apply_stream(
                     // here would hang that RPC for ever. `Skipped` rather than
                     // `Applied` on an approve: this node wrote nothing, because
                     // it holds no verdict it audited.
+                    // **The detail says whose rejection this is.** The code is
+                    // the network's, off the notice; the detail must not read
+                    // as if this node judged the transaction, or an operator
+                    // pairs a gate like `contract_id` with a sentence about
+                    // addressing and learns nothing from either.
                     let outcome = match notice.rejected {
                         Some(code) => ApplyOutcome::Rejected(ViewRejection::new(code,
-                            "the mediator addressed this node no verdict for this transaction")),
+                            "the network rejected this transaction under this code; \
+                             this node was addressed no verdict and wrote nothing")),
                         None => ApplyOutcome::Skipped,
                     };
                     let _ = outcomes.send((notice.root_hash, msg.sequence, outcome));

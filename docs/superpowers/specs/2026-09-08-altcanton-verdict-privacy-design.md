@@ -496,11 +496,17 @@ the `just sabotage` table byte-identical, since nothing here calls `create_args`
   did: that point accepts a *fabricated approve* for a view the reader does not hold, which is a
   different message. This accepts a *visible rejection* the reader can no longer see. The two are
   neighbours, not the same gap. **Accepted by the pilot on 2026-09-08.**
-- **A participant sent an envelope naming no party of its own never receives the verdict**, so its
-  `Pending` entry lives for ever. Only a dishonest submitter produces that shape. By the claim
-  above the participant holds no contract lock, so the residue is one map entry, bounded by memory.
-  That is §10's existing accept reached by a new route, and its recovery is the same: restart the
-  participant. **Accepted by the pilot on 2026-09-08.**
+- **A participant sent an envelope naming no party of its own is addressed no verdict.** This
+  accept is **withdrawn**, and the reason is the retraction above: it rested on the claim that such
+  a participant holds no contract lock, and `consumed_and_held` does not read parties at all. Issue
+  #117 measured the lock and it strands, because `ApplyState::on_verdict` was the only caller of
+  `LockRegistry::release` and that registry has no expiry. A disagreeing `--party-map` line is
+  enough to reach the shape, so a dishonest submitter is not needed either. §7.1's **settlement
+  notice** closes it: the mediator broadcasts `SettlementNotice { root_hash, approve, reason_code }`
+  in the same sequenced batch as the addressed verdicts, and a node holding a `Pending` no verdict
+  was addressed to drops that entry, releases its locks, writes nothing, and answers its own client
+  off the notice's two outcome fields. `run.rs` handles every verdict in a batch before any notice,
+  or a notice would drop the `Pending` the verdict beside it is about to read.
 - **A verdict costs one encode per recipient.** The recipient count is bounded by the participants
   hosting an informee of the transaction. No budget is set, and none is measured today.
   **Accepted by the pilot on 2026-09-08.**

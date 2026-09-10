@@ -190,31 +190,47 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
     // records a `Pending`, so it needs the verdict to release it. This is
     // `altcanton_participant::request::confirmation_request`'s own grouping.
     let mut parties: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    // **Counted here and reported in one line after the loop, not one line per
+    // informee.** A tree is the submitter's, `check_tree` bounds neither the
+    // view count nor the informee count, and its check 4 refuses only an
+    // unhosted *confirming* party — so a plain informee list is attacker-chosen
+    // and a warning per informee lets a sender choose how many lines this
+    // mediator writes. The subscriber writes stderr synchronously, so that is a
+    // stall of the process hosting the sequencer, not just noise. `on_response`
+    // draws the same line for `entry.parties` and for the same reason.
+    let mut unplaced = 0usize;
+    let mut unplaced_views: BTreeSet<Hash> = BTreeSet::new();
     for v in &tree.views {
         for inf in &v.informees {
             match topo.hosts(&inf.party, seq) {
                 Some(host) => {
                     parties.entry(host.to_string()).or_default().insert(inf.party.clone());
                 }
-                // The warning says this mediator's map and the submitter's
-                // disagree, which is the fault worth reporting. It names the
-                // view and never the party: §10's rule.
-                //
-                // **The skip is not free, and saying "nobody hosts it" reads
-                // the wrong map.** The submitter's may have placed the party,
-                // so a participant can hold a `Pending` for a view no verdict
-                // will ever mention. **It may also hold a contract lock.** An
-                // earlier revision said it could not, on the grounds that a
-                // view that locks a contract names a party its holder hosts.
-                // `consumed_and_held` (`altcanton-validation::locks`) does not
-                // support that: it keeps a consumed contract when this
-                // participant's *store* holds it, with no reference to hosted
-                // parties or to informee role. Issue #117 carries the open
-                // question and the disposition.
-                None => tracing::warn!(node = %node, seq = seq, view_hash = %v.view_hash,
-                    "an informee of this view resolves to no participant"),
+                None => {
+                    unplaced += 1;
+                    unplaced_views.insert(v.view_hash);
+                }
             }
         }
+    }
+    // The warning says this mediator's map and the submitter's disagree, which
+    // is the fault worth reporting. It counts and never names a party: §10's
+    // rule.
+    //
+    // **The skip is not free, and saying "nobody hosts it" reads the wrong
+    // map.** The submitter's may have placed the party, so a participant can
+    // hold a `Pending` for a view no verdict will ever mention. **It may also
+    // hold a contract lock.** An earlier revision said it could not, on the
+    // grounds that a view that locks a contract names a party its holder hosts.
+    // `consumed_and_held` (`altcanton-validation::locks`) does not support
+    // that: it keeps a consumed contract when this participant's *store* holds
+    // it, with no reference to hosted parties or to informee role. §7.1's
+    // settlement notice is what releases that lock, and issue #117 carries the
+    // measurement.
+    if unplaced > 0 {
+        tracing::warn!(node = %node, seq = seq, informees = unplaced,
+            views = unplaced_views.len(), root_hash = %tree.root_hash,
+            "informees of this tree resolve to no participant");
     }
 
     // Step two: each participant's views, by `collect_tops`'s rule. A view whose

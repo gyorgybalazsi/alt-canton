@@ -568,10 +568,11 @@ fn a_fabricated_approve_for_a_view_this_participant_does_not_hold_is_undetectabl
     assert_eq!(settled.subtrees.len(), 2, "and so it applies");
 }
 
-/// A verdict naming a root this participant never had pending. §7.1 broadcasts
-/// a verdict, so it sees one for every transaction on the network, including
-/// the ones it was addressed no view of. It has nothing to write and nothing to
-/// release.
+/// A verdict naming a root this participant never had pending. A settled
+/// verdict is addressed now, so normally no node sees one for a root it did not
+/// answer; this is the root dropped here — a restart loses pending state — or
+/// a `check_tree` rejection, which still broadcasts. Either way it has nothing
+/// to write and nothing to release.
 #[test]
 fn a_verdict_for_an_unknown_root_settles_nothing() {
     let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
@@ -918,4 +919,38 @@ fn a_settlement_notice_does_not_decode_as_a_verdict() {
     let verdict = codec::encode_verdict_bytes(&approve_verdict(root, vec![]));
     assert!(codec::decode_settlement_notice_bytes(&verdict).is_err(),
         "a verdict carries no `settled` tag, so it is not a notice");
+}
+
+/// **The invariant the two-pass ordering in `run.rs` rests on.** The mediator
+/// sends the addressed verdicts and the broadcast notice in one batch, so a
+/// node receives both in one delivery. `run.rs` drains every verdict first and
+/// the notices after, and this is why that is safe: once `on_verdict` has taken
+/// a root, the notice for it finds nothing and changes nothing.
+///
+/// **It does not pin the order itself.** Reversing the two passes in `run.rs`
+/// would drop the `Pending` before the verdict read it, and no test here can
+/// see that — the loop needs a store and a stream. Issue #120 carries the
+/// Docker-backed test that would.
+#[test]
+fn a_notice_after_its_verdict_changes_nothing() {
+    let views = two_top_views();
+    let (mut state, env) = answered(&views, &["alice", "bob"]);
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
+        .expect("this root was pending");
+    assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
+    // Without this the assertion below would hold for a verdict that applied
+    // nothing, which is not the case this test is about.
+    assert!(!settled.subtrees.is_empty(), "the verdict applied this transaction");
+
+    let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
+    assert!(!state.on_settlement_notice(&notice),
+        "the verdict already took this root, so the notice reports no release");
+    assert!(state.pending(&env.root_hash).is_none(), "and there is nothing left to take");
+
+    // And a second verdict for the same root finds nothing either, which is
+    // what says the notice did not resurrect the entry.
+    assert!(state.on_verdict(&approve_verdict(env.root_hash, vec![])).is_none(),
+        "the root is settled once, whichever message got there first");
 }
