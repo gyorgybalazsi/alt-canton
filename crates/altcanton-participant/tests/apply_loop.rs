@@ -6,9 +6,12 @@ use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run;
+use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
+    decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
 use altcanton_proto::{codec, Envelope, SequencerServer, SubmitRequest};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{mediator, SequencerHandle, SequencerService};
+use altcanton_validation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict};
 use altcanton_view::ParticipantStore;
 use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
 use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
@@ -26,22 +29,40 @@ const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
 /// fail — worse than either. A mediator with no tree to aggregate does nothing,
 /// and two spawn functions in one file is how the two drift apart.
 async fn start_sequencer() -> String {
+    start_sequencer_inner(true).await.0
+}
+
+/// The same harness with the mediator left out, for a test that plays the
+/// mediator itself. It returns the handle as well, because such a test
+/// subscribes and submits in process, exactly as `mediator::run`'s caller does.
+///
+/// **This is the one shape that escapes the rule above**, and it escapes it by
+/// answering the submission itself rather than by leaving it unanswered.
+async fn start_sequencer_without_mediator() -> (String, SequencerHandle) {
+    start_sequencer_inner(false).await
+}
+
+/// One body, so the two harnesses cannot drift. `mediator_running` says whether
+/// `mediator::run` is spawned behind the identifier every test configures.
+async fn start_sequencer_inner(mediator_running: bool) -> (String, SequencerHandle) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
     let parties = Topology::parse("alice=p1").unwrap();
-    // Subscribe, then spawn. Delivery is live-only, so a mediator that
-    // subscribed inside its own spawned future could miss a tree submitted
-    // meanwhile.
-    let cfg = MediatorConfig {
-        mediator: "mediator".to_string(),
-        parties: parties.clone(),
-        deadline_offset: 20,
-        deadline_backstop_ms: 30_000,
-    };
-    let inbox = handle.subscribe("mediator".to_string()).await;
-    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle, parties);
+    if mediator_running {
+        // Subscribe, then spawn. Delivery is live-only, so a mediator that
+        // subscribed inside its own spawned future could miss a tree submitted
+        // meanwhile.
+        let cfg = MediatorConfig {
+            mediator: "mediator".to_string(),
+            parties: parties.clone(),
+            deadline_offset: 20,
+            deadline_backstop_ms: 30_000,
+        };
+        let inbox = handle.subscribe("mediator".to_string()).await;
+        tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+    }
+    let svc = SequencerService::new(handle.clone(), parties);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -49,7 +70,7 @@ async fn start_sequencer() -> String {
             .await
             .unwrap();
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), handle)
 }
 
 async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
@@ -494,4 +515,164 @@ async fn a_stopped_apply_loop_aborts_the_request() {
     .expect("the request must fail, not wait for a verdict nobody will publish");
     let err = result.expect_err("a stopped apply loop cannot report an outcome");
     assert_eq!(err.code(), tonic::Code::Aborted);
+}
+
+/// The first confirmation response this test's mediator inbox carries.
+///
+/// **A tree is tried first, and that order is not tidiness.** `handle_payload`
+/// (`altcanton-sync::mediator`) discriminates the two payload types in exactly
+/// this order, and its own comment carries why: no encoded response reaches the
+/// tree arm, because field 2 of a response is a `ViewResponse` where a tree
+/// carries a 32-byte `submitters_hash`.
+async fn next_confirmation_response(
+    inbox: &mut tokio::sync::mpsc::Receiver<altcanton_proto::SequencedMessage>,
+) -> ConfirmationResponse {
+    while let Some(msg) = inbox.recv().await {
+        for env in &msg.envelopes {
+            // §13 has a participant address its response to the mediator, and
+            // the submission path broadcasts other traffic this inbox also sees.
+            if !env.recipients.iter().any(|r| r == "mediator") {
+                continue;
+            }
+            if decode_informee_tree_bytes(&env.payload).is_ok() {
+                continue;
+            }
+            if let Ok(r) = decode_confirmation_response_bytes(&env.payload, &msg.sender) {
+                return r;
+            }
+        }
+    }
+    panic!("the sequencer dropped this subscription before the participant answered");
+}
+
+/// Issue #120. **The notice envelope arrives first, and the node still writes
+/// the transaction.**
+///
+/// The mediator sends the addressed verdicts and the broadcast settlement
+/// notice in one sequenced batch, so a node reads both in one delivery. `run.rs`
+/// drains every verdict in `msg.envelopes` first and acts on the notices after,
+/// which is what makes the order of that list irrelevant. Handle a notice inline
+/// instead and it drops the `Pending` the verdict beside it is about to read.
+/// The node then writes nothing for a transaction it was addressed and audited,
+/// and the only record is a warning naming the wrong cause.
+///
+/// **`a_notice_after_its_verdict_changes_nothing` (`two_phase.rs`) pins the
+/// invariant, not the order.** That order lives in `apply_stream`'s loop, which
+/// needs a store and a delivery stream, so it can only be seen from here.
+///
+/// **`submit_addressed_verdict` always pushes the notice last**, so the real
+/// mediator cannot produce this order. This test plays the mediator instead. It
+/// reads the participant's confirmation response off its own inbox, builds the
+/// approving verdict that response earns, and submits the batch notice first.
+///
+/// Sabotage: move the `for notice in notices` block into the envelope loop.
+/// `on_settlement_notice` then takes the root, `on_verdict` finds nothing to
+/// settle, and the request answers `Skipped` over an empty graph.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    // Subscribe before the participant starts. Delivery is live-only, so a
+    // subscription opened afterwards could miss the response this test needs.
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+
+    // Nothing answers this until the verdict below, so the test cannot await it
+    // here. Under B2 a submission's outcome arrives only when a verdict does.
+    let mut submitted = tokio::spawn(async move {
+        client
+            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+                act_as: vec!["alice".into()],
+                seed: vec![9u8; 32],
+                commands: vec![create_counter("alice", 0)],
+            })
+            .await
+    });
+
+    // **The submission is watched alongside the inbox, and that is not
+    // belt-and-braces.** Nothing answers the request until the verdict below, so
+    // a finished handle here means the submission failed — a store fault, a dead
+    // apply loop, a refused command. Waiting on the inbox alone would report that
+    // as a timeout blaming the response, and the real `Status` would sit unread
+    // in the handle.
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            response = next_confirmation_response(&mut inbox) => response,
+            ended = &mut submitted => {
+                panic!("the submission ended before this test answered it: {ended:?}")
+            }
+        }
+    })
+    .await
+    .expect("the participant must answer the request before this test verdicts it");
+
+    // **Every view approved, checked rather than assumed.** The counted list
+    // below claims an approve per party, and `audit_verdict`'s check 3 compares
+    // each entry against the answer this node actually sent. A rejecting answer
+    // fails that check, the request then reports `Rejected`, and the assertion
+    // at the end of this test would blame the envelope order for a confirmation
+    // this test never made.
+    assert!(
+        response.views.iter().all(|v| v.approve),
+        "this test verdicts an approving response, and one view rejected: {:?}",
+        response.views,
+    );
+
+    // The approve every entry of that response earns. `audit_verdict`'s checks 2
+    // and 3 quantify over the views this node holds and over the answers it
+    // sent; p1 hosts every confirming party here, so this covers both.
+    let counted: Vec<CountedResponse> = response
+        .views
+        .iter()
+        .flat_map(|v| {
+            v.parties.iter().map(move |p| CountedResponse {
+                view_hash: v.view_hash,
+                party: p.clone(),
+                approve: true,
+            })
+        })
+        .collect();
+    // A verdict crediting nothing satisfies check 2 vacuously, so an empty
+    // response would make the assertions below hold for the wrong reason.
+    assert!(!counted.is_empty(), "the participant confirmed at least one view");
+    let verdict = Verdict {
+        root_hash: response.root_hash,
+        approve: true,
+        reason: None,
+        counted,
+        reject_view_hash: None,
+    };
+    let notice = SettlementNotice { root_hash: response.root_hash, rejected: None };
+
+    // **The notice first.** `addressed_to` filters this list and preserves its
+    // order, so this is the order p1 reads. Swap these two lines and the test
+    // passes for the reason `run.rs` holds without its second pass.
+    handle
+        .submit(
+            "mediator".to_string(),
+            vec![
+                Envelope::broadcast(encode_settlement_notice_bytes(&notice)),
+                Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&verdict)),
+            ],
+        )
+        .await;
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
+        .await
+        .expect("the verdict is sequenced, so an outcome must arrive")
+        .unwrap()
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        resp.outcome,
+        altcanton_proto::participant::Outcome::Applied as i32,
+        "the notice must not pre-empt the verdict beside it: {}",
+        resp.reason
+    );
+    // The outcome alone would still read `Applied` over a write of nothing, so
+    // this reads the graph. `active_contract_id`'s own `expect` is the
+    // assertion: it fails when the apply loop wrote no create.
+    active_contract_id(&reader, "counter", "Counter").await;
 }

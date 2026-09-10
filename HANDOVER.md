@@ -8,6 +8,56 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs `## 1.`
 to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 
+## The branch in flight: `fix/pin-verdict-before-notice`
+
+**This section records the current piece of work.** Everything below it records PR #116, which
+merged to `main` at `e40baf1`. That record still holds, and the sabotage table is still the one
+to read.
+
+**The branch adds one test and changes no behaviour.** It closes #120. Nothing pinned the order
+of `run.rs`'s two passes over a settled batch. The mediator sends the addressed verdicts and the
+broadcast settlement notice together. A notice handled first drops the `Pending` the verdict
+beside it is about to read, and the node then writes nothing.
+
+- `40a00c5` — `a_notice_before_its_verdict_in_one_batch_still_applies`, in
+  `crates/altcanton-participant/tests/apply_loop.rs`. `start_sequencer` splits into an inner that
+  can leave `mediator::run` unspawned.
+- `55db4e2` — a `/code-review high` finding. The test asserts that every view of the confirmation
+  response approved, before it builds the verdict that credits them.
+- `ea6fc35` — a second `/code-review high` finding, over the commit above. The test now selects
+  over the mediator inbox and the submission's own handle, so a failed submission reports its
+  `Status` rather than a timeout blaming the response.
+
+**`submit_addressed_verdict` always pushes the notice last, so the real mediator cannot produce
+this order.** The test plays the mediator itself. It reads the participant's confirmation response
+off its own inbox, builds the approving verdict that response earns, and submits the batch notice
+first. `addressed_to` preserves a batch's order per subscriber, which is what makes that the order
+`p1` reads.
+
+### Measured at `ea6fc35`
+
+**Every number below was retaken at `ea6fc35`**, the last commit that changes code. An earlier set
+was taken at `40a00c5` and two review passes changed the test after it.
+
+- **The test fails with the two passes collapsed into one.** The request answers `Skipped` where
+  `Applied` is required, over a graph holding nothing. It passes in 7.90 s with `run.rs` restored
+  byte-identical.
+- **Both of the test's own panic arms fire.** Swapping the command for one the submission service
+  refuses makes the select's handle arm name `InvalidArgument` and `_lock`. Without that probe the
+  arm is unreachable in a passing run, and an unreachable arm proves nothing.
+- **The `altcanton-participant` group reads 89 tests**, single-threaded, exit 0. That is one more
+  than the 88 this file records for `e40baf1`, and
+  `grep 'test result' | grep -v '0 filtered out'` came back empty. **The other five groups did not
+  run**, and the suite total below is therefore unremeasured. This branch changes no library or
+  binary source: its diff against `e40baf1` touches this file and `apply_loop.rs` alone.
+- **`just lint` exits 0 at the same seven pre-existing warning locations.** None is in a file this
+  branch touches.
+- **The sabotage table is unchanged, and `just sabotage` did not run.** The branch's diff against
+  `e40baf1` names neither `create_args` nor `exercise_args`, in a call or in a comment, so the
+  recipe's grep finds nothing new. Measured by grepping that diff, which returned zero matches.
+- **PR #122 is open**, and it closes #120. Two `/code-review high` passes ran over it. The first
+  read `40a00c5` and the second read `55db4e2`, the commit written to fix the first.
+
 ## What this session did
 
 **It executed the #105 plan in full: six tasks, six commits, and the mediator's verdict is now
