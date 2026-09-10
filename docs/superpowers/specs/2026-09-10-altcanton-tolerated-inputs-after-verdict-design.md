@@ -2,7 +2,7 @@
 
 **Goal:** make §19 point 5's warning name every contract a written top consumes that a
 dropped top created, whichever phase dropped that top.
-**Status:** proposed
+**Status:** approved 2026-09-10
 
 ## Constraints
 
