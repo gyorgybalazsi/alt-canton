@@ -1,37 +1,48 @@
 # Tolerated Inputs After the Verdict — Design
 
 **Goal:** make §19 point 5's warning name every contract a written top consumes that a
-dropped top created, whichever phase dropped that top.
+dropped top created, whichever phase dropped that top, and make its text true on both paths.
 **Status:** approved 2026-09-10
+
+**Revision.** A first version of this document was verified by four fresh-context lenses and
+then by a spike that built the mechanism and threw it away. Between them they found six
+blockers. Every number below was measured during that spike, on `feature/tolerated-inputs-after-verdict`
+at `6e4c1bf`, unless it names another commit.
 
 ## Constraints
 
 - rustc 1.97.1, the pin in `rust-toolchain.toml`. No bump.
 - No new dependencies, in any crate.
-- No `.wasm` fixture may change. The six bytes in
+- No `.wasm` fixture may change. The six files in
   `crates/altcanton-execution/tests/fixtures/` stay as they are, so issue #30 stays out.
-- One crate changes: `altcanton-participant`. `altcanton-validation`,
-  `altcanton-model` and `altcanton-view` are read, never edited.
-- The verifying command is `cargo test -p altcanton-participant -- --test-threads=1`,
-  and it must exit 0 with no failures.
+- **Two crates change.** `altcanton-participant` carries the work.
+  `crates/altcanton-sync/tests/verdict_audit.rs` builds a `Pending` literal and must be
+  edited with it.
+- **The compile gate is `cargo check --workspace --all-targets`, and it must exit 0.**
+  `cargo test -p altcanton-participant` does not build `altcanton-sync`'s test targets, so
+  it reports success on a broken workspace. Measured: with `verdict_audit.rs` edited, the
+  workspace gate exits 0.
+- The test gate is `cargo test -p altcanton-participant -- --test-threads=1`, exit 0 with no
+  failures.
 - `just lint` must exit 0 at exactly the seven pre-existing warning locations:
   `altcanton-execution/tests/conformance.rs:110`, `altcanton-view/src/pipeline.rs:61`
   and `:508`, `altcanton-view/tests/e2e_multi_participant.rs:73`,
   `altcanton-ledger/src/lib.rs:28`, and `altcanton-ledger/examples/demo.rs:5` and `:7`.
 - The `token` guest is the fixture. `crates/altcanton-execution/tests/fixtures/token.wasm`
   already exists and is not rebuilt.
-- Every new test must be shown to fail before it is shown to pass, by sabotage of the
-  line it claims to pin, with both outputs pasted.
+- Every new test must be shown to fail before it is shown to pass, by sabotage of the line
+  it claims to pin, with both outputs pasted.
+- `cargo fmt` is not a gate. Never reformat an existing line; write a new line in the style
+  of the file it joins.
 
 ## Approach
 
-**Record each top's created and consumed contracts in phase one, and compute the
-tolerated set in phase two, over the tops that survive the verdict.**
+**Record each top's created and consumed contracts in phase one, and compute the tolerated
+set in phase two, over the tops that survive the verdict.**
 
-Today `tolerated_inputs` (`crates/altcanton-participant/src/apply.rs:454`) runs in phase
-one and asks, per view, `verdicts[at].outcome.is_ok()`. Phase two then passes
-`Pending.tolerated` through untouched. That question is wrong in three ways, and one edit
-answers all three.
+Today `tolerated_inputs` (`crates/altcanton-participant/src/apply.rs:454`) runs in phase one
+and asks, per view, `verdicts[at].outcome.is_ok()`. Phase two then passes `Pending.tolerated`
+through untouched. That question is wrong in three ways, and one edit answers all three.
 
 The right question is not *did this view pass its local checks?* It is *will this view's
 subtree be written?* Only phase two knows that.
@@ -39,16 +50,18 @@ subtree be written?* Only phase two knows that.
 ### Considered and rejected
 
 - **Warn only, leaving the phase-one computation alone.** It closes the visibility half of
-  #121 and leaves `tolerated_inputs` wrong on the local path, so the same function keeps two
+  #121 and leaves `tolerated_inputs` wrong on the local path, so one function keeps two
   answers for one question. The pilot rejected it on 2026-09-10.
 - **Amend §19 point 5 to cover locally discarded views alone, and accept the gap.** Cheapest,
   and it makes the spec describe the code rather than the behaviour the project wants. The
   pilot rejected it on 2026-09-10.
 - **Add a guest choice that consumes a contract created in the same choice body, per issue
   #112, and build the fixture on it.** It moves all six `.wasm` fixtures on a machine with
-  `rust-src` installed, which drags in issue #30, and #121 does not need it. The two-root
-  `token` construction below reaches the same shape with today's fixtures. The pilot rejected
-  it on 2026-09-10.
+  `rust-src` installed, which drags in issue #30, and nothing here needs it. The pilot
+  rejected it on 2026-09-10.
+- **Keep the reject branch symmetrical, building both vectors on every path.** Measured: with
+  `written` empty the contents of `dropped` cannot change the result, so that loop is
+  unobservable. The pilot chose to return an empty set directly on 2026-09-10.
 
 ## Design
 
@@ -56,24 +69,23 @@ subtree be written?* Only phase two knows that.
 
 **Defect 1, issue #121.** A top dropped at verdict time — the verdict credits none of its
 views, per design section 5 — passed every local check, so its views read `Ok` in phase one.
-Its creates never enter `created_by_discarded`, and a kept top consuming one of them is never
-named.
+Its creates never enter the dropped set, and a kept top consuming one of them is never named.
 
 **Defect 2, pre-dating PR #116.** `tolerated_inputs` asks its question per **view**;
 `on_envelope` writes per **top**, because a top enters `Pending.passed` only when
 `verdicts[at..at + n].iter().all(|v| v.outcome.is_ok())`. So a locally-`Ok` view inside a top
-dropped for a failing sibling counts as kept. Its creates escape `created_by_discarded`, which
-loses a real tolerated input, and its consumes enter `consumed_by_kept`, which can name a
-contract nothing consumed.
+dropped for a failing sibling counts as kept. Its creates escape the dropped set, which loses
+a real tolerated input, and its consumes enter the written set, which can name a contract
+nothing consumed.
 
-**Defect 3, also pre-dating #116.** `run.rs:194` writes the `applying a view whose input a
-discarded view created` warning **before** `run.rs:209` reads `settled.rejected`. On a reject
-verdict nothing is applied, and a non-empty `tolerated` makes that line claim otherwise.
+**Defect 3, also pre-dating #116.** `run.rs:194` writes the tolerated warning **before**
+`run.rs:209` reads `settled.rejected`. On a reject verdict nothing is applied, and a
+non-empty set makes that line claim otherwise.
 
-All three come from the same mismatch. Computing the set from the tops that survive removes
-each of them: defect 1 because a verdict-dropped top now contributes its creates, defect 2
-because attribution becomes per top, and defect 3 because a rejected verdict leaves no
-surviving tops and therefore an empty set.
+All three come from the same mismatch, and computing the set from the tops that survive
+removes each: defect 1 because a verdict-dropped top now contributes its creates, defect 2
+because attribution becomes per top, and defect 3 because a rejected verdict writes nothing
+and so tolerates nothing.
 
 ### The components
 
@@ -88,182 +100,155 @@ pub struct TopEffects {
 }
 ```
 
-**`PassedTop` gains one field**, `effects: TopEffects`. A top that survives to phase two
-carries what it will write.
+**`PassedTop` gains one field**, `effects: TopEffects`.
 
 **`Pending` replaces `tolerated: Vec<ContractId>` with `dropped: Vec<TopEffects>`**, the tops
-this participant's own checks dropped. Only their `creates` are read, and the type stays
+this participant's own checks dropped. Only their `creates` are read; the type stays
 `TopEffects` so one function serves both sides.
 
-**`tolerated_inputs` becomes pure**, and its signature says what it computes:
+**`tolerated_inputs` becomes pure**, over owned slices rather than references to references:
 
 ```rust
-fn tolerated_inputs(written: &[&TopEffects], dropped: &[&TopEffects]) -> Vec<ContractId>
+fn tolerated_inputs(written: &[TopEffects], dropped: &[TopEffects]) -> Vec<ContractId>
 ```
 
 It returns every id in some `written.consumes` that is also in some `dropped.creates`,
-deduplicated and ordered by `BTreeSet`. It reads no envelope, no verdict and no store, which
-is what makes it testable without a guest.
+deduplicated and ordered by `BTreeSet`. It reads no envelope, no verdict and no store.
+
+**`effects_of(top: &View) -> TopEffects`** walks a top with `views_in_order`, the same walk
+`on_envelope` uses to line views up with verdicts.
 
 ### The data flow
 
-Phase one, in `on_envelope`, inside the existing `for top in &env.tops` loop that already
-computes `all_ok`:
+Phase one, in `on_envelope`'s existing `for top in &env.tops` loop: compute `effects_of` for
+every top, push it onto `passed`'s entry when `all_ok` holds and the top reassembles, and
+onto `Pending.dropped` otherwise.
 
-1. Walk the top's views with `views_in_order`, collecting `creates` from `CoreKind::Create`
-   and `consumes` from `CoreKind::Exercise` where `consuming` is true. This is the walk
-   `tolerated_inputs` does today, moved and re-anchored per top.
-2. When `all_ok` holds, the top goes into `passed` carrying its `TopEffects`.
-3. Otherwise the `TopEffects` goes into `Pending.dropped`.
+**The `else` arm is reachable only through `all_ok`.** A view that fails to reassemble already
+has an `Err` outcome — `confirm.rs:94` and `:186` give it `ReasonCode::Reassembly` — so
+`all_ok` is false before `subtree()` is consulted. The arm is not dead, but the reassembly
+half of its condition is, and no comment may claim otherwise.
 
-Phase two, in `on_verdict`, where the existing filter already partitions `p.passed`:
+Phase two, in `on_verdict`:
 
-4. Partition `p.passed` into the tops the verdict keeps and the tops it drops, which the
-   `omitted` filter already decides. Keep both halves rather than only the surviving subtrees.
-5. `dropped` for the call is `p.dropped` plus the verdict-dropped tops' effects.
-6. `written` is the surviving tops' effects. **The `rejected.is_some()` branch must build it
-   empty**, in the same place the existing code already builds an empty `subtrees` there. This
-   is a requirement on the edit, not a consequence of one: an implementation that computed
-   `written` before checking `rejected` would keep defect 3 alive.
-7. `Settled.tolerated` is `tolerated_inputs(&written, &dropped)`.
+1. **Partition inside the non-rejected branch.** `p.passed` splits into the tops the verdict
+   keeps and the tops it drops, by the `omitted` filter that already exists.
+2. `dropped` is `p.dropped` plus the verdict-dropped tops' effects.
+3. **On a rejected verdict, `tolerated` is `Vec::new()` and no partition runs.**
+4. `Settled.tolerated` is `tolerated_inputs(&written, &dropped)` otherwise.
 
-`run.rs` does not change. It reads `settled.tolerated` at line 194 and writes one warning
-naming every contract, which is what §19 point 5 asks for. Its "applying" wording becomes true
-on every path, because step 6 empties the set when nothing is applied.
+**Step 1's placement is the requirement, not step 3's.** Measured: an implementation that
+partitions first and then decides — building `written` from `p.passed` before consulting
+`rejected` — yields a non-empty set on a reject verdict. An implementation that computes
+early but keeps `written` empty does not. So the sabotage that proves the reject test is the
+first shape, and only that shape.
+
+### The warning `run.rs` writes
+
+`run.rs:207` reads `applying a view whose input a discarded view created`. After this change
+the same line fires when the verdict **omitted** a view this node never discarded, so the
+text names the wrong cause. **It is reworded to name the consequence instead of the cause**,
+to `applying a view whose input a view this node will not write created`. The pilot chose one
+reworded warning over two warnings on 2026-09-10.
+
+`run.rs` is therefore in scope. Nothing else in it changes.
 
 ### Error handling
 
-Nothing here can fail. `tolerated_inputs` is total over its inputs, `on_verdict` already owns
-its `Pending`, and no store, interpreter or codec is touched. No new error variant, and no
-`Result` widens — the hazard `altcanton-nested-result-refactor-hazard` records does not arise.
+Nothing here can fail. `tolerated_inputs` is total, `on_verdict` owns its `Pending`, and no
+store, interpreter or codec is touched. No new error variant, and no `Result` widens.
 
-`Pending` and `PassedTop` are `pub` and read by `two_phase.rs`. Nothing outside this crate
-consumes them, so the field changes are ordinary edits.
+`Pending` and `PassedTop` are `pub` and read from **two** places: `two_phase.rs` in this
+crate, and `crates/altcanton-sync/tests/verdict_audit.rs:15`, which imports `Pending` and
+builds one by literal at line 123. That literal changes with the field.
 
 ## Testing
 
-Two levels. The unit tests pin the computation, and one integration test pins the wiring —
-because a pure function tested alone cannot see that phase two calls it with the wrong set,
-which is precisely defect 1.
+Two levels. The unit tests pin the computation; the integration tests pin the wiring, which a
+pure function tested alone cannot see.
 
 ### Unit tests, in `apply.rs`'s own `#[cfg(test)] mod tests`
 
-`submission.rs` sets the precedent for a unit test module in this crate's `src`. These need no
-guest, no store and no `altcanton-testkit`, so the two-copies hazard `CLAUDE.md` records does
-not apply.
+`submission.rs` sets the precedent for a unit-test module in this crate's `src`.
 
-1. **A written top consuming a dropped top's create is named.** The base case.
-2. **A written top consuming a contract no dropped top created is not named.** Without it,
-   an implementation returning every consumed contract passes test 1.
-3. **A dropped top's own consumes are never named**, even when another dropped top created
-   the contract. This is defect 2's false-positive half.
-4. **One contract consumed by two written tops is named once.** The deduplication.
-5. **An empty `written` yields an empty set**, whatever `dropped` holds. This is defect 3's
-   unit half, and it is the property `on_verdict` relies on for a reject verdict.
+1. **A written top consuming a dropped top's create is named.**
+2. **A written top consuming a contract no dropped top created is not named.** Without it, an
+   implementation returning every consumed contract passes test 1.
+3. **A dropped top's own consumes are never named**, with a written top present that consumes
+   something else, so an empty `written` does not satisfy it.
+4. **One contract two written tops consume is named once.**
+5. **A non-consuming exercise on a dropped top's create is not named.** `effects_of`'s
+   `ex.consuming` guard has no other cover: delete it and every other test stays green.
+6. **Two contracts come back in `BTreeSet` order.** Every other expectation holds one element,
+   so nothing else pins the ordering the signature promises.
 
-### Integration test, in `crates/altcanton-participant/tests/two_phase.rs`
+### Integration tests, in `crates/altcanton-participant/tests/two_phase.rs`
 
-**One test: a top dropped at verdict time names the contract it created.** This is #121.
+**The fixture is the `token` guest**, in two shapes. `acme` mints a `Token` to `alice` and
+`alice` transfers it to `bob`, in one transaction of two roots. `Token` signs with its issuer
+and observes with its owner, and `Transfer` is consuming.
 
-The fixture is the `token` guest, and every step of it is verified against the code:
+Measured on the plain shape: root 0's view informs `acme: Confirming, alice: Plain`; root 1's
+informs `acme: Confirming, alice: Confirming` over one subview informing
+`acme: Confirming, bob: Plain`; `envelope_for` gives a node hosting `alice` **two tops**; and
+phase one reports `passed=2, dropped=0` with one response entry.
 
-- `Token` has `signatories: [issuer]` and `observers: [owner]`
-  (`example-contracts/token-lib/src/lib.rs`). `Transfer` has `CONSUMING = true` and
-  `controllers: [owner]`.
-- Submitters are `acme` and `alice`. Command 0 creates `Token { issuer: acme, owner: alice,
-  amount: 5 }`; command 1 exercises `Transfer { to: bob }` on it.
-- `Interpreter::run_commands` (`altcanton-execution/src/interp.rs:274`) runs both against one
-  builder, and `resolve` (`interp.rs:122`) reads the in-transaction table before the store, so
-  command 1 reaches command 0's create. `decompose.rs:188` documents that case.
-- The test learns the contract id by running command 0 alone first and reading
-  `tx.roots[0]`'s `contract_id`. The id derives from the transaction seed and the root
-  position (`altcanton-model/src/ids.rs:58`), both unchanged, so the second run mints the same
-  contract. No hash is recomputed by hand.
-- `decompose` builds one view per root (`decompose.rs:68`) and sets `informees` from the
-  core's own role map (`decompose.rs:206`). `action_confirmers` makes a create's signatories
-  confirming and leaves its observers plain (`projection.rs:94`). So root 0's view has `acme`
-  confirming and `alice` plain, and root 1's has `alice` confirming.
-- Root 1 carries a subview. `Transfer` creates the successor `Token { issuer: acme, owner:
-  bob }`, whose role map is `{acme: Confirming, bob: Plain}` against root 1's own
-  `{acme: Confirming, alice: Confirming}`. The maps differ, so `decompose` makes it a subview
-  rather than folding it in. Root 1's top therefore holds two views and root 0's holds one.
-- The node hosts `alice` alone. `envelope_for` (`spine.rs:76`) returns both root views as
-  tops, because both meet `{alice}` and neither contains the other. `mine` gives the node an
-  answer for root 1's core view alone: `alice` is a plain informee of root 0 and no informee
-  of root 1's subview. That is design section 5's shape — a view it holds and never answers
-  for — and it is why the omission is tolerated instead of rejected.
+**The corrupted shape pushes one bogus `Confirming` informee onto `views[0].informees`.**
+Check 7 recomputes that map, so root 0's view fails locally while its create keeps the id it
+derived. Measured: `passed=1, dropped=1`, with
+`dropped[0].creates == passed[0].effects.consumes == {bdd4b071…}`.
 
-The store is `FakeStore::new()`, empty. Nothing this transaction touches is committed, so
-`contract_info` answers `Unknown` and `check_consistency_tolerant` passes root 1's input.
+**Corrupting the informees rather than the contract id is the whole trick.** `two_phase.rs`'s
+existing `corrupt` helper rewrites a create's `contract_id` to `not-derived-from-any-seed`.
+That id is then the one recorded as created, and it no longer equals what the other top
+consumes, so the intersection is empty and every assertion below passes vacuously.
 
-The verdict credits every entry except root 0's view. **Root 0's view is named by
-`altcanton_validation::hash::view_hash(&views[0])`, and never by "the view this node did not
-answer for".** Measured 2026-09-10: that heuristic matches two views here, root 0's
-(`18cc21e5`) and root 1's subview (`a351c941`), because the subview's only confirming party is
-`acme`. `a_view_the_verdict_omits_is_dropped_and_the_rest_applies` uses `find` over a
-`BTreeMap`, so it would pick whichever hash sorts first. Picking root 1's subview drops top 1
-instead, leaves top 0 written, and the tolerated set is empty for the wrong reason — a test
-that passes by hash ordering.
+**Two of the three are red against today's unmodified code, and that is the strongest cycle
+available.** Measured 2026-09-10:
 
-`audit_verdict` returns root 0's view in `omitted` rather than rejecting, because check 2
-carries section 5's exception and check 3 quantifies over `p.sent`, which holds root 1's core
-view alone.
+| Test | Against today's code | What that proves |
+|---|---|---|
+| A | **RED** — `tolerated=[]`, `[bdd4b071…]` owed | defect 1 is live |
+| B | GREEN — `tolerated=[bdd4b071…]` | the old per-view answer is right on this path; a characterization test, proven by sabotage |
+| C | **RED** — `subtrees=0` and `tolerated=[bdd4b071…]` | **defect 3 is reachable**: `run.rs` warns that a view was applied while nothing was written |
 
-The assertions:
+The three tests:
 
-- `settled.rejected` is `None`, or the test is measuring an audit failure.
-- `settled.omitted` names root 0's view.
-- `settled.subtrees` is non-empty, or nothing was written and the warning is vacuous.
-- `settled.tolerated` equals the one contract command 0 created.
+- **A: a top the verdict drops leaves its create named.** Plain shape, approve verdict with
+  root 0's view omitted, named by `altcanton_validation::hash::view_hash(&views[0])`.
+  Measured: `subtrees=1`, `tolerated=[bdd4b071…]`, equal to the minted id.
+  **Root 0's view is named by hash, never by "the view this node did not answer for".**
+  Measured: that heuristic matches two views here, root 0's and root 1's subview, because the
+  subview confirms only through `acme`.
+- **B: a top this node dropped leaves its create named.** Corrupted shape, approve verdict
+  crediting everything. Measured: `subtrees=1`, `tolerated=[bdd4b071…]`. This is defect 2's
+  path and the local path issue #112 called untestable.
+- **C: a reject verdict tolerates nothing.** **Corrupted shape**, reject verdict.
+  Measured: `tolerated=[]` correct, and `[bdd4b071…]` under the partition-first sabotage.
+  **On the plain shape this test cannot fail**, because `p.dropped` is empty there and the
+  sabotage yields an empty intersection too.
 
-**Why this test can fail.** Restore the phase-one computation and `tolerated` comes back
-empty, because root 0's view passed every local check. That is the sabotage, and it is run and
-pasted before the fix is claimed.
+### The prose that goes stale
 
-**Test 2: a locally dropped top's creates reach phase two.** This is defect 2's attribution
-rule, and it uses the `disclosure` fixture the file already carries. `corrupt(&mut views, 1)`
-makes both of top 1's views fail check 3; the test then asserts that `Pending.dropped` holds
-the contract that top's subview creates. **That id is the literal
-`"not-derived-from-any-seed"`**, because that is what `corrupt` writes, so the assertion reads
-oddly and a comment says why. Sabotage: route a failing top's effects nowhere, and the set
-comes back empty.
-
-### What is not covered, and its disposition
-
-**Defect 2's false-negative half is covered by integration test 2 above, not end to end.**
-That test asserts phase one's attribution — a failing top's creates reach `Pending.dropped`.
-What no fixture here reaches is the full consequence: a locally dropped top whose create
-another top consumes, settled through a verdict. `token`'s root 1 carries a subview, so a
-mixed top exists, but making one of its views fail while another creates a contract a
-*different* top consumes needs a shape no example contract expresses. Issue #112 is what
-would unlock it. **Accepted by the pilot on 2026-09-10**, and a comment recording this goes
-on #112 as part of this work.
-
-**The `run.rs` warning text is not pinned by a new test.** Adding one costs a test file of its
-own, because a test that captures events calls `set_global_default`. `run.rs` does not change
-in this work, and `settled.tolerated` is asserted directly. **Accepted by the pilot on
-2026-09-10.**
-
-**The fixture's composition is measured, not argued.** A throwaway probe built the
-transaction on 2026-09-10, at `03cbe0a`, and was deleted. It reported: two roots, the second
-consuming the first's create, with the id identical across the two runs; `decompose` giving
-root 0 `[acme:Confirming, alice:Plain]` over one `Create`, and root 1
-`[acme:Confirming, alice:Confirming]` over one consuming `Exercise` with one subview
-`[acme:Confirming, bob:Plain]`; `envelope_for` giving **two tops** for a node hosting `alice`;
-and phase one giving **one response entry** for `alice`, `passed_tops=2`, `discarded=0`,
-`confirming_by_view=3` and `tolerated=[]`.
-
-`passed_tops=2` is the load-bearing number. Both tops pass every local check, so root 0 can
-only be dropped by the verdict, which is exactly the shape #121 describes. `tolerated=[]` at
-phase one is correct there and is the value that wrongly survives into phase two.
+`crates/altcanton-participant/tests/apply_verdict_events.rs:8-12` states that §11's second
+warning has no test and that no example contract can express a tolerated input. Both halves
+become false here. That docstring is rewritten in the same work.
 
 ## Open questions and accepted gaps
 
-- **Issue #112 stays open, and its stated blocker is wrong.** It says no fixture can express
-  one view creating a contract another view consumes. The two-root construction above does,
-  with `token`, today. What #112 still describes correctly is the guest-internal shape — a
-  choice consuming what its own body created — which nothing here reaches. A comment recording
-  both halves is part of this work.
-- **Issue #121 is closed by this work.** Defects 2 and 3 are closed with it and get no issue
-  of their own, because they are fixed in the same edit.
-- **Nothing else is deferred.** The three accepts above name the pilot and the date.
+- **Issue #112's stated blocker is wrong on both paths, not one.** It says no fixture can
+  express one view creating a contract another view consumes. The two-root `token`
+  construction does, with today's fixtures, for the verdict-dropped path *and* — with the
+  informee corruption — for the locally discarded path. What #112 still describes correctly is
+  the guest-internal shape, a choice consuming what its own body created, which nothing here
+  reaches. A comment recording both halves is part of this work, and it is a required step of
+  the plan rather than a note.
+- **Issue #121 is closed by this work**, and closing it is a step of the plan. Defects 2 and 3
+  close with it and get no issue of their own.
+- **The reworded warning has no event-capture test.** Pinning a `tracing` event costs a test
+  file of its own, because such a test calls `set_global_default`. The three integration tests
+  assert `Settled.tolerated` directly, which is the value the warning renders. **Accepted by
+  the pilot on 2026-09-10.**
+- **Nothing else is deferred.** The first version of this document accepted two gaps that the
+  spike retired: defect 2's end-to-end consequence, now test B, and the composition of the
+  fixture, now measured.
