@@ -42,7 +42,7 @@ async fn start_sequencer_without_mediator() -> (String, SequencerHandle) {
     start_sequencer_inner(false).await
 }
 
-/// One body, so the two harnesses cannot drift. `mediator` says whether
+/// One body, so the two harnesses cannot drift. `mediator_running` says whether
 /// `mediator::run` is spawned behind the identifier every test configures.
 async fn start_sequencer_inner(mediator_running: bool) -> (String, SequencerHandle) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -597,6 +597,18 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     )
     .await
     .expect("the participant must answer the request before this test verdicts it");
+
+    // **Every view approved, checked rather than assumed.** The counted list
+    // below claims an approve per party, and `audit_verdict`'s check 3 compares
+    // each entry against the answer this node actually sent. A rejecting answer
+    // fails that check, the request then reports `Rejected`, and the assertion
+    // at the end of this test would blame the envelope order for a confirmation
+    // this test never made.
+    assert!(
+        response.views.iter().all(|v| v.approve),
+        "this test verdicts an approving response, and one view rejected: {:?}",
+        response.views,
+    );
 
     // The approve every entry of that response earns. `audit_verdict`'s checks 2
     // and 3 quantify over the views this node holds and over the answers it
