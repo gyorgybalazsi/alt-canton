@@ -34,20 +34,20 @@ Each number names the day it was taken.
   this rewrite included, and it has no pull request. **Every measurement below was taken at
   `a565529`**, the last commit that changes code. The working tree was clean throughout.
   Measured 2026-09-09.
-- **The suite reads 661 tests in six groups: 514, 87, 18, 28, 6 and 8.** The baseline was 640
-  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **21**: two in `altcanton-proto`,
-  fifteen in `altcanton-sync`, four in `altcanton-participant`. **All six were measured at
-  `cc16fdc`**, each as its own command with `docker rm -f` between the Docker ones, and every
+- **The suite reads 662 tests in six groups: 514, 88, 18, 28, 6 and 8.** The baseline was 640
+  (497, 83, 18, 28, 6, 8) at `dfd4273`, so this work adds **22**: two in `altcanton-proto`,
+  fifteen in `altcanton-sync`, five in `altcanton-participant`. **All six were measured at
+  `1fb9196`**, each as its own command with `docker rm -f` between the Docker ones, and every
   group's `grep 'test result' | grep -v '0 filtered out'` came back empty, so no child test binary
   inflated the sum.
-- **`just sabotage` reproduced the table below byte-identical at `a565529`**, in a 41-minute run
-  that left the tree clean, at `a565529`. Nothing since touches `altcanton-contract`. Nothing this work adds calls `create_args` or `exercise_args`.
+- **`just sabotage` reproduced the table below byte-identical at `a565529`**, in a 42-minute run
+  that left the tree clean, at `1fb9196`. Nothing this work adds calls `create_args` or `exercise_args`.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, none of them in a
   crate this work touched: `altcanton-execution/tests/conformance.rs:110`,
   `altcanton-view/src/pipeline.rs:61` and `:508`,
   `altcanton-view/tests/e2e_multi_participant.rs:73`, `altcanton-ledger/src/lib.rs:28`, and
   `altcanton-ledger/examples/demo.rs:5` and `:7`.
-  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Both measured at `cc16fdc`.
+  `cargo clippy -p altcanton-sync -- -D warnings` exits 0. Both measured at `1fb9196`.
 - **The demo runs end to end, and it measures the change.** Five transactions, five mediator
   verdicts — four approving and the fifth rejecting — with recipient counts 2, 1, 2, 2 and 2.
   **alice's node read five verdicts and bob's read four.** Bob is no recipient of the alice-only
@@ -127,6 +127,18 @@ hashes beside its reassembled subtree.
   with a control proving the `Conflict` came from the lock rather than from check 4.
   **`run.rs` handles every verdict in a batch before any notice**, because a notice taken first
   would drop the `Pending` the verdict beside it is about to read.
+- **A fourth `/code-review high --fix` pass on 2026-09-10 bounded the mediator's warning and
+  corrected four stale claims, four of them mine.** `recipient_views` wrote one WARN per unhosted
+  informee over a submitter-authored tree, so a sender chose how many lines the mediator wrote and
+  the synchronous stderr writer stalled the process hosting the sequencer. One warning per tree
+  now, with counts and no party named: that closes **#119**, at the cost of the per-view diagnosis
+  the issue named as the trade. It also fixed a `CHANGELOG` bullet that declared the notice as two
+  fields and then listed four, a reject detail pairing the network's code with a sentence about
+  local addressing, a `two_phase.rs` docstring still saying §7.1 broadcasts every verdict, and the
+  design's accept list still claiming no contract lock — which the same document had already
+  retracted and #117 had measured. `a_notice_after_its_verdict_changes_nothing` pins the invariant
+  the two-pass ordering rests on; **it does not pin the order itself**, which needs a Docker-backed
+  test — that is **#120**. **#121** carries the tolerated-input gap at verdict time.
 - **A third `/code-review high` pass on 2026-09-10 found two client-visible defects, both in code
   this branch added, and both are fixed.** The settlement notice released the lock and warned but
   reported no outcome; `wait_for_outcome` loops with no timeout, so a submitting node the mediator
