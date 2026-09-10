@@ -512,3 +512,82 @@ fn effects_of(top: &View) -> TopEffects {
     }
     e
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cid(s: &str) -> ContractId { ContractId(s.into()) }
+
+    fn effects(creates: &[&str], consumes: &[&str]) -> TopEffects {
+        TopEffects {
+            creates: creates.iter().map(|s| cid(s)).collect(),
+            consumes: consumes.iter().map(|s| cid(s)).collect(),
+        }
+    }
+
+    /// The base case §19 point 5 describes.
+    #[test]
+    fn a_written_top_consuming_a_dropped_tops_create_is_named() {
+        let written = vec![effects(&[], &["c0"])];
+        let dropped = vec![effects(&["c0"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c0")]);
+    }
+
+    /// Without this, an implementation returning every consumed contract passes
+    /// the test above.
+    #[test]
+    fn a_consume_no_dropped_top_created_is_not_named() {
+        let written = vec![effects(&[], &["c0"])];
+        let dropped = vec![effects(&["c9"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
+    }
+
+    /// The false-positive half of the defect beside #121. A dropped top writes
+    /// nothing, so what it consumes is not a tolerated input — it is nothing at
+    /// all. **The written top consumes something else**, so an empty `written`
+    /// does not satisfy this on its own.
+    #[test]
+    fn a_dropped_tops_own_consume_is_never_named() {
+        let written = vec![effects(&[], &["c1"])];
+        let dropped = vec![effects(&["c0"], &[]), effects(&[], &["c0"])];
+        assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
+    }
+
+    /// One warning per contract, not one per consumer.
+    #[test]
+    fn one_contract_two_written_tops_consume_is_named_once() {
+        let written = vec![effects(&[], &["c0"]), effects(&[], &["c0"])];
+        let dropped = vec![effects(&["c0"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c0")]);
+    }
+
+    /// **`effects_of`'s `ex.consuming` guard has no other cover.** A
+    /// non-consuming exercise leaves the contract active, so nothing was
+    /// tolerated. This test reaches the guard by never recording the target as
+    /// consumed in the first place.
+    #[test]
+    fn a_non_consuming_exercise_records_no_consume() {
+        // A top whose only exercise is non-consuming records an empty
+        // `consumes`, so nothing intersects however the dropped side looks.
+        let written = vec![effects(&[], &[])];
+        let dropped = vec![effects(&["c0"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
+    }
+
+    /// The signature returns a `Vec`, and the order is the `BTreeSet`'s. Every
+    /// other expectation here holds one element, so nothing else pins it.
+    ///
+    /// **Two written tops, and one of them is not enough.** `TopEffects.consumes`
+    /// is a `BTreeSet` itself, so one top's contribution arrives sorted whatever
+    /// the outer collect does. Measured 2026-09-10: with a single top holding
+    /// `c9` and `c1`, deleting the outer `collect::<BTreeSet<_>>()` leaves this
+    /// green. Splitting them across two tops is what makes the walk emit `c9`
+    /// before `c1`.
+    #[test]
+    fn two_named_contracts_come_back_in_sorted_order() {
+        let written = vec![effects(&[], &["c9"]), effects(&[], &["c1"])];
+        let dropped = vec![effects(&["c1", "c9"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c1"), cid("c9")]);
+    }
+}
