@@ -581,7 +581,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
 
     // Nothing answers this until the verdict below, so the test cannot await it
     // here. Under B2 a submission's outcome arrives only when a verdict does.
-    let submitted = tokio::spawn(async move {
+    let mut submitted = tokio::spawn(async move {
         client
             .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
                 act_as: vec!["alice".into()],
@@ -591,10 +591,20 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
             .await
     });
 
-    let response = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        next_confirmation_response(&mut inbox),
-    )
+    // **The submission is watched alongside the inbox, and that is not
+    // belt-and-braces.** Nothing answers the request until the verdict below, so
+    // a finished handle here means the submission failed — a store fault, a dead
+    // apply loop, a refused command. Waiting on the inbox alone would report that
+    // as a timeout blaming the response, and the real `Status` would sit unread
+    // in the handle.
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            response = next_confirmation_response(&mut inbox) => response,
+            ended = &mut submitted => {
+                panic!("the submission ended before this test answered it: {ended:?}")
+            }
+        }
+    })
     .await
     .expect("the participant must answer the request before this test verdicts it");
 
