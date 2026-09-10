@@ -18,8 +18,8 @@ use altcanton_validation::hash::{FieldHashes, Hash};
 use altcanton_validation::reason::ReasonCode;
 use altcanton_validation::{
     Anchor, AncestorStep, ConfirmationResponse, CoreAction, CoreExercise, CoreKind,
-    CountedResponse, Informee, InformeeTree, InformeeView, InputContract, Role, Subview, TopView,
-    Verdict, View, ViewEnvelope, ViewRejection, ViewResponse,
+    CountedResponse, Informee, InformeeTree, InformeeView, InputContract, Role, SettlementNotice,
+    Subview, TopView, Verdict, View, ViewEnvelope, ViewRejection, ViewResponse,
 };
 
 fn h(x: Hash) -> Vec<u8> { x.0.to_vec() }
@@ -420,25 +420,39 @@ pub fn decode_verdict(p: &conf::Verdict) -> Result<Verdict, CodecError> {
 /// `Verdict`, whose field 1 is a 32-byte hash.
 pub const SETTLEMENT_NOTICE_KIND: &str = "settled";
 
-/// §7.1's settlement notice: this root settled, and nothing else.
-pub fn encode_settlement_notice_bytes(root_hash: Hash) -> Vec<u8> {
+/// §7.1's settlement notice. **The code travels and the detail never does:**
+/// §7.2's set is closed and names no party, which is the same split `narrow`
+/// makes for an addressed recipient.
+pub fn encode_settlement_notice_bytes(n: &SettlementNotice) -> Vec<u8> {
     use prost::Message;
     conf::SettlementNotice {
         kind: SETTLEMENT_NOTICE_KIND.to_string(),
-        root_hash: h(root_hash),
+        root_hash: h(n.root_hash),
+        approve: n.rejected.is_none(),
+        reason_code: n.rejected.map(|c| c.as_str().to_string()).unwrap_or_default(),
     }.encode_to_vec()
 }
 
 /// **A wrong `kind` is a decode failure, not a notice.** The field is the whole
 /// discriminator, so accepting any string would let a `Verdict`'s root hash
 /// arrive here as a 32-byte `kind` and be read as a settlement.
-pub fn decode_settlement_notice_bytes(b: &[u8]) -> Result<Hash, CodecError> {
+///
+/// **A rejection must name a code in the closed set.** An approve carries none,
+/// and a code outside §7.2's set is a malformed message rather than one to pass
+/// along — the rule `decode_verdict` already follows.
+pub fn decode_settlement_notice_bytes(b: &[u8]) -> Result<SettlementNotice, CodecError> {
     use prost::Message;
     let n = conf::SettlementNotice::decode(b)?;
     if n.kind != SETTLEMENT_NOTICE_KIND {
         return Err(CodecError::MissingField("SettlementNotice.kind"));
     }
-    hash_of(&n.root_hash)
+    let rejected = if n.approve {
+        None
+    } else {
+        Some(ReasonCode::from_wire(&n.reason_code)
+            .ok_or_else(|| CodecError::UnknownReasonCode(n.reason_code.clone()))?)
+    };
+    Ok(SettlementNotice { root_hash: hash_of(&n.root_hash)?, rejected })
 }
 
 pub fn encode_verdict_bytes(v: &Verdict) -> Vec<u8> {

@@ -279,8 +279,8 @@ fn collect_subtree(root: Hash, by_hash: &BTreeMap<Hash, &InformeeView>,
     }
 }
 
-pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse, Verdict,
-    ViewResponse};
+pub use altcanton_validation::confirmation::{ConfirmationResponse, CountedResponse,
+    SettlementNotice, Verdict, ViewResponse};
 
 /// Why a response entry, or part of one, changed nothing. §10 names three, and a
 /// response for another transaction is the fourth a real inbox produces.
@@ -730,12 +730,22 @@ async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig
     // `LockRegistry::release`, so without this the contract is wedged on that
     // node for the process's life.
     //
-    // **It carries the root and nothing else**, and it costs almost no privacy:
+    // **It carries the root, the outcome and §7.2's code**, and it costs almost
+    // no privacy:
     // §7.1 already delivers every sequence to every subscriber, so a
     // transaction's existence and timing are visible whatever this does. A
     // recipient that was addressed a verdict ignores the notice, because
-    // `on_verdict` has already taken that root's entry.
-    envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(verdict.root_hash)));
+    // `on_verdict` has already taken that root's entry. **The outcome fields
+    // are what let an unaddressed submitter answer its own client**:
+    // `wait_for_outcome` has no timeout, so a node with nothing to report hangs
+    // that RPC for ever.
+    envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&SettlementNotice {
+        root_hash: verdict.root_hash,
+        // The code and never the detail. §7.2's set is closed and names no
+        // party, which is the same split `narrow` makes for a recipient that
+        // did not receive the rejecting view.
+        rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
+    })));
     handle.submit(cfg.mediator.clone(), envelopes).await;
 }
 

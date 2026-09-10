@@ -13,7 +13,7 @@
 use crate::apply::ApplyState;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
-use altcanton_validation::Hash;
+use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
 use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
     decode_view_envelope_bytes, encode_confirmation_response_bytes};
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
@@ -153,7 +153,7 @@ pub async fn apply_stream(
                 // audited. Two passes make the order of `msg.envelopes`
                 // irrelevant, because `on_verdict` has already taken that root
                 // by the time the notice runs.
-                let mut notices: Vec<Hash> = Vec::new();
+                let mut notices: Vec<SettlementNotice> = Vec::new();
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {
@@ -236,7 +236,14 @@ pub async fn apply_stream(
                                             settled.root_hash,
                                             &settled.submitters,
                                             settled.subtrees,
-                                            settled.discarded.len(),
+                                            // **Both, or a node that dropped a
+                                            // whole top reports `Applied` for a
+                                            // strictly partial projection.**
+                                            // `PartiallyApplied` already means
+                                            // exactly this, and the client acts
+                                            // on the outcome rather than on the
+                                            // warning above.
+                                            settled.discarded.len() + settled.dropped_views,
                                         )
                                         .await
                                         .map_err(|e| {
@@ -268,7 +275,7 @@ pub async fn apply_stream(
                             // `a_settlement_notice_does_not_decode_as_a_verdict`
                             // measures both directions.
                             Err(e) => match decode_settlement_notice_bytes(&env.payload) {
-                                Ok(root_hash) => notices.push(root_hash),
+                                Ok(notice) => notices.push(notice),
                                 Err(_) => tracing::warn!(node = %id, seq = msg.sequence,
                                     error = ?e, "undecodable verdict"),
                             },
@@ -336,17 +343,29 @@ pub async fn apply_stream(
                 // §7.1's settlement notice, after every verdict in this batch.
                 // A root this node was addressed a verdict for is gone already,
                 // so this reaches only the entries nothing else will settle.
-                for root_hash in notices {
-                    if state.on_settlement_notice(root_hash) {
-                        // Issue #117. This node held a request the mediator
-                        // addressed no verdict to, which means the submitter's
-                        // party map and the synchronizer's disagree about a
-                        // party. The locks are released and nothing is written:
-                        // it holds no verdict it audited.
-                        tracing::warn!(node = %id, seq = msg.sequence, root_hash = %root_hash,
-                            "released a request this node was sent but the mediator did not \
-                             address; the submitter's party map and the synchronizer's disagree");
-                    }
+                for notice in notices {
+                    if !state.on_settlement_notice(&notice) { continue; }
+                    // Issue #117. This node held a request the mediator
+                    // addressed no verdict to, which means the submitter's
+                    // party map and the synchronizer's disagree about a party.
+                    // The locks are released and nothing is written: it holds
+                    // no verdict it audited.
+                    tracing::warn!(node = %id, seq = msg.sequence,
+                        root_hash = %notice.root_hash,
+                        rejected = notice.rejected.is_some(),
+                        "released a request this node was sent but the mediator did not \
+                         address; the submitter's party map and the synchronizer's disagree");
+                    // **And it answers its own client.** `wait_for_outcome` has
+                    // no timeout, so a submitting node that reported nothing
+                    // here would hang that RPC for ever. `Skipped` rather than
+                    // `Applied` on an approve: this node wrote nothing, because
+                    // it holds no verdict it audited.
+                    let outcome = match notice.rejected {
+                        Some(code) => ApplyOutcome::Rejected(ViewRejection::new(code,
+                            "the mediator addressed this node no verdict for this transaction")),
+                        None => ApplyOutcome::Skipped,
+                    };
+                    let _ = outcomes.send((notice.root_hash, msg.sequence, outcome));
                 }
                 // **The watermark moves for every delivered sequence, and this
                 // is the line that does it.** A confirmation request neither

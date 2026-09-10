@@ -28,6 +28,7 @@ use altcanton_model::Topology;
 use altcanton_testkit::FakeStore;
 use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
 use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
+    SettlementNotice,
     Verdict, ViewEnvelope, ViewRejection};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -713,6 +714,15 @@ fn a_view_the_verdict_omits_is_dropped_and_the_rest_applies() {
         "an omitted view costs that view, not the transaction: {:?}", settled.rejected);
     assert_eq!(settled.omitted, vec![dropped], "the omitted view is named for the warning");
     assert!(!settled.subtrees.is_empty(), "the views the verdict did credit still apply");
+    // **This is the number the client's outcome turns on.** `run.rs` hands
+    // `apply_views` `discarded.len() + dropped_views`, and `apply_views` reads
+    // zero as `Applied`. A node that dropped a whole top and reported `Applied`
+    // would tell its client a strictly partial projection was the whole
+    // transaction; `PartiallyApplied` exists for exactly this.
+    assert!(settled.dropped_views > 0,
+        "the dropped top's views must be counted, or the outcome reads Applied");
+    assert!(settled.discarded.len() + settled.dropped_views > 0,
+        "and the sum run.rs passes must be non-zero, which is the PartiallyApplied branch");
 }
 
 /// **Check 3 keeps its grip where check 2 let go, and this is the test that says
@@ -864,7 +874,8 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
 
     // **The fix, on the same fixture.** The notice broadcasts beside those
     // addressed verdicts, so this node drops the entry and frees a#0.
-    assert!(state.on_settlement_notice(env.root_hash),
+    let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
+    assert!(state.on_settlement_notice(&notice),
         "the notice must find the entry it is for, or it released nothing");
     assert!(state.pending(&env.root_hash).is_none(), "and the entry is gone");
 
@@ -890,15 +901,21 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
 /// network committed.
 #[test]
 fn a_settlement_notice_does_not_decode_as_a_verdict() {
+    use altcanton_proto::confirmation as codec;
     let root = Hash([7; 32]);
-    let notice = altcanton_proto::confirmation::encode_settlement_notice_bytes(root);
-    assert!(altcanton_proto::confirmation::decode_verdict_bytes(&notice).is_err(),
-        "a notice's 7-byte `kind` sits where a verdict's 32-byte root hash goes");
-    assert_eq!(
-        altcanton_proto::confirmation::decode_settlement_notice_bytes(&notice).unwrap(), root);
 
-    let verdict = altcanton_proto::confirmation::encode_verdict_bytes(
-        &approve_verdict(root, vec![]));
-    assert!(altcanton_proto::confirmation::decode_settlement_notice_bytes(&verdict).is_err(),
+    // **Both states of `rejected`, per the fixture rule.** A `None`-only
+    // fixture is what a dropped field decodes to, so it would prove nothing
+    // about the outcome travelling.
+    for rejected in [None, Some(ReasonCode::Conflict)] {
+        let n = SettlementNotice { root_hash: root, rejected };
+        let bytes = codec::encode_settlement_notice_bytes(&n);
+        assert!(codec::decode_verdict_bytes(&bytes).is_err(),
+            "a notice's 7-byte `kind` sits where a verdict's 32-byte root hash goes");
+        assert_eq!(codec::decode_settlement_notice_bytes(&bytes).unwrap(), n);
+    }
+
+    let verdict = codec::encode_verdict_bytes(&approve_verdict(root, vec![]));
+    assert!(codec::decode_settlement_notice_bytes(&verdict).is_err(),
         "a verdict carries no `settled` tag, so it is not a notice");
 }

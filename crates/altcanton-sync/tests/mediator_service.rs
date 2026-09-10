@@ -732,8 +732,10 @@ async fn a_settlement_notice_broadcasts_to_a_participant_the_verdict_skips() {
         panic!("the sequencer closed before sequence {seq}");
     };
     let notice = tokio::time::timeout(Duration::from_secs(5), read).await.expect("within 5s");
-    assert_eq!(notice, Some(tree.root_hash),
+    assert_eq!(notice.as_ref().map(|n| n.root_hash), Some(tree.root_hash),
         "the notice names the root, which is what lets p3 release its locks for it");
+    assert_eq!(notice.and_then(|n| n.rejected), None,
+        "this transaction approved, so the notice carries no reason code");
 }
 
 /// The notice rides in the **same batch** as the addressed verdicts, so no
@@ -763,6 +765,36 @@ async fn the_notice_and_the_verdict_share_one_sequence() {
     };
     let (v, n) = tokio::time::timeout(Duration::from_secs(5), read).await.expect("within 5s");
     assert!(v.is_some(), "p1 is addressed a verdict");
-    assert_eq!(n, Some(tree.root_hash),
+    assert_eq!(n.map(|n| n.root_hash), Some(tree.root_hash),
         "and the notice is in that same delivery, not a later one");
+}
+
+/// **A rejected transaction's notice carries §7.2's code, and an approve's does
+/// not.** A node the verdict skipped answers its own client off these two
+/// fields — `wait_for_outcome` has no timeout, so with nothing to report it
+/// hangs the RPC for ever. The code names no party, which is why it travels to
+/// every subscriber while the detail never does.
+#[tokio::test]
+async fn a_rejected_transactions_notice_carries_its_reason_code() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut p3 = handle.subscribe("p3".into()).await;
+    let cfg = two_party_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = run_transaction(&handle, &two_root_views(), Some(p("bob"))).await;
+
+    let read = async {
+        while let Some(msg) = p3.recv().await {
+            for env in &msg.envelopes {
+                if let Ok(n) = decode_settlement_notice_bytes(&env.payload) { return n; }
+            }
+        }
+        panic!("the sequencer closed before a notice arrived");
+    };
+    let notice = tokio::time::timeout(Duration::from_secs(5), read).await.expect("within 5s");
+    assert_eq!(notice.root_hash, tree.root_hash);
+    // bob rejected with `contract_id`, and that is the code the notice carries.
+    assert_eq!(notice.rejected, Some(ReasonCode::ContractId),
+        "the notice must say the transaction was rejected, and under which code");
 }

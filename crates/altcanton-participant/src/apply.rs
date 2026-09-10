@@ -17,8 +17,8 @@ use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, PartyId};
 use altcanton_validation::view::CoreKind;
 use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, LedgerStore,
-    LockRegistry, ReasonCode, Role, StoreError, Verdict, View, ViewEnvelope, ViewRejection,
-    ViewResponse};
+    LockRegistry, ReasonCode, Role, SettlementNotice, StoreError, Verdict, View, ViewEnvelope,
+    ViewRejection, ViewResponse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One top every check passed, reassembled, beside the view hashes it covers.
@@ -300,8 +300,14 @@ pub struct Settled {
     pub rejected: Option<ViewRejection>,
     /// Views this participant holds that the verdict does not mention. Design
     /// section 5: two party maps disagree, and the caller writes one warning
-    /// each. **This warning is the only detector for that class.**
+    /// each.
     pub omitted: Vec<Hash>,
+    /// Views lost because the top holding them was dropped whole. **The caller
+    /// counts these into `apply_views`' `discarded`**, or a node that wrote a
+    /// strictly partial projection reports `Applied` to its client — the
+    /// `discarded == 0` branch — and `PartiallyApplied` exists for exactly this
+    /// meaning.
+    pub dropped_views: usize,
 }
 
 impl ApplyState {
@@ -331,9 +337,9 @@ impl ApplyState {
     /// evidence that the transaction was approved, and §11 writes only against
     /// a verdict it audited. Returns whether an entry was actually dropped, so
     /// the caller warns exactly once and only when it means something.
-    pub fn on_settlement_notice(&mut self, root_hash: Hash) -> bool {
-        let had = self.pending.remove(&root_hash).is_some();
-        self.locks.release(root_hash);
+    pub fn on_settlement_notice(&mut self, n: &SettlementNotice) -> bool {
+        let had = self.pending.remove(&n.root_hash).is_some();
+        self.locks.release(n.root_hash);
         had
     }
 
@@ -351,9 +357,14 @@ impl ApplyState {
         // A top holding a view the verdict never credited is dropped whole,
         // exactly as a top holding a locally discarded view already is: no
         // verdict blessed it for this participant.
+        let mut dropped_views = 0usize;
         let subtrees = if rejected.is_some() { Vec::new() } else {
             p.passed.into_iter()
-                .filter(|t| !t.views.iter().any(|h| omitted.contains(h)))
+                .filter(|t| {
+                    let keep = !t.views.iter().any(|h| omitted.contains(h));
+                    if !keep { dropped_views += t.views.len(); }
+                    keep
+                })
                 .map(|t| t.subtree)
                 .collect()
         };
@@ -365,6 +376,7 @@ impl ApplyState {
             tolerated: p.tolerated,
             rejected,
             omitted,
+            dropped_views,
         })
     }
 }
