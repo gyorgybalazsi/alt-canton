@@ -249,6 +249,12 @@ become false here. That docstring is rewritten in the same work.
   file of its own, because such a test calls `set_global_default`. The three integration tests
   assert `Settled.tolerated` directly, which is the value the warning renders. **Accepted by
   the pilot on 2026-09-10.**
+- **The warning's wording stands as written, and the pilot chose it twice.** It reads `applying
+  a view whose input a view this node will not write created`. A review of 2026-09-11 objected
+  that the verb lands eight words after its subject, and proposed `a view this node applies
+  consumes a contract it will not create`. **The pilot kept the original on 2026-09-11.** The
+  decision of 2026-09-10 — name the consequence, not the cause — is satisfied by both, so this
+  is a matter of wording rather than of meaning.
 - **The warning covers consuming exercises alone, and three things are tolerated. Open, and
   the pilot's to take.** Found by the review passes of 2026-09-11, after the code was written.
   `check_target_active` (`altcanton-validation/src/consistency.rs:53-68`) applies
@@ -257,7 +263,8 @@ become false here. That docstring is rewritten in the same work.
   *fetches* a contract a dropped top created applies against an input this node does not hold
   and nothing names it. §19 point 5 says "consumes" too, so the code matches the spec and this
   is a gap in the spec rather than a defect against it. Widening it changes what the spec
-  promises, which is why it is not taken here.
+  promises, which is why it is not taken here. **Issue #123 carries it**, filed 2026-09-11 on
+  the pilot's decision.
 - **A dropped top's declared contract id is attacker-influenced, and it can force a false
   warning. Open, and low.** Found by the second review pass of 2026-09-11. `effects_of` runs on
   `top.view` before any verdict is consulted, so a top that fails a check still contributes the
@@ -267,7 +274,7 @@ become false here. That docstring is rewritten in the same work.
   one-line fix does not work**: subtracting the written tops' own `creates` leaves the case
   untouched, because the colliding contract comes from the store rather than from a written top.
   A real narrowing needs to ask the store whether the id resolves, and `on_verdict` takes a
-  `&Verdict` and no store.
+  `&Verdict` and no store. **Issue #124 carries it**, filed 2026-09-11 on the pilot's decision.
 - **Nothing else is deferred.** The first version of this document accepted two gaps that the
   spike retired: defect 2's end-to-end consequence, now test B, and the composition of the
   fixture, now measured.

@@ -60,30 +60,19 @@ Each number was taken on 2026-09-11 unless it says otherwise.
 
 ## Open decisions
 
-**Two, both raised by the first review pass and both waiting on the pilot.**
+**None.** The pilot took three on 2026-09-11, after two review passes.
 
-- **The warning covers consuming exercises alone, and three things are tolerated.**
-  `check_consistency_inner` (`altcanton-validation/src/consistency.rs:52-68`) routes
-  `Action::Fetch` and a non-consuming `Action::Exercise` through the same `check_target_active`
-  with `tolerate_unknown` that a consuming exercise takes. So a written top that *fetches* a
-  contract a dropped top created is tolerated identically and warns nothing. §19 point 5 says
-  "consumes" too, so the code matches the spec: this is a gap in the spec, not a defect against
-  it. Widening it changes what the spec promises, so it waits.
-- **The reworded warning breaches the project's own writing rules.** It reads `applying a view
-  whose input a view this node will not write created`, and the verb lands eight words after
-  its subject with two bare noun phrases nested inside. The reviewer proposed `a view this node
-  applies consumes a contract it will not create`. The pilot's decision of 2026-09-10 was to
-  name the consequence rather than the cause, and both wordings do that, so this is a rewording
-  within that decision rather than a reversal of it.
-
-- **A dropped top's declared contract id can force a false warning.** `effects_of` runs on
-  `top.view` before any verdict is consulted, so a top that failed a check still contributes the
-  id its create *declares*. A submitter who adds a failing top declaring an id a written top
-  legitimately consumes makes the intersection non-empty, and the node warns about a contract it
-  holds. Ledger state is unaffected. **The second review pass proposed subtracting the written
-  tops' own `creates`, and that does not fix it**: the colliding contract comes from the store,
-  not from a written top. A real narrowing asks the store whether the id resolves, and
-  `on_verdict` takes a `&Verdict` and no store. Low, and recorded rather than fixed.
+- **Widen the tolerated-input warning to a fetch and a non-consuming exercise? Filed, not
+  fixed.** `check_target_active` (`altcanton-validation/src/consistency.rs:53-68`) tolerates
+  all three shapes alike, and `effects_of` records only the consuming one. The code matches
+  §19 point 5, so this is a gap in the spec. **Issue #123.**
+- **Narrow the set against the store? Filed, not fixed.** A dropped top's *declared* contract
+  id is attacker-influenced, so a failing top declaring an id a written top consumes forces a
+  warning about a contract this node holds. The review's proposed fix does not work, because
+  the colliding contract comes from the store. **Issue #124.**
+- **Reword the warning? No.** The pilot kept `applying a view whose input a view this node will
+  not write created` over the review's proposed rewrite. Both name the consequence rather than
+  the cause, so the decision of 2026-09-10 stands either way.
 
 All three are written into the design's "Open questions and accepted gaps", which until
 2026-09-11 said "Nothing else is deferred" while the first two existed.
@@ -92,7 +81,8 @@ The four decisions of 2026-09-10 are all taken and written into the spec.
 
 ## Loose ends
 
-- **No pull request exists**, and #121 is not closed. The branch is ready for one.
+- **#121 closes with this branch's pull request.** #123 and #124 were filed from the review
+  passes and stay open.
 - **The reworded warning has no event-capture test.** Such a test calls `set_global_default`
   and so needs a file of its own. The three integration tests assert `Settled.tolerated`
   directly, which is the value the warning renders. Accepted by the pilot on 2026-09-10.
