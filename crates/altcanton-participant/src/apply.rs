@@ -15,7 +15,11 @@ use crate::confirm::{validate_envelope, views_in_order};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, PartyId};
+#[cfg(test)]
+use altcanton_model::{fieldmap::FieldMap, transaction::Create, CodeRef, NonEmpty, Seed};
 use altcanton_validation::view::CoreKind;
+#[cfg(test)]
+use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, Subview};
 use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, LedgerStore,
     LockRegistry, ReasonCode, Role, SettlementNotice, StoreError, Verdict, View, ViewEnvelope,
     ViewRejection, ViewResponse};
@@ -562,14 +566,16 @@ mod tests {
         assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c0")]);
     }
 
-    /// **`effects_of`'s `ex.consuming` guard has no other cover.** A
-    /// non-consuming exercise leaves the contract active, so nothing was
-    /// tolerated. This test reaches the guard by never recording the target as
-    /// consumed in the first place.
+    /// A written top that consumes nothing names nothing, however the dropped
+    /// side looks.
+    ///
+    /// **This test does not reach `effects_of`'s `ex.consuming` guard**, and an
+    /// earlier docstring here claimed it did. It hands `tolerated_inputs` a
+    /// `TopEffects` built by hand, so the guard never runs.
+    /// `effects_of_walks_subviews_and_records_only_consuming_exercises` is what
+    /// covers the guard.
     #[test]
-    fn a_non_consuming_exercise_records_no_consume() {
-        // A top whose only exercise is non-consuming records an empty
-        // `consumes`, so nothing intersects however the dropped side looks.
+    fn a_written_top_that_consumes_nothing_names_nothing() {
         let written = vec![effects(&[], &[])];
         let dropped = vec![effects(&["c0"], &[])];
         assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
@@ -589,5 +595,65 @@ mod tests {
         let written = vec![effects(&[], &["c9"]), effects(&[], &["c1"])];
         let dropped = vec![effects(&["c1", "c9"], &[])];
         assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c1"), cid("c9")]);
+    }
+
+    fn party(s: &str) -> PartyId { PartyId(s.into()) }
+
+    fn core(kind: CoreKind) -> CoreAction {
+        CoreAction { node_seed: Seed([0u8; 32]), parent: None, kind }
+    }
+
+    fn create_of(id: &str) -> CoreKind {
+        CoreKind::Create(Create {
+            contract_id: cid(id),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(party("acme")),
+            observers: Vec::new(),
+            arguments: FieldMap::default(),
+        })
+    }
+
+    fn exercise_of(id: &str, consuming: bool) -> CoreKind {
+        CoreKind::Exercise(CoreExercise {
+            target: cid(id),
+            choice: "C".to_string(),
+            actors: NonEmpty::one(party("acme")),
+            choice_observers: Vec::new(),
+            argument: FieldMap::default(),
+            consuming,
+        })
+    }
+
+    fn view(core: Vec<CoreAction>, subviews: Vec<Subview>) -> View {
+        View { core, inputs: Vec::new(), informees: Vec::new(), threshold: 0, subviews }
+    }
+
+    /// **The two things `effects_of` does that nothing else detects**, in one
+    /// test: it walks a top's subviews, and it records a consume only for a
+    /// *consuming* exercise.
+    ///
+    /// The `token` fixture in `tests/two_phase.rs` covers neither. Its
+    /// assertions turn on a create and a consume that both sit in a top's own
+    /// core, so a walk that never descends still satisfies them, and no fixture
+    /// there carries a non-consuming exercise at all. Measured 2026-09-11
+    /// against the branch as reviewed: replacing `views_in_order(top)` with
+    /// `[top]` left all 32 tests green, and deleting the `ex.consuming` guard
+    /// left all 32 green too.
+    ///
+    /// **The create lives in the subview and the consume in the core**, so one
+    /// assertion cannot stand in for the other.
+    #[test]
+    fn effects_of_walks_subviews_and_records_only_consuming_exercises() {
+        let sub = view(vec![core(create_of("made-in-a-subview"))], Vec::new());
+        let top = view(
+            vec![core(exercise_of("eaten", true)), core(exercise_of("merely-read", false))],
+            vec![Subview { anchor: Anchor { core_index: 0, position: 0 }, view: sub }],
+        );
+
+        let e = effects_of(&top);
+        assert_eq!(e.creates.iter().cloned().collect::<Vec<_>>(), vec![cid("made-in-a-subview")],
+            "a create in a subview is this top's create too");
+        assert_eq!(e.consumes.iter().cloned().collect::<Vec<_>>(), vec![cid("eaten")],
+            "the non-consuming exercise leaves its target active, so it is no consume");
     }
 }
