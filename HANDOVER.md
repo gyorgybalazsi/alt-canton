@@ -10,64 +10,83 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-It closed issue #120 and it designed and planned issue #121. **It wrote no production code.**
+It executed the plan for issue #121, and it reviewed what it wrote.
 
-**Merged to `main`.**
+**Merged to `main` before this session.**
 
-- `bcf6932` — PR #122, "Pin the verdict-before-notice ordering in the apply loop". Five commits
-  squashed. It adds one test, `a_notice_before_its_verdict_in_one_batch_still_applies` in
-  `crates/altcanton-participant/tests/apply_loop.rs`, and the harness split that allows it.
+- `bcf6932` — PR #122, "Pin the verdict-before-notice ordering in the apply loop".
 
-**On `feature/tolerated-inputs-after-verdict`, five commits over `bcf6932`, no pull request.**
+**On `feature/tolerated-inputs-after-verdict`, nine commits over `bcf6932`, no pull request.**
+The first five are documents and predate this session. The last four are the code.
 
-- `03cbe0a` — the first design for #121.
-- `77be939` — a verification pass over that design, which measured the fixture it rests on.
-- `6e4c1bf` — the first plan, two tasks.
-- `25c3b88` — **the design and the plan rewritten from scratch**, after four verification lenses
-  and a spike found six blockers between them.
-- `36e2c43` — one step the rewrite had dropped.
+- `03cbe0a`, `77be939`, `6e4c1bf`, `25c3b88`, `36e2c43` — the design, the plan, and the rewrite
+  of both after four verification lenses and a spike found six blockers.
+- `c949f4a` — Task 1. `tolerated_inputs` becomes a pure function over the tops that will be
+  written and the tops that will not. `TopEffects` carries a top's creates and consumes;
+  `on_envelope` records them and `on_verdict` partitions them. `run.rs`'s warning is reworded
+  and `altcanton-sync/tests/verdict_audit.rs` follows the field rename.
+- `13f1e02` — Task 2. Six unit tests over the pure function.
+- `c026f39` — Task 3. The local-path test, the rewritten `apply_verdict_events.rs` docstring,
+  and the CHANGELOG entry.
+- `22a381c` — the first review pass's fixes. See **Open decisions** for what it left.
+
+**The work closed three defects.** #121 is the verdict-time drop. Beside it, the old question
+was per view where a top is written per top, and a rejected verdict named a tolerated contract
+while writing nothing. The second was measured live against the old code before any fix.
 
 ## Current measured state
 
-Each number names the day it was taken. All were taken on 2026-09-10.
+Each number was taken on 2026-09-11 unless it says otherwise.
 
 - **`main` is at `bcf6932`.** The branch is `feature/tolerated-inputs-after-verdict`, head
-  `36e2c43`, five commits over `main`, and its whole diff is two files under
-  `docs/superpowers/`. The working tree is clean.
-- **The `altcanton-participant` group reads 89 tests**, single-threaded, exit 0, with
-  `grep 'test result' | grep -v '0 filtered out'` empty. The baseline at `e40baf1` was 88.
-- **The other five test groups have not run since `e40baf1`.** Nothing since then changes a
-  library or a binary, so the suite total is unremeasured rather than known.
-- **`just lint` exits 0 at the same seven pre-existing warning locations.**
+  `22a381c`, nine commits over `main`. The working tree is clean.
+- **The `altcanton-participant` group reads 99 tests**, single-threaded, exit 0, with
+  `grep 'test result' | grep -v '0 filtered out'` empty. The plan expected 98 from an 89
+  baseline; the review pass added a tenth unit test, which is the ninety-ninth.
+- **`altcanton-sync` reads 84 tests**, exit 0, run on 2026-09-10 because Task 1 edited one of
+  its test files. Nothing since has touched that crate.
+- **`cargo check --workspace --all-targets` exits 0.** This is the gate, not
+  `cargo test -p altcanton-participant`, which does not build another crate's test targets.
+- **`just lint` exits 0 at the same seven pre-existing warning locations**, and no others.
+- **The other four test groups have not run since `e40baf1`.** This branch changes one library
+  crate, `altcanton-participant`, and one test file in `altcanton-sync`. Nothing else depends
+  on either, so the suite total is unremeasured rather than known.
 - **`just sabotage` did not run**, and the table below is unchanged. The diff from `e40baf1` to
-  `36e2c43` names neither `create_args` nor `exercise_args`, measured by grepping that diff,
+  `22a381c` names neither `create_args` nor `exercise_args`, measured by grepping that diff,
   which returned zero matches.
-- **36 issues are open.** #120 is closed. #121 and #112 are open.
+- **36 issues are open.** #112 carries a comment recording that its stated blocker is false.
+  #121 is closed by this branch's pull request, once one exists.
 
 ## Open decisions
 
-**None.** The pilot took four decisions on 2026-09-10 and all four are written into the spec.
-Two shaped #121's design: `run.rs`'s warning names the consequence rather than the cause, and
-the reject path returns an empty set rather than building one nothing can observe. Two shaped
-the process: take #112 out of #121's scope, and spike the mechanism rather than rewrite the plan
-on paper.
+**Two, both raised by the first review pass and both waiting on the pilot.**
+
+- **The warning covers consuming exercises alone, and three things are tolerated.**
+  `check_consistency_inner` (`altcanton-validation/src/consistency.rs:52-68`) routes
+  `Action::Fetch` and a non-consuming `Action::Exercise` through the same `check_target_active`
+  with `tolerate_unknown` that a consuming exercise takes. So a written top that *fetches* a
+  contract a dropped top created is tolerated identically and warns nothing. §19 point 5 says
+  "consumes" too, so the code matches the spec: this is a gap in the spec, not a defect against
+  it. Widening it changes what the spec promises, so it waits.
+- **The reworded warning breaches the project's own writing rules.** It reads `applying a view
+  whose input a view this node will not write created`, and the verb lands eight words after
+  its subject with two bare noun phrases nested inside. The reviewer proposed `a view this node
+  applies consumes a contract it will not create`. The pilot's decision of 2026-09-10 was to
+  name the consequence rather than the cause, and both wordings do that, so this is a rewording
+  within that decision rather than a reversal of it.
+
+The four decisions of 2026-09-10 are all taken and written into the spec.
 
 ## Loose ends
 
-- **#121 has a spec and a plan and no code.** The plan is
-  `docs/superpowers/plans/2026-09-10-altcanton-tolerated-inputs-after-verdict.md`: three tasks,
-  inline, expecting 98 tests from an 89 baseline. Every code block in it has been executed
-  during the spike. Nothing blocks execution.
-- **#112 stays open and its stated blocker is false.** It says no fixture can make one view
-  create a contract another view consumes. Two root commands do, with today's `token.wasm`.
-  The plan's last step posts a comment saying so. #112 remains open for the shape it does
-  describe: a choice consuming what its own body created.
+- **No pull request exists**, and #121 is not closed. The branch is ready for one.
 - **The reworded warning has no event-capture test.** Such a test calls `set_global_default`
   and so needs a file of its own. The three integration tests assert `Settled.tolerated`
   directly, which is the value the warning renders. Accepted by the pilot on 2026-09-10.
-- **`effects_of`'s `ex.consuming` guard is stated by a unit test and detected by none.** Delete
-  the guard and every test stays green. Task 2's third sabotage measures that and records the
-  result rather than claiming coverage.
+- **#112 stays open and its stated blocker is false.** Two root commands make one top create a
+  contract another top consumes, with today's `token.wasm`, because `resolve` reads the
+  in-transaction table before the store. The issue carries a comment saying so. It remains open
+  for the shape it does describe: a choice consuming what its own body created.
 
 ## What not to relearn
 
@@ -87,6 +106,25 @@ the right fixture, one sabotage stayed green and another turned red. The require
 where the partition sits, not on where the computation sits. Four lenses argued about this and
 disagreed. The spike answered it in twenty minutes and reversed a conclusion I had stated
 confidently an hour earlier.
+**A unit test over a pure function does not cover the function that feeds it, and a docstring
+saying otherwise is worse than no docstring.** The fifth unit test was named
+`a_non_consuming_exercise_records_no_consume` and its docstring said it reached `effects_of`'s
+`ex.consuming` guard. It hands `tolerated_inputs` a `TopEffects` built by hand, so it never
+calls `effects_of` at all. Its `written` side was empty besides, so the assertion held for a
+reason unrelated to what it named. The plan and the commit message both recorded honestly that
+the guard was undetected; only the docstring claimed otherwise, and a docstring is what the next
+reader believes. **Ask which function a test actually calls, not which one its name mentions.**
+
+**Three assertions in this branch were vacuous, and all three came from a fixture whose value
+was already what a correct answer looks like.** The order test held two contracts in one written
+top, and `TopEffects.consumes` is a `BTreeSet`, so they arrived sorted whatever the outer
+collect did — deleting the outer `collect::<BTreeSet<_>>()` left it green. `effects_of`'s walk
+into subviews had the same shape: the `token` fixture puts the create and the consume both in a
+top's own core, so `for v in [top]` left all 32 tests green. The fix in each case was to move
+one value so the two paths disagree — two written tops instead of one, and a create in the
+subview with the consume in the core. **A plan verified by four lenses and a spike still shipped
+all three**, which is the argument for reviewing after the code as well as verifying before it.
+
 ## The sabotage table
 
 **`just sabotage` produces the table below. Re-run it whenever you add a test. Never edit a cell.**
