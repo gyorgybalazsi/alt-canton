@@ -402,19 +402,19 @@ impl ApplyState {
             }
             subtrees
         };
-        // **Nothing is written on a rejected verdict, so nothing is tolerated.**
+        // **Nothing is written on a rejected verdict, so nothing is tolerated**,
+        // and the partition's placement above is the whole of what guarantees
+        // it. A rejected verdict never enters that `else`, so `written` is
+        // empty here and the intersection is empty whatever `dropped` holds.
         //
-        // **Two guards carry that, not one, and this line is the one that does
-        // the work.** Measured 2026-09-11: lifting the partition out of the
-        // `else` above leaves `a_reject_verdict_tolerates_nothing_because_it_
-        // writes_nothing` green, because this guard keeps `tolerated` empty
-        // whatever `written` holds. An earlier comment here called the
-        // partition's placement the requirement, which was true of a draft that
-        // had no guard on this line. It is not true of this code. The partition
-        // stays inside the `else` because a rejected verdict has no business
-        // walking `p.passed` at all, not because the set depends on it.
-        let tolerated = if rejected.is_some() { Vec::new() }
-            else { tolerated_inputs(&written, &dropped) };
+        // **This line carries no guard of its own, deliberately.** It had one
+        // for a day. Two guards on one condition meant neither was load-bearing
+        // while the other stood, and
+        // `a_reject_verdict_tolerates_nothing_because_it_writes_nothing` then
+        // pinned only their conjunction: measured 2026-09-11, removing either
+        // alone left all 23 tests green and only removing both reddened it. One
+        // mechanism, one test that fails when it breaks.
+        let tolerated = tolerated_inputs(&written, &dropped);
         Some(Settled {
             root_hash: v.root_hash,
             submitters: p.submitters,

@@ -373,6 +373,15 @@ pub struct PassedTop {
 
       Change the `Settled` literal's `tolerated: p.tolerated,` to `tolerated,`.
 
+      **Corrected 2026-09-11, after a third review pass.** The block above guards the
+      `tolerated` binding *as well as* placing the partition inside the `else`. Two guards on
+      one condition meant neither was load-bearing while the other stood, and the reject test
+      then pinned only their conjunction — measured, removing either alone left all 23 tests
+      green. What shipped drops the guard and keeps the placement, so the line reads
+      `let tolerated = tolerated_inputs(&written, &dropped);`. The plan's own claim that
+      "step 1's placement is the requirement, not step 3's" is true of that shape and was not
+      true of the shape this block describes.
+
       Replace the whole of the old `tolerated_inputs`, `apply.rs:434-485`, from the rustdoc
       line `/// §19's fifth point.` through its closing `}`:
 
