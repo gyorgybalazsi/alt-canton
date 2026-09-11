@@ -15,11 +15,29 @@ use crate::confirm::{validate_envelope, views_in_order};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, PartyId};
+#[cfg(test)]
+use altcanton_model::{fieldmap::FieldMap, transaction::Create, CodeRef, NonEmpty, Seed};
 use altcanton_validation::view::CoreKind;
+#[cfg(test)]
+use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, Subview};
 use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, LedgerStore,
     LockRegistry, ReasonCode, Role, SettlementNotice, StoreError, Verdict, View, ViewEnvelope,
     ViewRejection, ViewResponse};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// One top's contribution to §19 point 5's set.
+///
+/// **Both halves are per top, and that is the whole point.** A top is written
+/// whole or not at all: `on_envelope` admits one only when every view of it
+/// passed, and `on_verdict` drops one whole when the verdict credits none of
+/// its views. A set keyed per view answers a question nothing acts on.
+#[derive(Default)]
+pub struct TopEffects {
+    /// Contracts this top's views create.
+    pub creates: BTreeSet<ContractId>,
+    /// Contracts this top's views consume, from consuming exercises alone.
+    pub consumes: BTreeSet<ContractId>,
+}
 
 /// One top every check passed, reassembled, beside the view hashes it covers.
 ///
@@ -29,6 +47,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct PassedTop {
     pub views: Vec<Hash>,
     pub subtree: Action,
+    /// What this top writes, if the verdict lets it. §19 point 5.
+    pub effects: TopEffects,
 }
 
 /// What this participant needs at verdict time about one request it answered.
@@ -49,9 +69,11 @@ pub struct Pending {
     /// and §19 point 15 is the accept: a view it does not hold reaches it as a
     /// hash, and nothing reads a party out of a hash.
     pub confirming_by_view: BTreeMap<Hash, Vec<PartyId>>,
-    /// Contracts a kept view consumes that a discarded view created. §19 point
-    /// 5: the apply path names every one of them, in a warning of its own.
-    pub tolerated: Vec<ContractId>,
+    /// The effects of every top this participant's own checks dropped. **Only
+    /// `creates` is read.** A dropped top writes nothing, so what it consumes is
+    /// not a tolerated input; a verdict-dropped top joins this list in
+    /// `on_verdict`, which is where the two sources of a drop meet.
+    pub dropped: Vec<TopEffects>,
 }
 
 #[derive(Default)]
@@ -108,15 +130,23 @@ impl ApplyState {
         // top — the two orders agree by construction, which is why
         // `views_in_order` is public rather than duplicated here.
         let mut passed: Vec<PassedTop> = Vec::new();
+        let mut dropped: Vec<TopEffects> = Vec::new();
         let mut lock_ids: Vec<ContractId> = Vec::new();
         let mut at = 0usize;
         for top in &env.tops {
             let n = views_in_order(&top.view).len();
             let all_ok = verdicts[at..at + n].iter().all(|v| v.outcome.is_ok());
+            let effects = effects_of(&top.view);
+            // **`all_ok` is what reaches the `else`, and reassembly never does.**
+            // A view that cannot reassemble already carries an `Err` outcome —
+            // `confirm.rs:94` and `:186` give it `ReasonCode::Reassembly` — so
+            // `all_ok` is false before `subtree()` is consulted here.
             if all_ok && let Ok(sub) = top.view.subtree() {
                 let views = verdicts[at..at + n].iter().map(|v| v.view_hash).collect();
-                passed.push(PassedTop { views, subtree: sub });
+                passed.push(PassedTop { views, subtree: sub, effects });
                 lock_ids.extend(consumed_and_held(&top.view, store)?);
+            } else {
+                dropped.push(effects);
             }
             at += n;
         }
@@ -161,7 +191,6 @@ impl ApplyState {
             }
         }
 
-        let tolerated = tolerated_inputs(env, &verdicts);
         self.pending.insert(env.root_hash, Pending {
             root_hash: env.root_hash,
             submitters: env.submitters.clone(),
@@ -169,7 +198,7 @@ impl ApplyState {
             discarded,
             sent: sent.clone(),
             confirming_by_view,
-            tolerated,
+            dropped,
         });
         Ok(response(node, env.root_hash, sent))
     }
@@ -358,22 +387,40 @@ impl ApplyState {
         // exactly as a top holding a locally discarded view already is: no
         // verdict blessed it for this participant.
         let mut dropped_views = 0usize;
+        let mut dropped: Vec<TopEffects> = p.dropped;
+        let mut written: Vec<TopEffects> = Vec::new();
         let subtrees = if rejected.is_some() { Vec::new() } else {
-            p.passed.into_iter()
-                .filter(|t| {
-                    let keep = !t.views.iter().any(|h| omitted.contains(h));
-                    if !keep { dropped_views += t.views.len(); }
-                    keep
-                })
-                .map(|t| t.subtree)
-                .collect()
+            let mut subtrees = Vec::new();
+            for t in p.passed {
+                if t.views.iter().any(|h| omitted.contains(h)) {
+                    dropped_views += t.views.len();
+                    dropped.push(t.effects);
+                } else {
+                    written.push(t.effects);
+                    subtrees.push(t.subtree);
+                }
+            }
+            subtrees
         };
+        // **Nothing is written on a rejected verdict, so nothing is tolerated**,
+        // and the partition's placement above is the whole of what guarantees
+        // it. A rejected verdict never enters that `else`, so `written` is
+        // empty here and the intersection is empty whatever `dropped` holds.
+        //
+        // **This line carries no guard of its own, deliberately.** It had one
+        // for a day. Two guards on one condition meant neither was load-bearing
+        // while the other stood, and
+        // `a_reject_verdict_tolerates_nothing_because_it_writes_nothing` then
+        // pinned only their conjunction: measured 2026-09-11, removing either
+        // alone left all 23 tests green and only removing both reddened it. One
+        // mechanism, one test that fails when it breaks.
+        let tolerated = tolerated_inputs(&written, &dropped);
         Some(Settled {
             root_hash: v.root_hash,
             submitters: p.submitters,
             subtrees,
             discarded: p.discarded,
-            tolerated: p.tolerated,
+            tolerated,
             rejected,
             omitted,
             dropped_views,
@@ -431,55 +478,188 @@ fn confirming(v: &View) -> Vec<PartyId> {
         .collect()
 }
 
-/// §19's fifth point. Every contract a kept view consumes that a discarded view
+/// §19 point 5's set: every contract a written top consumes that a dropped top
 /// created.
 ///
-/// **`check_consistency_tolerant` passes such a contract**, as an input this
-/// participant does not hold: the view that would have created it is one this
-/// participant rejected, so the id resolves to nothing here. The apply path
-/// names every one of them in a warning of its own, which is why this returns
-/// the ids rather than a count.
+/// **It asks which tops will be written, not which views passed a check.** Two
+/// things drop a top — this participant's own checks in phase one, and a
+/// verdict crediting none of its views in phase two — and both belong in
+/// `dropped`. A phase-one-only answer misses the second, which is issue #121.
 ///
-/// It walks `env.tops` with `views_in_order` in step with `verdicts`, exactly
-/// as `on_envelope` does above, so the two agree about which verdict belongs
-/// to which view.
-///
-/// **Untested, and issue #112 says why.** The case needs one transaction in
-/// which one view creates a contract another view consumes, and none of the six
-/// example contracts can express that: `disclosure` has no consuming choice on
-/// `Revealed`, and `counter`'s `Recur` exercises the child it creates
-/// non-consuming. A hand-built envelope cannot stand in either, because §9's
-/// check 3 re-interprets every view, so a fabricated view is discarded rather
-/// than kept — and only a kept view tolerates an input.
-fn tolerated_inputs(env: &ViewEnvelope, verdicts: &[crate::confirm::ViewVerdict])
-    -> Vec<ContractId>
-{
-    let mut created_by_discarded: BTreeSet<ContractId> = BTreeSet::new();
-    let mut consumed_by_kept: Vec<ContractId> = Vec::new();
-    let mut at = 0usize;
-    for top in &env.tops {
-        for v in views_in_order(&top.view) {
-            let kept = verdicts[at].outcome.is_ok();
-            at += 1;
-            for a in &v.core {
-                match &a.kind {
-                    CoreKind::Create(c) if !kept => {
-                        created_by_discarded.insert(c.contract_id.clone());
-                    }
-                    CoreKind::Exercise(ex) if kept && ex.consuming => {
-                        consumed_by_kept.push(ex.target.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    // Deduplicated by the intersection itself: a `BTreeSet` on one side, and a
-    // second set on the other so one contract consumed twice is named once.
-    consumed_by_kept
-        .into_iter()
-        .filter(|id| created_by_discarded.contains(id))
+/// `check_consistency_tolerant` passes such a contract, as an input this
+/// participant does not hold: the top that would have created it is one this
+/// participant will not write, so the id resolves to nothing here. The apply
+/// path names every one of them in a warning of its own, which is why this
+/// returns the ids rather than a count.
+fn tolerated_inputs(written: &[TopEffects], dropped: &[TopEffects]) -> Vec<ContractId> {
+    let created_by_dropped: BTreeSet<&ContractId> =
+        dropped.iter().flat_map(|e| e.creates.iter()).collect();
+    // Deduplicated by the collect into a set: one contract two written tops
+    // consume is one warning, not two.
+    written
+        .iter()
+        .flat_map(|e| e.consumes.iter())
+        .filter(|id| created_by_dropped.contains(id))
+        .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+/// One top's effects, over every view of it. `views_in_order` is the same walk
+/// `on_envelope` uses to line a top's views up with their verdicts, so the two
+/// cannot disagree about which views belong to which top.
+fn effects_of(top: &View) -> TopEffects {
+    let mut e = TopEffects::default();
+    for v in views_in_order(top) {
+        for a in &v.core {
+            match &a.kind {
+                CoreKind::Create(c) => { e.creates.insert(c.contract_id.clone()); }
+                CoreKind::Exercise(ex) if ex.consuming => { e.consumes.insert(ex.target.clone()); }
+                _ => {}
+            }
+        }
+    }
+    e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cid(s: &str) -> ContractId { ContractId(s.into()) }
+
+    fn effects(creates: &[&str], consumes: &[&str]) -> TopEffects {
+        TopEffects {
+            creates: creates.iter().map(|s| cid(s)).collect(),
+            consumes: consumes.iter().map(|s| cid(s)).collect(),
+        }
+    }
+
+    /// The base case §19 point 5 describes.
+    #[test]
+    fn a_written_top_consuming_a_dropped_tops_create_is_named() {
+        let written = vec![effects(&[], &["c0"])];
+        let dropped = vec![effects(&["c0"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c0")]);
+    }
+
+    /// Without this, an implementation returning every consumed contract passes
+    /// the test above.
+    #[test]
+    fn a_consume_no_dropped_top_created_is_not_named() {
+        let written = vec![effects(&[], &["c0"])];
+        let dropped = vec![effects(&["c9"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
+    }
+
+    /// The false-positive half of the defect beside #121. A dropped top writes
+    /// nothing, so what it consumes is not a tolerated input — it is nothing at
+    /// all. **The written top consumes something else**, so an empty `written`
+    /// does not satisfy this on its own.
+    #[test]
+    fn a_dropped_tops_own_consume_is_never_named() {
+        let written = vec![effects(&[], &["c1"])];
+        let dropped = vec![effects(&["c0"], &[]), effects(&[], &["c0"])];
+        assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
+    }
+
+    /// One warning per contract, not one per consumer.
+    #[test]
+    fn one_contract_two_written_tops_consume_is_named_once() {
+        let written = vec![effects(&[], &["c0"]), effects(&[], &["c0"])];
+        let dropped = vec![effects(&["c0"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c0")]);
+    }
+
+    /// A written top that consumes nothing names nothing, however the dropped
+    /// side looks.
+    ///
+    /// **This test does not reach `effects_of`'s `ex.consuming` guard**, and an
+    /// earlier docstring here claimed it did. It hands `tolerated_inputs` a
+    /// `TopEffects` built by hand, so the guard never runs.
+    /// `effects_of_walks_subviews_and_records_only_consuming_exercises` is what
+    /// covers the guard.
+    #[test]
+    fn a_written_top_that_consumes_nothing_names_nothing() {
+        let written = vec![effects(&[], &[])];
+        let dropped = vec![effects(&["c0"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), Vec::<ContractId>::new());
+    }
+
+    /// The signature returns a `Vec`, and the order is the `BTreeSet`'s. Every
+    /// other expectation here holds one element, so nothing else pins it.
+    ///
+    /// **Two written tops, and one of them is not enough.** `TopEffects.consumes`
+    /// is a `BTreeSet` itself, so one top's contribution arrives sorted whatever
+    /// the outer collect does. Measured 2026-09-10: with a single top holding
+    /// `c9` and `c1`, deleting the outer `collect::<BTreeSet<_>>()` leaves this
+    /// green. Splitting them across two tops is what makes the walk emit `c9`
+    /// before `c1`.
+    #[test]
+    fn two_named_contracts_come_back_in_sorted_order() {
+        let written = vec![effects(&[], &["c9"]), effects(&[], &["c1"])];
+        let dropped = vec![effects(&["c1", "c9"], &[])];
+        assert_eq!(tolerated_inputs(&written, &dropped), vec![cid("c1"), cid("c9")]);
+    }
+
+    fn party(s: &str) -> PartyId { PartyId(s.into()) }
+
+    fn core(kind: CoreKind) -> CoreAction {
+        CoreAction { node_seed: Seed([0u8; 32]), parent: None, kind }
+    }
+
+    fn create_of(id: &str) -> CoreKind {
+        CoreKind::Create(Create {
+            contract_id: cid(id),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(party("acme")),
+            observers: Vec::new(),
+            arguments: FieldMap::default(),
+        })
+    }
+
+    fn exercise_of(id: &str, consuming: bool) -> CoreKind {
+        CoreKind::Exercise(CoreExercise {
+            target: cid(id),
+            choice: "C".to_string(),
+            actors: NonEmpty::one(party("acme")),
+            choice_observers: Vec::new(),
+            argument: FieldMap::default(),
+            consuming,
+        })
+    }
+
+    fn view(core: Vec<CoreAction>, subviews: Vec<Subview>) -> View {
+        View { core, inputs: Vec::new(), informees: Vec::new(), threshold: 0, subviews }
+    }
+
+    /// **The two things `effects_of` does that nothing else detects**, in one
+    /// test: it walks a top's subviews, and it records a consume only for a
+    /// *consuming* exercise.
+    ///
+    /// The `token` fixture in `tests/two_phase.rs` covers neither. Its
+    /// assertions turn on a create and a consume that both sit in a top's own
+    /// core, so a walk that never descends still satisfies them, and no fixture
+    /// there carries a non-consuming exercise at all. Measured 2026-09-11
+    /// against the branch as reviewed: replacing `views_in_order(top)` with
+    /// `[top]` left all 32 tests green, and deleting the `ex.consuming` guard
+    /// left all 32 green too.
+    ///
+    /// **The create lives in the subview and the consume in the core**, so one
+    /// assertion cannot stand in for the other.
+    #[test]
+    fn effects_of_walks_subviews_and_records_only_consuming_exercises() {
+        let sub = view(vec![core(create_of("made-in-a-subview"))], Vec::new());
+        let top = view(
+            vec![core(exercise_of("eaten", true)), core(exercise_of("merely-read", false))],
+            vec![Subview { anchor: Anchor { core_index: 0, position: 0 }, view: sub }],
+        );
+
+        let e = effects_of(&top);
+        assert_eq!(e.creates.iter().cloned().collect::<Vec<_>>(), vec![cid("made-in-a-subview")],
+            "a create in a subview is this top's create too");
+        assert_eq!(e.consumes.iter().cloned().collect::<Vec<_>>(), vec![cid("eaten")],
+            "the non-consuming exercise leaves its target active, so it is no consume");
+    }
 }

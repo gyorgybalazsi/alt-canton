@@ -5,11 +5,13 @@
 //! `apply_events.rs` and `submission_events.rs` each hold one — CLAUDE.md
 //! records the rule.
 //!
-//! **§11's second warning has no test, and issue #112 says why.** A tolerated
-//! input needs one transaction in which one view creates a contract another
-//! view consumes, and none of the six example contracts can express that. The
-//! pilot chose the issue over adding a guest on 2026-09-07: adding one moves all
-//! six `.wasm` fixtures, which does not belong in a protocol change.
+//! **§11's second warning has a test now, and it is not here.** A tolerated
+//! input needs one transaction in which one top creates a contract another top
+//! consumes. Two root commands give it, because `resolve` reads the
+//! in-transaction table before the store, and `two_phase.rs`'s `token` fixture
+//! is built on that. Three tests there assert `Settled.tolerated` directly,
+//! which is the value this warning renders. Issue #112 remains open for the
+//! shape it actually describes: a choice consuming what its own body created.
 //!
 //! Needs Docker.
 

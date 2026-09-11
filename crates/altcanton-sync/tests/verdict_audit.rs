@@ -120,7 +120,7 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         // below as evidence about check 3.
         sent: Vec::new(),
         confirming_by_view,
-        tolerated: Vec::new(),
+        dropped: Vec::new(),
     }
 }
 

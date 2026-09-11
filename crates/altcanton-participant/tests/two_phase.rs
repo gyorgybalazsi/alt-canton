@@ -13,6 +13,14 @@
 //! plain informee, and two commands give two roots, so one envelope carries
 //! two tops.
 //!
+//! **One fixture below is `token` instead, and issue #121 is why.** That case
+//! needs one top to create a contract another top consumes, with the creating
+//! top held but never answered for. `Token` signs with its issuer and observes
+//! with its owner, so a mint gives a view whose owner is a *plain* informee;
+//! `Transfer` is consuming, so a second root consuming that mint gives the
+//! second top. `disclosure` gives the plain informee and no consuming choice,
+//! and `counter` gives the consuming choice and no plain informee.
+//!
 //! Needs the WASM fixtures (`just build-contracts`): check 3 re-interprets
 //! every view against the real `disclosure` guest, so a hand-built view could
 //! never pass this file.
@@ -20,15 +28,16 @@
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
+use altcanton_model::transaction::Action;
 use altcanton_participant::apply::ApplyState;
 use altcanton_participant::confirm::views_in_order;
 use altcanton_sync::mediator::Aggregator;
 use altcanton_validation::informee::informee_tree;
 use altcanton_model::Topology;
 use altcanton_testkit::FakeStore;
-use altcanton_validation::view::{ContractIndex, CoreKind, InputContract, View};
+use altcanton_validation::view::{ContractIndex, CoreKind, Informee, InputContract, View};
 use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
-    SettlementNotice,
+    Role, SettlementNotice,
     Verdict, ViewEnvelope, ViewRejection};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -143,6 +152,84 @@ fn corrupt(views: &mut [View], top: usize) {
         CoreKind::Create(c) => c.contract_id = ContractId("not-derived-from-any-seed".into()),
         other => panic!("top {top}'s subview holds a create at core[0], not {other:?}"),
     }
+}
+
+const TOKEN_WASM: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/token.wasm");
+
+fn token_interp() -> Interpreter {
+    Interpreter::new(vec![("token".into(), TOKEN_WASM.into())]).unwrap()
+}
+
+fn token_submitters() -> Vec<PartyId> { vec![p("acme"), p("alice")] }
+
+fn mint() -> Command {
+    Command::Create {
+        code_ref: CodeRef::new("token", "Token"),
+        args: fm! {"issuer" => "acme", "owner" => "alice", "amount" => 5i64},
+    }
+}
+
+/// `acme` mints a token to `alice`, and `alice` transfers it to `bob`, in one
+/// transaction of two roots. Returns the views and the id root 0 mints.
+///
+/// **Measured 2026-09-10, and every claim here is from that run:**
+///
+/// - Root 0 creates the token. Its view informs `acme: Confirming, alice:
+///   Plain`, because `Token` signs with its issuer and observes with its owner.
+/// - Root 1 exercises the consuming `Transfer` on it. Its view informs `acme:
+///   Confirming, alice: Confirming`, over one subview for the successor create
+///   informing `acme: Confirming, bob: Plain`.
+/// - `envelope_for` gives a node hosting `alice` **two tops**, and phase one
+///   reports `passed=2, dropped=0` with one response entry.
+///
+/// **So a node hosting `alice` alone holds two tops and answers for one view.**
+/// That is design section 5's shape — a view it holds and never answers for —
+/// and it is what lets a verdict omit root 0 without tripping check 3.
+///
+/// The id comes from running root 0 alone first. It derives from the
+/// transaction seed and the root position, and neither changes below, so the
+/// second run mints the same contract. `run_commands` shares one builder across
+/// commands and `resolve` reads that in-transaction table before the store,
+/// which is what lets root 1 name root 0's create.
+fn token_views() -> (Vec<View>, ContractId) {
+    let seed = Seed([42u8; 32]);
+    let first = token_interp()
+        .run_commands(token_submitters(), seed, &[mint()])
+        .expect("a mint alone interprets");
+    let minted = match &first.roots[0] {
+        Action::Create(c) => c.contract_id.clone(),
+        other => panic!("root 0 is a create, not {other:?}"),
+    };
+    let tx = token_interp()
+        .run_commands(token_submitters(), seed, &[
+            mint(),
+            Command::Exercise {
+                target: minted.0.clone(),
+                code_ref: None,
+                choice: "Transfer".to_string(),
+                arg: fm! {"to" => "bob"},
+            },
+        ])
+        .expect("root 1 consumes what root 0 minted");
+    (decompose(&tx, &ContractIndex::new()).unwrap(), minted)
+}
+
+/// The same transaction with one bogus confirming informee on root 0's view, so
+/// check 7 fails it locally.
+///
+/// **It corrupts the informees and not the contract id, and that is the whole
+/// trick.** `corrupt` above rewrites a create's id to
+/// `not-derived-from-any-seed`. That id is then what the dropped top is
+/// recorded as creating, it no longer equals what the other top consumes, and
+/// every assertion about the intersection passes vacuously.
+///
+/// Measured 2026-09-10: `passed=1, dropped=1`, with `dropped[0].creates` equal
+/// to `passed[0].effects.consumes`, both holding the minted id.
+fn token_views_with_a_locally_failing_top() -> (Vec<View>, ContractId) {
+    let (mut views, minted) = token_views();
+    views[0].informees.push(Informee { party: p("mallory"), role: Role::Confirming });
+    (views, minted)
 }
 
 /// §11: a view it witnesses as a plain informee alone gets no response entry,
@@ -953,4 +1040,119 @@ fn a_notice_after_its_verdict_changes_nothing() {
     // what says the notice did not resurrect the entry.
     assert!(state.on_verdict(&approve_verdict(env.root_hash, vec![])).is_none(),
         "the root is settled once, whichever message got there first");
+}
+
+/// Issue #121. **A top the verdict drops writes nothing, so a kept top
+/// consuming its create tolerated an input, and §19 point 5 names it.**
+///
+/// Computing the set in phase one cannot see this. Both tops pass every local
+/// check here — measured 2026-09-10, `passed=2` and `dropped=0` — so the verdict
+/// is the only thing that drops root 0.
+#[test]
+fn a_top_the_verdict_drops_leaves_its_create_named_as_tolerated() {
+    let (views, minted) = token_views();
+    let who = hosted(&["alice"]);
+    let env = envelope_for(&views, &token_submitters(), &who);
+    assert_eq!(env.tops.len(), 2, "alice holds the mint and the transfer as two tops");
+
+    let mut state = ApplyState::new();
+    let answer = state
+        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .unwrap()
+        .expect("alice confirms the transfer view");
+    assert_eq!(answer.views.len(), 1,
+        "alice is a plain informee of the mint, so she answers for the transfer alone");
+
+    // **Root 0's view by hash, and never by 'the view this node did not answer
+    // for'.** Measured 2026-09-10: that heuristic matches two views here, root
+    // 0's and root 1's subview, because the subview confirms only through acme.
+    // Omitting the subview instead would drop root 1, leave root 0 written, and
+    // empty the tolerated set for the wrong reason.
+    let root0 = altcanton_validation::hash::view_hash(&views[0]);
+    let all = honest_counted(&state, &env.root_hash);
+    let counted: Vec<CountedResponse> =
+        all.iter().filter(|c| c.view_hash != root0).cloned().collect();
+    assert!(counted.len() < all.len(), "the fixture must omit at least one entry");
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(),
+        "an omitted view costs that view, not the transaction: {:?}", settled.rejected);
+    assert_eq!(settled.omitted, vec![root0], "the verdict credits this node with no such view");
+    assert!(!settled.subtrees.is_empty(),
+        "the transfer still applies, or nothing tolerated anything");
+    assert_eq!(settled.tolerated, vec![minted],
+        "the transfer consumes a contract the dropped top created");
+}
+
+/// **A rejected verdict tolerates nothing, because it writes nothing.**
+///
+/// `run.rs` writes the tolerated warning at line 194 and reads
+/// `settled.rejected` at line 209, so a non-empty set on this path makes that
+/// line say a view was applied when none was.
+///
+/// **The fixture must be the corrupted one.** Measured 2026-09-10: on the plain
+/// fixture `Pending.dropped` is empty, so the intersection is empty whatever
+/// `written` holds, and this test cannot fail.
+#[test]
+fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
+    let (views, _minted) = token_views_with_a_locally_failing_top();
+    let who = hosted(&["alice"]);
+    let env = envelope_for(&views, &token_submitters(), &who);
+    let mut state = ApplyState::new();
+    state
+        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .unwrap()
+        .expect("alice confirms the transfer view");
+
+    let settled = state
+        .on_verdict(&Verdict {
+            root_hash: env.root_hash,
+            approve: false,
+            reason: Some(ViewRejection::new(ReasonCode::Conflict, "the network rejected it")),
+            counted: Vec::new(),
+            reject_view_hash: None,
+        })
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_some(), "the verdict rejects");
+    assert!(settled.subtrees.is_empty(), "so nothing is written");
+    assert!(settled.tolerated.is_empty(),
+        "and nothing is tolerated: {:?}", settled.tolerated);
+}
+
+/// **A top this node's own checks dropped leaves its create named too.**
+///
+/// This is the local path, and issue #112 called it untestable: it needs one
+/// transaction where one view creates a contract another view consumes, and no
+/// example contract expresses that inside a single choice body. Two root
+/// commands do, because `resolve` reads the in-transaction table before the
+/// store.
+///
+/// **Green against the code this branch replaced**, because the old per-view
+/// question happens to be right on this path. Its sabotage is what proves it.
+#[test]
+fn a_top_this_node_dropped_leaves_its_create_named_as_tolerated() {
+    let (views, minted) = token_views_with_a_locally_failing_top();
+    let who = hosted(&["alice"]);
+    let env = envelope_for(&views, &token_submitters(), &who);
+    let mut state = ApplyState::new();
+    state
+        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .unwrap()
+        .expect("alice confirms the transfer view");
+    let pending = state.pending(&env.root_hash).expect("phase one recorded this root");
+    assert_eq!(pending.passed.len(), 1, "root 0 failed check 7, so only the transfer passed");
+    assert_eq!(pending.dropped.len(), 1, "and root 0's effects are kept for phase two");
+
+    let settled = state
+        .on_verdict(&approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
+        .expect("this root was pending");
+
+    assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
+    assert!(!settled.subtrees.is_empty(), "the transfer applies");
+    assert_eq!(settled.tolerated, vec![minted],
+        "the transfer consumes a contract the locally dropped top created");
 }
