@@ -403,10 +403,16 @@ impl ApplyState {
             subtrees
         };
         // **Nothing is written on a rejected verdict, so nothing is tolerated.**
-        // The partition above stays inside the `else` and that placement is the
-        // requirement: measured 2026-09-10, an implementation that partitions
-        // first and decides second names a contract on a rejected verdict, and
-        // one that computes early while keeping `written` empty does not.
+        //
+        // **Two guards carry that, not one, and this line is the one that does
+        // the work.** Measured 2026-09-11: lifting the partition out of the
+        // `else` above leaves `a_reject_verdict_tolerates_nothing_because_it_
+        // writes_nothing` green, because this guard keeps `tolerated` empty
+        // whatever `written` holds. An earlier comment here called the
+        // partition's placement the requirement, which was true of a draft that
+        // had no guard on this line. It is not true of this code. The partition
+        // stays inside the `else` because a rejected verdict has no business
+        // walking `p.passed` at all, not because the set depends on it.
         let tolerated = if rejected.is_some() { Vec::new() }
             else { tolerated_inputs(&written, &dropped) };
         Some(Settled {

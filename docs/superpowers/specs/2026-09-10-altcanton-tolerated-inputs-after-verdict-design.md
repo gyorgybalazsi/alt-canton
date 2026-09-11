@@ -249,6 +249,25 @@ become false here. That docstring is rewritten in the same work.
   file of its own, because such a test calls `set_global_default`. The three integration tests
   assert `Settled.tolerated` directly, which is the value the warning renders. **Accepted by
   the pilot on 2026-09-10.**
+- **The warning covers consuming exercises alone, and three things are tolerated. Open, and
+  the pilot's to take.** Found by the review passes of 2026-09-11, after the code was written.
+  `check_target_active` (`altcanton-validation/src/consistency.rs:53-68`) applies
+  `tolerate_unknown` to `Action::Fetch` and to a non-consuming `Action::Exercise` exactly as it
+  does to a consuming one. `effects_of` records only the consuming case, so a written top that
+  *fetches* a contract a dropped top created applies against an input this node does not hold
+  and nothing names it. §19 point 5 says "consumes" too, so the code matches the spec and this
+  is a gap in the spec rather than a defect against it. Widening it changes what the spec
+  promises, which is why it is not taken here.
+- **A dropped top's declared contract id is attacker-influenced, and it can force a false
+  warning. Open, and low.** Found by the second review pass of 2026-09-11. `effects_of` runs on
+  `top.view` before any verdict is consulted, so a top that fails a check still contributes the
+  id its create *declares*. A submitter who adds a failing top declaring an id a written top
+  legitimately consumes makes the intersection non-empty, and the node warns about a contract it
+  holds. Ledger state is unaffected; the warning is the only casualty. **The reviewer's proposed
+  one-line fix does not work**: subtracting the written tops' own `creates` leaves the case
+  untouched, because the colliding contract comes from the store rather than from a written top.
+  A real narrowing needs to ask the store whether the id resolves, and `on_verdict` takes a
+  `&Verdict` and no store.
 - **Nothing else is deferred.** The first version of this document accepted two gaps that the
   spike retired: defect 2's end-to-end consequence, now test B, and the composition of the
   fixture, now measured.

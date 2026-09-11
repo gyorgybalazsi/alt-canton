@@ -42,7 +42,8 @@ Each number was taken on 2026-09-11 unless it says otherwise.
   `22a381c`, nine commits over `main`. The working tree is clean.
 - **The `altcanton-participant` group reads 99 tests**, single-threaded, exit 0, with
   `grep 'test result' | grep -v '0 filtered out'` empty. The plan expected 98 from an 89
-  baseline; the review pass added a tenth unit test, which is the ninety-ninth.
+  baseline; the first review pass added a tenth unit test, which is the ninety-ninth. **The
+  second review pass changed no test count**: it corrected two comments and a CHANGELOG line.
 - **`altcanton-sync` reads 84 tests**, exit 0, run on 2026-09-10 because Task 1 edited one of
   its test files. Nothing since has touched that crate.
 - **`cargo check --workspace --all-targets` exits 0.** This is the gate, not
@@ -74,6 +75,18 @@ Each number was taken on 2026-09-11 unless it says otherwise.
   applies consumes a contract it will not create`. The pilot's decision of 2026-09-10 was to
   name the consequence rather than the cause, and both wordings do that, so this is a rewording
   within that decision rather than a reversal of it.
+
+- **A dropped top's declared contract id can force a false warning.** `effects_of` runs on
+  `top.view` before any verdict is consulted, so a top that failed a check still contributes the
+  id its create *declares*. A submitter who adds a failing top declaring an id a written top
+  legitimately consumes makes the intersection non-empty, and the node warns about a contract it
+  holds. Ledger state is unaffected. **The second review pass proposed subtracting the written
+  tops' own `creates`, and that does not fix it**: the colliding contract comes from the store,
+  not from a written top. A real narrowing asks the store whether the id resolves, and
+  `on_verdict` takes a `&Verdict` and no store. Low, and recorded rather than fixed.
+
+All three are written into the design's "Open questions and accepted gaps", which until
+2026-09-11 said "Nothing else is deferred" while the first two existed.
 
 The four decisions of 2026-09-10 are all taken and written into the spec.
 
