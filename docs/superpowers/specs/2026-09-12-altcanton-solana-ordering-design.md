@@ -85,6 +85,9 @@ vague line in every task.
   4096, and this design does not need it.
 - **The commitment level is finalized, and it is not configurable.** The rejected alternatives
   below record why.
+- **The chain reader polls every 400 ms**, which is one slot at the default tick rate, and
+  `--poll-interval-ms` overrides it. A reader with no interval is a loop with no rate, which the
+  first draft of this document left unsaid.
 - **The program's address is a constant**, written with `declare_id!` and repeated nowhere else.
   A test and the demo preload the program at that address with `--bpf-program`, so no deploy
   keypair exists and none is committed.
@@ -321,6 +324,7 @@ behaves as it does today.
 - `--keypair <path>` — this node's Solana keypair.
 - `--member-keys <id=pubkey,...>` — the node-id-to-key map every reader uses.
 - `--fetch-timeout-ms <n>` — how long a reader retries a fetch before it stops. Default 30000.
+- `--poll-interval-ms <n>` — how often the reader pages the signature history. Default 400.
 
 The synchronizer gains two more, because it runs the relay:
 
@@ -451,6 +455,36 @@ and the `Orderer` trait is where a different submission path would sit.
    both, and nothing compares them, which is the same weakness §20 already records for the party
    map and the mediator's identifier. **Proposed disposition: accept, and let piece 3 remove both.**
 
+**Eight decisions were mine, taken while writing. The pilot has taken none of them.** Each names
+its alternative, so none reads as settled.
+
+1. **The project keeps two ordering paths.** `--ordering grpc` stays the default, and the in-memory
+   sequencer stays beside the chain. The alternative is to replace it, leaving one path.
+   **Proposed: keep both**, because the six existing groups then run without a validator. Piece 2
+   revisits it.
+2. **The reader polls, and never subscribes.** The alternative is `logsSubscribe` for latency, with
+   paging as the repair path after a disconnect. **Proposed: poll in this piece.** A subscription
+   cannot replay, so the paging path has to exist either way.
+3. **Every fault stops the node.** The alternative is to retry without limit and stay up.
+   **Proposed: stop.** A node that continues past a lie applies what the chain never ordered. Issue
+   #61's complaint, that a stopping participant exits like an orderly shutdown, applies unchanged.
+4. **`--fetch-timeout-ms` defaults to 30000.** Nothing measured that number. **Proposed: keep it as
+   a starting value**, and let the plan measure a real fetch against the validator.
+5. **The counter's address derives from the relay's key.** A new relay key therefore starts a fresh
+   sequence space at 0. That is what test isolation wants and what a production network must never
+   do by accident. The alternative is a fixed address with an update instruction. **Proposed: keep
+   it for this piece**, beside open question 2.
+6. **The relay runs inside the synchronizer process.** The alternative is its own binary.
+   **Proposed: keep one process**, and expect piece 2 to split it, because several relays are that
+   piece's point.
+7. **The built `.so` is committed as a fixture.** The alternative is to build it during the test
+   run. **Proposed: keep it, conditional on the reproducibility measurement below.** The six
+   `.wasm` fixtures depend on the absolute build path, which is issue #30, and an `.so` that
+   behaves the same way would dirty every developer's tree.
+8. **`Orderer` carries only `submit`.** Reading sits outside the trait, so each caller wires its own
+   stream. The alternative is a trait with both halves. **Proposed: keep one method**, because the
+   two implementations differ in shape on the reading side and nothing yet needs them uniform.
+
 **Two limits are inherited rather than introduced.**
 
 - **The transport has no TLS and no authentication (§17).** A signed `Fetch` stops a stranger from
@@ -475,6 +509,10 @@ and the `Orderer` trait is where a different submission path would sit.
   fourth rule is built on it, and a rule that never fires is a rule that guards nothing.
 - The API that reports the current stack height, and the constant that means the transaction level.
   The program's third rule is built on it.
+- **Whether an Anchor build of this program is byte-reproducible on this machine.** The six `.wasm`
+  fixtures are not, because they depend on the absolute build path, which issue #30 carries. An
+  `.so` with the same property would dirty every tree that builds it, and the constraint that
+  commits it as a fixture would have to change.
 
 **The plan should run this in three branches, as 3d ran in four.** The first takes the `Orderer`
 trait and proves the existing suite unchanged. The second takes the program and `batch.rs`, which
