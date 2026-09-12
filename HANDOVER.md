@@ -10,117 +10,96 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It started the Solana layer, and then it verified the result and found it defective.** Four
-pull requests merged, all on 2026-09-12.
+**It ran review rounds four and five over the Solana ordering design, and merged both repairs.**
+Two pull requests, both documents only, both on 2026-09-12.
 
-- **`ce716aa` — PR #127, the toolchain.** The pin moves from rustc 1.97.1 to 1.98.1, and the six
-  `.wasm` fixtures are rebuilt under it. The rebuild is not housekeeping: an A/B at one path
-  showed all six fixtures change with the compiler, so without it every later
-  `just build-contracts` would leave six modified files for good.
-- **`cebd233` — PR #129, the design.** `docs/superpowers/specs/2026-09-12-altcanton-solana-ordering-design.md`:
-  a Solana program assigns every sequence, each node verifies the order against the chain itself,
-  and a relay delivers payloads while proving it holds them.
-- **`842656e` — PR #130, the first repair.** Four verification lenses and a spike found **nine
-  blockers** in that design.
-- **`1a9a868` — PR #131, the repair of the repair.** One lens scoped to #130's own diff found
-  **thirteen more**, five substantive.
+- **`5981aaf` — PR #133, round four.** One fresh-context lens read `git diff 842656e 1a9a868`,
+  which is PR #131's own diff. It returned nine findings. A verification pass checked each against
+  the tree and added two more. **Eleven were fixed.**
+- **`1dca658` — PR #134, round five.** One lens read `git diff 9aa7b58 5981aaf`, PR #133's own
+  diff. It returned **eight findings**, and all eight were fixed.
 
-**The design is piece one of five.** The others are several synchronizers, the topology ledger,
-order-time conflict detection, and keys for parties. The document opens by saying which it is.
+**The whole arc now runs to five rounds.** PR #129 merged the design. PR #130 repaired nine
+blockers that four lenses and a spike found. PR #131 repaired thirteen that one scoped lens found.
+PR #133 repaired eleven. PR #134 repaired eight. **Every round found its defects inside the
+previous round's fix.**
+
+**Round four's blocker was the mediator's timing paragraph.** PR #130 wrote that both of the
+mediator's verdict submits sit in a `select!`. PR #131 corrected that to neither. Both statements
+were false, and PR #133 then wrote a third false version. See "What not to relearn".
 
 ## Current measured state
 
-Each number was taken on 2026-09-12.
+Each number below carries the date it was taken.
 
-- **`main` is at `1a9a868`**, in sync with origin, working tree clean. **No pull request is open.**
-  **39 issues are open**, one more than this morning: #128, the relay's batch-retention rule.
-- **The suite ran in full under the new compiler, before the design work**: `cargo check
-  --workspace --all-targets` exits 0 with zero compiler warnings, and the six groups exit 0 at
-  **673 passed, 0 failed, 5 ignored** — 514 workspace, 99 `altcanton-participant` at one thread,
-  18 `altcanton-store`, 28 `altcanton-view`, 6 `altcanton-ledger`, 8 `just test-contracts`.
-  Every group's result lines were checked for a nested test binary; none appeared.
-- **After the fixtures were rebuilt, the two groups that read them ran again** — `altcanton-execution`
-  names them in 21 files and `altcanton-participant` in 8 — and returned the same 514 and 99.
-- **`just lint` exits 0 at the same seven pre-existing warning locations**, and no others.
-- **`docker ps` is clean**, and no `.wasm` fixture is modified in the working tree.
-- **`just sabotage` did not run**, and the table below is unchanged. All four merged diffs return
-  zero hits for `create_args` and `exercise_args`, measured by grepping each range.
+- **`main` is at `1dca658`**, in sync with origin, working tree clean (2026-09-12). **`main` is the
+  only branch**, local and remote. **No pull request is open.** **39 issues are open.**
+- **Both merges carried their branch trees exactly.** `git diff --stat 3d469d2 5981aaf` and
+  `git diff --stat fa8a1d2 1dca658` both returned empty (2026-09-12).
+- **The design document runs to 809 lines** (2026-09-12).
+- **This session ran no test, build or lint.** It changed one markdown file and nothing else.
+- **The suite's last full run stands from 2026-09-12, before the design work**: `cargo check
+  --workspace --all-targets` exits 0 with zero warnings, and the six groups exit 0 at **673 passed,
+  0 failed, 5 ignored** — 514 workspace, 99 `altcanton-participant` at one thread, 18
+  `altcanton-store`, 28 `altcanton-view`, 6 `altcanton-ledger`, 8 `just test-contracts`.
+- **`just lint` last exited 0 at the seven pre-existing warning locations** (2026-09-12).
+- **`just sabotage` did not run.** The table below is unchanged. Neither merged diff touches a
+  crate file, so no cell can have moved.
 
 ## The next thing to do
 
-**Run ONE lens over `git diff 842656e 1a9a868` — PR #131's own diff — and only then `plan`.**
-The pilot asked for that review in a fresh session, on 2026-09-12.
+**Run the `plan` skill.** The design asks for three branches: the `Orderer` trait first, then the
+program with `batch.rs`, then the relay, the reader and the demo. Only the third needs a validator.
 
-**Why that diff specifically.** #131 has had no review pass, and it is a repair of a repair.
-Three rounds have now each found the defects in the previous round's fixes: four lenses found
-nine in the design, one scoped lens found thirteen in the first repair, and nothing has looked
-at the second. Give it the brief that worked: does the repair introduce new false claims, and
-does it contradict what it did not touch?
-
-**After that, `plan`.** The design asks for three branches — the `Orderer` trait first, then the
-program with `batch.rs`, then the relay, the reader and the demo. Only the third needs a
-validator.
+**Do not run a sixth prose review.** Round five's finds were a stale heading count, a wrong verb, a
+lint gate that does not exist, and four wording defects. The finds have changed character rather
+than stopped, which `CLAUDE.md` names as the convergence signal. **The next real defect will come
+from a compiler.**
 
 ## Open decisions
 
-**None.** The pilot took seven on 2026-09-12: the first piece to build, what the chain must
-guarantee, where the chain runs, finalized as the only commitment level, avm as the build path,
-the receipt mechanism, and "accept no gaps" — which turned four conceded gaps into mechanisms.
-**Five accepts carry that date**, all recorded in the design's own open questions.
+**None.** Nothing waits on the pilot.
 
-**Nine decisions in the design are mine, not the pilot's**, each listed with its alternative so
-none reads as settled. The ninth — ordering moves off the mediator's loop and the apply loop —
-is already built into the Design, so overturning it changes the Design rather than a list entry.
+**Five accepts carry the date 2026-09-12**, all recorded in the design's own open questions. **Nine
+decisions in the design are the author's, not the pilot's**, each listed with its alternative. Eight
+of the nine are already built into the Design, so overturning one edits the Design rather than a
+list entry. The seventh is the exception, because the reproducibility measurement settles it.
 
 ## Loose ends
 
-- **Five facts in the design are unmeasured**, and its open questions name them: the finality
-  time at `--ticks-per-slot 8`, a real dependency resolve against this workspace, the client API
-  that builds an Ed25519SigVerify instruction, the release trains on the day the plan starts, and
-  whether an Anchor build is byte-reproducible here — which decides whether the `.so` is committed.
-- **Issue #128** carries the relay's retention rule, including what a node does when it asks for
-  a batch that was pruned.
+- **PR #134 has had no review pass of its own.** It does not block the plan, because its eight
+  findings were clerical and each was verified against the tree before the fix.
+- **Five facts in the design are unmeasured**, and its open questions name them: the finality time
+  at `--ticks-per-slot 8`, a dependency resolve against this workspace, the client API that builds
+  an Ed25519SigVerify instruction, the release trains on the day the plan starts, and whether an
+  Anchor build is byte-reproducible here. The last one decides whether the `.so` is committed.
+- **`--poll-interval-ms 50` is derived, not measured.** It is one slot at `--ticks-per-slot 8`,
+  which is the rule the 400 ms default already follows.
+- **Issue #128** carries the relay's retention rule, including what a node does when it asks for a
+  batch that was pruned.
 - **The demo has not run under rustc 1.98.1.** PR #127's evidence stops at the test suite.
-- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are now installed on this machine**, from the
-  spike. Nothing in the repository depends on them yet.
+- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are installed on this machine**, from an
+  earlier spike. Nothing in the repository depends on them yet.
 
 ## What not to relearn
 
-**A design can be internally consistent, survive four review rounds, and still promise a check
-the chain cannot perform.** The receipt check said the program "compares those bytes itself".
-Agave's `precompiles/src/ed25519.rs` resolves each offset against another instruction unless the
-index is `u16::MAX`, so an attacker has the precompile verify its own key over its own message
-while the program reads planted bytes. **A spike built that transaction and the check accepted
-it.** Pinning the count, the three indices and the message length rejected it. Four lenses
-reached the weakness by argument; only building it proved the argument right.
+**One paragraph was wrong in three successive drafts, and every draft cited correct line numbers.**
+The mediator's timing bullet describes where `submit` blocks the loop. PR #130 put both calls in the
+`select!`. PR #131 put neither there. PR #133 said the inner call "blocks `inbox.recv()` itself".
+The truth: `mediator.rs:592` awaits `handle_payload` in the body of the arm that `inbox.recv()`
+completes, so it cannot block that `recv()`. It holds the loop before the next one.
+**Cite-checking cannot catch a wrong verb.** When a paragraph has been repaired twice, read the call
+graph instead of the citations.
 
-**A forgery you failed to build is not a forgery that cannot be built.** Three of my own
-construction faults each produced a red test that read like "the design is fine": LiteSVM
-registers no ed25519 precompile without its `precompiles` feature, a message-shape mismatch
-killed the transaction on length, and a signature covered more bytes than the header declares.
-The honest leg had to go green first, or every other result was noise.
+**Running the command does not stop you writing its opposite.** PR #133 asserted that `just lint`
+gates on exactly seven warning locations. I had already run `rg -A12 '^lint' justfile` in that same
+session and seen no `-D warnings` on the workspace line. `justfile:121` says outright that seven
+warnings stand there on purpose. **A claim about what fails is a claim about an exit code**, so
+check the exit code rather than the recipe's name.
 
-**After a repair, point the next pass at the repair.** Four lenses over the whole design cost
-four agent runs and produced one false finding. One lens over the repair's diff cost a single run
-and found thirteen defects. Two of them were the fix miscounting itself — "Eight decisions" over
-nine items, "fourteen plus seven" over twenty-six rows — in a document where I had fixed the
-identical defect one round earlier.
-
-**A count is evidence only while a reader can reproduce it at that commit.** The design printed
-repository-wide counts of 39 and 21; the repair then deleted the sentence that contained those
-literals, so at the commit printing them they are 38 and 20. Three greps of mine gave three
-different answers to one question, because an alias, a `push`, a tail expression and two
-multi-line bindings each escaped a different pattern.
-
-**A wrapped phrase defeats a single-line grep.** Two lenses claimed §7.1 never says
-`SequencedMessage` is final — it does, across two lines. Then my own grep for a sentence I had
-written myself missed it the same way. Grep for a short fragment, never a clause.
-
-**End a measured command with `exit $rc`, and chain post-merge checks with `&&`.** Two background
-jobs reported exit 0 while cargo had exited 1, because each ended in `tail`. And a `;` chain ran
-every verification against a merge that had already failed, printing a 366-line "squash carried
-the tree?" diff that meant nothing. `gh pr merge` seconds after a push fails with
-`mergeable=UNKNOWN`; poll until it reads `MERGEABLE`.
+**Four smaller lessons from this session live in memory**, not here: a heading count that went
+stale when its list was split, a scope widened while tidying, a substring match that looked like a
+missed call site, and why a review pass belongs on the repair's diff.
 
 ## The sabotage table
 
