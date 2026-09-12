@@ -5,6 +5,10 @@ order against the chain itself rather than believing the process that delivers i
 
 **Status:** proposed 2026-09-12.
 
+**"The chain" means a Solana cluster**, and in this piece a `solana-test-validator` running on the
+developer's own machine. The validator runs Agave, the implementation mainnet runs, so the program
+is the one mainnet would run. The network is not: this piece reaches neither devnet nor mainnet.
+
 **Every `§N` refers to the 3d design**,
 `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, as it does
 everywhere in this repository. This document names its own sections in prose.
