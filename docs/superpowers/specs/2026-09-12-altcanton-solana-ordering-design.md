@@ -103,10 +103,18 @@ cannot show two nodes different orders.
 
 ### What the approach costs
 
-**The chain publishes which key ordered each sequence.** An observer also sees which keys respond
-to each transaction, so it can count the confirming nodes. Parties never appear, and payloads never
-appear. This is wider than §19's first point, which accepted publishing the transaction count
-alone. **The pilot accepted it on 2026-09-11** when choosing this approach.
+**The chain publishes which key ordered each sequence, and which keys answered it.** Parties never
+appear, and payloads never appear. §19's first point accepted a leak of a different kind: a volume,
+namely how many transactions the network carries. **This one is a graph.** §8 runs a request, then
+the responses, then the verdict, on consecutive sequences, so an observer groups those sequences
+back into ledger transactions. It then reads off who submitted each transaction and how many nodes
+confirmed it. A participant usually maps to one organization, and a key is easy to attach to its
+owner through its funding, its addresses, or a published topology.
+
+**The pilot accepted this on 2026-09-11, and the accept is bounded to a local chain.** The
+constraints put the chain on a local `solana-test-validator`, which nobody observes. The open
+questions carry the same leak as piece 2's first decision, because a public chain makes it real
+and permanent.
 
 **The relay stays trusted for availability.** It can refuse a receipt, which stops a submitter, and
 it can stop serving payloads, which stops every node. That is the premise of the chosen guarantee,
@@ -387,6 +395,25 @@ program's four rules is worth nothing until that rule's absence turns it red.
 ---
 
 ## Open questions and accepted gaps
+
+**Piece 2 must decide the submitter graph before it puts an ordering account on a public chain.**
+On a local validator the leak costs nothing, and that is the only chain this piece allows. A public
+chain records, for ever, which pseudonym submitted each transaction and how many answered it.
+
+**Three properties cannot all hold at once, and this design took the first and the third.**
+
+1. A public chain decides the order.
+2. Observers cannot link submissions to a submitter.
+3. The relay takes no part in ordering.
+
+A fresh key per order buys the second property, and then somebody must pay that key's fees. If the
+relay pays, it signs, and a relay that signs can delay one submitter: the third property goes.
+**The mitigation that keeps all three in reach is to move sender authentication off the chain**,
+into a signature inside the delivered message, checked against `--member-keys`. The chain key is
+then a throwaway, and only the fee payer decides how much unlinkability survives.
+
+**Nothing in this piece forecloses that.** The wire does not change, §4 keeps signatures additive,
+and the `Orderer` trait is where a different submission path would sit.
 
 **Three points need the pilot's decision. Nothing is built until they are taken.**
 
