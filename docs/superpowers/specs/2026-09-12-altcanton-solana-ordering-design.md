@@ -60,12 +60,15 @@ vague line in every task.
   pins it as `[package.metadata.solana] tools-version = "v1.57"`, and `anchor build` defaults to
   the same value.
 - **The program also depends on `solana-instructions-sysvar` 3, `solana-sdk-ids` 3 and
-  `solana-instruction` 3 with its `syscalls` feature**, at the majors `anchor-lang` 1.2.0 pins. The
-  third is where `get_stack_height` and `TRANSACTION_LEVEL_STACK_HEIGHT` live, and rule 3 is built
-  on them; an earlier draft named the first two and left rule 3's API without a home. An earlier draft assumed Anchor's `solana_program` re-export
-  carried them. It does not: its `sysvar::instructions` module holds only `BorrowedAccountMeta`,
-  `BorrowedInstruction` and `construct_instructions_data`, with no `ID` and no introspection, and
-  there is no `ed25519_program` module at all. Measured by compiling, 2026-09-12.
+  `solana-instruction` 3 with its `syscalls` feature**, at the majors `anchor-lang` 1.2.0 pins.
+  The third crate holds `TRANSACTION_LEVEL_STACK_HEIGHT` at its root and `get_stack_height` behind
+  that feature. The program's third `order` rule, which bans CPI, reads both. An earlier draft
+  named only the first two crates.
+- **Anchor's `solana_program` re-export does not carry the instructions-sysvar items, which an
+  earlier draft assumed it did.** Its `sysvar::instructions` module holds only
+  `BorrowedAccountMeta`, `BorrowedInstruction` and `construct_instructions_data`, with no `ID` and
+  no introspection, and there is no `ed25519_program` module at all. Measured by compiling,
+  2026-09-12. Nothing here was measured about `solana-instruction`'s own items.
 - **The chain is Agave v4.2.2**, installed from `https://release.anza.xyz/v4.2.2/install`. The
   macOS asset is `solana-release-aarch64-apple-darwin.tar.bz2`.
 - **The workspace never depends on `anchor-lang` or `anchor-client`.** `anchor-client` 1.2.0
@@ -101,10 +104,11 @@ vague line in every task.
   below record why.
 - **The chain reader polls every 400 ms**, which is one slot at the default tick rate, and
   `--poll-interval-ms` overrides it. A reader with no interval is a loop with no rate, which the
-  first draft of this document left unsaid. **The seventh test group must override it.** That group
-  runs `--ticks-per-slot 8`, which makes a slot 50 ms, so a 400 ms reader would sample once per
-  eight slots and turn every latency assertion into a wait on the poll timer rather than on the
-  chain.
+  first draft of this document left unsaid. **The seventh test group, which the testing section
+  adds, must pass `--poll-interval-ms 50`.** That group runs `--ticks-per-slot 8`, which makes a
+  slot 50 ms. The default would then sample once per eight slots. Every latency assertion would
+  wait on the poll timer rather than on the chain. The override keeps the reader at one slot, which
+  is what the default already means.
 - **The program's address is one constant, generated once by the plan's first task** and written
   into `declare_id!`, into the reader's parse check, and nowhere else. A test and the demo preload
   the program at that address with `--bpf-program`, so no deploy keypair exists and none is
@@ -260,15 +264,25 @@ same file, which is why it is the form specified.
   existing call sites passes a value that satisfies it.
 - **Widening `submit` to a `Result` changes call sites, and an earlier draft had the shape of that
   change backwards.** `SequencerHandle::submit` returns a bare `u64` today (`sequencer.rs:82`).
-  Measured at `842656e` with `rg -n '\.submit\(' crates/*/tests`: **39 call sites in tests and four
-  in `src/`**. **Most discard the value**, so they become `unused_must_use` warnings rather than
-  type errors. The ones that consume it are in `sequencer_core.rs` — a `push`, a tail expression and
-  three `let` bindings — and those are the ones that stop compiling. The gRPC `SubmitRequest` sites
-  in `sequencing_grpc.rs`, `wire_smoke.rs` and `apply_loop.rs` change for a different reason, if at
-  all. **Three greps of mine gave three different answers**, which is why this line names the
-  command and the commit rather than a number on its own. **The mediator also needs somewhere to
-  report a verdict that fails to order**, since `submit_verdict` returns `()` and a stranded verdict
-  leaves every recipient locked.
+  Measured at `842656e` with `rg -n '\.submit\(' crates/*/tests crates/*/src`: **44 sites, 40 in
+  tests and four in `src/`**. Five of the 44 name `SubmitRequest` on the same line and belong to
+  the gRPC client, which leaves **39 `SequencerHandle::submit` sites**.
+- **Five of those 39 stop compiling, and 34 raise `unused_must_use`.** The five are a `push` at
+  `sequencer_core.rs:12`, `let` bindings at `:84`, `:107` and `:160`, and `service.rs:39`, which
+  puts the value straight into a `SubmitResponse`. The near miss is the tail expression at
+  `sequencer_core.rs:41`. `for t in tasks { t.await.unwrap(); }` never binds or compares its value,
+  so that site warns rather than fails.
+- **The 34 warnings still need edits, and an earlier draft implied they did not.** `just lint` runs
+  `cargo clippy --workspace --all-targets`, and `CLAUDE.md` gates on the warning locations being
+  exactly seven. The task therefore touches 39 sites, not five.
+- **The five gRPC `SubmitRequest` sites change for a different reason, if at all.** They are
+  `client.rs:21`, `sequencing_grpc.rs:53`, `wire_smoke.rs:38`, `apply_loop.rs:136` and
+  `altcanton-view/tests/e2e_multi_participant.rs:156`, and the last one asserts on the sequence it
+  gets back. An earlier draft named three of the five and missed the `altcanton-view` one.
+- **Three greps of mine gave three different answers**, which is why these lines name the command
+  and the commit rather than a number on its own. **The mediator also needs somewhere to report a
+  verdict that fails to order**, since `submit_verdict` and `submit_addressed_verdict` both return
+  `()` and a stranded verdict leaves every recipient locked.
 - **A third submit path exists and this design missed it.** `SubmissionService` holds a concrete
   `SequencerClient<Channel>` (`submission.rs:176`), `main.rs:155` submits on the 3a path, and
   `--synchronizer` is required at `config.rs:162` and dialled at `main.rs:52` before any mode
@@ -493,16 +507,18 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
 - **The apply loop, the mediator's aggregation, the view tree and the confirmation codec keep their
   logic.** The store's schema gains one property, the reader's last signature.
 - **Their TIMING does change, and this is a design decision rather than a note.** `submit` now waits
-  for finality, and both loops call it inline. In the mediator the call is not in the `select!`
-  itself, which sits at `mediator.rs:565`: it is in `submit_verdict` (`:775`) and
-  `submit_addressed_verdict` (`:721`), both reached through `settle_finished` (`:786`), which
-  `run` awaits **after** its arms and therefore inside the same iteration. An earlier draft placed
-  those calls in the `select!`, which is the wrong shape for the right conclusion. `run.rs:329` is
-  inline in the apply loop. A mediator that blocks for a finality wait
-  drains no inbox, runs no `on_sequence` and services no tick, so its deadlines fire late and its
-  bounded channel can fill — and §7 drops a subscriber whose channel answers `Full`. **So ordering
-  moves off the loop**: each loop hands the submission to a task and continues, and the reader's own
-  stream is what tells it the submission landed.
+  for finality, and both loops call it inline. **The mediator calls it from two places, and the two
+  sit at different depths.** `submit_verdict` (`:775`) is called at `mediator.rs:652`, inside
+  `handle_payload`. `run` awaits `handle_payload` at `:592`, inside the `select!` at `:565`, so that
+  call blocks `inbox.recv()` itself. `submit_addressed_verdict` (`:721`) is called at `:794`, inside
+  `settle_finished` (`:786`). `run` awaits `settle_finished` at `:604`, after the arms and in the
+  same iteration. **Two earlier drafts each got this wrong, in opposite directions.** The first put
+  both calls in the `select!`. The second put neither there. Both calls block the loop either way,
+  so the conclusion survived both errors. `run.rs:329` is inline in the apply loop. A mediator that
+  blocks for a finality wait drains no inbox, runs no `on_sequence` and services no tick. Its
+  deadlines then fire late and its bounded channel can fill, and §7 drops a subscriber whose channel
+  answers `Full`. **So ordering moves off the loop.** Each loop hands the submission to a task and
+  continues. The reader's own stream is what tells it the submission landed.
 - **`check_watermark` keeps its meaning**, because every node still sees every sequence, and a
   sequence with nothing addressed to it still advances the watermark.
 - **§19's first point stands.** Its reasoning was that a chain publishes the transaction count
@@ -517,9 +533,11 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
 not a call-site count**: test targets are not built by `cargo build --workspace`, so a count can
 look right while the suite does not compile.
 
-**A seventh group runs against a local Solana validator, and it runs alone.** `solana-test-validator` starts
-with `--reset`, `--bpf-program <address> <so>` and `--ticks-per-slot 8`. Two Docker groups already
-fail when run together, and a validator is one more heavy process.
+**A seventh group runs against a local Solana validator, and it runs alone.**
+`solana-test-validator` starts with `--reset`, `--bpf-program <address> <so>` and
+`--ticks-per-slot 8`. Every node in the group takes `--poll-interval-ms 50`, for the reason the
+Constraints give. Two Docker groups already fail when run together, and a validator is one more
+heavy process.
 
 **`just build-program` builds the program and puts the `.so` in the fixture directory.** No other
 recipe runs it. `just demo-layer3-up` already rewrites the six `.wasm` fixtures on a machine that
@@ -527,8 +545,9 @@ has `rust-src`, and `CLAUDE.md` records how much confusion that causes. A second
 rewrite would double it. **Whether that `.so` is committed follows the reproducibility measurement
 in the open questions**, and the recipe is the same either way. **If the measurement says it is not
 committed, the seventh group depends on that recipe**, because `--bpf-program <address> <so>` on a
-fresh checkout would otherwise point at a file that does not exist. The group's own command runs it
-first in that case, and the plan's task states which.
+fresh checkout would otherwise point at a file that does not exist. In that case the group's own
+command runs `just build-program` first. The plan's task states which of the two shapes the group
+takes, once the measurement has settled it.
 
 - **`batch.rs`, unit tests.** One sabotage per path: a changed payload, a changed position, a
   dropped envelope, a wrong recipient id, a forged absence, and a tree of the wrong leaf count.
@@ -636,9 +655,13 @@ section. Each is recorded with what it accepts and why.
 **Nine decisions were mine — eight taken while writing, the ninth while repairing. The pilot has
 taken none of them.** Each names its alternative, so none reads as settled.
 
-**The ninth is already built into the Design**, because the error table's mediator-stop row and the
-apply loop's behaviour both rest on it. Overturning it therefore changes the Design, not only this
-list. The other eight are stated as proposals wherever they appear.
+**Eight of the nine are already built into the Design, and only the seventh is not.** The flag list
+gives decisions 1, 4 and 6 as defaults. The error table gives decision 3 and the Constraints give
+decision 2. The PDA seeds give decision 5, the trait gives decision 8, and the timing bullet in
+"What does not change" gives the ninth. Overturning any of those edits the Design as well as this
+list. **The seventh is the exception**, because the Design says the recipe is the same whether the
+`.so` is committed or built. An earlier draft claimed the ninth alone was built in, and the other
+eight proposals only.
 
 1. **The project keeps two ordering paths.** `--ordering grpc` stays the default, and the in-memory
    sequencer stays beside the chain. The alternative is to replace it, leaving one path.
@@ -757,7 +780,7 @@ names what was read and when.
 | **An `async fn` trait method yields a future that is not `Send`, so `tokio::spawn` rejects it; `fn … -> impl Future + Send` compiles** | the compiler, on a ten-line crate | 2026-09-12 |
 | `get_instruction_relative` returns an error when the relative index is out of bounds, and a different one when the account is not the sysvar | docs.rs/solana-instructions-sysvar | 2026-09-12 |
 | `anchor build` writes its TypeScript IDL through a pure-Rust `idl_ts`, so it needs no Node | `cli/src/lib.rs:3704` at v1.2.0 | 2026-09-12 |
-| `get_stack_height` exists and `TRANSACTION_LEVEL_STACK_HEIGHT` is 1 | `solana-instruction`, `syscalls` feature | 2026-09-12 |
+| `TRANSACTION_LEVEL_STACK_HEIGHT` is 1 and sits at the crate root; `get_stack_height` sits behind the `syscalls` feature | docs.rs/solana-instruction/3.0.0 | 2026-09-12 |
 
 **One claim in this document is inference, not measurement: the 1.6 s finality figure.** Its
 arithmetic is shown in the open questions, and no clock has been run against it.
