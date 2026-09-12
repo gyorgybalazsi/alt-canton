@@ -3,7 +3,7 @@
 **Goal:** a Solana program assigns every sequence this network uses, and each node verifies that
 order against the chain itself rather than believing the process that delivers its payloads.
 
-**Status:** proposed 2026-09-12.
+**Status:** approved 2026-09-12.
 
 **"The chain" means a Solana cluster**, and in this piece a `solana-test-validator` running on the
 developer's own machine. The validator runs Agave, the implementation mainnet runs, so the program
