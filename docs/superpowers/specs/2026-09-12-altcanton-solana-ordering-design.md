@@ -350,14 +350,14 @@ rule drops that clock only when several mediators exist, and this piece still ha
 | `Relay.Fetch` answers NotFound, or the relay is unreachable | The reader retries until `--fetch-timeout-ms`, then stops the node. The relay signed a receipt for this root, so the fault is the relay's. |
 | The RPC endpoint is unreachable | The reader retries in the same window. The watermark does not move, and nothing is skipped. |
 | `getSignaturesForAddress` rejects the remembered signature with error -32020 | The node stops. The ledger it remembers is gone, which a validator reset causes. |
-| The `order` transaction expires before it is final | `submit` returns an error, and `SubmitCommands` reports it. The relay keeps the stored batch, which no sequence will ever name. Those orphans are part of what the retention issue below must cover. |
+| The `order` transaction expires before it is final | `submit` returns an error, and `SubmitCommands` reports it. The relay keeps the stored batch, which no sequence will ever name. Those orphans are part of what issue #128 must cover, because no sequence will ever name them. |
 | A signer the configuration does not name | A delivery with no envelopes, and one WARN. The mediator's deadline counts the sequence, as it counts every sequence today. |
 | The program rejects an `order` | The transaction fails, no sequence is assigned, and the counter does not move. Failed transactions appear in the signature history, and the reader ignores them. |
 
 **The relay writes each batch to `--batch-dir` before it answers `Store`.** A relay that restarts
 would otherwise lose payloads whose roots are already ordered, and every node would then stop at
-that sequence for good. **Nothing prunes that directory in this piece**, and the open questions
-carry the issue that decides a retention rule.
+that sequence for good. **Nothing prunes that directory in this piece**, which the pilot accepted on
+2026-09-12, and issue #128 carries the retention rule.
 
 ### What does not change
 
@@ -443,19 +443,29 @@ then a throwaway, and only the fee payer decides how much unlinkability survives
 **Nothing in this piece forecloses that.** The wire does not change, §4 keeps signatures additive,
 and the `Orderer` trait is where a different submission path would sit.
 
-**Three points need the pilot's decision. Nothing is built until they are taken.**
+**Three points needed the pilot's decision, and the pilot took all three on 2026-09-12, as
+proposed.** Each is recorded below with what it accepts.
 
 1. **The relay persists batches to `--batch-dir`, and nothing prunes them.** I chose persistence
    while writing this document, because an in-memory relay that restarts stops the whole network at
    the next sequence. Pruning needs a retention rule, and a node offline longer than the retention
-   window cannot recover. **Proposed disposition: file an issue for the retention rule, and let the
-   directory grow in this piece.**
+   window cannot recover. **Accepted by the pilot, 2026-09-12: the directory grows in this piece,
+   and issue #128 carries the rule.** That issue must answer three things — how long a batch is
+   kept, whether the window is measured in time or in sequences, and what a node does when it asks
+   for a batch that was pruned. Today it retries to its timeout and then stops, which it cannot
+   tell apart from a relay that is lying.
 2. **`initialize` has no authority and no update path.** The first caller sets `counter.relay`, and
-   a new relay key means a new counter that starts at 0. **Proposed disposition: accept for this
-   piece**, because piece 2 gives several relays and rewrites this account anyway.
+   a new relay key means a new counter that starts at 0. **Accepted by the pilot, 2026-09-12.**
+   Rotating that key silently starts a second sequence space, and nodes pointed at the two counters
+   would disagree about everything with no error anywhere. The accept holds because the property is
+   also what gives each test run a clean sequence, and because piece 2 rewrites this account when
+   several relays arrive. A production deployment needs the authority and the update path first.
 3. **The `--member-keys` map is a second static map beside `--party-map`.** Two processes configure
    both, and nothing compares them, which is the same weakness §20 already records for the party
-   map and the mediator's identifier. **Proposed disposition: accept, and let piece 3 remove both.**
+   map and the mediator's identifier. **Accepted by the pilot, 2026-09-12**, on the ground that only
+   the topology ledger closes it. A wrong row either misattributes a sender or makes a node skip a
+   member's sequences as an unknown signer. A start-up cross-check catches some mismatches and not
+   the ones that matter, which is the argument §19's fourteenth point already made.
 
 **Eight decisions were mine, taken while writing. The pilot has taken none of them.** Each names
 its alternative, so none reads as settled.
