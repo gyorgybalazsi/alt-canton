@@ -637,14 +637,16 @@ its alternative, so none reads as settled.
    subscriber. The cost is that a submission's failure arrives out of band, which is why the error
    table now gives the mediator a stop.
 
-**One gap this revision opens, and it needs a disposition.**
+**One gap this revision opens, and the pilot accepted it on 2026-09-12.**
 
 - **A restart re-answers a transaction it was in the middle of.** No pending state and no locks
   persist, so a replayed request is validated again and responded to again, and the mediator logs
-  a response naming no live aggregation for a root it has settled. Nothing deduplicates it. **This
-  needs the pilot: accept it for this piece, or file it.** It is not new in kind — delivery was
-  live-only before, so a restarting node simply missed those sequences — but a chain that replays
-  order makes it reachable where it was not.
+  a response naming no live aggregation for a root it has settled. Nothing deduplicates it.
+  **Accepted by the pilot, 2026-09-12.** The cost is bounded: a duplicate response reaches a
+  mediator that ignores it with a warning, and the re-validation is work rather than a wrong
+  answer. It is not new in kind either — delivery was live-only before, so a restarting node simply
+  missed those sequences — but a chain that replays order makes it reachable where it was not.
+  Persisted pending state is what closes it, and §17 puts that outside this piece.
 
 **One limit is inherited, and one is introduced.**
 
@@ -653,8 +655,11 @@ its alternative, so none reads as settled.
 - **Introduced: a signed `Fetch` can be replayed by whoever can read the network.** The signature
   stops a stranger from asking for another node's envelopes, and it does not stop a replay of a
   request already seen. No signed `Fetch` exists today, so this piece opens that window rather than
-  inheriting it. **Closing it needs a nonce or a challenge**, which is a round trip this piece does
-  not have; the pilot should accept it explicitly or take the round trip.
+  inheriting it. **Accepted by the pilot, 2026-09-12.** Closing it needs a nonce or a challenge,
+  which costs a round trip on every fetch. The accept holds because the transport is plaintext
+  localhost with no TLS at all, so an attacker who can replay a request can already read the reply
+  it replays — the signature raises the bar from "anyone who knows a node id" to "anyone on the
+  wire", and TLS is what raises it further.
 
 **Five facts must be measured before the plan's tasks depend on them.** Three that an earlier draft
 listed are now answered, and they are recorded in the facts table instead.
