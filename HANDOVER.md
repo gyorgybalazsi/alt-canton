@@ -10,123 +10,117 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-It executed the plan for issue #121, and it reviewed what it wrote.
+**It started the Solana layer, and then it verified the result and found it defective.** Four
+pull requests merged, all on 2026-09-12.
 
-**Merged to `main` before this session.**
+- **`ce716aa` — PR #127, the toolchain.** The pin moves from rustc 1.97.1 to 1.98.1, and the six
+  `.wasm` fixtures are rebuilt under it. The rebuild is not housekeeping: an A/B at one path
+  showed all six fixtures change with the compiler, so without it every later
+  `just build-contracts` would leave six modified files for good.
+- **`cebd233` — PR #129, the design.** `docs/superpowers/specs/2026-09-12-altcanton-solana-ordering-design.md`:
+  a Solana program assigns every sequence, each node verifies the order against the chain itself,
+  and a relay delivers payloads while proving it holds them.
+- **`842656e` — PR #130, the first repair.** Four verification lenses and a spike found **nine
+  blockers** in that design.
+- **`1a9a868` — PR #131, the repair of the repair.** One lens scoped to #130's own diff found
+  **thirteen more**, five substantive.
 
-- `bcf6932` — PR #122, "Pin the verdict-before-notice ordering in the apply loop".
-
-**On `feature/tolerated-inputs-after-verdict`, nine commits over `bcf6932`, no pull request.**
-The first five are documents and predate this session. The last four are the code.
-
-- `03cbe0a`, `77be939`, `6e4c1bf`, `25c3b88`, `36e2c43` — the design, the plan, and the rewrite
-  of both after four verification lenses and a spike found six blockers.
-- `c949f4a` — Task 1. `tolerated_inputs` becomes a pure function over the tops that will be
-  written and the tops that will not. `TopEffects` carries a top's creates and consumes;
-  `on_envelope` records them and `on_verdict` partitions them. `run.rs`'s warning is reworded
-  and `altcanton-sync/tests/verdict_audit.rs` follows the field rename.
-- `13f1e02` — Task 2. Six unit tests over the pure function.
-- `c026f39` — Task 3. The local-path test, the rewritten `apply_verdict_events.rs` docstring,
-  and the CHANGELOG entry.
-- `22a381c` — the first review pass's fixes. See **Open decisions** for what it left.
-
-**The work closed three defects.** #121 is the verdict-time drop. Beside it, the old question
-was per view where a top is written per top, and a rejected verdict named a tolerated contract
-while writing nothing. The second was measured live against the old code before any fix.
+**The design is piece one of five.** The others are several synchronizers, the topology ledger,
+order-time conflict detection, and keys for parties. The document opens by saying which it is.
 
 ## Current measured state
 
-Each number was taken on 2026-09-11 unless it says otherwise.
+Each number was taken on 2026-09-12.
 
-- **`main` is at `bcf6932`.** The branch is `feature/tolerated-inputs-after-verdict`, head
-  `22a381c`, nine commits over `main`. The working tree is clean.
-- **The `altcanton-participant` group reads 99 tests**, single-threaded, exit 0, with
-  `grep 'test result' | grep -v '0 filtered out'` empty. The plan expected 98 from an 89
-  baseline; the first review pass added a tenth unit test, which is the ninety-ninth. **The
-  second review pass changed no test count**: it corrected two comments and a CHANGELOG line.
-- **`altcanton-sync` reads 84 tests**, exit 0, run on 2026-09-10 because Task 1 edited one of
-  its test files. Nothing since has touched that crate.
-- **`cargo check --workspace --all-targets` exits 0.** This is the gate, not
-  `cargo test -p altcanton-participant`, which does not build another crate's test targets.
+- **`main` is at `1a9a868`**, in sync with origin, working tree clean. **No pull request is open.**
+  **39 issues are open**, one more than this morning: #128, the relay's batch-retention rule.
+- **The suite ran in full under the new compiler, before the design work**: `cargo check
+  --workspace --all-targets` exits 0 with zero compiler warnings, and the six groups exit 0 at
+  **673 passed, 0 failed, 5 ignored** — 514 workspace, 99 `altcanton-participant` at one thread,
+  18 `altcanton-store`, 28 `altcanton-view`, 6 `altcanton-ledger`, 8 `just test-contracts`.
+  Every group's result lines were checked for a nested test binary; none appeared.
+- **After the fixtures were rebuilt, the two groups that read them ran again** — `altcanton-execution`
+  names them in 21 files and `altcanton-participant` in 8 — and returned the same 514 and 99.
 - **`just lint` exits 0 at the same seven pre-existing warning locations**, and no others.
-- **The other four test groups have not run since `e40baf1`.** This branch changes one library
-  crate, `altcanton-participant`, and one test file in `altcanton-sync`. Nothing else depends
-  on either, so the suite total is unremeasured rather than known.
-- **`just sabotage` did not run**, and the table below is unchanged. The diff from `e40baf1` to
-  `22a381c` names neither `create_args` nor `exercise_args`, measured by grepping that diff,
-  which returned zero matches.
-- **36 issues are open.** #112 carries a comment recording that its stated blocker is false.
-  #121 is closed by this branch's pull request, once one exists.
+- **`docker ps` is clean**, and no `.wasm` fixture is modified in the working tree.
+- **`just sabotage` did not run**, and the table below is unchanged. All four merged diffs return
+  zero hits for `create_args` and `exercise_args`, measured by grepping each range.
+
+## The next thing to do
+
+**Run ONE lens over `git diff 842656e 1a9a868` — PR #131's own diff — and only then `plan`.**
+The pilot asked for that review in a fresh session, on 2026-09-12.
+
+**Why that diff specifically.** #131 has had no review pass, and it is a repair of a repair.
+Three rounds have now each found the defects in the previous round's fixes: four lenses found
+nine in the design, one scoped lens found thirteen in the first repair, and nothing has looked
+at the second. Give it the brief that worked: does the repair introduce new false claims, and
+does it contradict what it did not touch?
+
+**After that, `plan`.** The design asks for three branches — the `Orderer` trait first, then the
+program with `batch.rs`, then the relay, the reader and the demo. Only the third needs a
+validator.
 
 ## Open decisions
 
-**None.** The pilot took three on 2026-09-11, after two review passes.
+**None.** The pilot took seven on 2026-09-12: the first piece to build, what the chain must
+guarantee, where the chain runs, finalized as the only commitment level, avm as the build path,
+the receipt mechanism, and "accept no gaps" — which turned four conceded gaps into mechanisms.
+**Five accepts carry that date**, all recorded in the design's own open questions.
 
-- **Widen the tolerated-input warning to a fetch and a non-consuming exercise? Filed, not
-  fixed.** `check_target_active` (`altcanton-validation/src/consistency.rs:53-68`) tolerates
-  all three shapes alike, and `effects_of` records only the consuming one. The code matches
-  §19 point 5, so this is a gap in the spec. **Issue #123.**
-- **Narrow the set against the store? Filed, not fixed.** A dropped top's *declared* contract
-  id is attacker-influenced, so a failing top declaring an id a written top consumes forces a
-  warning about a contract this node holds. The review's proposed fix does not work, because
-  the colliding contract comes from the store. **Issue #124.**
-- **Reword the warning? No.** The pilot kept `applying a view whose input a view this node will
-  not write created` over the review's proposed rewrite. Both name the consequence rather than
-  the cause, so the decision of 2026-09-10 stands either way.
-
-All three are written into the design's "Open questions and accepted gaps", which until
-2026-09-11 said "Nothing else is deferred" while the first two existed.
-
-The four decisions of 2026-09-10 are all taken and written into the spec.
+**Nine decisions in the design are mine, not the pilot's**, each listed with its alternative so
+none reads as settled. The ninth — ordering moves off the mediator's loop and the apply loop —
+is already built into the Design, so overturning it changes the Design rather than a list entry.
 
 ## Loose ends
 
-- **#121 closes with this branch's pull request.** #123 and #124 were filed from the review
-  passes and stay open.
-- **The reworded warning has no event-capture test.** Such a test calls `set_global_default`
-  and so needs a file of its own. The three integration tests assert `Settled.tolerated`
-  directly, which is the value the warning renders. Accepted by the pilot on 2026-09-10.
-- **#112 stays open and its stated blocker is false.** Two root commands make one top create a
-  contract another top consumes, with today's `token.wasm`, because `resolve` reads the
-  in-transaction table before the store. The issue carries a comment saying so. It remains open
-  for the shape it does describe: a choice consuming what its own body created.
+- **Five facts in the design are unmeasured**, and its open questions name them: the finality
+  time at `--ticks-per-slot 8`, a real dependency resolve against this workspace, the client API
+  that builds an Ed25519SigVerify instruction, the release trains on the day the plan starts, and
+  whether an Anchor build is byte-reproducible here — which decides whether the `.so` is committed.
+- **Issue #128** carries the relay's retention rule, including what a node does when it asks for
+  a batch that was pruned.
+- **The demo has not run under rustc 1.98.1.** PR #127's evidence stops at the test suite.
+- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are now installed on this machine**, from the
+  spike. Nothing in the repository depends on them yet.
 
 ## What not to relearn
 
-**A search anchored on punctuation misses a struct literal, and the whole plan was wrong
-because of it.** I measured a field's blast radius with `rg '\.tolerated' crates/`, got two
-files, and wrote "one crate changes" into a spec and a plan. `Pending { … tolerated: … }` in
-`crates/altcanton-sync/tests/verdict_audit.rs:123` has no leading dot.
-`rg '\btolerated\b' crates/` names **eight** files. Worse, the verifying command both documents
-carried — `cargo test -p altcanton-participant` — does not build another crate's test targets,
-so it **exits 0 on a broken workspace**. The gate that settles it is
-`cargo check --workspace --all-targets`.
+**A design can be internally consistent, survive four review rounds, and still promise a check
+the chain cannot perform.** The receipt check said the program "compares those bytes itself".
+Agave's `precompiles/src/ed25519.rs` resolves each offset against another instruction unless the
+index is `u16::MAX`, so an attacker has the precompile verify its own key over its own message
+while the program reads planted bytes. **A spike built that transaction and the check accepted
+it.** Pinning the count, the three indices and the message length rejected it. Four lenses
+reached the weakness by argument; only building it proved the argument right.
 
-**Two plausible sabotages of one line can disagree, and only running them tells you which.**
-The reject-verdict test needed a fixture where something was locally dropped; on the plain
-fixture the intersection is empty whatever the code does, so no sabotage reddens it. Then, on
-the right fixture, one sabotage stayed green and another turned red. The requirement was on
-where the partition sits, not on where the computation sits. Four lenses argued about this and
-disagreed. The spike answered it in twenty minutes and reversed a conclusion I had stated
-confidently an hour earlier.
-**A unit test over a pure function does not cover the function that feeds it, and a docstring
-saying otherwise is worse than no docstring.** The fifth unit test was named
-`a_non_consuming_exercise_records_no_consume` and its docstring said it reached `effects_of`'s
-`ex.consuming` guard. It hands `tolerated_inputs` a `TopEffects` built by hand, so it never
-calls `effects_of` at all. Its `written` side was empty besides, so the assertion held for a
-reason unrelated to what it named. The plan and the commit message both recorded honestly that
-the guard was undetected; only the docstring claimed otherwise, and a docstring is what the next
-reader believes. **Ask which function a test actually calls, not which one its name mentions.**
+**A forgery you failed to build is not a forgery that cannot be built.** Three of my own
+construction faults each produced a red test that read like "the design is fine": LiteSVM
+registers no ed25519 precompile without its `precompiles` feature, a message-shape mismatch
+killed the transaction on length, and a signature covered more bytes than the header declares.
+The honest leg had to go green first, or every other result was noise.
 
-**Three assertions in this branch were vacuous, and all three came from a fixture whose value
-was already what a correct answer looks like.** The order test held two contracts in one written
-top, and `TopEffects.consumes` is a `BTreeSet`, so they arrived sorted whatever the outer
-collect did — deleting the outer `collect::<BTreeSet<_>>()` left it green. `effects_of`'s walk
-into subviews had the same shape: the `token` fixture puts the create and the consume both in a
-top's own core, so `for v in [top]` left all 32 tests green. The fix in each case was to move
-one value so the two paths disagree — two written tops instead of one, and a create in the
-subview with the consume in the core. **A plan verified by four lenses and a spike still shipped
-all three**, which is the argument for reviewing after the code as well as verifying before it.
+**After a repair, point the next pass at the repair.** Four lenses over the whole design cost
+four agent runs and produced one false finding. One lens over the repair's diff cost a single run
+and found thirteen defects. Two of them were the fix miscounting itself — "Eight decisions" over
+nine items, "fourteen plus seven" over twenty-six rows — in a document where I had fixed the
+identical defect one round earlier.
+
+**A count is evidence only while a reader can reproduce it at that commit.** The design printed
+repository-wide counts of 39 and 21; the repair then deleted the sentence that contained those
+literals, so at the commit printing them they are 38 and 20. Three greps of mine gave three
+different answers to one question, because an alias, a `push`, a tail expression and two
+multi-line bindings each escaped a different pattern.
+
+**A wrapped phrase defeats a single-line grep.** Two lenses claimed §7.1 never says
+`SequencedMessage` is final — it does, across two lines. Then my own grep for a sentence I had
+written myself missed it the same way. Grep for a short fragment, never a clause.
+
+**End a measured command with `exit $rc`, and chain post-merge checks with `&&`.** Two background
+jobs reported exit 0 while cargo had exited 1, because each ended in `tail`. And a `;` chain ran
+every verification against a merge that had already failed, printing a 366-line "squash carried
+the tree?" diff that meant nothing. `gh pr merge` seconds after a push fails with
+`mergeable=UNKNOWN`; poll until it reads `MERGEABLE`.
 
 ## The sabotage table
 
