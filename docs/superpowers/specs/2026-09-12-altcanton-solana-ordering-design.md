@@ -255,7 +255,7 @@ same file, which is why it is the form specified.
 `altcanton-sync` implements it for `SequencerHandle`, and `altcanton-chain` implements it for
 `SequencerClient<Channel>` and for the Solana client.
 
-**Three call-site facts an earlier draft got wrong.**
+**An earlier draft got several call-site facts wrong. The bullets below give the measured ones.**
 
 - **`apply_stream` does not take "any stream".** Its parameter is
   `tonic::Streaming<SequencedMessage>` and its `select!` arm drives it with the inherent
@@ -267,18 +267,21 @@ same file, which is why it is the form specified.
   Measured at `842656e` with `rg -n '\.submit\(' crates/*/tests crates/*/src`: **44 sites, 40 in
   tests and four in `src/`**. Five of the 44 name `SubmitRequest` on the same line and belong to
   the gRPC client, which leaves **39 `SequencerHandle::submit` sites**.
-- **Five of those 39 stop compiling, and 34 raise `unused_must_use`.** The five are a `push` at
-  `sequencer_core.rs:12`, `let` bindings at `:84`, `:107` and `:160`, and `service.rs:39`, which
-  puts the value straight into a `SubmitResponse`. The near miss is the tail expression at
-  `sequencer_core.rs:41`. `for t in tasks { t.await.unwrap(); }` never binds or compares its value,
-  so that site warns rather than fails.
-- **The 34 warnings still need edits, and an earlier draft implied they did not.** `just lint` runs
-  `cargo clippy --workspace --all-targets`, and `CLAUDE.md` gates on the warning locations being
-  exactly seven. The task therefore touches 39 sites, not five.
+- **Five of those 39 stop compiling, and 34 raise `unused_must_use`.** The five that fail are a
+  `push` at `sequencer_core.rs:12`, `let` bindings at `:84`, `:107` and `:160`, and
+  `service.rs:39`, which puts the value straight into a `SubmitResponse`. The near miss is the
+  tail expression at `sequencer_core.rs:41`. `for t in tasks { t.await.unwrap(); }` never binds or
+  compares its value, so that site warns rather than fails.
+- **The 34 warnings still need edits, and an earlier draft implied they did not.** No command
+  fails on them. `just lint`'s workspace line carries no `-D warnings`, and `justfile:121` says
+  seven warnings stand there on purpose. **The gate is a number a reader checks, not a command that
+  exits non-zero.** `CLAUDE.md` records those seven locations, so 34 more have to be silenced or
+  explained. The task therefore touches 39 sites, not five.
 - **The five gRPC `SubmitRequest` sites change for a different reason, if at all.** They are
   `client.rs:21`, `sequencing_grpc.rs:53`, `wire_smoke.rs:38`, `apply_loop.rs:136` and
-  `altcanton-view/tests/e2e_multi_participant.rs:156`, and the last one asserts on the sequence it
-  gets back. An earlier draft named three of the five and missed the `altcanton-view` one.
+  `altcanton-view/tests/e2e_multi_participant.rs:156`. Three of them assert on the sequence they
+  get back, and `client.rs:21` returns it to its caller. An earlier draft named three of the five
+  and missed the `altcanton-view` one.
 - **Three greps of mine gave three different answers**, which is why these lines name the command
   and the commit rather than a number on its own. **The mediator also needs somewhere to report a
   verdict that fails to order**, since `submit_verdict` and `submit_addressed_verdict` both return
@@ -509,16 +512,18 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
 - **Their TIMING does change, and this is a design decision rather than a note.** `submit` now waits
   for finality, and both loops call it inline. **The mediator calls it from two places, and the two
   sit at different depths.** `submit_verdict` (`:775`) is called at `mediator.rs:652`, inside
-  `handle_payload`. `run` awaits `handle_payload` at `:592`, inside the `select!` at `:565`, so that
-  call blocks `inbox.recv()` itself. `submit_addressed_verdict` (`:721`) is called at `:794`, inside
+  `handle_payload`. `run` awaits `handle_payload` at `:592`, in the body of the `select!` arm that
+  `inbox.recv()` completes. `submit_addressed_verdict` (`:721`) is called at `:794`, inside
   `settle_finished` (`:786`). `run` awaits `settle_finished` at `:604`, after the arms and in the
-  same iteration. **Two earlier drafts each got this wrong, in opposite directions.** The first put
-  both calls in the `select!`. The second put neither there. Both calls block the loop either way,
-  so the conclusion survived both errors. `run.rs:329` is inline in the apply loop. A mediator that
-  blocks for a finality wait drains no inbox, runs no `on_sequence` and services no tick. Its
-  deadlines then fire late and its bounded channel can fill, and §7 drops a subscriber whose channel
-  answers `Full`. **So ordering moves off the loop.** Each loop hands the submission to a task and
-  continues. The reader's own stream is what tells it the submission landed.
+  same iteration. **Neither call blocks a `recv()` already in flight.** Both hold the loop before it
+  reaches the next one, which is the harm. **Three earlier drafts each got this wrong.** The first
+  put both calls in the `select!`. The second put neither there. The third had the inner call
+  blocking `inbox.recv()` itself. All three reached the right conclusion, because both calls stall
+  the loop whichever way the shape is described. `run.rs:329` is inline in the apply loop. A
+  mediator that blocks for a finality wait drains no inbox, runs no `on_sequence` and services no
+  tick. Its deadlines then fire late and its bounded channel can fill, and §7 drops a subscriber
+  whose channel answers `Full`. **So ordering moves off the loop.** Each loop hands the submission
+  to a task and continues. The reader's own stream is what tells it the submission landed.
 - **`check_watermark` keeps its meaning**, because every node still sees every sequence, and a
   sequence with nothing addressed to it still advances the watermark.
 - **§19's first point stands.** Its reasoning was that a chain publishes the transaction count
@@ -656,12 +661,13 @@ section. Each is recorded with what it accepts and why.
 taken none of them.** Each names its alternative, so none reads as settled.
 
 **Eight of the nine are already built into the Design, and only the seventh is not.** The flag list
-gives decisions 1, 4 and 6 as defaults. The error table gives decision 3 and the Constraints give
-decision 2. The PDA seeds give decision 5, the trait gives decision 8, and the timing bullet in
-"What does not change" gives the ninth. Overturning any of those edits the Design as well as this
-list. **The seventh is the exception**, because the Design says the recipe is the same whether the
-`.so` is committed or built. An earlier draft claimed the ninth alone was built in, and the other
-eight proposals only.
+gives decisions 1 and 4 as defaults, and gives decision 6 in the line that adds the synchronizer's
+two extra flags. The error table gives decision 3 and the Constraints give decision 2. The PDA seeds
+give decision 5, the trait gives decision 8, and the timing bullet in "What does not change" gives
+the ninth. Overturning any of those edits the Design as well as this list. **The seventh is the
+exception**, because the Design describes both shapes and commits to neither. The testing section
+says what changes if the `.so` is not committed, and the measurement decides which shape holds. An
+earlier draft claimed the ninth alone was built in, and called the other eight proposals.
 
 1. **The project keeps two ordering paths.** `--ordering grpc` stays the default, and the in-memory
    sequencer stays beside the chain. The alternative is to replace it, leaving one path.
