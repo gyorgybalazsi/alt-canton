@@ -60,11 +60,19 @@ vague line in every task.
 - **The chain is Agave v4.2.2**, installed from `https://release.anza.xyz/v4.2.2/install`. The
   macOS asset is `solana-release-aarch64-apple-darwin.tar.bz2`.
 - **The workspace never depends on `anchor-lang` or `anchor-client`.** `anchor-client` 1.2.0
-  requires `solana-rpc-client ^3.0.14`, and this workspace uses 4.2.2.
-- **The off-chain client uses `solana-rpc-client` 4.2.2** with the component crates that version
-  requires: `solana-rpc-client-api` 4.2.2, `solana-transaction-status-client-types` 4.2.2,
-  `solana-commitment-config` 3.1.1, `solana-keypair` 3.1.2, `solana-instruction` 3.4.x,
-  `solana-pubkey` 4.2.x, `solana-signature` 3.4.x, `solana-transaction` 4.1.x, `solana-signer` 3.x.
+  requires `solana-rpc-client ^3.0.14`, which is a third release train. This workspace's client
+  pins that same crate to 4.2.2, so the two cannot meet.
+- **The off-chain client uses `solana-client` 4.2.2**, which Solana's own client documentation
+  names. That crate pins `solana-rpc-client` and `solana-rpc-client-api` to exactly 4.2.2, and it
+  requires `solana-commitment-config` ^3.1.1, `solana-keypair` ^3.1.2, `solana-message` 4.2.x,
+  `solana-pubkey` 4.2.x, `solana-signature` 3.4.x, `solana-signer` ^3.0.1, `solana-transaction`
+  4.1.x and `solana-transaction-error` 3.3.x. **The umbrella owns that set**, so nothing here
+  assembles ten crates by hand.
+- **The client tracks the crates Agave pins, not the highest version number.** Agave is what this
+  code talks to, and its manifest is the compatibility statement. Measured on 2026-09-12: Agave
+  v4.2.2, the 4.3.0-rc.1 candidate and `master` all pin the 4.x majors of `solana-message`,
+  `solana-transaction` and `solana-program`. The `solana-sdk` umbrella at 5.0.0 runs on a separate
+  release train and requires the 5.x majors, which no published client or LiteSVM accepts.
 - **The program's own tests use `litesvm` 0.16.0** as a dev-dependency. It shares the client's
   release train: both take `solana-keypair` 3.1.x, `solana-signer` 3.x, `solana-signature` 3.4.x,
   `solana-message` 4.2.x and `solana-transaction` 4.1.x, so one version of each serves both. Read
@@ -455,8 +463,12 @@ and the `Orderer` trait is where a different submission path would sit.
 
 - The finality time on a local validator at `--ticks-per-slot 8`. The estimate is 1.6 s, calculated
   from 32 slots, and nobody has measured it.
-- The resolve of `solana-rpc-client` 4.2.2 and `litesvm` 0.16.0 against this workspace's lockfile.
-  Their published requirements agree on `solana-instruction ~3.4.0`; no resolve has run.
+- The resolve of `solana-client` 4.2.2 and `litesvm` 0.16.0 against this workspace's lockfile. Their
+  published requirements share a release train, and no resolve has run.
+- **The release trains, rechecked on the day the plan starts.** On 2026-09-12 the stable client was
+  4.2.2 and 4.3.0-rc.1 was in flight, so the stable line may have moved by then. Agave's manifest
+  decides, as the constraints say, and this repository bumps a pinned version deliberately rather
+  than as a side effect.
 - The exact client API that builds an Ed25519SigVerify instruction with a signature made earlier.
 - Whether `anchor build` writes a TypeScript error file that needs Node, in 1.2.0.
 - That `get_instruction_relative(1, …)` returns an error when no instruction follows. The program's
@@ -490,6 +502,8 @@ names what was read and when.
 | `anchor build` needs no Node; every Node call sits in `init`, gated on the test template | `cli/src/lib.rs` at v1.2.0 | 2026-09-12 |
 | Anchor serializes a non-unit return value with borsh into `set_return_data` | `lang/syn/src/codegen/program/handlers.rs` at v1.2.0 | 2026-09-11 |
 | `anchor-client` 1.2.0 requires `solana-rpc-client ^3.0.14` | crates.io API | 2026-09-11 |
+| Agave pins the 4.x majors of `solana-message`, `solana-transaction` and `solana-program`, at v4.2.2, at 4.3.0-rc.1 and on `master` | agave `Cargo.toml` at v4.2.2 and at `master`; crates.io dependency listing for `solana-rpc-client` 4.3.0-rc.1 | 2026-09-12 |
+| `solana-client` is the crate Solana's Rust client documentation names, and `solana-sdk` 5.0.0 requires the 5.x majors no published client or LiteSVM accepts | solana.com/docs/clients/rust; crates.io dependency listings for `solana-client` 4.2.2, `solana-sdk` 5.0.0 and `litesvm` 0.16.0 | 2026-09-12 |
 | The Ed25519 precompile is `Ed25519SigVerify111111111111111111111111111`, is not callable by CPI, and must be checked by instruction introspection | solana.com/docs/core/programs/precompiles | 2026-09-12 |
 | The instructions sysvar offers `load_current_index_checked`, `load_instruction_at_checked` and `get_instruction_relative` | docs.rs/solana-instructions-sysvar | 2026-09-12 |
 | Solana's installation documentation recommends avm | solana.com/docs/intro/installation/dependencies | 2026-09-12 |
