@@ -59,8 +59,10 @@ vague line in every task.
 - **The program compiles with platform-tools v1.57, which is Rust 1.95.0.** The program manifest
   pins it as `[package.metadata.solana] tools-version = "v1.57"`, and `anchor build` defaults to
   the same value.
-- **The program also depends on `solana-instructions-sysvar` 3 and `solana-sdk-ids` 3**, at the
-  majors `anchor-lang` 1.2.0 pins. An earlier draft assumed Anchor's `solana_program` re-export
+- **The program also depends on `solana-instructions-sysvar` 3, `solana-sdk-ids` 3 and
+  `solana-instruction` 3 with its `syscalls` feature**, at the majors `anchor-lang` 1.2.0 pins. The
+  third is where `get_stack_height` and `TRANSACTION_LEVEL_STACK_HEIGHT` live, and rule 3 is built
+  on them; an earlier draft named the first two and left rule 3's API without a home. An earlier draft assumed Anchor's `solana_program` re-export
   carried them. It does not: its `sysvar::instructions` module holds only `BorrowedAccountMeta`,
   `BorrowedInstruction` and `construct_instructions_data`, with no `ID` and no introspection, and
   there is no `ed25519_program` module at all. Measured by compiling, 2026-09-12.
@@ -99,7 +101,10 @@ vague line in every task.
   below record why.
 - **The chain reader polls every 400 ms**, which is one slot at the default tick rate, and
   `--poll-interval-ms` overrides it. A reader with no interval is a loop with no rate, which the
-  first draft of this document left unsaid.
+  first draft of this document left unsaid. **The seventh test group must override it.** That group
+  runs `--ticks-per-slot 8`, which makes a slot 50 ms, so a 400 ms reader would sample once per
+  eight slots and turn every latency assertion into a wait on the poll timer rather than on the
+  chain.
 - **The program's address is one constant, generated once by the plan's first task** and written
   into `declare_id!`, into the reader's parse check, and nowhere else. A test and the demo preload
   the program at that address with `--bpf-program`, so no deploy keypair exists and none is
@@ -214,6 +219,7 @@ key. That map is a stopgap of the same shape as `--party-map`, and piece 3 repla
 | **`batch`** | `crates/altcanton-validation/src/batch.rs`, new module | The per-recipient Merkle commitment, its proofs, and the three new domain separators. |
 | **`altcanton-chain`** | `crates/altcanton-chain/`, a new crate | The `Orderer` trait, its implementation for `SequencerClient<Channel>`, the Solana submitter, the chain reader, and the relay client. |
 | **`relay`** | `crates/altcanton-sync/src/relay.rs` and `crates/altcanton-proto/proto/relay.proto`, both new | `Store`, which recomputes the root and returns the receipt, and `Fetch`, which returns a recipient's envelopes and proof. |
+| **The three submit paths** | `altcanton-participant`: `submission.rs`, `run.rs`, `main.rs`, plus `config.rs` | All three take an `Orderer` rather than a `SequencerClient`, and `--synchronizer` becomes optional when `--ordering solana` is given. An earlier draft routed only the apply loop's, which would have left a submitter talking gRPC to a sequencer this design does not start. |
 
 **`altcanton-chain` is a new crate because no existing crate can hold it.** The mediator lives in
 `altcanton-sync` and the apply loop lives in `altcanton-participant`. Both need this code. Neither
@@ -252,9 +258,15 @@ same file, which is why it is the form specified.
   `.message()` (`run.rs:81`, `run.rs:408`). Accepting a chain reader means a `Stream<Item = Result<
   SequencedMessage, Status>> + Unpin` bound and a `StreamExt::next` arm, and every one of the eight
   existing call sites passes a value that satisfies it.
-- **Widening `submit` to a `Result` changes call sites.** `SequencerHandle::submit` returns a bare
-  `u64` today (`sequencer.rs:82`), about twenty test sites bind that value, and `mediator.rs:765`
-  and `:778` discard it — which becomes `unused_must_use`. **The mediator also needs somewhere to
+- **Widening `submit` to a `Result` changes call sites, and an earlier draft had the shape of that
+  change backwards.** `SequencerHandle::submit` returns a bare `u64` today (`sequencer.rs:82`).
+  Measured at `842656e` with `rg -n '\.submit\(' crates/*/tests`: **39 call sites in tests and four
+  in `src/`**. **Most discard the value**, so they become `unused_must_use` warnings rather than
+  type errors. The ones that consume it are in `sequencer_core.rs` — a `push`, a tail expression and
+  three `let` bindings — and those are the ones that stop compiling. The gRPC `SubmitRequest` sites
+  in `sequencing_grpc.rs`, `wire_smoke.rs` and `apply_loop.rs` change for a different reason, if at
+  all. **Three greps of mine gave three different answers**, which is why this line names the
+  command and the commit rather than a number on its own. **The mediator also needs somewhere to
   report a verdict that fails to order**, since `submit_verdict` returns `()` and a stranded verdict
   leaves every recipient locked.
 - **A third submit path exists and this design missed it.** `SubmissionService` holds a concrete
@@ -265,8 +277,11 @@ same file, which is why it is the form specified.
 
 **The counts, with the command that produced them.** `rg -n 'mediator::run\(' crates/ | rg -v '//'`
 gives 24, and `rg -n 'apply_stream\(' crates/ | rg -v '//'` gives 9, one of which is the definition.
-Both are scoped to `crates/`; repository-wide the numbers are 39 and 21, because `docs/` quotes them.
-**The gate is `cargo check --workspace --all-targets`, not a count.**
+Both are scoped to `crates/`. **Repository-wide at `842656e` they are 38 and 20.** An earlier draft
+printed 39 and 21, which were true until the repair deleted the sentence that itself contained those
+literals — so the number stopped being reproducible at the commit that printed it. **A count a
+reader cannot reproduce is not evidence**, which is why the gate is
+`cargo check --workspace --all-targets`.
 
 ### The program
 
@@ -336,9 +351,12 @@ broadcast envelopes.
 `Topology::parse` rejects an empty participant, which is true (`topology.rs:49-56`) and is not what
 names a node. A node's identity comes from `--id`, taken unchecked at
 `altcanton-participant/src/config.rs:73`, and the mediator's from `--mediator` at `:103`; both
-collision guards pass for `""` because `parties_of("")` is empty. **So `ParticipantConfig::parse`
-and `SyncConfig::parse` both gain an emptiness check on those two flags**, and the plan's task that
-adds the batch module adds them in the same commit.
+collision guards pass for `""` because `parties_of("")` is empty. **The synchronizer has no `--id`
+at all**, and its own `--mediator` sits at `crates/altcanton-sync/src/config.rs:58` behind different
+guards. **So `ParticipantConfig::parse` gains an emptiness check on `--id` and `--mediator`, and
+`SyncConfig::parse` gains one on `--mediator`**, in the same commit as the batch module, with a
+test per flag. An earlier draft said both parsers guard "those two flags", which is true of neither
+binary.
 
 - **A leaf's body** holds the recipient id, then, for each envelope addressed to it in batch order,
   the envelope's position in the batch, its full recipient list, and its payload. The position is
@@ -475,8 +493,12 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
 - **The apply loop, the mediator's aggregation, the view tree and the confirmation codec keep their
   logic.** The store's schema gains one property, the reader's last signature.
 - **Their TIMING does change, and this is a design decision rather than a note.** `submit` now waits
-  for finality, and both loops call it inline: `mediator.rs:765` and `:778` inside `mediator::run`'s
-  `select!`, and `run.rs:329` inside the apply loop. A mediator that blocks for a finality wait
+  for finality, and both loops call it inline. In the mediator the call is not in the `select!`
+  itself, which sits at `mediator.rs:565`: it is in `submit_verdict` (`:775`) and
+  `submit_addressed_verdict` (`:721`), both reached through `settle_finished` (`:786`), which
+  `run` awaits **after** its arms and therefore inside the same iteration. An earlier draft placed
+  those calls in the `select!`, which is the wrong shape for the right conclusion. `run.rs:329` is
+  inline in the apply loop. A mediator that blocks for a finality wait
   drains no inbox, runs no `on_sequence` and services no tick, so its deadlines fire late and its
   bounded channel can fill — and §7 drops a subscriber whose channel answers `Full`. **So ordering
   moves off the loop**: each loop hands the submission to a task and continues, and the reader's own
@@ -503,7 +525,10 @@ fail when run together, and a validator is one more heavy process.
 recipe runs it. `just demo-layer3-up` already rewrites the six `.wasm` fixtures on a machine that
 has `rust-src`, and `CLAUDE.md` records how much confusion that causes. A second silent fixture
 rewrite would double it. **Whether that `.so` is committed follows the reproducibility measurement
-in the open questions**, and the recipe is the same either way.
+in the open questions**, and the recipe is the same either way. **If the measurement says it is not
+committed, the seventh group depends on that recipe**, because `--bpf-program <address> <so>` on a
+fresh checkout would otherwise point at a file that does not exist. The group's own command runs it
+first in that case, and the plan's task states which.
 
 - **`batch.rs`, unit tests.** One sabotage per path: a changed payload, a changed position, a
   dropped envelope, a wrong recipient id, a forged absence, and a tree of the wrong leaf count.
@@ -536,6 +561,12 @@ in the open questions**, and the recipe is the same either way.
   `--fetch-timeout-ms`; a second `initialize` fails; a pruned ledger answering `-32020` stops the
   node; and a relay returning a root that differs from the submitter's own is refused at submit
   time.
+- **The three rows the repair added, which an earlier draft left untested.** A submitter that loses
+  its RPC connection resolves the transaction by signature before reporting failure, and does not
+  report an error for a transaction that landed. A transaction mentioning the counter but failing
+  the parse is ignored without moving the watermark. **A verdict that fails to order stops the
+  mediator** — that row is the only safety net decision 9 leaves, so it is the one test that must
+  exist before decision 9 can stand.
 - **End to end**: two participants and the mediator on the validator, running the demo's
   transactions to a verdict each.
 
@@ -576,8 +607,10 @@ then a throwaway, and only the fee payer decides how much unlinkability survives
 **Nothing in this piece forecloses that.** The wire does not change, §4 keeps signatures additive,
 and the `Orderer` trait is where a different submission path would sit.
 
-**Three points needed the pilot's decision, and the pilot took all three on 2026-09-12, as
-proposed.** Each is recorded below with what it accepts.
+**Five accepts carry the date 2026-09-12.** Three were the open questions the pilot took as
+proposed, and they are the numbered points immediately below. Two more came out of the repair — a
+restart re-answering a transaction, and a replayable signed `Fetch` — and sit at the end of this
+section. Each is recorded with what it accepts and why.
 
 1. **The relay persists batches to `--batch-dir`, and nothing prunes them.** I chose persistence
    while writing this document, because an in-memory relay that restarts stops the whole network at
@@ -600,8 +633,12 @@ proposed.** Each is recorded below with what it accepts.
    member's sequences as an unknown signer. A start-up cross-check catches some mismatches and not
    the ones that matter, which is the argument §19's fourteenth point already made.
 
-**Eight decisions were mine, taken while writing. The pilot has taken none of them.** Each names
-its alternative, so none reads as settled.
+**Nine decisions were mine — eight taken while writing, the ninth while repairing. The pilot has
+taken none of them.** Each names its alternative, so none reads as settled.
+
+**The ninth is already built into the Design**, because the error table's mediator-stop row and the
+apply loop's behaviour both rest on it. Overturning it therefore changes the Design, not only this
+list. The other eight are stated as proposals wherever they appear.
 
 1. **The project keeps two ordering paths.** `--ordering grpc` stays the default, and the in-memory
    sequencer stays beside the chain. The alternative is to replace it, leaving one path.
@@ -731,8 +768,13 @@ now name `solana-client` as the umbrella that owns its own component set, so tha
 target left. A correction pointing at nothing is worse than none, because the next reader spends
 the time looking for what it corrects.
 
-**How this document's claims were established, counted.** Fourteen rows above come from reading a
-primary source. Seven come from building something and watching what happened. **Every defect worth
-the name came from the second group** — the forgeable receipt, the missing precompile, the split
-crate majors, the absent re-exports and the non-`Send` future. Four verification lenses read the
-prose first and found the receipt's weakness by argument; only the spike proved it.
+**How this document's claims were established, counted.** Twenty-six rows stand above. **Six were
+established by building something and watching what happened** — the forged receipt accepted and
+then rejected, the replay, LiteSVM's missing precompile, the split crate majors, Anchor's absent
+re-exports, and the non-`Send` future. One comes from a release listing. The rest come from reading
+a primary source.
+
+**Every defect worth the name came from that group of six.** Four verification lenses read the prose
+first and reached the receipt's weakness by argument; only building it proved the argument right.
+An earlier draft of this paragraph said fourteen and seven, which accounted for twenty-one of
+twenty-six rows — a miscount in the very sentence claiming to count.
