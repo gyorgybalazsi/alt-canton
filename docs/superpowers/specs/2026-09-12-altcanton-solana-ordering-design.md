@@ -5,13 +5,13 @@ order against the chain itself rather than believing the process that delivers i
 
 **Status:** proposed 2026-09-12.
 
-**Every `§N` without a document name refers to the 3d design**,
-`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`. This document
-uses `§§N` for its own sections.
+**Every `§N` refers to the 3d design**,
+`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, as it does
+everywhere in this repository. This document names its own sections in prose.
 
 ---
 
-## §§0. What this piece is, and what it is not
+## What this piece is, and what it is not
 
 **The end goal has five pieces, and this is the first.** [[alt-canton-endgoal-multidomain]] and §5A
 describe a Canton-Network-style topology of several synchronizers, ordered by Solana. That goal
@@ -37,7 +37,7 @@ orders a 32-byte commitment, and a relay delivers the payloads that commitment c
 
 ---
 
-## §§1. Constraints
+## Constraints
 
 Each line states an exact value. The plan copies this section verbatim, so a vague line here is a
 vague line in every task.
@@ -61,7 +61,8 @@ vague line in every task.
 - **`tokio` 1.52.3, `tonic` 0.14.6 and `prost` 0.14.4 do not move.**
 - **One chain transaction holds at most 1232 bytes.** The v1 transaction format raises that to
   4096, and this design does not need it.
-- **The commitment level is finalized, and it is not configurable.** §§2.3 records why.
+- **The commitment level is finalized, and it is not configurable.** The rejected alternatives
+  below record why.
 - **The program's address is a constant**, written with `declare_id!` and repeated nowhere else.
   A test and the demo preload the program at that address with `--bpf-program`, so no deploy
   keypair exists and none is committed.
@@ -74,14 +75,14 @@ vague line in every task.
 
 ---
 
-## §§2. Approach
+## Approach
 
-### §§2.1 The guarantee this piece buys
+### The guarantee this piece buys
 
-**A node believes the chain about order, and believes nobody about it.** Each participant and the
-mediator reads the program's transaction history itself. It checks every delivered payload against
-the commitment that was ordered. The relay can delay a payload or withhold it, and a node then
-stops with an error that names the relay. The relay cannot reorder, cannot forge a sender, and
+**A node believes the chain about order, and believes nobody else about it.** Each participant and
+the mediator reads the program's transaction history itself. It checks every delivered payload
+against the commitment that was ordered. The relay can delay a payload or withhold it, and a node
+then stops with an error that names the relay. The relay cannot reorder, cannot forge a sender, and
 cannot show two nodes different orders.
 
 **Three mechanisms carry that guarantee.**
@@ -100,7 +101,7 @@ cannot show two nodes different orders.
    root, or a proof that the recipient has no leaf. A withheld envelope cannot pass as "nothing
    addressed here".
 
-### §§2.2 What the approach costs
+### What the approach costs
 
 **The chain publishes which key ordered each sequence.** An observer also sees which keys respond
 to each transaction, so it can count the confirming nodes. Parties never appear, and payloads never
@@ -114,7 +115,7 @@ not an oversight. Piece 2 is where several relays become possible.
 **Every node needs a funded keypair**, and the configuration gains a map from node id to public
 key. That map is a stopgap of the same shape as `--party-map`, and piece 3 replaces both.
 
-### §§2.3 Considered and rejected
+### Considered and rejected
 
 - **The relay reads the chain and reports the order to each node.** Rejected: the relay could then
   lie about the order, so the chain would add a public log and remove no trust.
@@ -142,9 +143,9 @@ key. That map is a stopgap of the same shape as `--party-map`, and piece 3 repla
 
 ---
 
-## §§3. Design
+## Design
 
-### §§3.1 Components
+### Components
 
 | Unit | Where | Owns |
 |---|---|---|
@@ -175,9 +176,9 @@ dyn-compatible, and no caller here needs a trait object.
 of `SequencerHandle`, and `apply_stream` takes `impl Orderer` and any stream of `SequencedMessage`.
 `rg` counts 24 lines calling `mediator::run(` and 8 calling `apply_stream(`, comment lines removed.
 Only one of each is production code. **The design expects every other call site to compile
-unchanged**, and §§4 makes that a gate rather than a hope.
+unchanged**, and the testing section makes that a gate rather than a hope.
 
-### §§3.2 The program
+### The program
 
 ```rust
 #[account]
@@ -218,7 +219,7 @@ account. A second call fails, because the address already holds an account.
 That is what lets each test run and each demo run start from a clean sequence on a validator whose
 ledger persists. There is no instruction that changes `counter.relay`.
 
-### §§3.3 The batch commitment
+### The batch commitment
 
 **One leaf per recipient, sorted by recipient id.** The reserved key `""` holds the batch's
 broadcast envelopes, and no node can own that key: `Topology::parse` rejects an empty participant
@@ -241,7 +242,7 @@ broadcast envelopes, and no node can own that key: `Topology::parse` rejects an 
 `batch.rs` lives in `altcanton-validation` because that crate owns every hash this project computes,
 and because `altcanton-chain` and `altcanton-sync` both need it.
 
-### §§3.4 Data flow: submitting
+### Data flow: submitting
 
 A participant submitting a request, a participant answering the mediator, and the mediator issuing
 a verdict all take this path.
@@ -255,7 +256,7 @@ a verdict all take this path.
 4. It waits for finalized, then reads the assigned sequence from the confirmed transaction's return
    data and returns it to the caller.
 
-### §§3.5 Data flow: reading
+### Data flow: reading
 
 Every participant and the mediator runs this loop.
 
@@ -276,10 +277,10 @@ Every participant and the mediator runs this loop.
    reproduces today's live-only behaviour.
 
 **A restart now recovers what it missed**, as long as the relay still holds the payloads. The chain
-keeps every order, and §§3.7 makes the relay's batches durable. Today a participant that restarts
-loses every sequence ordered while it was down.
+keeps every order, and the error-handling section below makes the relay's batches durable. Today a
+participant that restarts loses every sequence ordered while it was down.
 
-### §§3.6 Configuration
+### Configuration
 
 Both binaries gain the same flags. `--ordering grpc` is the default, so every existing command line
 behaves as it does today.
@@ -299,13 +300,13 @@ The synchronizer gains two more, because it runs the relay:
 
 **The demo and the tests generate every keypair at start-up and fund them from the local faucet.**
 No key is committed to this repository. A deployment outside the demo funds its own keys, and a
-node whose key holds too little lamports fails its first `order` with the RPC's own error.
+node whose key holds too few lamports fails its first `order` with the RPC's own error.
 
 **In `--ordering solana` the synchronizer runs the relay and the mediator, and starts no in-memory
 sequencer.** The mediator keeps §13's four settings, including the wall-clock backstop: §5A's sixth
 rule drops that clock only when several mediators exist, and this piece still has one.
 
-### §§3.7 Error handling
+### Error handling
 
 | Fault | What happens |
 |---|---|
@@ -313,16 +314,16 @@ rule drops that clock only when several mediators exist, and this piece still ha
 | `Relay.Fetch` answers NotFound, or the relay is unreachable | The reader retries until `--fetch-timeout-ms`, then stops the node. The relay signed a receipt for this root, so the fault is the relay's. |
 | The RPC endpoint is unreachable | The reader retries in the same window. The watermark does not move, and nothing is skipped. |
 | `getSignaturesForAddress` rejects the remembered signature with error -32020 | The node stops. The ledger it remembers is gone, which a validator reset causes. |
-| The `order` transaction expires before it is final | `submit` returns an error, and `SubmitCommands` reports it. The relay keeps the stored batch, which no sequence will ever name. Those orphans are part of what §§6's retention issue must cover. |
+| The `order` transaction expires before it is final | `submit` returns an error, and `SubmitCommands` reports it. The relay keeps the stored batch, which no sequence will ever name. Those orphans are part of what the retention issue below must cover. |
 | A signer the configuration does not name | A delivery with no envelopes, and one WARN. The mediator's deadline counts the sequence, as it counts every sequence today. |
 | The program rejects an `order` | The transaction fails, no sequence is assigned, and the counter does not move. Failed transactions appear in the signature history, and the reader ignores them. |
 
 **The relay writes each batch to `--batch-dir` before it answers `Store`.** A relay that restarts
 would otherwise lose payloads whose roots are already ordered, and every node would then stop at
-that sequence for good. **Nothing prunes that directory in this piece**, and §§6 carries the issue
-that decides a retention rule.
+that sequence for good. **Nothing prunes that directory in this piece**, and the open questions
+carry the issue that decides a retention rule.
 
-### §§3.8 What does not change
+### What does not change
 
 - **`SequencedMessage` keeps its three fields.** §7.1 says no further field is coming, and the
   reader builds the message locally rather than extending the wire.
@@ -335,7 +336,7 @@ that decides a retention rule.
 
 ---
 
-## §§4. Testing
+## Testing
 
 **The gate for the existing suite is that it does not change.** `cargo check --workspace
 --all-targets` exits 0, and the six groups keep their current counts. That is the check that the
@@ -345,16 +346,16 @@ trait really did keep 30 call sites intact.
 with `--reset`, `--bpf-program <address> <so>` and `--ticks-per-slot 8`. Two Docker groups already
 fail when run together, and a validator is one more heavy process.
 
-- **`batch.rs`, unit tests.** One sabotage per path: a changed payload, a changed position, a
-  dropped envelope, a wrong recipient id, a forged absence, and a tree of the wrong leaf count.
-  **Every fixture carries a multi-recipient envelope, a broadcast, a recipient with no envelopes,
-  and non-zero positions.** A fixture whose value equals what a dropped field decodes to proves
-  nothing, which is the lesson of five separate defects recorded in `CLAUDE.md`.
 **`just build-program` builds the program and copies the `.so` into the fixture directory.** No
 other recipe runs it. `just demo-layer3-up` already rewrites the six `.wasm` fixtures on a machine
 that has `rust-src`, and `CLAUDE.md` records how much confusion that causes. A second silent
 fixture rewrite would double it.
 
+- **`batch.rs`, unit tests.** One sabotage per path: a changed payload, a changed position, a
+  dropped envelope, a wrong recipient id, a forged absence, and a tree of the wrong leaf count.
+  **Every fixture carries a multi-recipient envelope, a broadcast, a recipient with no envelopes,
+  and non-zero positions.** A fixture whose value equals what a dropped field decodes to proves
+  nothing, which is the lesson of five separate defects recorded in `CLAUDE.md`.
 - **The program, on LiteSVM 0.16.0**, loading the built `.so` and building instructions with the
   same encoder the production client uses. One test per rule: the counter starts at 0, the return
   value is little-endian, a missing receipt is rejected, a receipt over another root is rejected, a
@@ -365,16 +366,14 @@ fixture rewrite would double it.
   delivery, and a transaction that is confirmed but not yet finalized is not delivered.
 - **An adversarial relay**, in the way `adversarial-guests/` supplies adversarial guests. It
   tampers with a payload, drops an envelope, claims a false absence, and returns another batch.
-  Each must stop the node with the error §§3.7 names.
+  Each must stop the node with the error the error-handling table names.
 - **End to end**: two participants and the mediator on the validator, running the demo's
   transactions to a verdict each.
 
-**Every test is watched failing before the code that makes it pass.** A test for a rule in §§3.2 is
-worth nothing until the rule's absence turns it red.
+**Every test is watched failing before the code that makes it pass.** A test for one of the
+program's four rules is worth nothing until that rule's absence turns it red.
 
----
-
-## §§5. Success criteria
+### What a passing state looks like
 
 1. `just demo-layer3-up solana` runs the demo against a local validator, and every transaction
    draws a verdict. The recipe takes the ordering as a parameter, defaulting to `grpc`, and passes
@@ -387,7 +386,7 @@ worth nothing until the rule's absence turns it red.
 
 ---
 
-## §§6. Open questions and accepted gaps
+## Open questions and accepted gaps
 
 **Three points need the pilot's decision. Nothing is built until they are taken.**
 
@@ -408,9 +407,10 @@ worth nothing until the rule's absence turns it red.
 - **The transport has no TLS and no authentication (§17).** A signed `Fetch` stops a stranger from
   reading another node's envelopes. It does not stop someone who can read the network and replay
   the request.
-- **The relay is trusted for availability**, which is the premise of the guarantee in §§2.1.
+- **The relay is trusted for availability**, which is the premise of the guarantee this approach
+  buys.
 
-**Four facts must be measured before the plan's tasks depend on them.**
+**Six facts must be measured before the plan's tasks depend on them.**
 
 - The finality time on a local validator at `--ticks-per-slot 8`. The estimate is 1.6 s, calculated
   from 32 slots, and nobody has measured it.
@@ -418,10 +418,10 @@ worth nothing until the rule's absence turns it red.
   Their published requirements agree on `solana-instruction ~3.4.0`; no resolve has run.
 - The exact client API that builds an Ed25519SigVerify instruction with a signature made earlier.
 - Whether `anchor build` writes a TypeScript error file that needs Node, in 1.2.0.
-- That `get_instruction_relative(1, …)` returns an error when no instruction follows. §§3.2's
+- That `get_instruction_relative(1, …)` returns an error when no instruction follows. The program's
   fourth rule is built on it, and a rule that never fires is a rule that guards nothing.
-- The API that reports the current stack height, and the constant that means the transaction
-  level. §§3.2's third rule is built on it.
+- The API that reports the current stack height, and the constant that means the transaction level.
+  The program's third rule is built on it.
 
 **The plan should run this in three branches, as 3d ran in four.** The first takes the `Orderer`
 trait and proves the existing suite unchanged. The second takes the program and `batch.rs`, which
@@ -430,10 +430,11 @@ reviewable, and only the third needs a validator.
 
 ---
 
-## §§7. The facts this design rests on
+## The facts this design rests on
 
-Each was read on the date given. §5A asks for exactly this recheck, because its own facts were read
-on 2026-08-24.
+**This section exists because the facts move.** §5A asks for exactly this recheck, because its own
+four facts were read on 2026-08-24 and three of them had changed by 2026-09-11. Each row below
+names what was read and when.
 
 | Fact | Source | Read |
 |---|---|---|
@@ -454,4 +455,5 @@ on 2026-08-24.
 
 **Two claims in this document are inference, not measurement.** The first is that the whole
 transitive dependency tree adds no second major version of hyper, http, rustls or prost; only the
-direct requirements were read. The second is the 1.6 s finality estimate in §§6.
+direct requirements were read. The second is the 1.6 s finality estimate in the open questions
+above.
