@@ -65,8 +65,13 @@ vague line in every task.
   requires: `solana-rpc-client-api` 4.2.2, `solana-transaction-status-client-types` 4.2.2,
   `solana-commitment-config` 3.1.1, `solana-keypair` 3.1.2, `solana-instruction` 3.4.x,
   `solana-pubkey` 4.2.x, `solana-signature` 3.4.x, `solana-transaction` 4.1.x, `solana-signer` 3.x.
-- **The program's own tests use `litesvm` 0.16.0** as a dev-dependency. LiteSVM 0.16.0 and
-  `solana-rpc-client` 4.2.2 both require `solana-instruction ~3.4.0`, so one graph holds both.
+- **The program's own tests use `litesvm` 0.16.0** as a dev-dependency. It shares the client's
+  release train: both take `solana-keypair` 3.1.x, `solana-signer` 3.x, `solana-signature` 3.4.x,
+  `solana-message` 4.2.x and `solana-transaction` 4.1.x, so one version of each serves both. Read
+  from their crates.io dependency listings on 2026-09-12.
+- **The workspace does not take `solana-sdk` 5.0.0.** The SDK is a separate release train from
+  Agave's client crates, and 5.0.0 requires `solana-message ^5` and `solana-transaction ^5`. The
+  client line and LiteSVM both sit on the 4.x majors of those crates, so the types would not meet.
 - **`tokio` 1.52.3, `tonic` 0.14.6 and `prost` 0.14.4 do not move.**
 - **One chain transaction holds at most 1232 bytes.** The v1 transaction format raises that to
   4096, and this design does not need it.
