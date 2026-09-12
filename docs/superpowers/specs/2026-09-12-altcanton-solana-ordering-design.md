@@ -9,6 +9,11 @@ order against the chain itself rather than believing the process that delivers i
 developer's own machine. The validator runs Agave, the implementation mainnet runs, so the program
 is the one mainnet would run. The network is not: this piece reaches neither devnet nor mainnet.
 
+**"Validator" always means Solana's**: a node that produces blocks and votes on them. Canton Network
+gives the word a different meaning, a participant node with a Canton Coin wallet, and that meaning
+never appears here. This repository also calls its consistency, authorization and conformance
+checks *validators*, and those are functions rather than nodes.
+
 **Every `§N` refers to the 3d design**,
 `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, as it does
 everywhere in this repository. This document names its own sections in prose.
@@ -354,7 +359,7 @@ carry the issue that decides a retention rule.
 --all-targets` exits 0, and the six groups keep their current counts. That is the check that the
 trait really did keep 30 call sites intact.
 
-**A seventh group runs against a validator, and it runs alone.** `solana-test-validator` starts
+**A seventh group runs against a local Solana validator, and it runs alone.** `solana-test-validator` starts
 with `--reset`, `--bpf-program <address> <so>` and `--ticks-per-slot 8`. Two Docker groups already
 fail when run together, and a validator is one more heavy process.
 
