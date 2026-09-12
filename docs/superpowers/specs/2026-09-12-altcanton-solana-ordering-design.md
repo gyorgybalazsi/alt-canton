@@ -1,0 +1,564 @@
+# Solana ordering design — the synchronizer's order moves onto a chain
+
+**Goal:** a Solana program assigns every sequence this network uses, and each node verifies that
+order against the chain itself rather than believing the process that delivers its payloads.
+
+**Status:** approved 2026-09-12.
+
+**"The chain" means a Solana cluster**, and in this piece a `solana-test-validator` running on the
+developer's own machine. The validator runs Agave, the implementation mainnet runs, so the program
+is the one mainnet would run. The network is not: this piece reaches neither devnet nor mainnet.
+
+**"Validator" always means Solana's**: a node that produces blocks and votes on them. Canton Network
+gives the word a different meaning, a participant node with a Canton Coin wallet, and that meaning
+never appears here. This repository also calls its consistency, authorization and conformance
+checks *validators*, and those are functions rather than nodes.
+
+**Every `§N` refers to the 3d design**,
+`docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, as it does
+everywhere in this repository. This document names its own sections in prose.
+
+---
+
+## What this piece is, and what it is not
+
+**The end goal has five pieces, and this is the first.** [[alt-canton-endgoal-multidomain]] and §5A
+describe a Canton-Network-style topology of several synchronizers, ordered by Solana. That goal
+decomposes into work that can land one piece at a time:
+
+1. **Solana orders the one existing synchronizer.** This document.
+2. **Several synchronizers**, with a domain id on the wire, contract reassignment, and a causal
+   summary such as vector clocks. `docs/theory/ledger-model-foundations.md` §2 says why that piece
+   needs them and this one does not.
+3. **The topology ledger**, where the party-to-participant map comes from sequenced topology
+   transactions rather than from `--party-map`.
+4. **Conflict detection at order time**, per §5A's seventh rule, which would replace §11's
+   in-memory locks with a nullifier set the program holds.
+5. **Keys and signatures for parties**, which §4 keeps addable and §17 lists as a non-goal.
+
+**This piece builds none of pieces 2 to 5.** It also does not encrypt a payload, does not give a
+party a key, and does not persist a participant's pending state across a restart.
+
+**What it does change.** Today `Sequencer.Submit` assigns a sequence and delivers the payloads in
+one call (`crates/altcanton-sync/src/sequencer.rs:128-198`). A chain can order and it cannot
+deliver, so §5A's first rule requires those two jobs to part. After this piece, a Solana program
+orders a 32-byte commitment, and a relay delivers the payloads that commitment covers.
+
+---
+
+## Constraints
+
+Each line states an exact value. The plan copies this section verbatim, so a vague line here is a
+vague line in every task.
+
+- **The workspace keeps rustc 1.98.1.** `rust-toolchain.toml` does not change. PR #127 moved the
+  pin from 1.97.1 on 2026-09-12 and rebuilt the six `.wasm` fixtures with it, so this piece starts
+  from a tree whose pin and artifacts agree.
+- **The program uses `anchor-lang` 1.2.0**, with `anchor-cli` 1.2.0 installed by
+  `avm install 1.2.0` and recorded as `[toolchain] anchor_version = "1.2.0"` in `Anchor.toml`.
+- **The program compiles with platform-tools v1.57, which is Rust 1.95.0.** The program manifest
+  pins it as `[package.metadata.solana] tools-version = "v1.57"`, and `anchor build` defaults to
+  the same value.
+- **The chain is Agave v4.2.2**, installed from `https://release.anza.xyz/v4.2.2/install`. The
+  macOS asset is `solana-release-aarch64-apple-darwin.tar.bz2`.
+- **The workspace never depends on `anchor-lang` or `anchor-client`.** `anchor-client` 1.2.0
+  requires `solana-rpc-client ^3.0.14`, which is a third release train. This workspace's client
+  pins that same crate to 4.2.2, so the two cannot meet.
+- **The off-chain client uses `solana-client` 4.2.2**, which Solana's own client documentation
+  names. That crate pins `solana-rpc-client` and `solana-rpc-client-api` to exactly 4.2.2, and it
+  requires `solana-commitment-config` ^3.1.1, `solana-keypair` ^3.1.2, `solana-message` 4.2.x,
+  `solana-pubkey` 4.2.x, `solana-signature` 3.4.x, `solana-signer` ^3.0.1, `solana-transaction`
+  4.1.x and `solana-transaction-error` 3.3.x. **The umbrella owns that set**, so nothing here
+  assembles ten crates by hand.
+- **The client tracks the crates Agave pins, not the highest version number.** Agave is what this
+  code talks to, and its manifest is the compatibility statement. Measured on 2026-09-12: Agave
+  v4.2.2, the 4.3.0-rc.1 candidate and `master` all pin the 4.x majors of `solana-message`,
+  `solana-transaction` and `solana-program`. The `solana-sdk` umbrella at 5.0.0 runs on a separate
+  release train and requires the 5.x majors, which no published client or LiteSVM accepts.
+- **The program's own tests use `litesvm` 0.16.0** as a dev-dependency. It shares the client's
+  release train: both take `solana-keypair` 3.1.x, `solana-signer` 3.x, `solana-signature` 3.4.x,
+  `solana-message` 4.2.x and `solana-transaction` 4.1.x, so one version of each serves both. Read
+  from their crates.io dependency listings on 2026-09-12.
+- **The workspace does not take `solana-sdk` 5.0.0.** The SDK is a separate release train from
+  Agave's client crates, and 5.0.0 requires `solana-message ^5` and `solana-transaction ^5`. The
+  client line and LiteSVM both sit on the 4.x majors of those crates, so the types would not meet.
+- **`tokio` 1.52.3, `tonic` 0.14.6 and `prost` 0.14.4 do not move.**
+- **One chain transaction holds at most 1232 bytes.** The v1 transaction format raises that to
+  4096, and this design does not need it.
+- **The commitment level is finalized, and it is not configurable.** The rejected alternatives
+  below record why.
+- **The chain reader polls every 400 ms**, which is one slot at the default tick rate, and
+  `--poll-interval-ms` overrides it. A reader with no interval is a loop with no rate, which the
+  first draft of this document left unsaid.
+- **The program's address is a constant**, written with `declare_id!` and repeated nowhere else.
+  A test and the demo preload the program at that address with `--bpf-program`, so no deploy
+  keypair exists and none is committed.
+- **The built `.so` is a committed fixture**, at
+  `crates/altcanton-chain/tests/fixtures/altcanton_ordering.so`, as the six `.wasm` fixtures are.
+- **Node and Yarn are not used.** They are needed for `anchor init` and for TypeScript test
+  templates, and this piece writes the project files by hand and tests in Rust.
+- **Nothing in `example-contracts/` or `adversarial-guests/` changes**, so the six `.wasm`
+  fixtures keep their bytes.
+
+---
+
+## Approach
+
+### The guarantee this piece buys
+
+**A node believes the chain about order, and believes nobody else about it.** Each participant and
+the mediator reads the program's transaction history itself. It checks every delivered payload
+against the commitment that was ordered. The relay can delay a payload or withhold it, and a node
+then stops with an error that names the relay. The relay cannot reorder, cannot forge a sender, and
+cannot show two nodes different orders.
+
+**Three mechanisms carry that guarantee.**
+
+1. **Each node signs its own `order` transaction.** The chain records the signer, so a Solana
+   signature authenticates the `sender` field that §17 leaves unauthenticated today. This matters
+   in two places that trust `sender` now: `run.rs:147` treats a message as a verdict when the
+   sender equals the mediator, and `mediator.rs:663` credits a response to the participant the
+   sender names.
+2. **The relay proves it holds a batch before that batch can be ordered.** `Relay.Store` returns an
+   ed25519 signature over the commitment. The `order` transaction carries that signature in an
+   Ed25519SigVerify instruction, and the program refuses an `order` without one. A node that cannot
+   fetch an ordered batch therefore knows the relay is at fault, because the relay signed for it.
+3. **A recipient's delivery is proven against the commitment.** The commitment is a Merkle root
+   with one leaf per recipient. The relay returns a recipient's envelopes and the path to that
+   root, or a proof that the recipient has no leaf. A withheld envelope cannot pass as "nothing
+   addressed here".
+
+### What the approach costs
+
+**The chain publishes which key ordered each sequence, and which keys answered it.** Parties never
+appear, and payloads never appear. §19's first point accepted a leak of a different kind: a volume,
+namely how many transactions the network carries. **This one is a graph.** §8 runs a request, then
+the responses, then the verdict, on consecutive sequences, so an observer groups those sequences
+back into ledger transactions. It then reads off who submitted each transaction and how many nodes
+confirmed it. A participant usually maps to one organization, and a key is easy to attach to its
+owner through its funding, its addresses, or a published topology.
+
+**The pilot accepted this on 2026-09-11, and the accept is bounded to a local chain.** The
+constraints put the chain on a local `solana-test-validator`, which nobody observes. The open
+questions carry the same leak as piece 2's first decision, because a public chain makes it real
+and permanent.
+
+**The relay stays trusted for availability.** It can refuse a receipt, which stops a submitter, and
+it can stop serving payloads, which stops every node. That is the premise of the chosen guarantee,
+not an oversight. Piece 2 is where several relays become possible.
+
+**Every node needs a funded keypair**, and the configuration gains a map from node id to public
+key. That map is a stopgap of the same shape as `--party-map`, and piece 3 replaces both.
+
+### Considered and rejected
+
+- **The relay reads the chain and reports the order to each node.** Rejected: the relay could then
+  lie about the order, so the chain would add a public log and remove no trust.
+- **The relay signs every chain transaction, and nodes sign their commitments off-chain.** Rejected:
+  it hides which node is active, but the relay then chooses the order of pending submissions and can
+  censor one submitter. That is the power this piece exists to remove.
+- **The relay co-signs each `order` transaction, instead of issuing a receipt.** Rejected for the
+  same reason in a smaller form: the relay sees the transaction before it is ordered, so it can
+  delay one submitter and let another through. The receipt is issued at store time, so the
+  submitter alone decides when to order.
+- **A configurable commitment level, with confirmed available for speed.** Rejected on 2026-09-12:
+  a confirmed block can roll back, and nothing here undoes a lock, a response or a store write.
+  Test speed comes from `--ticks-per-slot` on the local validator instead, which changes the chain
+  and not the safety rule.
+- **A flat list of leaf hashes instead of a Merkle tree.** Rejected: it needs no proof code, and it
+  tells every member exactly how many recipients each batch has.
+- **The ordering trait and Solana client inside `altcanton-proto`.** Rejected: that crate holds the
+  wire and its codec, and every crate that depends on it would then build an RPC client.
+- **Building the program with `cargo-build-sbf` directly.** Rejected: Solana's own installation
+  documentation recommends avm, and `anchor build` pins the same platform-tools version this
+  design wants.
+- **Testing only on LiteSVM, with no validator.** Rejected: LiteSVM has no RPC and no commitment
+  levels, so the chain reader and the finality gate — the two parts that carry the guarantee —
+  would never run.
+
+---
+
+## Design
+
+### Components
+
+| Unit | Where | Owns |
+|---|---|---|
+| **`altcanton_ordering`** | `solana-programs/ordering/`, new, outside the workspace as `example-contracts/` is | The counter, the receipt check, and the rule that keeps the assigned sequence readable. |
+| **`batch`** | `crates/altcanton-validation/src/batch.rs`, new module | The per-recipient Merkle commitment, its proofs, and the three new domain separators. |
+| **`altcanton-chain`** | `crates/altcanton-chain/`, a new crate | The `Orderer` trait, its implementation for `SequencerClient<Channel>`, the Solana submitter, the chain reader, and the relay client. |
+| **`relay`** | `crates/altcanton-sync/src/relay.rs` and `crates/altcanton-proto/proto/relay.proto`, both new | `Store`, which recomputes the root and returns the receipt, and `Fetch`, which returns a recipient's envelopes and proof. |
+
+**`altcanton-chain` is a new crate because no existing crate can hold it.** The mediator lives in
+`altcanton-sync` and the apply loop lives in `altcanton-participant`. Both need this code. Neither
+can depend on the other, because each already lists the other under `[dev-dependencies]`, and a
+normal dependency would close that cycle.
+
+**The trait keeps every existing call site.**
+
+```rust
+pub trait Orderer {
+    /// The assigned sequence, once the order is final.
+    async fn submit(&self, sender: String, envelopes: Vec<Envelope>) -> Result<u64, OrderError>;
+}
+```
+
+**Callers take `impl Orderer`, never `dyn Orderer`.** A trait with an async method is not
+dyn-compatible, and no caller here needs a trait object.
+
+`altcanton-sync` implements it for `SequencerHandle`, and `altcanton-chain` implements it for
+`SequencerClient<Channel>` and for the Solana client. `mediator::run` takes `impl Orderer` in place
+of `SequencerHandle`, and `apply_stream` takes `impl Orderer` and any stream of `SequencedMessage`.
+`rg` counts 24 lines calling `mediator::run(` and 8 calling `apply_stream(`, comment lines removed.
+Only one of each is production code. **The design expects every other call site to compile
+unchanged**, and the testing section makes that a gate rather than a hope.
+
+### The program
+
+```rust
+#[account]
+pub struct Counter { pub relay: Pubkey, pub next: u64, pub bump: u8 }
+// PDA seeds: [b"counter", relay.as_ref()]
+
+pub fn initialize(ctx: Context<Initialize>, relay: Pubkey) -> Result<()>;
+pub fn order(ctx: Context<Order>, batch_root: [u8; 32]) -> Result<u64>;
+```
+
+**`order` returns the counter's current value and then increments it.** Sequences therefore start
+at 0, exactly as `SequencerHandle`'s `next` does today. Anchor serializes a non-unit return value
+with borsh and passes it to `set_return_data`, so the caller reads 8 little-endian bytes.
+
+**`order` enforces four rules.**
+
+1. **The submitter signs.** Its public key is what a reader maps to a node id.
+2. **The relay's receipt is in the same transaction.** The program reads the instructions sysvar,
+   finds the Ed25519SigVerify instruction, and checks that the verified public key equals
+   `counter.relay` and that the verified message equals `batch_root`. **The program compares those
+   bytes itself.** The precompile proves only that some signature verified, and a check that
+   trusts its presence alone accepts a signature over anything.
+3. **`order` runs at the transaction level, never through CPI.** A calling program could otherwise
+   set return data after `order` returned.
+4. **No instruction follows `order`.** The runtime keeps only the most recent return data, so a
+   later instruction can erase the assigned sequence. The program requires
+   `get_instruction_relative(1, …)` to fail, which is how it learns that nothing follows.
+
+**Rules 3 and 4 exist because a lost sequence is unrecoverable.** A reader that cannot read the
+sequence sees a gap it can never fill, and `check_watermark` then stops the node
+(`altcanton-view/src/pipeline.rs:340-362`).
+
+**The synchronizer calls `initialize` at start-up when the counter does not exist**, paying with
+its relay keypair. It is the one process that holds that key, so no other node can create the
+account. A second call fails, because the address already holds an account.
+
+**The PDA's seeds include the relay key**, so a new relay key gives a fresh counter starting at 0.
+That is what lets each test run and each demo run start from a clean sequence on a validator whose
+ledger persists. There is no instruction that changes `counter.relay`.
+
+### The batch commitment
+
+**One leaf per recipient, sorted by recipient id.** The reserved key `""` holds the batch's
+broadcast envelopes, and no node can own that key: `Topology::parse` rejects an empty participant
+(`crates/altcanton-model/src/topology.rs:49-56`).
+
+- **A leaf's body** holds the recipient id, then, for each envelope addressed to it in batch order,
+  the envelope's position in the batch, its full recipient list, and its payload. The position is
+  what lets a node rebuild `SequencedMessage.envelopes` in the batch's own order. The recipient
+  list is what a recipient sees today, so the leaf commits to exactly what is delivered.
+- **The tree** hashes pairs of children. **The root commits to the leaf count** as well as the
+  tree, which is what stops a forged tree of a different shape hashing alike.
+- **Three new domain separators** join the seven in `hash.rs`: `altcanton-batch-leaf-v1`,
+  `altcanton-batch-node-v1` and `altcanton-batch-v1`. Each must pass
+  `no_domain_separator_is_a_prefix_of_another`, and each goes through `canon`'s length-prefixed
+  writer, as every hash in this project does.
+- **An absence proof** is the inclusion proof of two adjacent leaves whose ids bracket the queried
+  id, or of the first or last leaf at a boundary. Both leaves carry the same leaf count, which is
+  what makes them provably adjacent.
+
+`batch.rs` lives in `altcanton-validation` because that crate owns every hash this project computes,
+and because `altcanton-chain` and `altcanton-sync` both need it.
+
+### Data flow: submitting
+
+A participant submitting a request, a participant answering the mediator, and the mediator issuing
+a verdict all take this path.
+
+1. The node builds its envelopes exactly as it does today, and computes the batch root itself.
+2. It calls `Relay.Store` with the envelopes. The relay recomputes the root, writes the batch, and
+   returns the root with an ed25519 signature over it. **The node checks that the returned root
+   equals its own**, and stops with an error when it does not.
+3. It builds a transaction holding the Ed25519SigVerify instruction and `order(batch_root)`, in
+   that order, signs it with its own keypair, and sends it.
+4. It waits for finalized, then reads the assigned sequence from the confirmed transaction's return
+   data and returns it to the caller.
+
+### Data flow: reading
+
+Every participant and the mediator runs this loop.
+
+1. The reader pages `getSignaturesForAddress` on the counter PDA at finalized, from the last
+   signature it processed, and calls `getTransaction` for each result.
+2. For each successful `order`, it reads the sequence from the return data, the batch root from the
+   instruction data, and the submitter from the instruction's signer account. **It orders the
+   results by that sequence, never by their position in the list**, because the RPC documentation
+   does not define the order within a slot.
+3. **A signer the configuration does not name** produces a delivery with no envelopes, whose
+   `sender` is the public key in base58. §5A's ninth rule keeps a recipient identifier opaque, and
+   nothing parses this one either.
+4. **A signer it does name** leads to `Relay.Fetch`, signed with the node's own key. The reader
+   checks the returned envelopes and proof against the root that was ordered, then builds
+   `SequencedMessage { sequence, sender, envelopes }` and hands it to the pipeline that exists.
+5. **Where the reader starts.** A participant with a persisted store resumes at its watermark. A
+   participant with a fresh store, and the mediator, start at the counter's current value, which
+   reproduces today's live-only behaviour.
+
+**A restart now recovers what it missed**, as long as the relay still holds the payloads. The chain
+keeps every order, and the error-handling section below makes the relay's batches durable. Today a
+participant that restarts loses every sequence ordered while it was down.
+
+### Configuration
+
+Both binaries gain the same flags. `--ordering grpc` is the default, so every existing command line
+behaves as it does today.
+
+- `--ordering grpc|solana`
+- `--rpc-url <url>` — the chain's JSON-RPC endpoint.
+- `--relay <uri>` — the relay's gRPC endpoint.
+- `--keypair <path>` — this node's Solana keypair.
+- `--member-keys <id=pubkey,...>` — the node-id-to-key map every reader uses.
+- `--fetch-timeout-ms <n>` — how long a reader retries a fetch before it stops. Default 30000.
+- `--poll-interval-ms <n>` — how often the reader pages the signature history. Default 400.
+
+The synchronizer gains two more, because it runs the relay:
+
+- `--relay-keypair <path>` — the key the receipts are signed with, and the key the counter PDA is
+  derived from.
+- `--batch-dir <path>` — where the relay writes batches.
+
+**The demo and the tests generate every keypair at start-up and fund them from the local faucet.**
+No key is committed to this repository. A deployment outside the demo funds its own keys, and a
+node whose key holds too few lamports fails its first `order` with the RPC's own error.
+
+**In `--ordering solana` the synchronizer runs the relay and the mediator, and starts no in-memory
+sequencer.** The mediator keeps §13's four settings, including the wall-clock backstop: §5A's sixth
+rule drops that clock only when several mediators exist, and this piece still has one.
+
+### Error handling
+
+| Fault | What happens |
+|---|---|
+| A delivery fails its proof, or the relay returns another batch | The node stops with an ERROR naming the sequence, the root and the relay, and exits non-zero. The relay lied, and applying anything further would apply what the chain never ordered. |
+| `Relay.Fetch` answers NotFound, or the relay is unreachable | The reader retries until `--fetch-timeout-ms`, then stops the node. The relay signed a receipt for this root, so the fault is the relay's. |
+| The RPC endpoint is unreachable | The reader retries in the same window. The watermark does not move, and nothing is skipped. |
+| `getSignaturesForAddress` rejects the remembered signature with error -32020 | The node stops. The ledger it remembers is gone, which a validator reset causes. |
+| The `order` transaction expires before it is final | `submit` returns an error, and `SubmitCommands` reports it. The relay keeps the stored batch, which no sequence will ever name. Those orphans are part of what issue #128 must cover, because no sequence will ever name them. |
+| A signer the configuration does not name | A delivery with no envelopes, and one WARN. The mediator's deadline counts the sequence, as it counts every sequence today. |
+| The program rejects an `order` | The transaction fails, no sequence is assigned, and the counter does not move. Failed transactions appear in the signature history, and the reader ignores them. |
+
+**The relay writes each batch to `--batch-dir` before it answers `Store`.** A relay that restarts
+would otherwise lose payloads whose roots are already ordered, and every node would then stop at
+that sequence for good. **Nothing prunes that directory in this piece**, which the pilot accepted on
+2026-09-12, and issue #128 carries the retention rule.
+
+### What does not change
+
+- **`SequencedMessage` keeps its three fields.** §7.1 says no further field is coming, and the
+  reader builds the message locally rather than extending the wire.
+- **The apply loop, the mediator's aggregation, the view tree, the confirmation codec and the
+  store's schema are untouched.**
+- **`check_watermark` keeps its meaning**, because every node still sees every sequence, and a
+  sequence with nothing addressed to it still advances the watermark.
+- **§19's first point stands.** Its reasoning was that a chain publishes the transaction count
+  regardless, and this piece is that chain.
+
+---
+
+## Testing
+
+**The gate for the existing suite is that it does not change.** `cargo check --workspace
+--all-targets` exits 0, and the six groups keep their current counts. That is the check that the
+trait really did keep 30 call sites intact.
+
+**A seventh group runs against a local Solana validator, and it runs alone.** `solana-test-validator` starts
+with `--reset`, `--bpf-program <address> <so>` and `--ticks-per-slot 8`. Two Docker groups already
+fail when run together, and a validator is one more heavy process.
+
+**`just build-program` builds the program and copies the `.so` into the fixture directory.** No
+other recipe runs it. `just demo-layer3-up` already rewrites the six `.wasm` fixtures on a machine
+that has `rust-src`, and `CLAUDE.md` records how much confusion that causes. A second silent
+fixture rewrite would double it.
+
+- **`batch.rs`, unit tests.** One sabotage per path: a changed payload, a changed position, a
+  dropped envelope, a wrong recipient id, a forged absence, and a tree of the wrong leaf count.
+  **Every fixture carries a multi-recipient envelope, a broadcast, a recipient with no envelopes,
+  and non-zero positions.** A fixture whose value equals what a dropped field decodes to proves
+  nothing, which is the lesson of five separate defects recorded in `CLAUDE.md`.
+- **The program, on LiteSVM 0.16.0**, loading the built `.so` and building instructions with the
+  same encoder the production client uses. One test per rule: the counter starts at 0, the return
+  value is little-endian, a missing receipt is rejected, a receipt over another root is rejected, a
+  receipt by another key is rejected, a call through CPI is rejected, and an `order` followed by
+  another instruction is rejected.
+- **The reader and the finality gate, against the validator.** A reconnect replays without a gap,
+  several orders in one slot are applied in counter order, an unknown signer yields an empty
+  delivery, and a transaction that is confirmed but not yet finalized is not delivered.
+- **An adversarial relay**, in the way `adversarial-guests/` supplies adversarial guests. It
+  tampers with a payload, drops an envelope, claims a false absence, and returns another batch.
+  Each must stop the node with the error the error-handling table names.
+- **End to end**: two participants and the mediator on the validator, running the demo's
+  transactions to a verdict each.
+
+**Every test is watched failing before the code that makes it pass.** A test for one of the
+program's four rules is worth nothing until that rule's absence turns it red.
+
+### What a passing state looks like
+
+1. `just demo-layer3-up solana` runs the demo against a local validator, and every transaction
+   draws a verdict. The recipe takes the ordering as a parameter, defaulting to `grpc`, and passes
+   it to the example as `--ordering`.
+2. Each participant's applied sequences match the counter's own order.
+3. The six existing groups keep their test counts, and `cargo check --workspace --all-targets`
+   exits 0.
+4. An adversarial relay cannot make a node apply anything, and it always stops the node.
+5. `just lint` exits 0 at its seven pre-existing warning locations, and no others.
+
+---
+
+## Open questions and accepted gaps
+
+**Piece 2 must decide the submitter graph before it puts an ordering account on a public chain.**
+On a local validator the leak costs nothing, and that is the only chain this piece allows. A public
+chain records, for ever, which pseudonym submitted each transaction and how many answered it.
+
+**Three properties cannot all hold at once, and this design took the first and the third.**
+
+1. A public chain decides the order.
+2. Observers cannot link submissions to a submitter.
+3. The relay takes no part in ordering.
+
+A fresh key per order buys the second property, and then somebody must pay that key's fees. If the
+relay pays, it signs, and a relay that signs can delay one submitter: the third property goes.
+**The mitigation that keeps all three in reach is to move sender authentication off the chain**,
+into a signature inside the delivered message, checked against `--member-keys`. The chain key is
+then a throwaway, and only the fee payer decides how much unlinkability survives.
+
+**Nothing in this piece forecloses that.** The wire does not change, §4 keeps signatures additive,
+and the `Orderer` trait is where a different submission path would sit.
+
+**Three points needed the pilot's decision, and the pilot took all three on 2026-09-12, as
+proposed.** Each is recorded below with what it accepts.
+
+1. **The relay persists batches to `--batch-dir`, and nothing prunes them.** I chose persistence
+   while writing this document, because an in-memory relay that restarts stops the whole network at
+   the next sequence. Pruning needs a retention rule, and a node offline longer than the retention
+   window cannot recover. **Accepted by the pilot, 2026-09-12: the directory grows in this piece,
+   and issue #128 carries the rule.** That issue must answer three things — how long a batch is
+   kept, whether the window is measured in time or in sequences, and what a node does when it asks
+   for a batch that was pruned. Today it retries to its timeout and then stops, which it cannot
+   tell apart from a relay that is lying.
+2. **`initialize` has no authority and no update path.** The first caller sets `counter.relay`, and
+   a new relay key means a new counter that starts at 0. **Accepted by the pilot, 2026-09-12.**
+   Rotating that key silently starts a second sequence space, and nodes pointed at the two counters
+   would disagree about everything with no error anywhere. The accept holds because the property is
+   also what gives each test run a clean sequence, and because piece 2 rewrites this account when
+   several relays arrive. A production deployment needs the authority and the update path first.
+3. **The `--member-keys` map is a second static map beside `--party-map`.** Two processes configure
+   both, and nothing compares them, which is the same weakness §20 already records for the party
+   map and the mediator's identifier. **Accepted by the pilot, 2026-09-12**, on the ground that only
+   the topology ledger closes it. A wrong row either misattributes a sender or makes a node skip a
+   member's sequences as an unknown signer. A start-up cross-check catches some mismatches and not
+   the ones that matter, which is the argument §19's fourteenth point already made.
+
+**Eight decisions were mine, taken while writing. The pilot has taken none of them.** Each names
+its alternative, so none reads as settled.
+
+1. **The project keeps two ordering paths.** `--ordering grpc` stays the default, and the in-memory
+   sequencer stays beside the chain. The alternative is to replace it, leaving one path.
+   **Proposed: keep both**, because the six existing groups then run without a validator. Piece 2
+   revisits it.
+2. **The reader polls, and never subscribes.** The alternative is `logsSubscribe` for latency, with
+   paging as the repair path after a disconnect. **Proposed: poll in this piece.** A subscription
+   cannot replay, so the paging path has to exist either way.
+3. **Every fault stops the node.** The alternative is to retry without limit and stay up.
+   **Proposed: stop.** A node that continues past a lie applies what the chain never ordered. Issue
+   #61's complaint, that a stopping participant exits like an orderly shutdown, applies unchanged.
+4. **`--fetch-timeout-ms` defaults to 30000.** Nothing measured that number. **Proposed: keep it as
+   a starting value**, and let the plan measure a real fetch against the validator.
+5. **The counter's address derives from the relay's key.** A new relay key therefore starts a fresh
+   sequence space at 0. That is what test isolation wants and what a production network must never
+   do by accident. The alternative is a fixed address with an update instruction. **Proposed: keep
+   it for this piece**, beside open question 2.
+6. **The relay runs inside the synchronizer process.** The alternative is its own binary.
+   **Proposed: keep one process**, and expect piece 2 to split it, because several relays are that
+   piece's point.
+7. **The built `.so` is committed as a fixture.** The alternative is to build it during the test
+   run. **Proposed: keep it, conditional on the reproducibility measurement below.** The six
+   `.wasm` fixtures depend on the absolute build path, which is issue #30, and an `.so` that
+   behaves the same way would dirty every developer's tree.
+8. **`Orderer` carries only `submit`.** Reading sits outside the trait, so each caller wires its own
+   stream. The alternative is a trait with both halves. **Proposed: keep one method**, because the
+   two implementations differ in shape on the reading side and nothing yet needs them uniform.
+
+**Two limits are inherited rather than introduced.**
+
+- **The transport has no TLS and no authentication (§17).** A signed `Fetch` stops a stranger from
+  reading another node's envelopes. It does not stop someone who can read the network and replay
+  the request.
+- **The relay is trusted for availability**, which is the premise of the guarantee this approach
+  buys.
+
+**Six facts must be measured before the plan's tasks depend on them.**
+
+- The finality time on a local validator at `--ticks-per-slot 8`. The estimate is 1.6 s, calculated
+  from 32 slots, and nobody has measured it.
+- The resolve of `solana-client` 4.2.2 and `litesvm` 0.16.0 against this workspace's lockfile. Their
+  published requirements share a release train, and no resolve has run.
+- **The release trains, rechecked on the day the plan starts.** On 2026-09-12 the stable client was
+  4.2.2 and 4.3.0-rc.1 was in flight, so the stable line may have moved by then. Agave's manifest
+  decides, as the constraints say, and this repository bumps a pinned version deliberately rather
+  than as a side effect.
+- The exact client API that builds an Ed25519SigVerify instruction with a signature made earlier.
+- Whether `anchor build` writes a TypeScript error file that needs Node, in 1.2.0.
+- That `get_instruction_relative(1, …)` returns an error when no instruction follows. The program's
+  fourth rule is built on it, and a rule that never fires is a rule that guards nothing.
+- The API that reports the current stack height, and the constant that means the transaction level.
+  The program's third rule is built on it.
+- **Whether an Anchor build of this program is byte-reproducible on this machine.** The six `.wasm`
+  fixtures are not, because they depend on the absolute build path, which issue #30 carries. An
+  `.so` with the same property would dirty every tree that builds it, and the constraint that
+  commits it as a fixture would have to change.
+
+**The plan should run this in three branches, as 3d ran in four.** The first takes the `Orderer`
+trait and proves the existing suite unchanged. The second takes the program and `batch.rs`, which
+need no relay. The third takes the relay, the reader and the demo. Each is independently
+reviewable, and only the third needs a validator.
+
+---
+
+## The facts this design rests on
+
+**This section exists because the facts move.** §5A asks for exactly this recheck, because its own
+four facts were read on 2026-08-24 and three of them had changed by 2026-09-11. Each row below
+names what was read and when.
+
+| Fact | Source | Read |
+|---|---|---|
+| A transaction holds at most 1232 bytes; the v1 format raises it to 4096 | solana.com/upgrades/larger-transaction-sizes | 2026-09-11 |
+| Finalized is the only irreversible level, about 32 slots after confirmed | solana.com/docs/rpc | 2026-09-11 |
+| An account subscription sends at most one notification per slot, and no subscription replays after a disconnect | `rpc/src/rpc_subscriptions.rs` at agave v4.2 | 2026-09-11 |
+| `getSignaturesForAddress` pages newest first, and defines no order within a slot | solana.com/docs/rpc/http/getsignaturesforaddress | 2026-09-11 |
+| Agave v4.2.2 ships `solana-release-aarch64-apple-darwin.tar.bz2` | `gh release view v4.2.2 --repo anza-xyz/agave` | 2026-09-11 |
+| `--bpf-program`, `--reset` and `--ticks-per-slot` exist | `validator/src/cli.rs` at agave v4.2.2 | 2026-09-11 |
+| `anchor build` defaults to `--tools-version v1.57` | `cli/src/lib.rs:82` at otter-sec/anchor v1.2.0 | 2026-09-12 |
+| avm resolves only the Anchor version, from `Anchor.toml`, `.anchorversion`, the program manifest, or the global default | `avm/src/resolve.rs` at v1.2.0 | 2026-09-12 |
+| `anchor build` needs no Node; every Node call sits in `init`, gated on the test template | `cli/src/lib.rs` at v1.2.0 | 2026-09-12 |
+| Anchor serializes a non-unit return value with borsh into `set_return_data` | `lang/syn/src/codegen/program/handlers.rs` at v1.2.0 | 2026-09-11 |
+| `anchor-client` 1.2.0 requires `solana-rpc-client ^3.0.14` | crates.io API | 2026-09-11 |
+| Agave pins the 4.x majors of `solana-message`, `solana-transaction` and `solana-program`, at v4.2.2, at 4.3.0-rc.1 and on `master` | agave `Cargo.toml` at v4.2.2 and at `master`; crates.io dependency listing for `solana-rpc-client` 4.3.0-rc.1 | 2026-09-12 |
+| `solana-client` is the crate Solana's Rust client documentation names, and `solana-sdk` 5.0.0 requires the 5.x majors no published client or LiteSVM accepts | solana.com/docs/clients/rust; crates.io dependency listings for `solana-client` 4.2.2, `solana-sdk` 5.0.0 and `litesvm` 0.16.0 | 2026-09-12 |
+| The Ed25519 precompile is `Ed25519SigVerify111111111111111111111111111`, is not callable by CPI, and must be checked by instruction introspection | solana.com/docs/core/programs/precompiles | 2026-09-12 |
+| The instructions sysvar offers `load_current_index_checked`, `load_instruction_at_checked` and `get_instruction_relative` | docs.rs/solana-instructions-sysvar | 2026-09-12 |
+| Solana's installation documentation recommends avm | solana.com/docs/intro/installation/dependencies | 2026-09-12 |
+
+**Two claims in this document are inference, not measurement.** The first is that the whole
+transitive dependency tree adds no second major version of hyper, http, rustls or prost; only the
+direct requirements were read. The second is the 1.6 s finality estimate in the open questions
+above.
