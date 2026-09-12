@@ -51,7 +51,9 @@ orders a 32-byte commitment, and a relay delivers the payloads that commitment c
 Each line states an exact value. The plan copies this section verbatim, so a vague line here is a
 vague line in every task.
 
-- **The workspace keeps rustc 1.97.1.** `rust-toolchain.toml` does not change.
+- **The workspace keeps rustc 1.98.1.** `rust-toolchain.toml` does not change. PR #127 moved the
+  pin from 1.97.1 on 2026-09-12 and rebuilt the six `.wasm` fixtures with it, so this piece starts
+  from a tree whose pin and artifacts agree.
 - **The program uses `anchor-lang` 1.2.0**, with `anchor-cli` 1.2.0 installed by
   `avm install 1.2.0` and recorded as `[toolchain] anchor_version = "1.2.0"` in `Anchor.toml`.
 - **The program compiles with platform-tools v1.57, which is Rust 1.95.0.** The program manifest
