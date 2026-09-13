@@ -2,7 +2,7 @@
 
 **Goal:** make one rust-analyzer references query, as Claude Code runs it, return every reference
 to a symbol that the guest crates use.
-**Status:** proposed
+**Status:** approved 2026-09-13
 
 **Evidence.** Throwaway spikes on 2026-09-13 measured the approach. Most ran on scratch copies of
 `main` at `653ac77`; the proc-macro probe ran on `c503ee1`. Nothing they built is kept. The lint
