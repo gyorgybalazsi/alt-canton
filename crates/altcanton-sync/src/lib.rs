@@ -12,6 +12,6 @@ pub mod service;
 
 pub use config::SyncConfig;
 pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse, Ignored,
-    Verdict, ViewResponse};
+    Verdict, VerdictNotOrdered, ViewResponse};
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;

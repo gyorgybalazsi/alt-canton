@@ -21,6 +21,8 @@ name = "altcanton-sync"
 path = "src/main.rs"
 
 [dev-dependencies]
-tokio = { workspace = true }
+# `test-util` for `start_paused`: the drain test's negative waits must elapse only
+# once every task is idle, whatever the machine's load.
+tokio = { workspace = true, features = ["test-util"] }
 altcanton-participant = { path = "../altcanton-participant" }
 serde_json = { workspace = true }

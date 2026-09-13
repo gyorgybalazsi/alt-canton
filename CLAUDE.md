@@ -116,8 +116,9 @@ back empty.
   including the two that matter: a store URI's embedded credentials being ignored, and its path
   being ignored. An earlier revision used `neo4rs=error` and lost both. The directive applies only
   when `RUST_LOG` is unset, so the variable stays authoritative.
-- **Two lines can reach stderr without being JSON.** A config error leaves `main` through `?` and
-  Rust's `Termination` writes `Error: <Debug>` itself. An unparseable `RUST_LOG` makes
+- **Two lines can reach stderr without being JSON.** A config error, or a synchronizer whose
+  mediator stopped, leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
+  itself. An unparseable `RUST_LOG` makes
   `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd level shows
   neither events nor a machine-readable reason.
 - **A test that captures events sets `set_global_default`, so it gets a file to itself.** That is

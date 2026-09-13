@@ -798,3 +798,379 @@ async fn a_rejected_transactions_notice_carries_its_reason_code() {
     assert_eq!(notice.rejected, Some(ReasonCode::ContractId),
         "the notice must say the transaction was rejected, and under which code");
 }
+
+/// A tree `check_tree` rejects, with a root of its own. `node` varies the core's
+/// seed, which the view hash and so the root hash cover. The threshold edit is the
+/// one `a_malformed_tree_is_rejected_without_waiting_for_a_response` makes.
+fn malformed_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
+    let mut view = one_party_view();
+    view.core[0].node_seed = seed(node);
+    let mut tree = informee_tree(&[view], &[p("alice")]);
+    tree.views[0].threshold += 1;
+    tree
+}
+
+/// A tree `check_tree` accepts, with a root of its own. With no response and the
+/// sequence deadline out of reach, only the wall clock settles it, and its verdict
+/// leaves through `submit_addressed_verdict`.
+fn settling_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
+    let mut view = one_party_view();
+    view.core[0].node_seed = seed(node);
+    informee_tree(&[view], &[p("alice")])
+}
+
+/// The source error every refusing orderer here returns. `Rpc` with a code no other
+/// path produces, so a mediator that replaced the source with a constant of its own
+/// fails the assertion that reads it.
+fn chain_refusal() -> altcanton_chain::OrderError {
+    altcanton_chain::OrderError::Rpc(tonic::Status::aborted("the chain refused this order"))
+}
+
+/// The refusal reached the caller whole.
+fn assert_is_chain_refusal(error: &altcanton_chain::OrderError) {
+    match error {
+        altcanton_chain::OrderError::Rpc(status) =>
+            assert_eq!(status.code(), tonic::Code::Aborted, "{status}"),
+        other => panic!("the orderer's own error must travel, got {other:?}"),
+    }
+}
+
+/// Refuses every batch, the way an orderer does whose chain rejected the transaction.
+#[derive(Clone)]
+struct Refusing;
+
+impl altcanton_chain::Orderer for Refusing {
+    fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        std::future::ready(Err(chain_refusal()))
+    }
+}
+
+/// Records every batch once something polls its order, and never answers, the way
+/// a finality wait looks from a caller that awaits it. **Recorded on the first poll,
+/// not at the call**, so an order that is built and never awaited records nothing.
+#[derive(Clone)]
+struct NeverFinal {
+    handed: mpsc::UnboundedSender<Vec<Envelope>>,
+}
+
+impl altcanton_chain::Orderer for NeverFinal {
+    fn submit(&self, _sender: String, envelopes: Vec<Envelope>)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let handed = self.handed.clone();
+        async move {
+            let _ = handed.send(envelopes);
+            std::future::pending::<Result<u64, altcanton_chain::OrderError>>().await
+        }
+    }
+}
+
+/// **The Solana ordering design's error table: a verdict that fails to order stops
+/// the mediator.** That verdict strands every recipient's locks, so a mediator that
+/// carried on would hide the fault behind ordinary traffic.
+///
+/// **The handle stays alive for the whole test**, so the inbox never closes. A
+/// mediator that returned for that reason would return `Ok`, and the assertion
+/// below reads the error it returns.
+#[tokio::test]
+async fn a_verdict_that_fails_to_order_stops_the_mediator() {
+    let handle = SequencerHandle::spawn(1024);
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let mediator = tokio::spawn(mediator::run(Refusing, cfg, inbox));
+
+    let tree = malformed_tree(1);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
+
+    let stopped = tokio::time::timeout(Duration::from_secs(5), mediator)
+        .await
+        .expect("the mediator must stop once a verdict fails to order")
+        .unwrap();
+    let err = stopped.expect_err("a stop over a failed verdict is an error");
+    assert_eq!(err.root_hash, tree.root_hash, "the error names the stranded root");
+    assert_is_chain_refusal(&err.error);
+}
+
+/// **Decision 9: ordering moves off the mediator's loop.** The first verdict's order
+/// never finishes, and the loop must still reach the second tree and hand its
+/// verdict over. Awaited inline, the first wait holds the loop, and the second
+/// batch never arrives.
+#[tokio::test]
+async fn the_mediator_keeps_its_loop_while_a_verdict_is_ordering() {
+    let handle = SequencerHandle::spawn(1024);
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let (handed, mut batches) = mpsc::unbounded_channel();
+    tokio::spawn(mediator::run(NeverFinal { handed }, cfg, inbox));
+
+    let (first, second) = (malformed_tree(1), malformed_tree(2));
+    assert_ne!(first.root_hash, second.root_hash, "two transactions, not one twice");
+    for tree in [&first, &second] {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_informee_tree_bytes(tree))]).await.unwrap();
+    }
+
+    let mut roots = Vec::new();
+    for _ in 0..2 {
+        let batch = tokio::time::timeout(Duration::from_secs(5), batches.recv())
+            .await
+            .expect("both verdicts are handed over while the first is still ordering")
+            .unwrap();
+        roots.push(decode_verdict_bytes(&batch[0].payload).unwrap().root_hash);
+    }
+    roots.sort();
+    let mut expected = vec![first.root_hash, second.root_hash];
+    expected.sort();
+    assert_eq!(roots, expected);
+}
+
+/// Panics inside the ordering task, the way an orderer with a bug does.
+#[derive(Clone)]
+struct Panicking;
+
+impl altcanton_chain::Orderer for Panicking {
+    // An `async fn` in the impl satisfies the trait's `impl Future + Send`, because
+    // this future holds nothing that is not `Send`. Clippy's `manual_async_fn`
+    // asks for this form over a body that is only an `async` block.
+    async fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
+        -> Result<u64, altcanton_chain::OrderError>
+    {
+        panic!("an orderer with a bug")
+    }
+}
+
+/// Holds every batch until the test adds a permit. The batches released before
+/// `refuse_from` are ordered, and every later one is refused.
+#[derive(Clone)]
+struct Gated {
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+    released: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    refuse_from: usize,
+}
+
+impl altcanton_chain::Orderer for Gated {
+    fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let (permits, released) = (self.permits.clone(), self.released.clone());
+        let refuse_from = self.refuse_from;
+        async move {
+            permits.acquire().await.expect("the test never closes the semaphore").forget();
+            if released.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < refuse_from {
+                Ok(0)
+            } else {
+                Err(chain_refusal())
+            }
+        }
+    }
+}
+
+/// **The same stop, on the path every settled transaction takes.** The tree is well
+/// formed, so it aggregates, and the wall clock settles it as
+/// `a_silent_network_times_out_on_the_wall_clock` does. Its verdict then leaves
+/// through `submit_addressed_verdict`, not `submit_verdict`.
+#[tokio::test]
+async fn a_settled_verdict_that_fails_to_order_stops_the_mediator() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut cfg = test_config();
+    cfg.deadline_backstop_ms = 50;
+    cfg.deadline_offset = u64::MAX;
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let mediator = tokio::spawn(mediator::run(Refusing, cfg, inbox));
+
+    let tree = settling_tree(1);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
+
+    let stopped = tokio::time::timeout(Duration::from_secs(5), mediator)
+        .await
+        .expect("the mediator must stop once a settled verdict fails to order")
+        .unwrap();
+    let err = stopped.expect_err("a stop over a failed verdict is an error");
+    assert_eq!(err.root_hash, tree.root_hash, "the error names the stranded root");
+    assert_is_chain_refusal(&err.error);
+}
+
+/// **Decision 9 on the settled path.** A settled transaction's verdict never
+/// finishes ordering, and the loop must still settle a second transaction and hand
+/// its verdict over. Both leave through `submit_addressed_verdict`, which
+/// `the_mediator_keeps_its_loop_while_a_verdict_is_ordering` never reaches.
+///
+/// **Each batch is checked for two envelopes**: the addressed verdict and the
+/// settlement notice. `submit_verdict` sends one, so a fixture change that routed
+/// these trees through `check_tree`'s rejection would fail here rather than pass
+/// on the other path.
+#[tokio::test]
+async fn the_mediator_keeps_its_loop_while_a_settled_verdict_is_ordering() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut cfg = test_config();
+    cfg.deadline_backstop_ms = 50;
+    cfg.deadline_offset = u64::MAX;
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let (handed, mut batches) = mpsc::unbounded_channel();
+    tokio::spawn(mediator::run(NeverFinal { handed }, cfg, inbox));
+
+    for tree in [settling_tree(1), settling_tree(2)] {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_informee_tree_bytes(&tree))]).await.unwrap();
+        let batch = tokio::time::timeout(Duration::from_secs(5), batches.recv())
+            .await
+            .expect("the clock settles each transaction while an earlier verdict is ordering")
+            .unwrap();
+        assert_eq!(batch.len(), 2, "an addressed verdict and its settlement notice: {batch:?}");
+        assert_eq!(decode_verdict_bytes(&batch[0].payload).unwrap().root_hash, tree.root_hash);
+    }
+}
+
+/// **A panic in an ordering task is raised in the mediator's own task, never read as
+/// a refusal or ignored.** It is a bug, and a mediator that carried on would hide a
+/// verdict that never reached the order.
+#[tokio::test]
+async fn a_panic_while_ordering_a_verdict_is_raised_in_the_mediator() {
+    let handle = SequencerHandle::spawn(1024);
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let mediator = tokio::spawn(mediator::run(Panicking, cfg, inbox));
+
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&malformed_tree(1)))]).await.unwrap();
+
+    let joined = tokio::time::timeout(Duration::from_secs(5), mediator)
+        .await
+        .expect("the panic must end the mediator's task");
+    let err = joined.expect_err("the mediator's task panicked");
+    assert!(err.is_panic(), "{err:?}");
+}
+
+/// **A verdict that orders keeps the mediator running, and every verdict still
+/// ordering when the inbox closes is waited for.** Dropping the handle stops the
+/// sequencer, which closes the inbox.
+///
+/// **Three verdicts, released one at a time: two are ordered and the third is
+/// refused.** The first finishes while the inbox is open, so it joins in the loop's
+/// own arm, and a mediator that stopped on a verdict that ordered fails the first
+/// check. A mediator that returned at the close fails the second. One that waited
+/// for a single task at the close fails the third, because that task was ordered.
+///
+/// **The clock is paused**, so each 200 ms wait elapses only once every task is idle.
+/// A mediator that is going to return has returned by then, whatever the machine's
+/// load.
+#[tokio::test(start_paused = true)]
+async fn verdicts_still_ordering_when_the_inbox_closes_are_all_waited_for() {
+    let handle = SequencerHandle::spawn(1024);
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let gated = Gated {
+        permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        released: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        refuse_from: 2,
+    };
+    let mut mediator = tokio::spawn(mediator::run(gated.clone(), cfg, inbox));
+
+    let trees = [malformed_tree(1), malformed_tree(2), malformed_tree(3)];
+    for tree in &trees {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_informee_tree_bytes(tree))]).await.unwrap();
+    }
+
+    gated.permits.add_permits(1);
+    let after_an_ordered_verdict =
+        tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
+    assert!(after_an_ordered_verdict.is_err(),
+        "the mediator stopped after a verdict that ordered: {after_an_ordered_verdict:?}");
+
+    // The last handle, so the actor's loop ends and the mediator's inbox closes
+    // with two verdicts still waiting for a permit.
+    drop(handle);
+    let at_the_close = tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
+    assert!(at_the_close.is_err(),
+        "the mediator returned while two verdicts were ordering: {at_the_close:?}");
+
+    gated.permits.add_permits(1);
+    let after_one = tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
+    assert!(after_one.is_err(),
+        "the mediator returned with a verdict still ordering: {after_one:?}");
+
+    gated.permits.add_permits(1);
+    let stopped = tokio::time::timeout(Duration::from_secs(5), mediator)
+        .await
+        .expect("the mediator must finish once every verdict has answered")
+        .unwrap();
+    let err = stopped.expect_err("the third verdict was refused, so the stop is an error");
+    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert_is_chain_refusal(&err.error);
+}
+
+/// **A failed verdict stops the mediator at once, whatever else is still ordering.**
+/// Decision 2: the mediator returns the first failure, and dropping its task set
+/// aborts the rest. One verdict is refused while the other never answers, so a
+/// mediator that waited for the rest before returning would wait for ever.
+///
+/// **The inbox stays open**, so the refusal joins in the loop's own arm. The clock is
+/// paused, so the 5 s bound elapses only once every task is idle.
+#[tokio::test(start_paused = true)]
+async fn a_failed_verdict_stops_the_mediator_without_waiting_for_the_rest() {
+    let handle = SequencerHandle::spawn(1024);
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let gated = Gated {
+        permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        released: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        refuse_from: 0,
+    };
+    let mediator = tokio::spawn(mediator::run(gated.clone(), cfg, inbox));
+
+    let trees = [malformed_tree(1), malformed_tree(2)];
+    for tree in &trees {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_informee_tree_bytes(tree))]).await.unwrap();
+    }
+    gated.permits.add_permits(1);
+
+    let stopped = tokio::time::timeout(Duration::from_secs(5), mediator)
+        .await
+        .expect("the mediator must stop on the refusal, not wait for the verdict still ordering")
+        .unwrap();
+    let err = stopped.expect_err("a refused verdict stops the mediator with an error");
+    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert_is_chain_refusal(&err.error);
+}
+
+/// **The same rule after the inbox closes.** The close comes first, so the refusal
+/// joins in the drain after the loop, and a drain that collected every result
+/// before returning would wait for ever on the verdict that never answers.
+#[tokio::test(start_paused = true)]
+async fn a_failed_verdict_after_the_close_stops_the_mediator_without_waiting_for_the_rest() {
+    let handle = SequencerHandle::spawn(1024);
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let gated = Gated {
+        permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        released: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        refuse_from: 0,
+    };
+    let mut mediator = tokio::spawn(mediator::run(gated.clone(), cfg, inbox));
+
+    let trees = [malformed_tree(1), malformed_tree(2)];
+    for tree in &trees {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_informee_tree_bytes(tree))]).await.unwrap();
+    }
+    // The last handle, so the inbox closes with both verdicts waiting for a permit.
+    drop(handle);
+    let at_the_close = tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
+    assert!(at_the_close.is_err(),
+        "the mediator returned while two verdicts were ordering: {at_the_close:?}");
+    gated.permits.add_permits(1);
+
+    let stopped = tokio::time::timeout(Duration::from_secs(5), mediator)
+        .await
+        .expect("the mediator must stop on the refusal, not wait for the verdict still ordering")
+        .unwrap();
+    let err = stopped.expect_err("a refused verdict stops the mediator with an error");
+    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert_is_chain_refusal(&err.error);
+}
