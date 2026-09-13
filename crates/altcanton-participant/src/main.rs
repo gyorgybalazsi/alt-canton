@@ -1,3 +1,4 @@
+use altcanton_chain::Orderer;
 use altcanton_participant::client;
 use altcanton_participant::config::ParticipantConfig;
 use altcanton_participant::run;
@@ -152,8 +153,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .into_inner();
     if let Some(payload) = cfg.submit.clone() {
-        let seq = client::submit(
-            &mut c,
+        let seq = Orderer::submit(
+            &c,
             cfg.id.clone(),
             vec![Envelope::broadcast(payload.into_bytes())],
         )

@@ -95,10 +95,12 @@ async fn participant_client_submit_delivered_over_grpc() {
         .unwrap()
         .into_inner();
 
-    // A participant submits via the participant crate's submit helper — exercises
-    // the participant Submit path over real gRPC (spec §5).
-    let mut pc = participant::connect(addr.clone()).await.unwrap();
-    let seq = participant::submit(&mut pc, "P".into(), vec![Envelope::broadcast(vec![42])])
+    // A participant submits the way the participant crate does, through `Orderer`
+    // on its connected client — exercises the participant Submit path over real
+    // gRPC (spec §5). The trait by its full path: imported, it would capture
+    // `cs.submit(SubmitRequest { .. })` above.
+    let pc = participant::connect(addr.clone()).await.unwrap();
+    let seq = altcanton_chain::Orderer::submit(&pc, "P".into(), vec![Envelope::broadcast(vec![42])])
         .await
         .unwrap();
     assert_eq!(seq, 0);
@@ -108,4 +110,27 @@ async fn participant_client_submit_delivered_over_grpc() {
     assert_eq!(m.sender, "P");
     assert_eq!(m.envelopes.len(), 1);
     assert_eq!(m.envelopes[0].payload, vec![42]);
+}
+
+/// **The service answers a stopped sequencer with `Unavailable`**, where the
+/// handle used to panic. The service is called directly rather than over a socket:
+/// the stopped actor needs a dropped runtime, and a server on that runtime would be
+/// dropped with it.
+#[test]
+fn a_stopped_sequencer_answers_submit_with_unavailable() {
+    use altcanton_proto::Sequencer;
+    let doomed = tokio::runtime::Runtime::new().unwrap();
+    let handle = doomed.block_on(async { SequencerHandle::spawn(8) });
+    drop(doomed);
+    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    let status = rt
+        .block_on(svc.submit(tonic::Request::new(SubmitRequest {
+            sender: "p1".into(),
+            envelopes: vec![Envelope::broadcast(vec![1])],
+        })))
+        .expect_err("a stopped sequencer assigns nothing");
+
+    assert_eq!(status.code(), tonic::Code::Unavailable, "{status}");
 }

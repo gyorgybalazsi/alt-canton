@@ -66,7 +66,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     let mut slow = h.subscribe("slow".into()).await;
     let mut fast = h.subscribe("fast".into()).await;
     for i in 0..10u8 {
-        h.submit("x".into(), vec![Envelope::broadcast(vec![i])]).await;
+        h.submit("x".into(), vec![Envelope::broadcast(vec![i])]).await.unwrap();
         fast.recv().await.unwrap();
     }
     while slow.try_recv().is_ok() {}
@@ -130,7 +130,7 @@ async fn the_sequencer_reports_the_order_it_assigned_and_the_subscriber_it_dropp
     // the only thing it does know.
     let gone = h.subscribe("gone".into()).await;
     drop(gone);
-    h.submit("x".into(), vec![Envelope::broadcast(vec![99])]).await;
+    h.submit("x".into(), vec![Envelope::broadcast(vec![99])]).await.unwrap();
     fast.recv().await.unwrap();
 
     let after = events(&buffer);

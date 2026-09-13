@@ -1,0 +1,19 @@
+[package]
+name = "altcanton-chain"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+altcanton-proto = { path = "../altcanton-proto" }
+thiserror = { workspace = true }
+tonic = { workspace = true }
+
+[dev-dependencies]
+# The integration test orders through a real synchronizer. A dev-dependency cycle is legal, and
+# only an integration test may use it: `altcanton-sync` depends on this crate, so a `--lib` unit
+# test pulling it back in would build two distinct copies of `Orderer`.
+altcanton-sync = { path = "../altcanton-sync" }
+altcanton-model = { path = "../altcanton-model" }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }

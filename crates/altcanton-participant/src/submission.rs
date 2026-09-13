@@ -57,11 +57,11 @@ use altcanton_proto::participant::{
     submission_server::Submission, Arguments, Command as ProtoCommand, Outcome,
     SubmitCommandsRequest, SubmitCommandsResponse,
 };
-use altcanton_proto::{codec, transaction as tx, SequencerClient};
+use altcanton_chain::Orderer;
+use altcanton_proto::{codec, transaction as tx};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
 use std::rc::Rc;
-use tonic::transport::Channel;
 use tonic::{Request, Response};
 use tracing::Instrument;
 
@@ -163,7 +163,7 @@ fn response_of(sequence: u64, root_hash: Hash, verdict_sequence: u64, outcome: A
     }
 }
 
-pub struct SubmissionService {
+pub struct SubmissionService<O> {
     id: String,
     parties: Vec<String>,
     /// §13's party map. The submitter resolves every recipient through it, and
@@ -173,7 +173,8 @@ pub struct SubmissionService {
     mediator: String,
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
-    sequencer: SequencerClient<Channel>,
+    /// Where this node's requests are ordered: the synchronizer today, over gRPC.
+    orderer: O,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
     /// here would keep the channel open for as long as the service lives, and
@@ -181,7 +182,7 @@ pub struct SubmissionService {
     outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
 }
 
-impl SubmissionService {
+impl<O> SubmissionService<O> {
     // Args mirror `SubmissionService`'s fields 1:1; grouping them into a struct
     // isn't worth it. `builder.rs::record_exercise` draws the same line.
     #[allow(clippy::too_many_arguments)]
@@ -192,15 +193,18 @@ impl SubmissionService {
         mediator: String,
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
-        sequencer: SequencerClient<Channel>,
+        orderer: O,
         outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
     ) -> Self {
-        Self { id, parties, party_map, mediator, store, components, sequencer, outcomes }
+        Self { id, parties, party_map, mediator, store, components, orderer, outcomes }
     }
 }
 
 #[tonic::async_trait]
-impl Submission for SubmissionService {
+impl<O> Submission for SubmissionService<O>
+where
+    O: Orderer + Send + Sync + 'static,
+{
     async fn submit_commands(
         &self,
         request: Request<SubmitCommandsRequest>,
@@ -307,10 +311,11 @@ impl Submission for SubmissionService {
             // `resubscribe` starts from the channel's current tail, exactly as
             // `Sender::subscribe` does, so this request sees no earlier outcome.
             let mut rx = self.outcomes.resubscribe();
-            let mut client = self.sequencer.clone();
-            let sequence = crate::client::submit(&mut client, self.id.clone(), envelopes)
+            let sequence = self
+                .orderer
+                .submit(self.id.clone(), envelopes)
                 .await
-                .map_err(|e| Status::unavailable(format!("the sequencer refused it: {e}")))?;
+                .map_err(|e| Status::unavailable(e.to_string()))?;
             tracing::Span::current().record("seq", sequence);
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
             tracing::info!(node = %self.id, seq = sequence, root_hash = %root_hash, "submitted");

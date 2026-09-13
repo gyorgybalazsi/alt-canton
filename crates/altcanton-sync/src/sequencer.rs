@@ -14,6 +14,7 @@
 //! which is the premise issue #62 was filed under. Issue #62 carries the fix, a
 //! non-blocking writer, and now carries the corrected premise too.
 
+use altcanton_chain::{OrderError, Orderer};
 use altcanton_proto::{Envelope, SequencedMessage};
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
@@ -79,13 +80,19 @@ impl SequencerHandle {
 
     /// Submit a batch of addressed envelopes; resolves to the assigned global
     /// sequence number, shared by the whole batch.
-    pub async fn submit(&self, sender: String, envelopes: Vec<Envelope>) -> u64 {
+    ///
+    /// **An error, not a panic, when the actor has stopped.** Both awaits fail for
+    /// that one reason. A runtime shutting down stops the actor, and so does a panic
+    /// inside it. Dropping every handle ends it too, but this call holds a handle, so
+    /// that cause cannot fail a submit. A caller ordering through `Orderer` decides
+    /// what a failed order means; the mediator stops on one.
+    pub async fn submit(&self, sender: String, envelopes: Vec<Envelope>) -> Result<u64, OrderError> {
         let (reply, resp) = oneshot::channel();
         self.cmds
             .send(Command::Submit { sender, envelopes, reply })
             .await
-            .expect("sequencer task alive");
-        resp.await.expect("sequencer task replied")
+            .map_err(|_| OrderError::SequencerStopped)?;
+        resp.await.map_err(|_| OrderError::SequencerStopped)
     }
 
     /// Register a subscriber and return its delivery channel. Returns only
@@ -100,6 +107,17 @@ impl SequencerHandle {
             .expect("sequencer task alive");
         acked.await.expect("sequencer task acked");
         rx
+    }
+}
+
+impl Orderer for SequencerHandle {
+    fn submit(
+        &self,
+        sender: String,
+        envelopes: Vec<Envelope>,
+    ) -> impl Future<Output = Result<u64, OrderError>> + Send {
+        // The inherent method, which path resolution finds before this one.
+        SequencerHandle::submit(self, sender, envelopes)
     }
 }
 

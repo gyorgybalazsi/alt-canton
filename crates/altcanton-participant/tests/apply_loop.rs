@@ -193,12 +193,17 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
     // Three deliveries this node cannot apply. They are submitted straight to
     // the sequencer rather than through the service, because the service only
     // sends things this node can read.
-    let mut raw = client::connect(addr.clone()).await.unwrap();
+    //
+    // **The trait by its full path, never imported.** With `Orderer` in scope,
+    // `submitter.submit(SubmitRequest { .. })` in `a_store_failure_stops_the_loop`
+    // resolves to the trait's `&self` method before the generated client's
+    // `&mut self` one, and stops compiling.
+    let raw = client::connect(addr.clone()).await.unwrap();
     for _ in 0..2 {
-        client::submit(&mut raw, "p2".into(),
+        altcanton_chain::Orderer::submit(&raw, "p2".into(),
             vec![Envelope::to(vec!["p2".into()], vec![0xff])]).await.unwrap();
     }
-    client::submit(&mut raw, "p2".into(),
+    altcanton_chain::Orderer::submit(&raw, "p2".into(),
         vec![Envelope::to(vec!["p1".into()], vec![0xff])]).await.unwrap();
 
     let second = client
@@ -229,6 +234,26 @@ async fn start_participant(
     altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
     tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
 ) {
+    let responder = client::connect(seq_addr.to_string()).await.unwrap();
+    start_participant_responding_through(seq_addr, store, components, responder).await
+}
+
+/// The same participant, with its confirmation responses ordered through
+/// `responder` rather than through the synchronizer. Its client requests still go
+/// to the synchronizer, so a request is sequenced whatever `responder` does.
+/// One body, so the two harnesses cannot drift.
+async fn start_participant_responding_through<O>(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+    responder: O,
+) -> (
+    altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+)
+where
+    O: altcanton_chain::Orderer + Clone + Send + Sync + 'static,
+{
     use altcanton_proto::participant::submission_server::SubmissionServer;
     // Task 3's `Clone` is what makes this possible: one pool, two handles.
     let inner = store.inner.clone();
@@ -241,7 +266,7 @@ async fn start_participant(
     let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     let apply = tokio::spawn(run::apply_stream(
         stream, store, "p1".to_string(), vec![PartyId("alice".into())],
-        "mediator".to_string(), components.clone(), c.clone(), outcomes,
+        "mediator".to_string(), components.clone(), responder, outcomes,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
@@ -657,7 +682,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
                 Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&verdict)),
             ],
         )
-        .await;
+        .await.unwrap();
 
     let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
         .await
@@ -675,4 +700,113 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     // this reads the graph. `active_contract_id`'s own `expect` is the
     // assertion: it fails when the apply loop wrote no create.
     active_contract_id(&reader, "counter", "Counter").await;
+}
+
+/// Records every batch once something polls its order, and never answers, the way
+/// a finality wait looks from a caller that awaits it. **Recorded on the first poll,
+/// not at the call**, so a response that is built and never ordered records nothing.
+#[derive(Clone)]
+struct NeverFinal {
+    handed: tokio::sync::mpsc::UnboundedSender<Vec<Envelope>>,
+}
+
+impl altcanton_chain::Orderer for NeverFinal {
+    fn submit(&self, _sender: String, envelopes: Vec<Envelope>)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let handed = self.handed.clone();
+        async move {
+            let _ = handed.send(envelopes);
+            std::future::pending::<Result<u64, altcanton_chain::OrderError>>().await
+        }
+    }
+}
+
+/// The first informee tree this test's mediator inbox carries: the request the
+/// participant's submission service sequenced.
+async fn next_informee_tree(
+    inbox: &mut tokio::sync::mpsc::Receiver<altcanton_proto::SequencedMessage>,
+) -> altcanton_validation::informee::InformeeTree {
+    while let Some(msg) = inbox.recv().await {
+        for env in &msg.envelopes {
+            if !env.recipients.iter().any(|r| r == "mediator") {
+                continue;
+            }
+            if let Ok(tree) = decode_informee_tree_bytes(&env.payload) {
+                return tree;
+            }
+        }
+    }
+    panic!("the sequencer dropped this subscription before the request arrived");
+}
+
+/// **The Solana ordering design, decision 9: a confirmation response orders off the
+/// apply loop.** This node's response never finishes ordering, and its worker must
+/// still reach the settlement notice sequenced after the request.
+///
+/// **A notice, not a verdict**, because no verdict can be built: the response it
+/// would credit never reaches the inbox. The notice needs only the root, which the
+/// informee tree carries, and `on_settlement_notice` answers a pending request
+/// `Skipped`. Awaited inline, the response's wait holds the worker before it reads
+/// the notice, and the request answers nothing within the minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let (handed, mut batches) = tokio::sync::mpsc::unbounded_channel();
+    let (mut client, _apply) =
+        start_participant_responding_through(&addr, store, components, NeverFinal { handed })
+            .await;
+
+    let mut submitted = tokio::spawn(async move {
+        client
+            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+                act_as: vec!["alice".into()],
+                seed: vec![10u8; 32],
+                commands: vec![create_counter("alice", 0)],
+            })
+            .await
+    });
+    // Watched beside the inbox for the reason `a_notice_before_its_verdict_in_one_batch_still_applies`
+    // gives: a finished handle here is a failed submission, not a slow one.
+    let tree = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            tree = next_informee_tree(&mut inbox) => tree,
+            ended = &mut submitted => panic!("the submission ended before its request was read: {ended:?}"),
+        }
+    })
+    .await
+    .expect("the participant must sequence its request");
+
+    // **The response reached the orderer, checked rather than assumed.** A worker
+    // that built no response would reach the notice below for a reason that has
+    // nothing to do with decision 9, and the test would pass without testing it.
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), batches.recv())
+        .await
+        .expect("the participant must answer its own request")
+        .unwrap();
+    assert_eq!(response.len(), 1, "{response:?}");
+    assert_eq!(response[0].recipients, vec!["mediator".to_string()]);
+
+    let notice = SettlementNotice { root_hash: tree.root_hash, rejected: None };
+    handle
+        .submit("mediator".to_string(),
+            vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))])
+        .await
+        .unwrap();
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
+        .await
+        .expect("the worker must reach the notice while its response is still ordering")
+        .unwrap()
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        resp.outcome,
+        altcanton_proto::participant::Outcome::Skipped as i32,
+        "a notice with no verdict settles the request as skipped: {}",
+        resp.reason
+    );
 }

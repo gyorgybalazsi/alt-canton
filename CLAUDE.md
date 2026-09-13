@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — twelve focused crates rather than one. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — thirteen focused crates rather than one. See Architecture Notes for what each owns.
 - **`neo4rs` with a typed query layer** — Neo4j access goes through the `neo4rs` async driver, wrapped in a typed query layer so callers work with domain types rather than raw Cypher strings and untyped rows. Cypher is confined to that layer.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** Twelve crates, three layers, and a Layer 3 demo
+**Layers 1, 2 and 3 are built and merged.** Thirteen crates, three layers, and a Layer 3 demo
 that runs two participant processes against a real gRPC synchronizer. The payload encoding
 went typed in PRs #48 and #49.
 
@@ -116,8 +116,9 @@ back empty.
   including the two that matter: a store URI's embedded credentials being ignored, and its path
   being ignored. An earlier revision used `neo4rs=error` and lost both. The directive applies only
   when `RUST_LOG` is unset, so the variable stays authoritative.
-- **Two lines can reach stderr without being JSON.** A config error leaves `main` through `?` and
-  Rust's `Termination` writes `Error: <Debug>` itself. An unparseable `RUST_LOG` makes
+- **Two lines can reach stderr without being JSON.** A config error, or a synchronizer whose
+  mediator stopped, leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
+  itself. An unparseable `RUST_LOG` makes
   `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd level shows
   neither events nor a machine-readable reason.
 - **A test that captures events sets `set_global_default`, so it gets a file to itself.** That is
@@ -172,6 +173,11 @@ back empty.
   in, builds two distinct copies of itself. A fake store built against one copy does not satisfy
   the other's trait. An integration test under `tests/`, a separate compilation unit, escapes it.
   `consistency.rs` sets the precedent of a local fake; `locks.rs`'s own `mod tests` follows it.
+- **Never `use altcanton_chain::Orderer;` in a file that calls a generated gRPC client's `submit`
+  on an owned client.** Method syntax finds the trait's `&self` method at the `&` autoref step,
+  before the generated `&mut self` one, and the call fails with E0061. Name the trait by its full
+  path there instead: `altcanton_chain::Orderer::submit(&client, sender, envelopes)`. Measured on
+  `sequencing_grpc.rs` and `apply_loop.rs` while planning the first Solana branch.
 
 ## The measurement discipline that keeps paying
 
@@ -225,7 +231,7 @@ back empty.
 
 ## Architecture Notes
 
-**Workspace layout.** Twelve crates, roughly by layer:
+**Workspace layout.** Thirteen crates, roughly by layer:
 
 | Crate | Owns |
 |---|---|
@@ -237,6 +243,7 @@ back empty.
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
+| `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 

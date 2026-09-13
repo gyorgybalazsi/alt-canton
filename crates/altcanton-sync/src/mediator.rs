@@ -5,7 +5,7 @@
 //! rule is what that preserves, and the informee data was always its input.
 
 use crate::config::MediatorConfig;
-use crate::sequencer::SequencerHandle;
+use altcanton_chain::{OrderError, Orderer};
 use altcanton_model::{PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
     decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
@@ -18,6 +18,7 @@ use altcanton_validation::view::Role;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
+use tokio::task::{JoinError, JoinSet};
 
 /// §10's first two checks, run before the mediator waits for any response.
 ///
@@ -552,10 +553,24 @@ fn now_ms() -> u64 {
 /// would let a tree be sequenced and delivered before the mediator was on the
 /// subscriber list. The caller subscribes first and spawns second, which is the
 /// rule `altcanton_participant::run::subscribe` already states.
-pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
-    mut inbox: mpsc::Receiver<SequencedMessage>)
+///
+/// **It returns only when its inbox closes or a verdict fails to order.** The
+/// second is an error naming the root, and the binary exits on it. A failed order
+/// does not prove the verdict went undelivered, but a verdict that never reaches
+/// the order strands every recipient's locks, and a mediator that carried on would
+/// hide that behind ordinary traffic.
+pub async fn run<O>(orderer: O, cfg: MediatorConfig,
+    mut inbox: mpsc::Receiver<SequencedMessage>) -> Result<(), VerdictNotOrdered>
+where
+    O: Orderer + Clone + Send + Sync + 'static,
 {
     let mut live: BTreeMap<Hash, Aggregator> = BTreeMap::new();
+    // **Every verdict orders in a task of its own, and this set holds the tasks.**
+    // An orderer may wait for finality before it answers. Awaited inline, that wait
+    // holds this loop: no inbox is drained, no `on_sequence` runs, no tick is
+    // serviced, the deadlines fire late, and the sequencer drops a subscriber whose
+    // channel fills (§7). The Solana ordering design, decision 9.
+    let mut in_flight: InFlight = JoinSet::new();
     // §13 names four settings and no tick, so the tick derives from the backstop
     // rather than becoming a fifth one a deployment can mis-set. The floor keeps
     // a small backstop from spinning the loop.
@@ -589,7 +604,8 @@ pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
                         // address the tree to this identifier, which is what
                         // makes the filter the right one rather than a mute.
                         if env.recipients.iter().any(|r| r == &cfg.mediator) {
-                            handle_payload(&handle, &cfg, &mut live, &msg, &env.payload).await;
+                            handle_payload(&orderer, &cfg, &mut live, &mut in_flight, &msg,
+                                &env.payload);
                         }
                     }
                 }
@@ -600,8 +616,63 @@ pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
                 let now = now_ms();
                 for agg in live.values_mut() { agg.on_clock(now); }
             }
+            // A verdict that finished ordering. On an empty set `join_next` answers
+            // `None` at once, which fails the pattern, and `select!` then disables this
+            // arm for the call and waits on the other two.
+            Some(joined) = in_flight.join_next() => ordered(joined)?,
         }
-        settle_finished(&handle, &cfg, &mut live).await;
+        settle_finished(&orderer, &cfg, &mut live, &mut in_flight);
+    }
+    // **The inbox closed, and a verdict already handed to the orderer still
+    // counts.** Returning now would drop the set, abort those tasks, and report a
+    // clean stop over a verdict that may be failing.
+    while let Some(joined) = in_flight.join_next().await {
+        ordered(joined)?;
+    }
+    Ok(())
+}
+
+/// The verdicts still ordering. Each task answers for one root.
+type InFlight = JoinSet<Result<(), VerdictNotOrdered>>;
+
+/// A verdict the orderer did not accept, and the root it was for.
+#[derive(Debug, thiserror::Error)]
+#[error("the verdict for root {root_hash} failed to order: {error}")]
+pub struct VerdictNotOrdered {
+    pub root_hash: Hash,
+    #[source]
+    pub error: OrderError,
+}
+
+/// One finished ordering task. A panic inside the task is raised again here
+/// rather than read as a failed order, because it is a bug, not a refusal.
+fn ordered(joined: Result<Result<(), VerdictNotOrdered>, JoinError>)
+    -> Result<(), VerdictNotOrdered>
+{
+    match joined {
+        Ok(result) => result,
+        // **Only a runtime shutdown cancels a task that `run` then joins.** `run`
+        // aborts none itself, and a set it drops is never joined again. The
+        // shutdown cancels the mediator or lets it finish its last poll, and
+        // nothing reads the value either way. `into_panic` would panic here with a
+        // message about the join error, not the verdict.
+        Err(e) if e.is_cancelled() => Ok(()),
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
+/// Order one verdict batch under the mediator's own identifier. The ERROR is
+/// written here, where the root is known, and the loop stops on the value.
+async fn order<O: Orderer>(orderer: O, mediator: String, root_hash: Hash,
+    envelopes: Vec<Envelope>) -> Result<(), VerdictNotOrdered>
+{
+    match orderer.submit(mediator.clone(), envelopes).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::error!(node = %mediator, root_hash = %root_hash, error = %error,
+                "a verdict failed to order; the mediator stops");
+            Err(VerdictNotOrdered { root_hash, error })
+        }
     }
 }
 
@@ -623,8 +694,11 @@ pub async fn run(handle: SequencerHandle, cfg: MediatorConfig,
 /// **A payload that decodes as neither is dropped with one warning.** The caller
 /// hands this only an envelope addressed to the mediator, so the warning names
 /// traffic that was sent here on purpose and arrived unreadable.
-async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
-    live: &mut BTreeMap<Hash, Aggregator>, msg: &SequencedMessage, payload: &[u8])
+fn handle_payload<O>(orderer: &O, cfg: &MediatorConfig,
+    live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight, msg: &SequencedMessage,
+    payload: &[u8])
+where
+    O: Orderer + Clone + Send + Sync + 'static,
 {
     if let Ok(tree) = decode_informee_tree_bytes(payload) {
         // **The live check comes before `check_tree`, and the order is the
@@ -649,8 +723,9 @@ async fn handle_payload(handle: &SequencerHandle, cfg: &MediatorConfig,
                 detail = %rejection.detail, "rejecting a tree");
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
-            submit_verdict(handle, cfg, &Verdict { root_hash: tree.root_hash, approve: false,
-                reason: Some(rejection), counted: Vec::new(), reject_view_hash: None }).await;
+            submit_verdict(orderer, cfg, in_flight, &Verdict { root_hash: tree.root_hash,
+                approve: false, reason: Some(rejection), counted: Vec::new(),
+                reject_view_hash: None });
             return;
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
@@ -718,8 +793,10 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
 /// **One `submit`, whatever the recipient count.** The sequencer assigns one
 /// sequence to a batch, and two recipients reading this verdict at different
 /// sequences would break what §11's watermark means.
-async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig,
+fn submit_addressed_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
     verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
+where
+    O: Orderer + Clone + Send + Sync + 'static,
 {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(),
@@ -762,7 +839,7 @@ async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig
         // did not receive the rejecting view.
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
     })));
-    handle.submit(cfg.mediator.clone(), envelopes).await;
+    in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), verdict.root_hash, envelopes));
 }
 
 /// **The verdict broadcasts, and `handle_payload`'s `check_tree` arm is the only
@@ -772,25 +849,55 @@ async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig
 /// keeps a recipient of a rejected tree from waiting for a verdict addressed by
 /// an informee list the submitter authored and `check_tree` refused. Every
 /// settled aggregation goes out through `submit_addressed_verdict` instead.
-async fn submit_verdict(handle: &SequencerHandle, cfg: &MediatorConfig, verdict: &Verdict) {
+fn submit_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
+    verdict: &Verdict)
+where
+    O: Orderer + Clone + Send + Sync + 'static,
+{
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
-    handle.submit(cfg.mediator.clone(),
-        vec![Envelope::broadcast(encode_verdict_bytes(verdict))]).await;
+    in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), verdict.root_hash,
+        vec![Envelope::broadcast(encode_verdict_bytes(verdict))]));
 }
 
 /// Every aggregation that has settled: its verdict goes out and it stops being
-/// live. Run after both arms of the loop, because a response, a sequence and the
+/// live. Run after every arm of the loop, because a response, a sequence and the
 /// clock each settle one, and a single exit is what keeps the three paths from
 /// each needing their own copy of this.
-async fn settle_finished(handle: &SequencerHandle, cfg: &MediatorConfig,
-    live: &mut BTreeMap<Hash, Aggregator>)
+fn settle_finished<O>(orderer: &O, cfg: &MediatorConfig,
+    live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight)
+where
+    O: Orderer + Clone + Send + Sync + 'static,
 {
     let settled: Vec<Hash> =
         live.iter().filter(|(_, a)| a.verdict().is_some()).map(|(h, _)| *h).collect();
     for root_hash in settled {
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
-        submit_addressed_verdict(handle, cfg, &verdict, agg.recipients()).await;
+        submit_addressed_verdict(orderer, cfg, in_flight, &verdict, agg.recipients());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A cancelled ordering task is not a panic.** A multi-thread runtime
+    /// cancels every task while another worker may still be polling the
+    /// mediator, so `run` can join a cancelled verdict task during shutdown.
+    /// `JoinError::into_panic` panics on a cancellation, with a message about
+    /// the join error rather than the verdict. The task here is aborted rather
+    /// than cancelled by a shutdown, because the `JoinError` is the same and
+    /// the abort is deterministic.
+    #[tokio::test]
+    async fn a_cancelled_ordering_task_is_not_raised_as_a_panic() {
+        let mut in_flight: InFlight = JoinSet::new();
+        in_flight.spawn(std::future::pending());
+        in_flight.abort_all();
+
+        let joined = in_flight.join_next().await.expect("one task was spawned");
+
+        assert!(matches!(&joined, Err(e) if e.is_cancelled()), "{joined:?}");
+        assert!(ordered(joined).is_ok());
     }
 }

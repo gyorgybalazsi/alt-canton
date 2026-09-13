@@ -9,7 +9,7 @@ async fn monotonic_gap_free_and_delivered_equals_assigned() {
 
     let mut assigned = Vec::new();
     for i in 0..5u8 {
-        assigned.push(h.submit("a".into(), vec![Envelope::broadcast(vec![i])]).await);
+        assigned.push(h.submit("a".into(), vec![Envelope::broadcast(vec![i])]).await.unwrap());
     }
     assert_eq!(assigned, vec![0, 1, 2, 3, 4]);
 
@@ -38,7 +38,7 @@ async fn two_subscribers_agree_on_total_order() {
     for i in 0..10u8 {
         let h = h.clone();
         tasks.push(tokio::spawn(async move {
-            h.submit(format!("s{i}"), vec![Envelope::broadcast(vec![i])]).await
+            h.submit(format!("s{i}"), vec![Envelope::broadcast(vec![i])]).await.unwrap()
         }));
     }
     for t in tasks {
@@ -81,7 +81,7 @@ async fn slow_subscriber_dropped_others_proceed() {
     // subscribed); slow fills its 2 slots then is dropped. Fully deterministic
     // because submit().await returns only after the actor has fanned out.
     for i in 0..10u8 {
-        let seq = h.submit("x".into(), vec![Envelope::broadcast(vec![i])]).await; // must not hang
+        let seq = h.submit("x".into(), vec![Envelope::broadcast(vec![i])]).await.unwrap(); // must not hang
         assert_eq!(seq, i as u64);
         let m = fast.recv().await.unwrap();
         assert_eq!(m.sequence, i as u64);
@@ -108,7 +108,7 @@ async fn one_sequence_covers_a_whole_batch() {
             Envelope::to(vec!["a".into()], vec![1]),
             Envelope::to(vec!["a".into()], vec![2]),
         ])
-        .await;
+        .await.unwrap();
 
     let m = a.recv().await.unwrap();
     assert_eq!(m.sequence, seq);
@@ -131,7 +131,7 @@ async fn a_subscriber_receives_only_the_envelopes_addressed_to_it() {
         Envelope::to(vec!["a".into()], vec![0xaa]),
         Envelope::to(vec!["b".into()], vec![0xbb]),
     ])
-    .await;
+    .await.unwrap();
 
     let ma = a.recv().await.unwrap();
     let mb = b.recv().await.unwrap();
@@ -158,7 +158,7 @@ async fn a_subscriber_addressed_nothing_still_receives_the_sequence() {
 
     let seq = h
         .submit("s".into(), vec![Envelope::to(vec!["a".into()], vec![0xaa])])
-        .await;
+        .await.unwrap();
 
     let m = tokio::time::timeout(std::time::Duration::from_secs(5), b.recv())
         .await
@@ -175,11 +175,51 @@ async fn an_empty_recipient_list_reaches_every_subscriber() {
     let mut a = h.subscribe("a".into()).await;
     let mut b = h.subscribe("b".into()).await;
 
-    h.submit("s".into(), vec![Envelope::broadcast(vec![7])]).await;
+    h.submit("s".into(), vec![Envelope::broadcast(vec![7])]).await.unwrap();
 
     for rx in [&mut a, &mut b] {
         let m = rx.recv().await.unwrap();
         assert_eq!(m.envelopes.len(), 1);
         assert_eq!(m.envelopes[0].payload, vec![7]);
     }
+}
+
+/// **An error, not a panic, once the actor is gone.** The mediator orders its
+/// verdicts through this call and stops on a failure, which it can do only if the
+/// failure is a value.
+///
+/// The actor is spawned on a runtime that is then dropped, which drops the task
+/// and the receiver the handle sends to. A runtime cannot be dropped from inside
+/// async code, so this is a plain `#[test]` that builds its own two.
+#[test]
+fn a_submit_to_a_stopped_sequencer_is_an_error() {
+    let doomed = tokio::runtime::Runtime::new().unwrap();
+    let h = doomed.block_on(async { SequencerHandle::spawn(8) });
+    drop(doomed);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    let result = rt.block_on(h.submit("s".into(), vec![Envelope::broadcast(vec![1])]));
+
+    assert!(
+        matches!(result, Err(altcanton_chain::OrderError::SequencerStopped)),
+        "{result:?}"
+    );
+}
+
+/// The trait forwards to the handle. Two calls, so an implementation answering a
+/// constant cannot pass, and a generic function, so the call cannot reach the
+/// inherent method instead.
+#[tokio::test]
+async fn the_handle_orders_through_the_orderer_trait() {
+    async fn order_twice<O: altcanton_chain::Orderer>(o: &O) -> (u64, u64) {
+        let a = o.submit("s".into(), vec![Envelope::broadcast(vec![1])]).await.unwrap();
+        let b = o.submit("s".into(), vec![Envelope::broadcast(vec![2])]).await.unwrap();
+        (a, b)
+    }
+    let h = SequencerHandle::spawn(8);
+    let mut rx = h.subscribe("a".into()).await;
+
+    assert_eq!(order_twice(&h).await, (0, 1));
+    assert_eq!(rx.recv().await.unwrap().envelopes[0].payload, vec![1]);
+    assert_eq!(rx.recv().await.unwrap().envelopes[0].payload, vec![2]);
 }

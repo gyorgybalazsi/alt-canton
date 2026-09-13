@@ -11,6 +11,7 @@
 //! and covers the sequencer and the submission service for the same reason.
 
 use crate::apply::ApplyState;
+use altcanton_chain::Orderer;
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
 use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
@@ -72,21 +73,24 @@ async fn skip(store: &ParticipantStore, id: &str, seq: u64) -> Result<(), String
 /// is a verdict. **`components` are the wasm components §9's check 3
 /// re-interprets against**; `--store-uri` requires at least one, per decision
 /// 4, because a recipient that cannot re-interpret rejects every view it
-/// receives. **`sequencer` is a client of this node's own**, because a
+/// receives. **`orderer` is where this node's own submits go**, because a
 /// confirmation response is a submit like any other.
 // Args are the loop's own inputs, one per collaborator; grouping them into a
 // struct isn't worth it. `builder.rs::record_exercise` draws the same line.
 #[allow(clippy::too_many_arguments)]
-pub async fn apply_stream(
+pub async fn apply_stream<O>(
     mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
     mediator: String,
     components: Vec<(String, std::path::PathBuf)>,
-    sequencer: SequencerClient<Channel>,
+    orderer: O,
     outcomes: tokio::sync::broadcast::Sender<(Hash, u64, ApplyOutcome)>,
-) -> Result<(), BoxError> {
+) -> Result<(), BoxError>
+where
+    O: Orderer + Clone + Send + Sync + 'static,
+{
     let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
 
     // A spawned task does not inherit the current span, so the worker is
@@ -325,20 +329,27 @@ pub async fn apply_stream(
                         // mediator. **Addressed, never broadcast** — the
                         // mediator acts only on an envelope naming it, for the
                         // reason `handle_payload` records.
-                        let mut client = sequencer.clone();
-                        if let Err(e) = crate::client::submit(
-                            &mut client,
-                            id.clone(),
-                            vec![Envelope::to(
-                                vec![mediator.clone()],
-                                encode_confirmation_response_bytes(&response),
-                            )],
-                        )
-                        .await
-                        {
-                            tracing::error!(node = %id, seq = msg.sequence, error = %e,
-                                "the sequencer refused this participant's response");
-                        }
+                        //
+                        // **Handed to a task, never awaited here.** An orderer may
+                        // wait for finality before it answers, and this worker is
+                        // the node's only applier: awaited inline, one response holds
+                        // every later sequence, and the drain loop's queue overruns.
+                        // The Solana ordering design, decision 9.
+                        let orderer = orderer.clone();
+                        let (id, seq) = (id.clone(), msg.sequence);
+                        let envelopes = vec![Envelope::to(
+                            vec![mediator.clone()],
+                            encode_confirmation_response_bytes(&response),
+                        )];
+                        tokio::spawn(
+                            async move {
+                                if let Err(e) = orderer.submit(id.clone(), envelopes).await {
+                                    tracing::error!(node = %id, seq, error = %e,
+                                        "the sequencer refused this participant's response");
+                                }
+                            }
+                            .in_current_span(),
+                        );
                     }
                 }
                 // §7.1's settlement notice, after every verdict in this batch.
