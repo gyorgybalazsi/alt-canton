@@ -12,7 +12,7 @@ the three branches its open questions name.
 **Execution:** relay — five tasks in order. Tasks 2, 3 and 5 consume the task before them, Task 4
 consumes Task 1, and Tasks 2 and 4 both edit `sequencing_grpc.rs`, so no two run together.
 
-**Every code block below was compiled and run, at base `653ac77`, on 2026-09-12.** Two throwaway
+**Every code block below was compiled and run, at base `653ac77`, on 2026-09-12.** Three throwaway
 worktrees carried the measurements, and none of their code was kept.
 
 - **The first spike** wrote the branch, ran the six groups and failed each new test by sabotage.
@@ -20,9 +20,15 @@ worktrees carried the measurements, and none of their code was kept.
 - **Five fresh-context lenses** then read the plan. They returned 44 findings. One of them was a
   literal executor, which applied all five tasks in a clean worktree. Its tree matched the first
   spike line for line, apart from one doc comment the plan itself prescribes.
-- **The second spike** started from that executor's tree and measured every repair. It added six
-  tests, removed a redundant guard, dropped a box that clippy does not ask for, and changed one
-  error text. It failed every new test by sabotage and reran the affected groups.
+- **The second spike** started from that executor's tree and measured every repair. It added three
+  tests and rewrote a fourth, removed a redundant guard, dropped a box that clippy does not ask
+  for, and changed one error text. It failed every new test by sabotage and reran the affected groups.
+
+- **A verify round on 2026-09-13** sent three more fresh lenses, one of them a second literal
+  executor. They returned 20 findings. Five changed test code, and a third spike measured those:
+  a drain test that also pins a verdict ordering while the inbox is open, a settled-path test that
+  settles two transactions, assertions on the source error and on each verdict's path, and test
+  orderers that record a batch only when it is polled. The rest were wording and line numbers.
 
 A block quoted from a spike is marked as measured. Two blocks exist only in intermediate task
 states and are marked "compiled in the replay": Task 2's temporary `expect` in the mediator, and
@@ -35,8 +41,8 @@ spike's repairs change neither block, and every line they do change compiled in 
 
 The design splits the work into three branches and says the first "takes the `Orderer` trait and
 proves the existing suite unchanged". That sentence does not fix the boundary, so this plan draws
-it. **The boundary is the author's decision, taken while the pilot was away, and it waits for the
-pilot's review.**
+it. **The author proposed the boundary, and the pilot took the author's recommendations on
+2026-09-13.**
 
 **In this branch:**
 
@@ -61,8 +67,8 @@ pilot's review.**
 ## Decisions this plan takes
 
 The design leaves these choices open for this branch, or states them in words this plan had to
-read one way. The pilot was away when the plan was written, so each one is the author's. Each
-names its alternative.
+read one way. The author proposed each one with its alternative. **The pilot took the author's
+recommendation for every one on 2026-09-13.**
 
 1. **Decision 9 runs one task per submission, not one serial submitter per loop.** The mediator
    holds its tasks in a `JoinSet` that its `select!` watches; the apply loop spawns each response
@@ -73,16 +79,21 @@ names its alternative.
    against it.
    **What this costs:** any two verdicts may take their sequences in either order, because each
    orders in its own task. The mediator tests run on a current-thread runtime, which runs tasks in
-   the order they were spawned. The binary's multi-thread runtime makes no such promise. No
-   consumer in this branch reads verdict order: `check_watermark` checks that deliveries are
-   contiguous, not how verdicts are ordered. **Branch three must revisit issue #84's shape**, a
+   the order they were spawned. The binary's multi-thread runtime makes no such promise. No test
+   in this branch reads verdict order, and `check_watermark` checks that deliveries are
+   contiguous, not how verdicts are ordered. Participants do read the order of two verdicts for one
+   root, which issue #84's shape produces. **Branch three must revisit issue #84's shape**, a
    reject for a malformed tree followed by a valid tree with the same root. Once an order waits for
    finality, those two verdicts can swap.
-2. **The mediator waits for every verdict still ordering when its inbox closes.** The alternative
-   returns at the close and drops them, which reports a clean stop over a verdict that may be
-   failing. **This assumes every orderer's `submit` resolves.** `SequencerHandle`'s does. Branch
+2. **The mediator waits for every verdict still ordering when its inbox closes, until one fails.**
+   The alternative returns at the close and drops them, which reports a clean stop over a verdict
+   that may be failing. **A failure stops the wait**: the mediator returns that error, and dropping
+   its task set aborts every verdict still ordering. The mediator is stopping, so nothing would read
+   their results. **This assumes every orderer's `submit` resolves.** `SequencerHandle`'s does. Branch
    three's chain orderer must bound its wait, because a submit that hangs after the close keeps the
-   mediator from returning, and the synchronizer then serves with no mediator behind it.
+   mediator from returning, and the synchronizer then serves with no mediator behind it. **It must
+   also treat an aborted submit as possibly landed**, because a chain transaction already sent
+   can still be ordered after its task is dropped.
 3. **`altcanton_participant::client::submit` is deleted.** Every caller now orders through the
    trait, so the helper would be a second copy of the gRPC implementation. Its four remaining
    callers, all tests, call `altcanton_chain::Orderer::submit`.
@@ -92,9 +103,9 @@ names its alternative.
    nothing here changes it.
 5. **"The plan's first task" in the design's Constraints means branch two's plan.** Two
    constraints give that task a job: generating the program's address, and measuring whether the
-   `.so` reproduces. Both concern the program, which arrives in branch two. The alternative reads
-   them as this plan's Task 1, which would put a Solana toolchain into a branch the design says
-   needs no validator.
+   `.so` reproduces. Both concern the program, and the design says "The second takes the program
+   and `batch.rs`". The alternative reads them as this plan's Task 1, which would put the program's
+   toolchain into a branch that builds no program.
 6. **"The six groups keep their current counts" means no existing test is lost.** The groups grow
    by the twelve tests this branch adds. The alternative reading forbids new tests in existing
    groups, which the design's own testing section contradicts, because it asks for a new mediator
@@ -207,10 +218,10 @@ This branch builds no program and generates no address.
   new signature, so it runs red first**: its test is written against Task 4's inline tree and
   watched failing before the fix.
 - **Before any sabotage, stage the task's files with `git add <files>`.** Restore a sabotaged file
-  with `git restore <file>`, which copies it back from the index, a new file included. Never
-  restore with `git checkout -- <file>` or `git checkout HEAD -- <file>`: that returns the file to
-  the previous task's commit and deletes the task's own work. **Rerun the passing command after
-  every restore**, and read the pass.
+  with `git restore <file>`, which copies it back from the index, a new file included.
+  `git checkout -- <file>` reads the index too. **Never restore with `git checkout HEAD -- <file>`**:
+  that reads the previous task's commit and deletes the task's own work. **After the task's last
+  restore, rerun the passing command**, and read the pass.
 - **`just lint` exits 0 at exactly the seven pre-existing warning locations:**
   `altcanton-execution/tests/conformance.rs:110`, `altcanton-view/src/pipeline.rs:61` and `:508`,
   `altcanton-view/tests/e2e_multi_participant.rs:73`, `altcanton-ledger/src/lib.rs:28`, and
@@ -222,7 +233,8 @@ This branch builds no program and generates no address.
   `crates/altcanton-sync/tests/sequencing_grpc.rs` and to
   `crates/altcanton-participant/tests/apply_loop.rs`: the calls at `653ac77`'s
   `sequencing_grpc.rs:53` and `apply_loop.rs:136` then fail. Such a file names the trait by its
-  full path instead. Every test file here does, for consistency.
+  full path instead. Every test file this plan edits does, for consistency. The new
+  `grpc_orderer.rs` imports the trait, which is safe, because it calls no generated `submit`.
 - **`cargo fmt` is not a gate.** Never reformat an existing line. Write a new line in the style of
   the file it joins.
 - **Run the six groups one at a time**, as `CLAUDE.md` lists them. The participant group runs at
@@ -442,8 +454,9 @@ cargo test -p altcanton-chain --test grpc_orderer; echo "exit $?"
 
 Expect `exit 0` and `test result: ok. 2 passed`.
 
-- [ ] **Sabotage it, watch both tests fail.** Replace the `let response … Ok(response.into_inner().sequence)`
-  block in `lib.rs` with a constant answer:
+- [ ] **Sabotage it, watch both tests fail.** First stage the three new files with `git add`.
+  Then replace the `let response … Ok(response.into_inner().sequence)` block in `lib.rs` with a
+  constant answer:
 
 ```rust
             let _ = (&mut client, sender, envelopes, SubmitRequest::default());
@@ -462,8 +475,7 @@ thread 'the_grpc_client_returns_the_sequence_the_synchronizer_delivers' panicked
 test result: FAILED. 0 passed; 2 failed
 ```
 
-Stage the three new files before the sabotage. Restore with
-`git restore crates/altcanton-chain/src/lib.rs`, then rerun and read `2 passed`.
+Restore with `git restore crates/altcanton-chain/src/lib.rs`, then rerun and read `2 passed`.
 
 - [ ] **Run the compile gate.**
 
@@ -746,7 +758,8 @@ cargo test -p altcanton-sync --test sequencer_core --test sequencing_grpc; echo 
      `cargo test -p altcanton-sync --test sequencing_grpc stopped` — separately, because cargo stops
      at the first failing target. Measured, for each: `FAILED`, panicked in
      `crates/altcanton-sync/src/sequencer.rs` at the `expect("sequencer task alive")` line. The spike
-     read `:94:14`, with an import this plan drops above it, so the plan's tree reads `:93:14`.
+     read `:94:14`, and the plan's tree reads `:94:14` too: the spike had one more import and one
+     fewer doc line. Measured by line count in the second literal executor's tree.
   2. **The trait answers a constant.** Replace the impl's body with
      `let _ = (sender, envelopes);` and `async { Ok(0) }`. Run
      `cargo test -p altcanton-sync --test sequencer_core orders_through`. Measured: `left: (0, 0)`,
@@ -764,7 +777,7 @@ cargo test -p altcanton-sync --test sequencer_core --test sequencing_grpc; echo 
 - [ ] **Add the CHANGELOG entry** under `### Changed`, as the first bullet:
 
 ```markdown
-- `SequencerHandle::submit` returns `Result<u64, OrderError>` and implements `Orderer` (`altcanton-sync`). A stopped sequencer task used to panic inside the call; it is now `OrderError::SequencerStopped`, and the gRPC service answers it with `Unavailable`. Only a runtime shutting down, or a panic inside that task, stops it. Every caller unwraps or maps the result.
+- `SequencerHandle::submit` returns `Result<u64, OrderError>` and implements `Orderer` (`altcanton-sync`). A stopped sequencer task used to panic inside the call; it is now `OrderError::SequencerStopped`, and the gRPC service answers it with `Unavailable`. Only a runtime shutting down, or a panic inside that task, can fail a submit. Dropping every handle also stops the task, but a submit holds a handle. Every caller unwraps or maps the result.
 ```
 
 - [ ] **Commit.**
@@ -1061,7 +1074,7 @@ pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse
 ```
 
   **In this branch the reachable exit is the slow-subscriber drop.** A `VerdictNotOrdered` needs
-  `SequencerStopped`, which needs the runtime to stop. A burst larger than the mediator's
+  `SequencerStopped`, which needs the runtime to stop or the actor to panic. A burst larger than the mediator's
   1024-message channel drops the mediator, and the binary then exits with
   `Error: "the mediator's inbox closed"` and status 1. Before this branch it kept serving with a
   dead mediator.
@@ -1071,7 +1084,7 @@ pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse
 
 ```rust
     // Two lines can still reach stderr without being JSON. A config error, or a
-    // mediator that stopped, leaves `main` through `?`, and Rust's `Termination`
+    // mediator that stopped, leaves `main` with an `Err`, and Rust's `Termination`
     // writes `Error: <Debug>` itself.
 ```
 
@@ -1103,6 +1116,31 @@ fn malformed_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
     tree
 }
 
+/// A tree `check_tree` accepts, with a root of its own. With no response and the
+/// sequence deadline out of reach, only the wall clock settles it, and its verdict
+/// leaves through `submit_addressed_verdict`.
+fn settling_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
+    let mut view = one_party_view();
+    view.core[0].node_seed = seed(node);
+    informee_tree(&[view], &[p("alice")])
+}
+
+/// The source error every refusing orderer here returns. `Rpc` with a code no other
+/// path produces, so a mediator that replaced the source with a constant of its own
+/// fails the assertion that reads it.
+fn chain_refusal() -> altcanton_chain::OrderError {
+    altcanton_chain::OrderError::Rpc(tonic::Status::aborted("the chain refused this order"))
+}
+
+/// The refusal reached the caller whole.
+fn assert_is_chain_refusal(error: &altcanton_chain::OrderError) {
+    match error {
+        altcanton_chain::OrderError::Rpc(status) =>
+            assert_eq!(status.code(), tonic::Code::Aborted, "{status}"),
+        other => panic!("the orderer's own error must travel, got {other:?}"),
+    }
+}
+
 /// Refuses every batch, the way an orderer does whose chain rejected the transaction.
 #[derive(Clone)]
 struct Refusing;
@@ -1111,12 +1149,13 @@ impl altcanton_chain::Orderer for Refusing {
     fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
-        std::future::ready(Err(altcanton_chain::OrderError::SequencerStopped))
+        std::future::ready(Err(chain_refusal()))
     }
 }
 
-/// Records every batch it is handed and never answers, the way a finality wait
-/// looks from a caller that awaits it.
+/// Records every batch once something polls its order, and never answers, the way
+/// a finality wait looks from a caller that awaits it. **Recorded on the first poll,
+/// not at the call**, so an order that is built and never awaited records nothing.
 #[derive(Clone)]
 struct NeverFinal {
     handed: mpsc::UnboundedSender<Vec<Envelope>>,
@@ -1126,8 +1165,11 @@ impl altcanton_chain::Orderer for NeverFinal {
     fn submit(&self, _sender: String, envelopes: Vec<Envelope>)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
-        let _ = self.handed.send(envelopes);
-        std::future::pending()
+        let handed = self.handed.clone();
+        async move {
+            let _ = handed.send(envelopes);
+            std::future::pending::<Result<u64, altcanton_chain::OrderError>>().await
+        }
     }
 }
 
@@ -1155,6 +1197,7 @@ async fn a_verdict_that_fails_to_order_stops_the_mediator() {
         .unwrap();
     let err = stopped.expect_err("a stop over a failed verdict is an error");
     assert_eq!(err.root_hash, tree.root_hash, "the error names the stranded root");
+    assert_is_chain_refusal(&err.error);
 }
 
 /// **Decision 9: ordering moves off the mediator's loop.** The first verdict's order
@@ -1205,12 +1248,13 @@ impl altcanton_chain::Orderer for Panicking {
     }
 }
 
-/// Holds every batch until the test adds a permit. The first batch released is
-/// ordered, and every later one is refused.
+/// Holds every batch until the test adds a permit. The batches released before
+/// `refuse_from` are ordered, and every later one is refused.
 #[derive(Clone)]
 struct Gated {
     permits: std::sync::Arc<tokio::sync::Semaphore>,
     released: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    refuse_from: usize,
 }
 
 impl altcanton_chain::Orderer for Gated {
@@ -1218,11 +1262,13 @@ impl altcanton_chain::Orderer for Gated {
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
         let (permits, released) = (self.permits.clone(), self.released.clone());
+        let refuse_from = self.refuse_from;
         async move {
             permits.acquire().await.expect("the test never closes the semaphore").forget();
-            match released.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-                0 => Ok(0),
-                _ => Err(altcanton_chain::OrderError::SequencerStopped),
+            if released.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < refuse_from {
+                Ok(0)
+            } else {
+                Err(chain_refusal())
             }
         }
     }
@@ -1241,7 +1287,7 @@ async fn a_settled_verdict_that_fails_to_order_stops_the_mediator() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     let mediator = tokio::spawn(mediator::run(Refusing, cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = settling_tree(1);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
 
@@ -1251,12 +1297,18 @@ async fn a_settled_verdict_that_fails_to_order_stops_the_mediator() {
         .unwrap();
     let err = stopped.expect_err("a stop over a failed verdict is an error");
     assert_eq!(err.root_hash, tree.root_hash, "the error names the stranded root");
+    assert_is_chain_refusal(&err.error);
 }
 
 /// **Decision 9 on the settled path.** A settled transaction's verdict never
-/// finishes ordering, and the loop must still reach a later tree and hand its
-/// verdict over. `the_mediator_keeps_its_loop_while_a_verdict_is_ordering` stalls
-/// only `submit_verdict`'s path, which this one does not.
+/// finishes ordering, and the loop must still settle a second transaction and hand
+/// its verdict over. Both leave through `submit_addressed_verdict`, which
+/// `the_mediator_keeps_its_loop_while_a_verdict_is_ordering` never reaches.
+///
+/// **Each batch is checked for two envelopes**: the addressed verdict and the
+/// settlement notice. `submit_verdict` sends one, so a fixture change that routed
+/// these trees through `check_tree`'s rejection would fail here rather than pass
+/// on the other path.
 #[tokio::test]
 async fn the_mediator_keeps_its_loop_while_a_settled_verdict_is_ordering() {
     let handle = SequencerHandle::spawn(1024);
@@ -1267,23 +1319,16 @@ async fn the_mediator_keeps_its_loop_while_a_settled_verdict_is_ordering() {
     let (handed, mut batches) = mpsc::unbounded_channel();
     tokio::spawn(mediator::run(NeverFinal { handed }, cfg, inbox));
 
-    let settled = informee_tree(&[one_party_view()], &[p("alice")]);
-    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&settled))]).await.unwrap();
-    let first = tokio::time::timeout(Duration::from_secs(5), batches.recv())
-        .await
-        .expect("the clock settles the transaction and its verdict is handed over")
-        .unwrap();
-    assert_eq!(decode_verdict_bytes(&first[0].payload).unwrap().root_hash, settled.root_hash);
-
-    let later = malformed_tree(2);
-    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&later))]).await.unwrap();
-    let second = tokio::time::timeout(Duration::from_secs(5), batches.recv())
-        .await
-        .expect("the later verdict is handed over while the settled one is still ordering")
-        .unwrap();
-    assert_eq!(decode_verdict_bytes(&second[0].payload).unwrap().root_hash, later.root_hash);
+    for tree in [settling_tree(1), settling_tree(2)] {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+            encode_informee_tree_bytes(&tree))]).await.unwrap();
+        let batch = tokio::time::timeout(Duration::from_secs(5), batches.recv())
+            .await
+            .expect("the clock settles each transaction while an earlier verdict is ordering")
+            .unwrap();
+        assert_eq!(batch.len(), 2, "an addressed verdict and its settlement notice: {batch:?}");
+        assert_eq!(decode_verdict_bytes(&batch[0].payload).unwrap().root_hash, tree.root_hash);
+    }
 }
 
 /// **A panic in an ordering task is raised in the mediator's own task, never read as
@@ -1306,14 +1351,15 @@ async fn a_panic_while_ordering_a_verdict_is_raised_in_the_mediator() {
     assert!(err.is_panic(), "{err:?}");
 }
 
-/// **Every verdict still ordering when the inbox closes is waited for, and a failure
-/// among them is still reported.** Dropping the handle stops the sequencer, which
-/// closes the inbox.
+/// **A verdict that orders keeps the mediator running, and every verdict still
+/// ordering when the inbox closes is waited for.** Dropping the handle stops the
+/// sequencer, which closes the inbox.
 ///
-/// **Two verdicts, released one at a time, and the first one succeeds.** A mediator
-/// that returned at the close fails the first check. One that waited for a single
-/// task and then returned fails the second, because the task it waited for
-/// succeeded.
+/// **Three verdicts, released one at a time: two are ordered and the third is
+/// refused.** The first finishes while the inbox is open, so it joins in the loop's
+/// own arm, and a mediator that stopped on a verdict that ordered fails the first
+/// check. A mediator that returned at the close fails the second. One that waited
+/// for a single task at the close fails the third, because that task was ordered.
 ///
 /// **The clock is paused**, so each 200 ms wait elapses only once every task is idle.
 /// A mediator that is going to return has returned by then, whatever the machine's
@@ -1326,20 +1372,28 @@ async fn verdicts_still_ordering_when_the_inbox_closes_are_all_waited_for() {
     let gated = Gated {
         permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
         released: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        refuse_from: 2,
     };
     let mut mediator = tokio::spawn(mediator::run(gated.clone(), cfg, inbox));
 
-    let (first, second) = (malformed_tree(1), malformed_tree(2));
-    for tree in [&first, &second] {
+    let trees = [malformed_tree(1), malformed_tree(2), malformed_tree(3)];
+    for tree in &trees {
         handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
             encode_informee_tree_bytes(tree))]).await.unwrap();
     }
-    // The last handle, so the actor's loop ends and the mediator's inbox closes
-    // behind the two trees already delivered to it.
-    drop(handle);
 
-    let early = tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
-    assert!(early.is_err(), "the mediator returned while two verdicts were ordering: {early:?}");
+    gated.permits.add_permits(1);
+    let after_an_ordered_verdict =
+        tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
+    assert!(after_an_ordered_verdict.is_err(),
+        "the mediator stopped after a verdict that ordered: {after_an_ordered_verdict:?}");
+
+    // The last handle, so the actor's loop ends and the mediator's inbox closes
+    // with two verdicts still waiting for a permit.
+    drop(handle);
+    let at_the_close = tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
+    assert!(at_the_close.is_err(),
+        "the mediator returned while two verdicts were ordering: {at_the_close:?}");
 
     gated.permits.add_permits(1);
     let after_one = tokio::time::timeout(Duration::from_millis(200), &mut mediator).await;
@@ -1349,10 +1403,11 @@ async fn verdicts_still_ordering_when_the_inbox_closes_are_all_waited_for() {
     gated.permits.add_permits(1);
     let stopped = tokio::time::timeout(Duration::from_secs(5), mediator)
         .await
-        .expect("the mediator must finish once both verdicts have answered")
+        .expect("the mediator must finish once every verdict has answered")
         .unwrap();
-    let err = stopped.expect_err("the second verdict was refused, so the stop is an error");
-    assert!([first.root_hash, second.root_hash].contains(&err.root_hash), "{err:?}");
+    let err = stopped.expect_err("the third verdict was refused, so the stop is an error");
+    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert_is_chain_refusal(&err.error);
 }
 ```
 
@@ -1362,45 +1417,61 @@ async fn verdicts_still_ordering_when_the_inbox_closes_are_all_waited_for() {
 cargo test -p altcanton-sync --test mediator_service; echo "exit $?"
 ```
 
-  Measured: `exit 0` and `22 passed`, which is the file's sixteen tests and these six.
+  Measured: `exit 0` and `22 passed`, which is the file's sixteen tests and these six. The file
+  now reads `tonic::Status` and `tonic::Code` by full path; `tonic` is already a dependency of
+  `altcanton-sync`, and an integration test can use it.
 
-- [ ] **Sabotage each promise, one at a time.** Stage the task's files first, restore
-  `mediator.rs` with `git restore` after each, and rerun the passing command after the last.
+- [ ] **Sabotage each promise, one at a time.** Stage the task's files first. Restore `mediator.rs`
+  with `git restore` after each, and rerun the passing command after the last. Every output below
+  was measured in the third spike, against exactly the tests above.
 
   1. **A settled verdict orders outside the set.** In `submit_addressed_verdict`, replace
      `in_flight.spawn(order(` with `tokio::spawn(order(`. Run
      `cargo test -p altcanton-sync --test mediator_service a_settled_verdict_that_fails`. Measured:
-     `FAILED` after 5.00 s, `the mediator must stop once a settled verdict fails to order:
+     `FAILED` after 5.01 s, `the mediator must stop once a settled verdict fails to order:
      Elapsed(())`. The compile also warns that `in_flight` is unused there.
   2. **The loop ignores a failed order.** Replace the third arm's `=> ordered(joined)?,` with
      `=> { let _ = ordered(joined); }`. Run the same file with the filter `fails_to_order`.
      Measured: both stop tests `FAILED` after 5.01 s, each at its "must stop" expectation.
-  3. **The loop waits inline after `handle_payload`.** Directly after the `handle_payload(...)`
+  3. **The loop stops after a verdict that ordered.** Replace the third arm's `=> ordered(joined)?,`
+     with `=> return ordered(joined),`. It compiles, because the arm's type is `!`. Run with the
+     filter `when_the_inbox_closes`. Measured: `FAILED` at once, at the assertion
+     `the mediator stopped after a verdict that ordered`.
+  4. **The loop waits inline after `handle_payload`.** Directly after the `handle_payload(...)`
      call, add `while let Some(j) = in_flight.join_next().await { ordered(j)?; }`. Run with the
-     filter `keeps_its_loop`. Measured: `the_mediator_keeps_its_loop_while_a_verdict_is_ordering`
-     `FAILED` after 5.00 s; the settled-path test passed, because that path never calls
-     `handle_payload` first.
-  4. **The loop waits inline after `settle_finished`.** Directly after the `settle_finished(...)`
-     call, add the same line. Run with the filter `keeps_its_loop`. Measured: both `keeps_its_loop`
-     tests `FAILED` after 5.06 s.
-  5. **A panic is swallowed.** In `ordered`, replace
+     filter `keeps_its_loop`. Measured: both `keeps_its_loop` tests `FAILED` after 5.06 s. The
+     settled-path test fails too, because its second tree reaches `handle_payload` while the first
+     verdict is still ordering.
+  5. **The loop waits inline after `settle_finished`.** Directly after the `settle_finished(...)`
+     call, add the same line. Run with the filter `keeps_its_loop`. Measured: both tests `FAILED`
+     after 5.06 s.
+  6. **Settled verdicts wait behind one still ordering.** Replace the `settle_finished(...)` call
+     with `if in_flight.is_empty() { settle_finished(&orderer, &cfg, &mut live, &mut in_flight); }`.
+     Run with the filter `keeps_its_loop`. Measured: the settled-path test `FAILED` after 5.06 s,
+     and the other passes, because its verdicts never settle.
+  7. **The source error is replaced.** In `order`, replace
+     `Err(VerdictNotOrdered { root_hash, error })` with
+     `Err(VerdictNotOrdered { root_hash, error: OrderError::SequencerStopped })`. Run the whole file.
+     Measured: `19 passed; 3 failed`. The two stop tests and the drain test each fail at
+     `the orderer's own error must travel, got SequencerStopped`.
+  8. **A panic is swallowed.** In `ordered`, replace
      `Err(e) => std::panic::resume_unwind(e.into_panic()),` with `Err(_) => Ok(()),`. Run with the
-     filter `a_panic_while_ordering`. Measured: `FAILED` after 5.01 s, `the panic must end the
+     filter `a_panic_while_ordering`. Measured: `FAILED` after 5.00 s, `the panic must end the
      mediator's task: Elapsed(())`. The orderer's own panic message prints above it.
-  6. **The loop returns at the close.** Delete the `while let Some(joined) = in_flight.join_next()`
+  9. **The loop returns at the close.** Delete the `while let Some(joined) = in_flight.join_next()`
      loop after the `loop`, keeping `Ok(())`. Run with the filter `when_the_inbox_closes`.
-     Measured three times, failing every time at once: `the mediator returned while two verdicts
-     were ordering: Ok(Ok(Ok(())))`.
-  7. **The loop waits for one task at the close.** Replace `while let Some(joined)` in that drain
-     with `if let Some(joined)`. Run with the filter `when_the_inbox_closes`. Measured three times,
-     failing every time at once: `the mediator returned with a verdict still ordering:
+     Measured: `FAILED` at once, `the mediator returned while two verdicts were ordering:
      Ok(Ok(Ok(())))`.
+  10. **The loop waits for one task at the close.** Replace `while let Some(joined)` in that drain
+      with `if let Some(joined)`. Run with the filter `when_the_inbox_closes`. Measured three
+      times, failing every time at once: `the mediator returned with a verdict still ordering:
+      Ok(Ok(Ok(())))`.
 
 - [ ] **Update `CLAUDE.md:119-122`.** The bullet's first sentence pair becomes:
 
 ```markdown
 - **Two lines can reach stderr without being JSON.** A config error, or a synchronizer whose
-  mediator stopped, leaves `main` through `?`, and Rust's `Termination` writes `Error: <Debug>`
+  mediator stopped, leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
   itself. An unparseable `RUST_LOG` makes
 ```
 
@@ -1546,9 +1617,19 @@ where
   `use altcanton_chain::Orderer;` after `use crate::apply::ApplyState;`. Keep
   `SequencerClient` and `Channel` in the imports: `subscribe` at `:40-49` still uses both.
 
-  The doc sentence "**`sequencer` is a client of this node's own**, because a confirmation response
-  is a submit like any other." becomes "**`orderer` is where this node's own submits go**, because a
-  confirmation response is a submit like any other."
+  The doc sentence about `sequencer` spans two lines:
+
+```rust
+/// receives. **`sequencer` is a client of this node's own**, because a
+/// confirmation response is a submit like any other.
+```
+
+  Those two lines become:
+
+```rust
+/// receives. **`orderer` is where this node's own submits go**, because a
+/// confirmation response is a submit like any other.
+```
 
   The signature at `:80-89` becomes:
 
@@ -1745,8 +1826,9 @@ where
 
 ```rust
 
-/// Records every batch it is handed and never answers, the way a finality wait
-/// looks from a caller that awaits it.
+/// Records every batch once something polls its order, and never answers, the way
+/// a finality wait looks from a caller that awaits it. **Recorded on the first poll,
+/// not at the call**, so a response that is built and never ordered records nothing.
 #[derive(Clone)]
 struct NeverFinal {
     handed: tokio::sync::mpsc::UnboundedSender<Vec<Envelope>>,
@@ -1756,8 +1838,11 @@ impl altcanton_chain::Orderer for NeverFinal {
     fn submit(&self, _sender: String, envelopes: Vec<Envelope>)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
-        let _ = self.handed.send(envelopes);
-        std::future::pending()
+        let handed = self.handed.clone();
+        async move {
+            let _ = handed.send(envelopes);
+            std::future::pending::<Result<u64, altcanton_chain::OrderError>>().await
+        }
     }
 }
 
@@ -1860,11 +1945,12 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
 cargo test -p altcanton-participant --test apply_loop a_response_still_ordering -- --test-threads=1; echo "exit $?"
 ```
 
-  Measured in the second spike, with the Task 5 submit block awaited inline rather than spawned,
-  which is Task 4's behaviour in Task 5's spelling: `FAILED` after 67.43 s, at
+  Measured in the third spike, with the Task 5 submit block awaited inline rather than spawned,
+  which is Task 4's behaviour in Task 5's spelling: `FAILED` after 67.75 s, at
   `the worker must reach the notice while its response is still ordering: Elapsed(())`. The
-  recording assertion before it passes, because the inline submit hands the batch to the orderer
-  before it stalls. That is the failure the fix removes.
+  recording assertion before it passes, because the inline submit polls the order before it
+  stalls, and the orderer records on that first poll. That is the failure the fix removes. The
+  second literal executor reproduced it against Task 4's own inline text, in 72.30 s.
 
 - [ ] **Hand the response to a task** — measured. In `run.rs`, replace the whole
   `if let Err(e) = orderer .submit(…) .await { … }` statement Task 4 wrote with:
@@ -1908,11 +1994,16 @@ cargo test -p altcanton-participant --test apply_loop -- --test-threads=1; echo 
 docker ps
 ```
 
-- [ ] **Sabotage the precondition.** Stage `run.rs` and `apply_loop.rs` first. In the spawned block,
+- [ ] **Sabotage the precondition, twice.** Stage `run.rs` and `apply_loop.rs` first. In the spawned block,
   replace `if let Err(e) = orderer.submit(id.clone(), envelopes).await {` with the two lines
   `let _ = (&orderer, &envelopes);` and `if let Err(e) = Err::<u64, String>(String::new()) {`, so
   the worker builds a response and orders nothing. Run the single-test command. Measured:
-  `FAILED` after 67.23 s, at `the participant must answer its own request: Elapsed(())`.
+  `FAILED` after 67.22 s, at `the participant must answer its own request: Elapsed(())`.
+  **Then sabotage the poll.** Replace the same line with the two lines
+  `let _ = orderer.submit(id.clone(), envelopes);` and
+  `if let Err(e) = Err::<u64, String>(String::new()) {`, so the order is built and never awaited.
+  Measured: `FAILED` after 68.07 s, at the same expectation, because the orderer records only on a
+  poll.
   Restore with `git restore crates/altcanton-participant/src/run.rs`, rerun the single test, and
   check `docker ps`.
 
@@ -1957,6 +2048,10 @@ git commit
   printed no warning. The kill left two Neo4j containers running, and they were removed; run
   `docker ps` after any killed run.
 
+  **The third spike changed test files and one comment only.** It reran the two groups those
+  touch: the workspace group read 525 again, and `apply_loop.rs` passed all 8 of its tests. Its
+  `just lint` showed exactly the seven known locations.
+
   Sum each log with `grep -oE '^test result: ok\. [0-9]+ passed'`. `grep 'test result' <log> |
   grep -v '0 filtered out'` must print nothing for each. Decision 6 says why the counts grow.
 
@@ -1976,7 +2071,8 @@ git commit
 
 ## Accepted gaps
 
-Each gap below is the author's accept, taken while the pilot was away. Each waits for the pilot.
+The author proposed each accept below, and the pilot took the author's recommendations on
+2026-09-13.
 
 1. **`SequencerHandle::submit`'s second failure point has no test.** The reply channel fails when
    the actor drops a command it already received. That happens when the runtime shuts down between
@@ -1984,7 +2080,7 @@ Each gap below is the author's accept, taken while the pilot was away. Each wait
    variant as the first failure point, which `a_submit_to_a_stopped_sequencer_is_an_error` pins, and
    the code before this branch panicked in the same place.
 2. **The mediator's ERROR event on a failed verdict has no event-capture test.** The returned error
-   carries the root and is tested. An event test could share `mediator_service.rs` by using the
+   carries the root and the orderer's own error, and both are tested. An event test could share `mediator_service.rs` by using the
    thread-local `set_default`, as `altcanton-view`'s gate test does. It is not written.
 3. **No binary path has a test.** That covers the synchronizer's new `select!` and its exit on a
    stopped mediator, and the participant's 3a `--submit` path through `Orderer::submit`. No binary
@@ -2035,8 +2131,9 @@ sites hold at `653ac77`. The design did not count `client::submit`'s seven calle
 not delete the helper; this plan does, and the compiler found the seventh.
 
 **Every path the new mediator code adds has a test, and each test was failed by sabotage.** The
-join arm's `Ok(Err)` branch has one per submit path. The `Err(JoinError)` branch has the panic test.
-The drain has one test that fails both a missing drain and a drain that waits for one task.
+join arm's `Ok(Err)` branch has one per submit path, and each reads the orderer's own error. The
+`Ok(Ok)` branch, a missing drain and a drain that waits for one task all fail the drain test. The
+`Err(JoinError)` branch has the panic test. Both submit paths have a loop test that stalls them.
 
 **Execution shape.** Task 2 consumes Task 1's trait. Task 3 consumes Task 2's impl. Task 4 consumes
 Task 1's gRPC impl, and it edits `sequencing_grpc.rs`, which Task 2 also edits. Task 5 consumes Task
