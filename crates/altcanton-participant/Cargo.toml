@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The `Orderer` trait. Every submit this node makes goes through it: a client's
+# request, a confirmation response, and the 3a path's payload.
+altcanton-chain = { path = "../altcanton-chain" }
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-view = { path = "../altcanton-view" }

@@ -95,10 +95,12 @@ async fn participant_client_submit_delivered_over_grpc() {
         .unwrap()
         .into_inner();
 
-    // A participant submits via the participant crate's submit helper — exercises
-    // the participant Submit path over real gRPC (spec §5).
-    let mut pc = participant::connect(addr.clone()).await.unwrap();
-    let seq = participant::submit(&mut pc, "P".into(), vec![Envelope::broadcast(vec![42])])
+    // A participant submits the way the participant crate does, through `Orderer`
+    // on its connected client — exercises the participant Submit path over real
+    // gRPC (spec §5). The trait by its full path: imported, it would capture
+    // `cs.submit(SubmitRequest { .. })` above.
+    let pc = participant::connect(addr.clone()).await.unwrap();
+    let seq = altcanton_chain::Orderer::submit(&pc, "P".into(), vec![Envelope::broadcast(vec![42])])
         .await
         .unwrap();
     assert_eq!(seq, 0);

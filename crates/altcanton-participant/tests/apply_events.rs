@@ -253,8 +253,8 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     // account for this sequence leaves the next one looking like a missed
     // delivery, and the node stops for good. Submitted last, this test could not
     // see that.
-    let mut raw = client::connect(addr.clone()).await.unwrap();
-    client::submit(&mut raw, "p2".into(),
+    let raw = client::connect(addr.clone()).await.unwrap();
+    altcanton_chain::Orderer::submit(&raw, "p2".into(),
         vec![Envelope::to(vec!["p1".into()], vec![0xff, 0xff, 0xff])]).await.unwrap();
 
     // `Increment` is consuming, so the second exercise targets an archived

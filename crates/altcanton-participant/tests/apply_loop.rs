@@ -193,12 +193,17 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
     // Three deliveries this node cannot apply. They are submitted straight to
     // the sequencer rather than through the service, because the service only
     // sends things this node can read.
-    let mut raw = client::connect(addr.clone()).await.unwrap();
+    //
+    // **The trait by its full path, never imported.** With `Orderer` in scope,
+    // `submitter.submit(SubmitRequest { .. })` in `a_store_failure_stops_the_loop`
+    // resolves to the trait's `&self` method before the generated client's
+    // `&mut self` one, and stops compiling.
+    let raw = client::connect(addr.clone()).await.unwrap();
     for _ in 0..2 {
-        client::submit(&mut raw, "p2".into(),
+        altcanton_chain::Orderer::submit(&raw, "p2".into(),
             vec![Envelope::to(vec!["p2".into()], vec![0xff])]).await.unwrap();
     }
-    client::submit(&mut raw, "p2".into(),
+    altcanton_chain::Orderer::submit(&raw, "p2".into(),
         vec![Envelope::to(vec!["p1".into()], vec![0xff])]).await.unwrap();
 
     let second = client
