@@ -10,96 +10,81 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It ran review rounds four and five over the Solana ordering design, and merged both repairs.**
-Two pull requests, both documents only, both on 2026-09-12.
+**It planned branch one of the Solana ordering design, the `Orderer` trait, and verified the plan
+three times.** Four commits, all on the local branch `feature/solana-ordering-plan-1`. The branch
+changes one file: `docs/superpowers/plans/2026-09-12-altcanton-solana-ordering-1-orderer-trait.md`.
 
-- **`5981aaf` — PR #133, round four.** One fresh-context lens read `git diff 842656e 1a9a868`,
-  which is PR #131's own diff. It returned nine findings. A verification pass checked each against
-  the tree and added two more. **Eleven were fixed.**
-- **`1dca658` — PR #134, round five.** One lens read `git diff 9aa7b58 5981aaf`, PR #133's own
-  diff. It returned **eight findings**, and all eight were fixed.
+- **`8f366ca`** — the plan: five relay tasks, written from a throwaway spike that compiled, ran and
+  sabotaged every code block.
+- **`6edfbbc`** — repaired against five fresh lenses (44 findings) and a second spike.
+- **`58f0856`** — repaired against `/plan verify`'s three lenses (20 findings) and a third spike.
+- **`59030b4`** — repaired against a second `/plan verify` lens (10 findings), measured in the same
+  third spike.
 
-**The whole arc now runs to five rounds.** PR #129 merged the design. PR #130 repaired nine
-blockers that four lenses and a spike found. PR #131 repaired thirteen that one scoped lens found.
-PR #133 repaired eleven. PR #134 repaired eight. **Every round found its defects inside the
-previous round's fix.**
+**The pilot took every recommendation on 2026-09-13**: the branch boundary, the plan's six
+decisions and its six accepted gaps. The plan records that.
 
-**Round four's blocker was the mediator's timing paragraph.** PR #130 wrote that both of the
-mediator's verdict submits sit in a `select!`. PR #131 corrected that to neither. Both statements
-were false, and PR #133 then wrote a third false version. See "What not to relearn".
+**The session also cleaned up.** Three throwaway worktrees and their branches were removed, and so
+were two Neo4j containers that a low-memory kill left behind.
 
 ## Current measured state
 
-Each number below carries the date it was taken.
+Each number below was measured on 2026-09-13 unless it says otherwise.
 
-- **`main` is at `1dca658`**, in sync with origin, working tree clean (2026-09-12). **`main` is the
-  only branch**, local and remote. **No pull request is open.** **39 issues are open.**
-- **Both merges carried their branch trees exactly.** `git diff --stat 3d469d2 5981aaf` and
-  `git diff --stat fa8a1d2 1dca658` both returned empty (2026-09-12).
-- **The design document runs to 809 lines** (2026-09-12).
-- **This session ran no test, build or lint.** It changed one markdown file and nothing else.
-- **The suite's last full run stands from 2026-09-12, before the design work**: `cargo check
-  --workspace --all-targets` exits 0 with zero warnings, and the six groups exit 0 at **673 passed,
-  0 failed, 5 ignored** — 514 workspace, 99 `altcanton-participant` at one thread, 18
-  `altcanton-store`, 28 `altcanton-view`, 6 `altcanton-ledger`, 8 `just test-contracts`.
-- **`just lint` last exited 0 at the seven pre-existing warning locations** (2026-09-12).
-- **`just sabotage` did not run.** The table below is unchanged. Neither merged diff touches a
-  crate file, so no cell can have moved.
+- **`main` and `origin/main` are both at `653ac77`.** The plan branch is at `59030b4`, and
+  `git ls-remote` shows no copy of it on the remote. **No pull request is open. 39 issues are open.**
+- **The working tree is clean**, and `git worktree list` shows only the main checkout. `docker ps`
+  shows no container.
+- **The plan runs to 2255 lines.** It expects fourteen new tests and 687 across the six groups:
+  527 workspace, 100 `altcanton-participant`, 18 `altcanton-store`, 28 `altcanton-view`, 6
+  `altcanton-ledger`, 8 `just test-contracts`.
+- **Where those counts come from.** The third spike measured the workspace group at 527 on
+  2026-09-13. The second spike measured the other five groups on 2026-09-12. The third spike
+  changed only test files and comments after that, and reran `apply_loop.rs` at 8 of 8.
+- **`main` itself was not rebuilt or tested this session.** The last full run on `main` stands from
+  2026-09-12: 673 tests across the six groups, and `just lint` at its seven warning locations.
+- **`just sabotage` did not run.** No commit touches a crate file, so no cell below can have moved.
 
 ## The next thing to do
 
-**Run the `plan` skill.** The design asks for three branches: the `Orderer` trait first, then the
-program with `batch.rs`, then the relay, the reader and the demo. Only the third needs a validator.
+**Execute the plan.** Its header says how: relay, one subagent per task, in the order written. Enter
+a worktree with `EnterWorktree` named `orderer-trait`, then rename its branch to
+`feature/orderer-trait`. Review with `/code-review` before the pull request. The plan's "Finishing
+the branch" section lists the gates.
 
-**Do not run a sixth prose review.** Round five's finds were a stale heading count, a wrong verb, a
-lint gate that does not exist, and four wording defects. The finds have changed character rather
-than stopped, which `CLAUDE.md` names as the convergence signal. **The next real defect will come
-from a compiler.**
+**Do not run a fourth prose review first.** The last pass found ten defects, and nine were wording.
+The one substantive find, an untested rule, is now tested. The next real defect will come from
+executing the tasks.
 
 ## Open decisions
 
-**None.** Nothing waits on the pilot.
-
-**Five accepts carry the date 2026-09-12**, all recorded in the design's own open questions. **Nine
-decisions in the design are the author's, not the pilot's**, each listed with its alternative. Eight
-of the nine are already built into the Design, so overturning one edits the Design rather than a
-list entry. The seventh is the exception, because the reproducibility measurement settles it.
+**None.** The pilot took every recommendation on 2026-09-13.
 
 ## Loose ends
 
-- **PR #134 has had no review pass of its own.** It does not block the plan, because its eight
-  findings were clerical and each was verified against the tree before the fix.
-- **Five facts in the design are unmeasured**, and its open questions name them: the finality time
-  at `--ticks-per-slot 8`, a dependency resolve against this workspace, the client API that builds
-  an Ed25519SigVerify instruction, the release trains on the day the plan starts, and whether an
-  Anchor build is byte-reproducible here. The last one decides whether the `.so` is committed.
-- **`--poll-interval-ms 50` is derived, not measured.** It is one slot at `--ticks-per-slot 8`,
-  which is the rule the 400 ms default already follows.
-- **Issue #128** carries the relay's retention rule, including what a node does when it asks for a
-  batch that was pruned.
-- **The demo has not run under rustc 1.98.1.** PR #127's evidence stops at the test suite.
-- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are installed on this machine**, from an
-  earlier spike. Nothing in the repository depends on them yet.
+- **The plan branch is not pushed.** Nothing blocks on it, because execution starts from this local
+  branch. Push it when the pilot wants a pull request for the plan itself.
+- **Three obligations pass to branch three**, and the plan lists them: bound the chain's finality
+  wait, treat an aborted submit as possibly landed, and revisit issue #84's two verdicts for one
+  root. None applies until a chain orderer exists.
+- **The five chain facts the design leaves unmeasured still stand.** Branch one needs none of them.
+  Branch two's plan must measure them first.
+- **The demo has not run under rustc 1.98.1.** The plan's tasks run no demo, so this does not block
+  them.
+- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are installed on this machine**, from the
+  design's spike. Branch one does not use them; branch two will.
 
 ## What not to relearn
 
-**One paragraph was wrong in three successive drafts, and every draft cited correct line numbers.**
-The mediator's timing bullet describes where `submit` blocks the loop. PR #130 put both calls in the
-`select!`. PR #131 put neither there. PR #133 said the inner call "blocks `inbox.recv()` itself".
-The truth: `mediator.rs:592` awaits `handle_payload` in the body of the arm that `inbox.recv()`
-completes, so it cannot block that `recv()`. It holds the loop before the next one.
-**Cite-checking cannot catch a wrong verb.** When a paragraph has been repaired twice, read the call
-graph instead of the citations.
+**A spike-backed plan still needed every lens round.** Every code block was measured before it was
+written, and each lens round still found major defects inside the previous round's repair. The
+worst was a rule a repair added in prose, "the mediator stops at the first failure", with no test
+behind it. **A spike measures the code it wrote. It cannot see a promise the prose adds beside that
+code.** Before committing a repair, ask which test fails if the code breaks each new sentence.
 
-**Running the command does not stop you writing its opposite.** PR #133 asserted that `just lint`
-gates on exactly seven warning locations. I had already run `rg -A12 '^lint' justfile` in that same
-session and seen no `-D warnings` on the workspace line. `justfile:121` says outright that seven
-warnings stand there on purpose. **A claim about what fails is a claim about an exit code**, so
-check the exit code rather than the recipe's name.
-
-**Four smaller lessons from this session live in memory**, not here: a heading count that went
-stale when its list was split, a scope widened while tidying, a substring match that looked like a
-missed call site, and why a review pass belongs on the repair's diff.
+**A literal-executor lens is worth its build.** One agent in its own worktree applied all five tasks
+exactly as written. Its tree matched the spike line for line, which proves the plan executes as
+text. Its worktree then served as the next spike's base and saved a full rebuild.
 
 ## The sabotage table
 
