@@ -7,7 +7,12 @@
 use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
 use tonic::transport::Channel;
 
-/// Why a batch got no sequence.
+/// Why the caller got no sequence for a batch.
+///
+/// **An error does not prove the batch went unordered.** A gRPC call can fail at the transport
+/// after the service sequenced the batch. The in-process actor can also panic partway through its
+/// fan-out, after some subscribers received the batch and before it replied. A caller must not
+/// resubmit on an error as if nothing was delivered.
 #[derive(Debug, thiserror::Error)]
 pub enum OrderError {
     /// The in-process sequencer's task has stopped: its runtime shut down, or the task panicked.
