@@ -34,29 +34,44 @@ both of those read the same source error.
 `crates/altcanton-participant/Cargo.toml`. The compile gate reran clean after it. The tests did not
 rerun, because the change is whitespace only.
 
-**`/code-review high` over `main...feature/orderer-trait` found no code defect.** Its one finding
-was this file, which still described the plan-only branch.
+**The first `/code-review high` found no code defect.** Its one finding was this file, which still
+described the plan-only branch. The branch was then pushed as **PR #136**.
+
+**The pilot's `/code-review high --fix` found two low findings, and three commits repair them.**
+
+- **`81923cc`** — `OrderError`'s doc said an error means the batch went unordered. A gRPC call can
+  fail after the service sequenced the batch, so a caller must not resubmit on an error.
+- **`2199508`** — `ordered()` called `into_panic` on a cancelled `JoinError`, which panics. A
+  multi-thread runtime can cancel a verdict task during shutdown while another worker polls the
+  mediator. **The pilot chose `Ok(())` for a cancellation.** A unit test in `mediator.rs` failed
+  with the reported panic, passed with the guard, and failed again with the guard reverted.
+- **`7064d66`** — one lens scoped to those two commits found three prose defects in them. Every
+  claim that a failed verdict "strands every recipient's locks" now says it may.
 
 ## Current measured state
 
-Each number below was measured on 2026-09-13, at `1b11cf4`, in the worktree.
+Each number below was measured on 2026-09-13 in the worktree.
 
-- **The six groups exit 0 and total 687**, which is the plan's prediction: 527 workspace, 100
-  `altcanton-participant`, 18 `altcanton-store`, 28 `altcanton-view`, 6 `altcanton-ledger`, 8
-  `just test-contracts`. The base `653ac77` measured 673. Every `test result` line reads
-  `0 filtered out`, and `docker ps` was empty after each Docker group.
-- **`just lint` exits 0 at exactly the seven known warning locations.**
-- **`cargo check --workspace --all-targets` exits 0 with no warning.**
+- **The six groups total 688.** 528 workspace and 100 `altcanton-participant` at `2199508`; 28
+  `altcanton-view` at `7064d66`. 18 `altcanton-store`, 6 `altcanton-ledger` and 8
+  `just test-contracts` at `1b11cf4`: none of those three depends on `altcanton-sync` or
+  `altcanton-chain`, so the repair cannot reach them. The base `653ac77` measured 673. Every group
+  exited 0, every `test result` line reads `0 filtered out`, and `docker ps` was empty after each
+  Docker group.
+- **`7064d66` changes comments, one CHANGELOG sentence and two assertion messages.** After it,
+  `cargo test -p altcanton-sync --lib --test mediator_service` passed 1 and 24.
+- **`just lint` exits 0 at exactly the seven known warning locations**, at `2199508`.
+- **`cargo check --workspace --all-targets` exits 0 with no warning**, at `7064d66`.
 - **No `.wasm` fixture moved.** No task ran `just build-contracts` or the demo.
-- **`main` and `origin/main` are both at `653ac77`. 39 issues are open.** The branch is not pushed,
-  and no pull request is open.
+- **`main` and `origin/main` are both at `653ac77`. 39 issues are open.** PR #136 is open. PR #137,
+  another session's toolchain change, is open too, and both edit `CHANGELOG.md` and `CLAUDE.md`.
 - **`just sabotage` did not run.** No commit touches `create_args` or `exercise_args`, so no cell
   below can have moved.
 
 ## The next thing to do
 
-**Push `feature/orderer-trait` and open its pull request**, once the pilot approves. Then write
-branch two's plan: the program and `batch.rs`. The design's Constraints give that plan's first task
+**Merge PR #136**, then rebase PR #137 onto the new `main`. Then write branch two's plan: the
+program and `batch.rs`. The design's Constraints give that plan's first task
 two jobs. It generates the program's address, and it measures whether the `.so` reproduces.
 
 ## Open decisions
@@ -71,6 +86,12 @@ two jobs. It generates the program's address, and it measures whether the `.so` 
 - **`demo_layer3.rs` drops the result of `mediator::run`.** With `SequencerHandle` as the orderer,
   a verdict fails only after the sequencer task stops, so the demo loses nothing today. The review
   noted it and did not report it.
+- **Branch three's chain orderer must not resubmit on an `OrderError`.** `OrderError`'s doc now says
+  an error does not prove the batch went unordered, which is the second obligation above in the
+  trait's own words.
+- **The design's reason for a separate `just build-program` recipe no longer holds.** Line 549 of
+  the Solana ordering design cites the demo's `rust-src` rewrite, and PR #137 measured that
+  `rust-src` moves no current fixture. Branch two's plan should restate the reason.
 - **The five chain facts the design leaves unmeasured still stand.** Branch two's plan must measure
   them first.
 - **The demo has not run under rustc 1.98.1**, and it has not run on this branch.
@@ -81,7 +102,16 @@ two jobs. It generates the program's address, and it measures whether the `.so` 
 
 **A plan that five lens rounds and three spikes verified executed with no code deviation.** Each
 subagent applied its task as written. The only surprises were a stale sabotage count and a typo
-the subagent introduced itself. The review then found nothing in the code.
+the subagent introduced itself. The first review found nothing in the code.
+
+**A second review found what the plan had argued away.** The plan said "`ordered`'s `into_panic`
+cannot meet a cancelled task", on the reasoning that `run` aborts nothing. tokio's multi-thread
+shutdown cancels tasks from one worker while another still polls, and a unit test measured the
+panic in one line. **A claim about what a runtime cannot do needs the runtime's source**, not the
+caller's code.
+
+**The repair's own lens found three defects in the repair**, all prose. This is the pattern the
+earlier rounds recorded: the next defect sits in the last fix.
 
 **Check each subagent's diff, not its report.** Task 4's typo compiled and passed both test groups,
 because the TOML stayed valid. Only a read of `git show` found it. Reading every task's diff before
