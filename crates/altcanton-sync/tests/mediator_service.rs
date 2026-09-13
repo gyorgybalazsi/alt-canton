@@ -868,8 +868,9 @@ impl altcanton_chain::Orderer for NeverFinal {
 }
 
 /// **The Solana ordering design's error table: a verdict that fails to order stops
-/// the mediator.** That verdict strands every recipient's locks, so a mediator that
-/// carried on would hide the fault behind ordinary traffic.
+/// the mediator.** That verdict may never have reached the order, which strands every
+/// recipient's locks, so a mediator that carried on would hide the fault behind
+/// ordinary traffic.
 ///
 /// **The handle stays alive for the whole test**, so the inbox never closes. A
 /// mediator that returned for that reason would return `Ok`, and the assertion
@@ -890,7 +891,7 @@ async fn a_verdict_that_fails_to_order_stops_the_mediator() {
         .expect("the mediator must stop once a verdict fails to order")
         .unwrap();
     let err = stopped.expect_err("a stop over a failed verdict is an error");
-    assert_eq!(err.root_hash, tree.root_hash, "the error names the stranded root");
+    assert_eq!(err.root_hash, tree.root_hash, "the error names the root");
     assert_is_chain_refusal(&err.error);
 }
 
@@ -990,7 +991,7 @@ async fn a_settled_verdict_that_fails_to_order_stops_the_mediator() {
         .expect("the mediator must stop once a settled verdict fails to order")
         .unwrap();
     let err = stopped.expect_err("a stop over a failed verdict is an error");
-    assert_eq!(err.root_hash, tree.root_hash, "the error names the stranded root");
+    assert_eq!(err.root_hash, tree.root_hash, "the error names the root");
     assert_is_chain_refusal(&err.error);
 }
 

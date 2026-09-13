@@ -65,7 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, "sequencer listening");
     let serving = Server::builder().add_service(SequencerServer::new(svc)).serve(addr);
     // **A stopped mediator stops the binary.** It returns when a verdict fails to
-    // order, which strands every recipient's locks, or when its inbox closes. The
+    // order, which can strand every recipient's locks, or when its inbox closes. The
     // inbox closes when the sequencer drops the mediator as a slow subscriber (§7),
     // or when the sequencer stops. A synchronizer serving submits with no mediator
     // behind it would sequence requests that never draw a verdict.

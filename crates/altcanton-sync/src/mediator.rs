@@ -555,9 +555,10 @@ fn now_ms() -> u64 {
 /// rule `altcanton_participant::run::subscribe` already states.
 ///
 /// **It returns only when its inbox closes or a verdict fails to order.** The
-/// second is an error naming the root, and the binary exits on it: a verdict that
-/// never reaches the order strands every recipient's locks, and a mediator that
-/// carried on would hide that behind ordinary traffic.
+/// second is an error naming the root, and the binary exits on it. A failed order
+/// does not prove the verdict went undelivered, but a verdict that never reaches
+/// the order strands every recipient's locks, and a mediator that carried on would
+/// hide that behind ordinary traffic.
 pub async fn run<O>(orderer: O, cfg: MediatorConfig,
     mut inbox: mpsc::Receiver<SequencedMessage>) -> Result<(), VerdictNotOrdered>
 where
@@ -650,10 +651,11 @@ fn ordered(joined: Result<Result<(), VerdictNotOrdered>, JoinError>)
 {
     match joined {
         Ok(result) => result,
-        // **Only a runtime shutting down cancels a task in this set**, because
-        // `run` never aborts one while it reads the set. The shutdown cancels the
-        // mediator too, so nothing reads this value. `into_panic` would panic here
-        // with a message about the join error, not the verdict.
+        // **Only a runtime shutdown cancels a task that `run` then joins.** `run`
+        // aborts none itself, and a set it drops is never joined again. The
+        // shutdown cancels the mediator or lets it finish its last poll, and
+        // nothing reads the value either way. `into_panic` would panic here with a
+        // message about the join error, not the verdict.
         Err(e) if e.is_cancelled() => Ok(()),
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
