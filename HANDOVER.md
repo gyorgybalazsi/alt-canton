@@ -10,81 +10,82 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It planned branch one of the Solana ordering design, the `Orderer` trait, and verified the plan
-three times.** Four commits, all on the local branch `feature/solana-ordering-plan-1`. The branch
-changes one file: `docs/superpowers/plans/2026-09-12-altcanton-solana-ordering-1-orderer-trait.md`.
+**It executed branch one of the Solana ordering design: the `Orderer` trait.** The plan is
+`docs/superpowers/plans/2026-09-12-altcanton-solana-ordering-1-orderer-trait.md`. Five relay
+tasks ran, one subagent per task, in the worktree `.claude/worktrees/orderer-trait` on branch
+`feature/orderer-trait`. The branch starts from the plan branch, so it also carries the plan's
+five commits.
 
-- **`8f366ca`** — the plan: five relay tasks, written from a throwaway spike that compiled, ran and
-  sabotaged every code block.
-- **`6edfbbc`** — repaired against five fresh lenses (44 findings) and a second spike.
-- **`58f0856`** — repaired against `/plan verify`'s three lenses (20 findings) and a third spike.
-- **`59030b4`** — repaired against a second `/plan verify` lens (10 findings), measured in the same
-  third spike.
+- **`5190c14`** — Task 1: the new crate `altcanton-chain`, with `Orderer`, `OrderError`, and the
+  trait's implementation for the gRPC client.
+- **`dc3f001`** — Task 2: `SequencerHandle::submit` returns a `Result` and implements `Orderer`. A
+  stopped actor is `OrderError::SequencerStopped`, not a panic.
+- **`6777174`** — Task 3: the mediator orders each verdict in a `JoinSet` task and stops on the
+  first failure. The synchronizer binary exits when the mediator stops.
+- **`11d1568`** — Task 4: the participant's three submit paths go through `Orderer`.
+  `client::submit` is deleted.
+- **`1b11cf4`** — Task 5: the apply loop hands each confirmation response to a spawned task.
 
-**The pilot took every recommendation on 2026-09-13**: the branch boundary, the plan's six
-decisions and its six accepted gaps. The plan records that.
+**Every sabotage the plan lists failed as the plan measured, with one count that differs.** Task 3's
+sabotage 7 failed 5 tests, not 3. The plan measured it before its last two tests existed, and
+both of those read the same source error.
 
-**The session also cleaned up.** Three throwaway worktrees and their branches were removed, and so
-were two Neo4j containers that a low-memory kill left behind.
+**Task 4's subagent amended its own unpushed commit** to restore one space in
+`crates/altcanton-participant/Cargo.toml`. The compile gate reran clean after it. The tests did not
+rerun, because the change is whitespace only.
+
+**`/code-review high` over `main...feature/orderer-trait` found no code defect.** Its one finding
+was this file, which still described the plan-only branch.
 
 ## Current measured state
 
-Each number below was measured on 2026-09-13 unless it says otherwise.
+Each number below was measured on 2026-09-13, at `1b11cf4`, in the worktree.
 
-- **`main` and `origin/main` are both at `653ac77`.** The plan branch is at `59030b4`, and
-  `git ls-remote` shows no copy of it on the remote. **No pull request is open. 39 issues are open.**
-- **The working tree is clean**, and `git worktree list` shows only the main checkout. `docker ps`
-  shows no container.
-- **The plan runs to 2255 lines.** It expects fourteen new tests and 687 across the six groups:
-  527 workspace, 100 `altcanton-participant`, 18 `altcanton-store`, 28 `altcanton-view`, 6
-  `altcanton-ledger`, 8 `just test-contracts`.
-- **Where those counts come from.** The third spike measured the workspace group at 527 on
-  2026-09-13. The second spike measured the other five groups on 2026-09-12. The third spike
-  changed only test files and comments after that, and reran `apply_loop.rs` at 8 of 8.
-- **`main` itself was not rebuilt or tested this session.** The last full run on `main` stands from
-  2026-09-12: 673 tests across the six groups, and `just lint` at its seven warning locations.
-- **`just sabotage` did not run.** No commit touches a crate file, so no cell below can have moved.
+- **The six groups exit 0 and total 687**, which is the plan's prediction: 527 workspace, 100
+  `altcanton-participant`, 18 `altcanton-store`, 28 `altcanton-view`, 6 `altcanton-ledger`, 8
+  `just test-contracts`. The base `653ac77` measured 673. Every `test result` line reads
+  `0 filtered out`, and `docker ps` was empty after each Docker group.
+- **`just lint` exits 0 at exactly the seven known warning locations.**
+- **`cargo check --workspace --all-targets` exits 0 with no warning.**
+- **No `.wasm` fixture moved.** No task ran `just build-contracts` or the demo.
+- **`main` and `origin/main` are both at `653ac77`. 39 issues are open.** The branch is not pushed,
+  and no pull request is open.
+- **`just sabotage` did not run.** No commit touches `create_args` or `exercise_args`, so no cell
+  below can have moved.
 
 ## The next thing to do
 
-**Execute the plan.** Its header says how: relay, one subagent per task, in the order written. Enter
-a worktree with `EnterWorktree` named `orderer-trait`, then rename its branch to
-`feature/orderer-trait`. Review with `/code-review` before the pull request. The plan's "Finishing
-the branch" section lists the gates.
-
-**Do not run a fourth prose review first.** The last pass found ten defects, and nine were wording.
-The one substantive find, an untested rule, is now tested. The next real defect will come from
-executing the tasks.
+**Push `feature/orderer-trait` and open its pull request**, once the pilot approves. Then write
+branch two's plan: the program and `batch.rs`. The design's Constraints give that plan's first task
+two jobs. It generates the program's address, and it measures whether the `.so` reproduces.
 
 ## Open decisions
 
-**None.** The pilot took every recommendation on 2026-09-13.
+**None.** The pilot took every recommendation in the plan on 2026-09-13.
 
 ## Loose ends
 
-- **The plan branch is not pushed.** Nothing blocks on it, because execution starts from this local
-  branch. Push it when the pilot wants a pull request for the plan itself.
-- **Three obligations pass to branch three**, and the plan lists them: bound the chain's finality
-  wait, treat an aborted submit as possibly landed, and revisit issue #84's two verdicts for one
-  root. None applies until a chain orderer exists.
-- **The five chain facts the design leaves unmeasured still stand.** Branch one needs none of them.
-  Branch two's plan must measure them first.
-- **The demo has not run under rustc 1.98.1.** The plan's tasks run no demo, so this does not block
-  them.
-- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are installed on this machine**, from the
-  design's spike. Branch one does not use them; branch two will.
+- **Three obligations pass to branch three**, and the plan lists them. Bound the chain's finality
+  wait. Treat an aborted submit as possibly landed. Revisit issue #84's two verdicts for one root,
+  which can now take their sequences in either order.
+- **`demo_layer3.rs` drops the result of `mediator::run`.** With `SequencerHandle` as the orderer,
+  a verdict fails only after the sequencer task stops, so the demo loses nothing today. The review
+  noted it and did not report it.
+- **The five chain facts the design leaves unmeasured still stand.** Branch two's plan must measure
+  them first.
+- **The demo has not run under rustc 1.98.1**, and it has not run on this branch.
+- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are installed on this machine.** Branch two
+  uses them.
 
 ## What not to relearn
 
-**A spike-backed plan still needed every lens round.** Every code block was measured before it was
-written, and each lens round still found major defects inside the previous round's repair. The
-worst was a rule a repair added in prose, "the mediator stops at the first failure", with no test
-behind it. **A spike measures the code it wrote. It cannot see a promise the prose adds beside that
-code.** Before committing a repair, ask which test fails if the code breaks each new sentence.
+**A plan that five lens rounds and three spikes verified executed with no code deviation.** Each
+subagent applied its task as written. The only surprises were a stale sabotage count and a typo
+the subagent introduced itself. The review then found nothing in the code.
 
-**A literal-executor lens is worth its build.** One agent in its own worktree applied all five tasks
-exactly as written. Its tree matched the spike line for line, which proves the plan executes as
-text. Its worktree then served as the next spike's base and saved a full rebuild.
+**Check each subagent's diff, not its report.** Task 4's typo compiled and passed both test groups,
+because the TOML stayed valid. Only a read of `git show` found it. Reading every task's diff before
+dispatching the next task keeps a defect from crossing a task boundary.
 
 ## The sabotage table
 
