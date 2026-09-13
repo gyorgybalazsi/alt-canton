@@ -75,11 +75,16 @@ back empty.
   lines and the hashes matched, which measured nothing.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. Adding `From<&str> for PartyId` moved all six.
-- **Keep `rust-src` out of the components list.** Issue #30 carries the measurement.
+- **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
+  installs both with the pin, so a bump carries them to every machine.
+- **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
+  code that can panic, such as `str::split`. rustc then embeds the local std path instead of
+  `/rustc/<hash>/`. Today's six guests compile none, so their bytes do not change. Issue #30
+  carries the measurement.
 - **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
-  build-contracts` as its second-to-last step. That rebuild changes all six `.wasm` fixtures'
-  bytes on a machine with `rust-src` installed. The symptom is six modified `.wasm` files in
-  `git status` after a demo run. Restore them with `git checkout --
+  build-contracts` as its second-to-last step. At this checkout's path, under the pin, the
+  rebuild reproduces the committed bytes. Six modified `.wasm` files after a demo run mean the
+  path, the pin or the guest source differs from the commit's. Restore them with `git checkout --
   crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
