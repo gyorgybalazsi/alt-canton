@@ -143,7 +143,7 @@ async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
         &views, &submitters, &topo, MEDIATOR,
     )
     .unwrap();
-    handle.submit("alice-node".to_string(), envelopes).await;
+    handle.submit("alice-node".to_string(), envelopes).await.unwrap();
 
     let to_alice = views_delivered_to(&mut alice_node).await;
     let to_bob = views_delivered_to(&mut bob_node).await;

@@ -762,7 +762,8 @@ async fn submit_addressed_verdict(handle: &SequencerHandle, cfg: &MediatorConfig
         // did not receive the rejecting view.
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
     })));
-    handle.submit(cfg.mediator.clone(), envelopes).await;
+    handle.submit(cfg.mediator.clone(), envelopes).await
+        .expect("the in-process sequencer outlives the mediator");
 }
 
 /// **The verdict broadcasts, and `handle_payload`'s `check_tree` arm is the only
@@ -776,7 +777,8 @@ async fn submit_verdict(handle: &SequencerHandle, cfg: &MediatorConfig, verdict:
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
     handle.submit(cfg.mediator.clone(),
-        vec![Envelope::broadcast(encode_verdict_bytes(verdict))]).await;
+        vec![Envelope::broadcast(encode_verdict_bytes(verdict))]).await
+        .expect("the in-process sequencer outlives the mediator");
 }
 
 /// Every aggregation that has settled: its verdict goes out and it stops being

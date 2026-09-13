@@ -36,7 +36,11 @@ impl Sequencer for SequencerService {
         request: Request<SubmitRequest>,
     ) -> Result<Response<SubmitResponse>, Status> {
         let req = request.into_inner();
-        let sequence = self.handle.submit(req.sender, req.envelopes).await;
+        let sequence = self
+            .handle
+            .submit(req.sender, req.envelopes)
+            .await
+            .map_err(|e| Status::unavailable(e.to_string()))?;
         Ok(Response::new(SubmitResponse { sequence }))
     }
 

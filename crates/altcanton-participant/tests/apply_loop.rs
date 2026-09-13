@@ -657,7 +657,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
                 Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&verdict)),
             ],
         )
-        .await;
+        .await.unwrap();
 
     let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
         .await

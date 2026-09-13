@@ -5,11 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+altcanton-chain = { path = "../altcanton-chain" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
 tokio = { workspace = true }
 tonic = { workspace = true }
+thiserror = { workspace = true }
 tokio-stream = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

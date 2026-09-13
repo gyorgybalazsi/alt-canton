@@ -141,7 +141,7 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
     let submitters = [p("alice")];
     let tree = informee_tree(&views, &submitters);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
     for v in &tree.views {
         let party = v.informees[0].party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
@@ -153,7 +153,7 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
             }],
         };
         handle.submit(sender.into(), vec![Envelope::to(vec!["mediator".into()],
-            encode_confirmation_response_bytes(&response))]).await;
+            encode_confirmation_response_bytes(&response))]).await.unwrap();
     }
 
     let verdict = read_verdict(&mut p1).await;
@@ -196,7 +196,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
     let submitters = [p("alice")];
     let tree = informee_tree(&views, &submitters);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
     for v in &tree.views {
         let party = v.informees.iter()
             .find(|i| i.role == Role::Confirming).expect("every view has one").party.clone();
@@ -209,7 +209,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
             }],
         };
         handle.submit(sender.into(), vec![Envelope::to(vec!["mediator".into()],
-            encode_confirmation_response_bytes(&response))]).await;
+            encode_confirmation_response_bytes(&response))]).await.unwrap();
     }
 
     let verdict = read_verdict(&mut p3).await;

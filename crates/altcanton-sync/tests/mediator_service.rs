@@ -83,7 +83,7 @@ async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
 
     let tree = informee_tree(&[one_party_view()], &[p("alice")]);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
 
     let response = ConfirmationResponse {
         sender: "p1".into(),
@@ -96,7 +96,7 @@ async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
         }],
     };
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_confirmation_response_bytes(&response))]).await;
+        encode_confirmation_response_bytes(&response))]).await.unwrap();
 
     let verdict = read_verdict(&mut alice).await;
     assert!(verdict.approve, "{verdict:?}");
@@ -121,7 +121,7 @@ async fn a_malformed_tree_is_rejected_without_waiting_for_a_response() {
     // answerability check the same edit would otherwise reach.
     tree.views[0].threshold += 1;
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
 
     // No response is ever sent. The verdict below is the whole point: a
     // malformed tree costs no participant any interpretation work.
@@ -153,7 +153,7 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
 
     let tree = informee_tree(&[one_party_view()], &[p("alice")]);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
 
     // mallory's tree, naming alice's root. `check_tree` rejects an empty view
     // list, so this is the cheapest shape that reaches the reject arm.
@@ -162,7 +162,7 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
     forged.root_view_hashes.clear();
     forged.root_hash = tree.root_hash;
     handle.submit("mallory".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&forged))]).await;
+        encode_informee_tree_bytes(&forged))]).await.unwrap();
 
     let response = ConfirmationResponse {
         sender: "p1".into(),
@@ -175,7 +175,7 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
         }],
     };
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_confirmation_response_bytes(&response))]).await;
+        encode_confirmation_response_bytes(&response))]).await.unwrap();
 
     let verdict = read_verdict(&mut alice).await;
     assert!(verdict.approve, "the forged tree settled a live root: {verdict:?}");
@@ -205,8 +205,8 @@ async fn a_broadcast_envelope_is_ignored_and_an_addressed_one_is_not() {
     tree.views[0].threshold += 1;
     let payload = encode_informee_tree_bytes(&tree);
 
-    handle.submit("p1".into(), vec![Envelope::broadcast(payload.clone())]).await;
-    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], payload)]).await;
+    handle.submit("p1".into(), vec![Envelope::broadcast(payload.clone())]).await.unwrap();
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], payload)]).await.unwrap();
 
     let verdict = read_verdict(&mut alice).await;
     assert!(!verdict.approve, "{verdict:?}");
@@ -251,15 +251,15 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
         }],
     };
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_confirmation_response_bytes(&orphan))]).await;
+        encode_confirmation_response_bytes(&orphan))]).await.unwrap();
 
     // Bytes that decode as neither. One byte is enough: a tree needs a 32-byte
     // root hash and a response needs one too.
-    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], vec![0xff])]).await;
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], vec![0xff])]).await.unwrap();
 
     let tree = informee_tree(&[one_party_view()], &[p("alice")]);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
     let response = ConfirmationResponse {
         sender: "p1".into(),
         root_hash: tree.root_hash,
@@ -271,7 +271,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
         }],
     };
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_confirmation_response_bytes(&response))]).await;
+        encode_confirmation_response_bytes(&response))]).await.unwrap();
 
     let verdict = read_verdict(&mut alice).await;
     assert!(verdict.approve, "{verdict:?}");
@@ -298,7 +298,7 @@ async fn a_silent_network_times_out_on_the_wall_clock() {
 
     let tree = informee_tree(&[one_party_view()], &[p("alice")]);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
 
     // No response and no further traffic from here on.
     let verdict = read_verdict(&mut alice).await;
@@ -344,14 +344,14 @@ async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
     handle
         .submit("p1".to_string(), vec![Envelope::to(vec!["not-the-mediator".to_string()],
             encode_informee_tree_bytes(&tree))])
-        .await;
+        .await.unwrap();
     // Four further sequences, which is past `deadline_offset`. Every live
     // aggregation sees every sequence; there is no live aggregation.
     for _ in 0..4 {
-        handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await;
+        handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await.unwrap();
     }
     // The marker. Every verdict this run could ever emit precedes it.
-    handle.submit("p1".to_string(), vec![Envelope::broadcast(b"marker".to_vec())]).await;
+    handle.submit("p1".to_string(), vec![Envelope::broadcast(b"marker".to_vec())]).await.unwrap();
 
     loop {
         let msg = watcher.recv().await.expect("the sequencer is alive");
@@ -373,9 +373,9 @@ async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
     // times out on `deadline_offset`, and addresses its verdict to p1, which
     // hosts alice. A watcher hosting no party would read nothing here.
     handle.submit("p1".to_string(), vec![Envelope::to(vec!["mediator".to_string()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
     for _ in 0..3 {
-        handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await;
+        handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await.unwrap();
     }
     let verdict = read_verdict(&mut watcher).await;
     assert_eq!(verdict.root_hash, tree.root_hash);
@@ -515,7 +515,7 @@ async fn run_transaction(handle: &SequencerHandle, views: &[View], rejecting: Op
 {
     let tree = informee_tree(views, &[p("alice")]);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
     for v in &tree.views {
         let party = v.informees.iter()
             .find(|i| i.role == Role::Confirming).expect("every view here has one").party.clone();
@@ -535,7 +535,7 @@ async fn run_transaction(handle: &SequencerHandle, views: &[View], rejecting: Op
             }],
         };
         handle.submit(sender.into(), vec![Envelope::to(vec!["mediator".into()],
-            encode_confirmation_response_bytes(&response))]).await;
+            encode_confirmation_response_bytes(&response))]).await.unwrap();
     }
     tree
 }
@@ -688,7 +688,7 @@ async fn a_malformed_tree_verdict_reaches_a_participant_hosting_nobody() {
     tree.views.clear();
     tree.root_view_hashes.clear();
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&tree))]).await;
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
 
     let (_, verdict) = read_verdict_at(&mut p3).await;
     assert!(!verdict.approve, "{verdict:?}");
