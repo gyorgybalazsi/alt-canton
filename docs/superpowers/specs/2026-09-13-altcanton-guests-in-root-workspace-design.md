@@ -256,8 +256,8 @@ from `rust-src`.
   expand `guest!`. `party_strings` behaved the same way. A proc macro behaves the same way: on
   `c503ee1`, `PayloadField::to_leaf` (`payload.rs:87`) returned its definition, five hand-written
   impls and five unit-test calls. It returned none of the 22 `#[derive(Payload)]` sites in the guests.
-  The pilot accepted the `macro_rules!` result; the proc-macro result extends it and needs the pilot's
-  confirmation. The disposition is the `CLAUDE.md` rule in Design §3, not a check.
+  The pilot accepted both results on 2026-09-13. The disposition is the `CLAUDE.md` rule in
+  Design §3, not a check.
 - **Caveat for the PR description:** each existing checkout keeps its old `<guest>/target/`
   directories after the switch. Check 5 deletes them on the canonical checkout. Other checkouts
   should delete them locally with
