@@ -650,6 +650,11 @@ fn ordered(joined: Result<Result<(), VerdictNotOrdered>, JoinError>)
 {
     match joined {
         Ok(result) => result,
+        // **Only a runtime shutting down cancels a task in this set**, because
+        // `run` never aborts one while it reads the set. The shutdown cancels the
+        // mediator too, so nothing reads this value. `into_panic` would panic here
+        // with a message about the join error, not the verdict.
+        Err(e) if e.is_cancelled() => Ok(()),
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
@@ -868,5 +873,29 @@ where
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
         submit_addressed_verdict(orderer, cfg, in_flight, &verdict, agg.recipients());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A cancelled ordering task is not a panic.** A multi-thread runtime
+    /// cancels every task while another worker may still be polling the
+    /// mediator, so `run` can join a cancelled verdict task during shutdown.
+    /// `JoinError::into_panic` panics on a cancellation, with a message about
+    /// the join error rather than the verdict. The task here is aborted rather
+    /// than cancelled by a shutdown, because the `JoinError` is the same and
+    /// the abort is deterministic.
+    #[tokio::test]
+    async fn a_cancelled_ordering_task_is_not_raised_as_a_panic() {
+        let mut in_flight: InFlight = JoinSet::new();
+        in_flight.spawn(std::future::pending());
+        in_flight.abort_all();
+
+        let joined = in_flight.join_next().await.expect("one task was spawned");
+
+        assert!(matches!(&joined, Err(e) if e.is_cancelled()), "{joined:?}");
+        assert!(ordered(joined).is_ok());
     }
 }
