@@ -48,6 +48,17 @@ described the plan-only branch. The branch was then pushed as **PR #136**.
 - **`7064d66`** — one lens scoped to those two commits found three prose defects in them. Every
   claim that a failed verdict "strands every recipient's locks" now says it may.
 
+**Both open pull requests then merged, on 2026-09-13.**
+
+- **`ec0e1a6`** — PR #136, squashed. `git diff --stat 5f088a2 ec0e1a6` printed nothing, so the
+  squash kept the branch's tree exactly.
+- **`c503ee1`** — PR #137, squashed on top. Another session wrote it: `rust-src` and
+  `rust-analyzer` join the toolchain's components. It merged without a rebase. `main` equals the
+  tree that `git merge-tree --write-tree` predicted before the merge.
+
+**The session then removed its own worktree and branches.** `feature/orderer-trait` and
+`feature/solana-ordering-plan-1` are deleted, locally and on the remote.
+
 ## Current measured state
 
 Each number below was measured on 2026-09-13 in the worktree.
@@ -61,18 +72,21 @@ Each number below was measured on 2026-09-13 in the worktree.
 - **`7064d66` changes comments, one CHANGELOG sentence and two assertion messages.** After it,
   `cargo test -p altcanton-sync --lib --test mediator_service` passed 1 and 24.
 - **`just lint` exits 0 at exactly the seven known warning locations**, at `2199508`.
-- **`cargo check --workspace --all-targets` exits 0 with no warning**, at `7064d66`.
+- **`cargo check --workspace --all-targets` exits 0 with no warning**, at `7064d66` and again at
+  `c503ee1`.
+- **The six groups did not run at `c503ee1`.** PR #137 changes the toolchain's components list, one
+  CHANGELOG entry and `CLAUDE.md`, and no Rust source.
 - **No `.wasm` fixture moved.** No task ran `just build-contracts` or the demo.
-- **`main` and `origin/main` are both at `653ac77`. 39 issues are open.** PR #136 is open. PR #137,
-  another session's toolchain change, is open too, and both edit `CHANGELOG.md` and `CLAUDE.md`.
+- **`origin/main` is at `c503ee1`, and it is the only branch on the remote. 39 issues and no pull
+  request are open.**
 - **`just sabotage` did not run.** No commit touches `create_args` or `exercise_args`, so no cell
   below can have moved.
 
 ## The next thing to do
 
-**Merge PR #136**, then rebase PR #137 onto the new `main`. Then write branch two's plan: the
-program and `batch.rs`. The design's Constraints give that plan's first task
-two jobs. It generates the program's address, and it measures whether the `.so` reproduces.
+**Write branch two's plan: the program and `batch.rs`.** Use the `plan` skill, in a fresh session.
+The design's Constraints give that plan's first task two jobs. It generates the program's address,
+and it measures whether the `.so` reproduces.
 
 ## Open decisions
 
@@ -92,6 +106,8 @@ two jobs. It generates the program's address, and it measures whether the `.so` 
 - **The design's reason for a separate `just build-program` recipe no longer holds.** Line 549 of
   the Solana ordering design cites the demo's `rust-src` rewrite, and PR #137 measured that
   `rust-src` moves no current fixture. Branch two's plan should restate the reason.
+- **A local `main` can sit behind the remote.** The canonical checkout's `main` read `653ac77` after
+  both merges, because another session held that checkout. Branch from `origin/main`.
 - **The five chain facts the design leaves unmeasured still stand.** Branch two's plan must measure
   them first.
 - **The demo has not run under rustc 1.98.1**, and it has not run on this branch.
