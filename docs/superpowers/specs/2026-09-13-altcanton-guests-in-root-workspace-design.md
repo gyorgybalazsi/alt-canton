@@ -4,23 +4,24 @@
 to a symbol that the guest crates use.
 **Status:** proposed
 
-**Evidence.** Throwaway spikes on 2026-09-13 measured the approach. They ran on scratch copies of
-`main` at `653ac77`, and nothing they built is kept. The remaining measurements ran on the canonical
-checkout at `172e7c6`, which is `main` plus PR #137. #137 changes only `rust-toolchain.toml`,
-`CLAUDE.md` and `CHANGELOG.md`, so the code and `Cargo.lock` equal `main`'s.
+**Evidence.** Throwaway spikes on 2026-09-13 measured the approach. Most ran on scratch copies of
+`main` at `653ac77`; the proc-macro probe ran on `c503ee1`. Nothing they built is kept. The lint
+warning locations, the LSP queries on today's layout and the host builds ran on the canonical
+checkout at `172e7c6`. That commit was PR #137's head, and its code and `Cargo.lock` equal `653ac77`.
+PRs #136 and #137 have since merged, as `ec0e1a6` and `c503ee1`.
 
-**Revision.** A first version was checked by two fresh-context lenses. They returned 14 findings,
-and all 14 were verified against the repository. The pilot then took four decisions: an explicit
+**Revision.** A first version was checked by two fresh-context lenses, and a third lens checked the
+repair. They returned 22 findings in total, and each was verified against the repository. The pilot then took four decisions: an explicit
 members list, sequencing after PRs #137 and #136, and no dependency downgrade for any guest. The
-fourth decision covers macro-expanded code: a documented rule instead of a Testing check. A
-measurement showed that no check could pass.
+fourth decision covers macro-expanded code: a documented rule instead of a Testing check. Two
+measurements showed that no check could pass.
 
 ## Constraints
 
 - rustc 1.98.1, cargo 1.98.1, cargo-component 0.21.1, just 1.58.0. `rust-toolchain.toml` does not
   change in this work.
-- The implementation branch starts from a `main` that contains PRs #137 and #136. That commit is
-  the base.
+- The implementation branch starts from `main` at `c503ee1` or later, which contains PRs #136 and
+  #137. That commit is the base.
 - Resolve the lockfile online. A failed `--offline` resolve rewrote three lockfile entries before it
   exited with an error.
 - The root workspace `members` value is exactly `["crates/*", "example-contracts/counter",
@@ -38,8 +39,8 @@ measurement showed that no check could pass.
   today there are seven: `crates/altcanton-execution/tests/conformance.rs:110`,
   `crates/altcanton-ledger/examples/demo.rs:5` and `:7`, `crates/altcanton-ledger/src/lib.rs:28`,
   `crates/altcanton-view/src/pipeline.rs:61` and `:508`, and
-  `crates/altcanton-view/tests/e2e_multi_participant.rs:73`. Plan task 1 records the base's list
-  before any change.
+  `crates/altcanton-view/tests/e2e_multi_participant.rs:73`. Those seven were measured before PR
+  #136 merged, so plan task 1 records the base's list before any change.
 - Pass condition for the suite: five groups. The total pass count equals the base's. The workspace
   group gains exactly the count `just test-contracts` gives on the base. The other four groups keep
   the base's counts.
@@ -63,7 +64,8 @@ On `main` today, the same query from the definition returns 5 locations and miss
   macOS, measured one by one with `cargo build`.
 - The lint recipe needs a separate `-D warnings` pass over the guests, because the workspace line
   cannot carry that flag.
-- Adding a guest takes three edits: a `members` entry and a place in two `-p` lists.
+- Adding a guest takes more edits than today. Every guest needs a `members` entry and a place in
+  two `-p` lists. A component guest also needs a build line and a `cp` line in `build-contracts`.
 - All six fixtures change, so both test groups that read fixtures must run.
 
 ### Considered and rejected
@@ -159,15 +161,18 @@ Three justfile comments become false and get rewritten:
 - Suite: "Run the suite in six groups" becomes "Run the suite in five groups". The
   `just test-contracts` line leaves the block. One sentence says the workspace group runs the guest
   tests, and `just test-contracts` runs them alone.
-- Two lines count the workspace's crates: `CLAUDE.md:13` and `:228` on `main`. Each will say that
-  its count covers `crates/`, and that the eight guest crates are members too. The number comes from
-  the base, because PR #136 adds a crate.
+- Three lines count the workspace's crates. On `main` at `c503ee1` they are `CLAUDE.md:13`, `:18` and
+  `:239`, and each says "thirteen". Each will say that its count covers `crates/`, and that the eight
+  guest crates are members too.
 - "Working in this repo" gains one bullet. The guests are root workspace members, listed by name, so
   rust-analyzer's references reach them. A new guest needs a `members` entry and a place in the
-  `lint` and `test-contracts` `-p` lists. Without the entry, cargo refuses to build it.
-- The same bullet states one limit. `findReferences` returns nothing for a call that only macro
-  expansion makes. For a symbol that a `macro_rules!` body names, search the macro source for
-  `$crate::<name>`. Then list the macro's invocation sites with `rg -l 'guest!'`.
+  `lint` and `test-contracts` `-p` lists. A component guest also needs its lines in
+  `build-contracts`. Without the `members` entry, cargo refuses to build the guest.
+- The same bullet states one limit. `findReferences` returns nothing for a call that macro output
+  makes, from a `macro_rules!` body or from a proc macro such as `#[derive(Payload)]`. For such a
+  symbol, search the macro's source for the name. Then list the invocation sites with an anchored
+  pattern, such as `rg -n '^altcanton_contract::guest!' --glob '*.rs'` or
+  `rg -n 'derive\(.*Payload' --glob '*.rs'`.
 
 **`docs/contract-language.md`, lines 307–313.**
 - The guest tests sentence.
@@ -178,7 +183,8 @@ Three justfile comments become false and get rewritten:
 - The guest manifest sentence.
   - Old: "`Cargo.toml` for a guest is standalone (excluded from the workspace)".
   - New meaning: a guest is a root workspace member, listed by name, with no `[workspace]` table and
-    no lockfile. A new guest needs its own `members` entry and a place in two `-p` lists.
+    no lockfile. A new guest needs its own `members` entry and a place in two `-p` lists. A component
+    guest also needs its lines in `build-contracts`.
 
 **`CHANGELOG.md`.** One entry under `Changed` in `[Unreleased]`.
 
@@ -187,8 +193,8 @@ it is rewritten per piece of work.
 
 ### 4. Sequencing and coordination
 
-1. PRs #137 and #136 merge first. #137 edits `CLAUDE.md` near this work's lines. #136 changes
-   `Cargo.lock`, `CLAUDE.md`, `HANDOVER.md` and the suite counts.
+1. PRs #137 and #136 merged on 2026-09-13, as `c503ee1` and `ec0e1a6`. #136 changed `Cargo.lock`,
+   `CLAUDE.md`, `HANDOVER.md` and the suite counts.
 2. Plan task 1 records the base: its warning locations, its suite counts and its lockfile raises.
 3. The implementation branch lives in `/Users/gyorgybalazsi/alt-canton`, not in a worktree. The
    fixture build must run at that path.
@@ -203,18 +209,21 @@ Run the checks in this order.
 
 | # | Check | Passes when |
 |---|---|---|
-| 1 | Lockfile | `cargo metadata --locked --format-version 1` exits 0. Against the base, the root `Cargo.lock` gains exactly the seven entries in Constraints and raises exactly the packages plan task 1 recorded. `ls example-contracts/*/Cargo.lock adversarial-guests/*/Cargo.lock` finds no file. |
+| 1 | Lockfile | `cargo metadata --locked --format-version 1` exits 0. Against the base, the root `Cargo.lock` gains exactly the seven entries in Constraints and raises exactly the packages plan task 1 recorded. `find example-contracts adversarial-guests -name Cargo.lock` prints nothing. |
 | 2 | Workspace root | `cargo locate-project --workspace --message-format plain` prints the root `Cargo.toml` from all eight guest directories, in the canonical checkout and in a worktree. |
 | 3 | Host build | `cargo build --workspace` exits 0. |
 | 4 | Lint | `just lint` exits 0, at exactly the base's warning locations. |
-| 5 | Fixtures | Run `rm -rf example-contracts/*/target adversarial-guests/*/target target/wasm32-wasip1` at the canonical path, then `just build-contracts`. It prints six `Creating component` lines. `git diff --stat -- crates/altcanton-execution/tests/fixtures/` names all six files. `strings crates/altcanton-execution/tests/fixtures/*.wasm \| rg '/Users/'` prints nothing. Commit the six fixtures. Control: `rm -rf target/wasm32-wasip1`, rebuild, see six `Creating component` lines again, and `git status --short -- crates/altcanton-execution/tests/fixtures/` prints nothing. |
+| 5 | Fixtures | At the canonical path, run `find example-contracts adversarial-guests -maxdepth 2 -type d -name target -prune -exec rm -rf {} +` and `rm -rf target/wasm32-wasip1`, then `just build-contracts`. It prints six `Creating component` lines. `git diff --stat -- crates/altcanton-execution/tests/fixtures/` names all six files. `strings crates/altcanton-execution/tests/fixtures/*.wasm \| rg '/Users/'` prints nothing. Commit the six fixtures. Control: `rm -rf target/wasm32-wasip1`, rebuild, see six `Creating component` lines again, and `git status --short -- crates/altcanton-execution/tests/fixtures/` prints nothing. |
 | 6 | Suite | The five groups run one at a time, each followed directly by `echo $?`. The counts meet the pass condition in Constraints. `grep 'test result' <log> \| grep -v '0 filtered out'` prints nothing. |
-| 7 | Success criterion | The Claude Code LSP tool's `findReferences` on `crates/altcanton-contract/src/lib.rs:97:8` returns the definition plus every call plan task 1 lists by hand. On `main` that is 10 locations. The same query at `example-contracts/counter/src/lib.rs:26:27` returns the same set. |
+| 7 | Success criterion | The Claude Code LSP tool's `findReferences` on `crates/altcanton-contract/src/lib.rs:97:8` returns the definition plus every call plan task 1 lists by hand. With the design applied to a
+scratch copy of `653ac77`, that was 10 locations. The same query at `example-contracts/counter/src/lib.rs:26:27` returns the same set. |
 
 Why check 5 deletes the per-guest `target/` directories: in the canonical checkout, all six old
 `<guest>/target/wasm32-wasip1/release/<name>_guest.wasm` files exist and equal the committed
 fixtures. A `cp` line left on its old path would copy the old fixture, and nothing else would fail.
-The `/Users/` scan keeps PR #137's claim true. `rust-src` embeds a local path only when a guest
+Both deletions use `find` and a separate `rm`. Under zsh, a glob that matches nothing aborts the
+whole `rm -rf` command, and nothing is deleted. The same applies to `ls` in check 1. The `/Users/` scan
+keeps PR #137's claim true. `rust-src` embeds a local path only when a guest
 compiles std code with a panic location. A fixture without such a path therefore carries no bytes
 from `rust-src`.
 
@@ -224,8 +233,9 @@ from `rust-src`.
 **When a check fails.**
 - Check 1 shows any other lockfile change: re-resolve online from a clean tree, then compare again.
 - Check 4 shows a new warning location: stop and report it. Do not accept an extra location.
-- Check 5 names fewer than six fixtures, or finds a `/Users/` path: stop. A stale `cp` path or a
-  local std path is the likely cause.
+- Check 5 names fewer than six fixtures: stop. A `cp` line still reads an old per-guest path.
+- Check 5 finds a `/Users/` path: stop. A guest now compiles std code with a panic location, and
+  `rust-src` embeds its local path.
 - Check 6 fails a test after the fixture rebuild: the restructure changed behaviour, and the
   debugging rules apply. Never commit the old fixtures back to get a green run.
 - Check 6 counts differ from the pass condition: read which crate's result line moved before drawing
@@ -239,12 +249,16 @@ from `rust-src`.
 - **Assigned to plan task 1:** the base's warning locations, suite counts and lockfile raises, and
   check 2 in a worktree.
 - **Measured, and accepted by the pilot on 2026-09-13:** `findReferences` does not return calls that
-  only macro expansion makes, whatever the workspace layout. On a scratch copy with this design
+  macro output makes, whatever the workspace layout. On a scratch copy with this design
   applied, `altcanton_contract::count_pair` (`crates/altcanton-contract/src/guest.rs:31`) returned
   its definition, the `lib.rs:2` re-export and three unit-test calls. It returned none of its three
   uses in the `guest!` body (`guest.rs:300`, `:312`, `:319`), and none of the five guests that
-  expand `guest!`. `party_strings` behaved the same way. The disposition is the `CLAUDE.md` rule in
-  Design §3, not a check.
+  expand `guest!`. `party_strings` behaved the same way. A proc macro behaves the same way: on
+  `c503ee1`, `PayloadField::to_leaf` (`payload.rs:87`) returned its definition, five hand-written
+  impls and five unit-test calls. It returned none of the 22 `#[derive(Payload)]` sites in the guests.
+  The pilot accepted the `macro_rules!` result; the proc-macro result extends it and needs the pilot's
+  confirmation. The disposition is the `CLAUDE.md` rule in Design §3, not a check.
 - **Caveat for the PR description:** each existing checkout keeps its old `<guest>/target/`
   directories after the switch. Check 5 deletes them on the canonical checkout. Other checkouts
-  should delete them locally with `rm -rf example-contracts/*/target adversarial-guests/*/target`.
+  should delete them locally with
+  `find example-contracts adversarial-guests -maxdepth 2 -type d -name target -prune -exec rm -rf {} +`.
