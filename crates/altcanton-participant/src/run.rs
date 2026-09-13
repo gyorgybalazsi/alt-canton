@@ -329,19 +329,27 @@ where
                         // mediator. **Addressed, never broadcast** — the
                         // mediator acts only on an envelope naming it, for the
                         // reason `handle_payload` records.
-                        if let Err(e) = orderer
-                            .submit(
-                                id.clone(),
-                                vec![Envelope::to(
-                                    vec![mediator.clone()],
-                                    encode_confirmation_response_bytes(&response),
-                                )],
-                            )
-                            .await
-                        {
-                            tracing::error!(node = %id, seq = msg.sequence, error = %e,
-                                "the sequencer refused this participant's response");
-                        }
+                        //
+                        // **Handed to a task, never awaited here.** An orderer may
+                        // wait for finality before it answers, and this worker is
+                        // the node's only applier: awaited inline, one response holds
+                        // every later sequence, and the drain loop's queue overruns.
+                        // The Solana ordering design, decision 9.
+                        let orderer = orderer.clone();
+                        let (id, seq) = (id.clone(), msg.sequence);
+                        let envelopes = vec![Envelope::to(
+                            vec![mediator.clone()],
+                            encode_confirmation_response_bytes(&response),
+                        )];
+                        tokio::spawn(
+                            async move {
+                                if let Err(e) = orderer.submit(id.clone(), envelopes).await {
+                                    tracing::error!(node = %id, seq, error = %e,
+                                        "the sequencer refused this participant's response");
+                                }
+                            }
+                            .in_current_span(),
+                        );
                     }
                 }
                 // §7.1's settlement notice, after every verdict in this batch.
