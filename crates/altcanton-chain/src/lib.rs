@@ -1,0 +1,58 @@
+//! Ordering, behind one seam. A node hands a batch of envelopes to an [`Orderer`] and gets back
+//! the sequence the network assigned it. The synchronizer's gRPC client implements it here. The
+//! Solana ordering design adds a chain behind the same trait. This crate exists apart from
+//! `altcanton-sync` and `altcanton-participant` because both need the trait, and neither may
+//! depend on the other.
+
+use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
+use tonic::transport::Channel;
+
+/// Why a batch got no sequence.
+#[derive(Debug, thiserror::Error)]
+pub enum OrderError {
+    /// The in-process sequencer's task has stopped: its runtime shut down, or the task panicked.
+    /// Dropping every `SequencerHandle` also ends the task, but a submit holds a handle, so only
+    /// those two causes can fail one.
+    #[error("the sequencer task has stopped")]
+    SequencerStopped,
+    /// The synchronizer's gRPC call failed, at the transport or in the service.
+    #[error("the synchronizer's submit call failed: {0}")]
+    Rpc(tonic::Status),
+}
+
+/// Assigns a sequence to one batch.
+///
+/// **The method returns `impl Future + Send` rather than being an `async fn`.** An `async fn` in a
+/// trait yields a future the compiler cannot prove `Send`, and every caller here moves the call
+/// into `tokio::spawn`. A spike on 2026-09-12 measured both forms. **So callers take
+/// `impl Orderer` or a generic `O: Orderer`, never `dyn Orderer`**: a return-position
+/// `impl Future` is not dyn-compatible.
+pub trait Orderer {
+    /// The assigned sequence, once the order is final. One batch gets one sequence (§7.1).
+    fn submit(
+        &self,
+        sender: String,
+        envelopes: Vec<Envelope>,
+    ) -> impl Future<Output = Result<u64, OrderError>> + Send;
+}
+
+impl Orderer for SequencerClient<Channel> {
+    fn submit(
+        &self,
+        sender: String,
+        envelopes: Vec<Envelope>,
+    ) -> impl Future<Output = Result<u64, OrderError>> + Send {
+        // tonic's generated client takes `&mut self`, and a clone is a second handle onto the same
+        // channel.
+        let mut client = self.clone();
+        async move {
+            // **The path form, not `client.submit(...)`.** With this trait in scope, method syntax
+            // on an owned client finds `Orderer::submit(&self)` at the `&` autoref step, before the
+            // generated `submit(&mut self)` at the `&mut` step, and the call no longer compiles.
+            let response = SequencerClient::submit(&mut client, SubmitRequest { sender, envelopes })
+                .await
+                .map_err(OrderError::Rpc)?;
+            Ok(response.into_inner().sequence)
+        }
+    }
+}
