@@ -62,8 +62,8 @@ stdio that line joins the log the recipe above reads.
 `compile_cache.rs`'s two-process cache test hit this and read 325 where the truth was 323.
 Pipe a child's streams rather than inheriting them, and keep the output for the failure
 message with `wait_with_output()`. To check a run for the fault, look for a result line whose
-filtered count is not zero: `grep 'test result' <log> | grep -v '0 filtered out'` must come
-back empty.
+filtered count is not zero: `grep 'test result' <log> | grep -v '; 0 filtered out;'` must come
+back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filtered out`.
 
 ## Working in this repo
 
