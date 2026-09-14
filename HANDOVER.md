@@ -10,30 +10,22 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It executed the guest-workspace plan.** The eight guest crates are root workspace members, and
-the work is open as PR #143 on `feature/guests-in-root-workspace`. The plan ran as a relay of five
-agents in the canonical checkout.
+**It closed out PR #143 and wrote this handover.** The pilot merged PR #143 on 2026-09-15.
 
-- **`9e1743f`** — Task 1: the guests join the root workspace, and their lockfiles are deleted.
-- **`3237073`** — Task 2: `lint` and `test-contracts` name the guests with one `-p` list, and
-  `test` stops depending on `test-contracts`.
-- **`a66dfec`** — Task 3: `build-contracts` copies from the root `target/`, and all six fixtures
-  are rebuilt.
-- **`ac16937`** — Task 4: `CLAUDE.md`, `docs/contract-language.md` and `CHANGELOG.md`.
-- **`f2d2fe6`** — the first `/code-review high` found two documentation gaps. `CLAUDE.md` now names
-  the root `Cargo.lock` as a fixture input. The sabotage recipe's scope comment gives its real
-  reason, and promise 6 says "under `crates/`".
-- **`775926a`** — the pilot's follow-up: `cargo update -p wasip2 -p libredox`. It also raises
-  `wit-bindgen`, which `wasip2` pulls in.
-- **`aec4b22`** — this handover's first rewrite.
-- **The last commit** repairs six findings from a review scoped to `f2d2fe6`, `775926a` and
-  `aec4b22`. They sat in this handover and in two comments.
+- **PR #143 is squashed to `main` as `a018469`.** The eight guest crates are root workspace members.
+  Their lockfiles are gone, and `lint`, `test-contracts` and `build-contracts` name them from the
+  root. `git diff --stat origin/main 50adde9` prints nothing, so the merged tree equals the reviewed
+  head.
+- **Local `main` is fast-forwarded to `a018469`.**
+- **`feature/guests-in-root-workspace` is deleted**, locally and on the remote, on the pilot's yes.
+- **This PR rewrites the handover.** It changes no code.
 
 ## Current measured state
 
 Each number below was measured on 2026-09-14 unless it names another date.
 
-- **`origin/main` is at `d8b9cd6`.** PR #143 is the only open pull request, and 39 issues are open.
+- **`origin/main` is at `a018469`**, measured 2026-09-15. No other pull request is open, `main` is
+  the only remote branch, and 39 issues are open.
 - **The suite passes 688 in five groups at `ac16937`:** 536 workspace, 100 `altcanton-participant`,
   18 `altcanton-store`, 28 `altcanton-view` and 6 `altcanton-ledger`. Every group exits 0. The
   later commits change comments and three lockfile entries that no built target uses.
@@ -51,13 +43,14 @@ Each number below was measured on 2026-09-14 unless it names another date.
 
 ## The next thing to do
 
-**Review and merge PR #143.** One fresh-context review covered `f2d2fe6`, `775926a` and `aec4b22`.
-The last commit's repairs have had no review of their own. After the merge, rewrite this handover on
-`main`.
+**Write branch two's plan for the Solana ordering design**, with the `plan` skill. Branch two
+covers the program and `batch.rs`. The design is
+`docs/superpowers/specs/2026-09-12-altcanton-solana-ordering-design.md`. Its Constraints give the
+plan's first task two jobs. That task generates the program's address, and it measures whether the
+`.so` reproduces.
 
-**Queued behind it: branch two's plan for the Solana ordering design**, which covers the program and
-`batch.rs`. The design's Constraints give that plan's first task two jobs. It generates the
-program's address, and it measures whether the `.so` reproduces.
+**`50adde9`'s repairs had no review of their own before the merge.** They touch only this handover
+and two comments.
 
 ## Open decisions
 
@@ -73,8 +66,7 @@ program's address, and it measures whether the `.so` reproduces.
   its plan is unwritten. The design names six existing groups at lines 537, 606 and 674, and a
   seventh group at lines 107, 541 and 552. PR #143 cuts the suite to five groups, so those become
   five and a sixth. Branch two's plan must translate the design's counts. It must also add `just
-  build-program` beside the justfile recipes PR #143 rewrote. If branch two starts before PR #143
-  merges, whichever merges second resolves the conflict.
+  build-program` beside the justfile recipes PR #143 rewrote.
 - **A checkout made before PR #143 keeps its old `<guest>/target/` directories**, and nothing uses
   them. Delete them with `find <checkout>/example-contracts <checkout>/adversarial-guests -maxdepth
   2 -type d -name target -prune -exec rm -rf {} +`.
