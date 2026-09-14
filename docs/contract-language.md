@@ -304,13 +304,15 @@ an error that says so, because two sources for one name is the defect these attr
 A hand-written `impl Template` with its own constants stays legal, and `guest!` accepts it. The
 attributes are the recommended surface, not the only one.
 
-Each guest also carries one test that pins the code refs the host registers. `just test-contracts`
-runs them, because the guests sit outside the workspace and `cargo test --workspace` does not reach
-them.
+Each guest also carries one test that pins the code refs the host registers. The guests are root
+workspace members, so `cargo test --workspace` runs those tests, and `just test-contracts` runs them
+alone.
 
-`Cargo.toml` for a guest is standalone (excluded from the workspace), with `crate-type = ["cdylib"]`, an
-`altcanton-contract` path dependency, `wit-bindgen-rt`, and a
-`[package.metadata.component]` block pointing at the shared WIT.
+A guest is a root workspace member, listed by name in the root `Cargo.toml`. Its own `Cargo.toml`
+has no `[workspace]` table, and the guest has no lockfile. The manifest has
+`crate-type = ["cdylib"]`, an `altcanton-contract` path dependency, `wit-bindgen-rt`, and a
+`[package.metadata.component]` block pointing at the shared WIT. A new guest also needs a `-p` in
+the `lint` and `test-contracts` recipes, and a component guest needs its lines in `build-contracts`.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
 
