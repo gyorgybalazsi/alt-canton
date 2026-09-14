@@ -15,7 +15,8 @@ the work is open as PR #143 on `feature/guests-in-root-workspace`. The plan ran 
 agents in the canonical checkout.
 
 - **`9e1743f`** — Task 1: the guests join the root workspace, and their lockfiles are deleted.
-- **`3237073`** — Task 2: `lint`, `test` and `test-contracts` name the guests with one `-p` list.
+- **`3237073`** — Task 2: `lint` and `test-contracts` name the guests with one `-p` list, and
+  `test` stops depending on `test-contracts`.
 - **`a66dfec`** — Task 3: `build-contracts` copies from the root `target/`, and all six fixtures
   are rebuilt.
 - **`ac16937`** — Task 4: `CLAUDE.md`, `docs/contract-language.md` and `CHANGELOG.md`.
@@ -24,7 +25,9 @@ agents in the canonical checkout.
   reason, and promise 6 says "under `crates/`".
 - **`775926a`** — the pilot's follow-up: `cargo update -p wasip2 -p libredox`. It also raises
   `wit-bindgen`, which `wasip2` pulls in.
-- **This handover** is the last commit on the branch.
+- **`aec4b22`** — this handover's first rewrite.
+- **The last commit** repairs six findings from a review scoped to `f2d2fe6`, `775926a` and
+  `aec4b22`. They sat in this handover and in two comments.
 
 ## Current measured state
 
@@ -38,7 +41,7 @@ Each number below was measured on 2026-09-14 unless it names another date.
 - **The six committed fixtures reproduce.** A rebuild after deleting `target/wasm32-wasip1` printed
   six `Creating component` lines and left `git status` clean, at `a66dfec`.
 - **`findReferences` on `altcanton_contract::create` returns all 10 locations**, at `ac16937`. That
-  is the definition plus all 9 calls, and it was 5 before this work.
+  is the definition plus all 9 calls. The plan measured 5 locations on its base, `5478ead`.
 - **`775926a` changes no build.** `cargo tree -i` finds neither `wasip2` nor `libredox` for
   `aarch64-apple-darwin` or `wasm32-wasip1`. It finds `wasip2` under `--target all`, which is the
   control. `cargo check --workspace --all-targets` exits 0 and compiles nothing.
@@ -48,8 +51,9 @@ Each number below was measured on 2026-09-14 unless it names another date.
 
 ## The next thing to do
 
-**Review and merge PR #143.** `f2d2fe6`, `775926a` and this handover have had no review pass of their
-own. Then rewrite this handover on `main`.
+**Review and merge PR #143.** One fresh-context review covered `f2d2fe6`, `775926a` and `aec4b22`.
+The last commit's repairs have had no review of their own. After the merge, rewrite this handover on
+`main`.
 
 **Queued behind it: branch two's plan for the Solana ordering design**, which covers the program and
 `batch.rs`. The design's Constraints give that plan's first task two jobs. It generates the
@@ -57,17 +61,20 @@ program's address, and it measures whether the `.so` reproduces.
 
 ## Open decisions
 
-- **The general `cargo update` stays open.** A dry run on 2026-09-14 moved 143 packages, `tokio` and
-  `wasm-encoder` among them. Eleven sit in the guests' graph in `Cargo.lock`, `syn` and `bitflags`
-  among them. So it can move the fixtures, and it needs the full suite.
+- **The general `cargo update` stays open.** A dry run on 2026-09-14 reported "Locking 137
+  packages", `tokio` and `wasm-encoder` among them. Four of them are in the guests' build graph:
+  `bitflags`, `serde_json`, `syn` and `zmij`. `cargo tree -e normal,build --target wasm32-wasip1`
+  over the eight guests measured that, at `aec4b22`. So the update can move the fixtures, and it
+  needs the full suite.
 
 ## Loose ends
 
-- **Solana branch two conflicts with PR #143.** That branch adds `just build-program` and one more
-  test group. PR #143 rewrites the justfile's `lint`, `test`, `test-contracts` and
-  `build-contracts` recipes, and it changes the suite list in `CLAUDE.md` from six groups to five.
-  Whichever branch merges second resolves the conflict. Its plan must start from five groups, not
-  six.
+- **The Solana design counts test groups on the pre-#143 basis.** No branch two exists yet, and
+  its plan is unwritten. The design names six existing groups at lines 537, 606 and 674, and a
+  seventh group at lines 107, 541 and 552. PR #143 cuts the suite to five groups, so those become
+  five and a sixth. Branch two's plan must translate the design's counts. It must also add `just
+  build-program` beside the justfile recipes PR #143 rewrote. If branch two starts before PR #143
+  merges, whichever merges second resolves the conflict.
 - **A checkout made before PR #143 keeps its old `<guest>/target/` directories**, and nothing uses
   them. Delete them with `find <checkout>/example-contracts <checkout>/adversarial-guests -maxdepth
   2 -type d -name target -prune -exec rm -rf {} +`.

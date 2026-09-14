@@ -158,8 +158,8 @@ build-contracts:
 #      prints `failed without naming a test`. It is reported even when another target did name one.
 #   5. `cargo test` stops at the first failing target, so every run passes `--no-fail-fast`.
 #   6. The crates and their test targets are discovered rather than hardcoded, so a helper assertion
-#      added anywhere under `crates/` still reaches a cell. A crate whose only helper use is an example gets a cell
-#      saying no test names a helper, which is a reading rather than a silence.
+#      added anywhere under `crates/` still reaches a cell. A crate whose only helper use is an
+#      example gets a cell saying no test names a helper, which is a reading rather than a silence.
 #   7. A crate that names a helper through a path that is not a target — `tests/common/mod.rs`, say —
 #      would fall through to an unfiltered run of every target in it, reporting unrelated failures as
 #      this sabotage's. The recipe refuses instead, naming the file.
@@ -232,12 +232,13 @@ sabotage:
     # recipe at the assignment, before the guard below could say why.
     # `examples` too: issue #45's demo is the next helper caller and it lives there. A crate whose
     # only helper use is an example has no test to redden, and a 0 in its cell says exactly that.
-    # The guest crates are out of scope, though `cargo test -p` now reaches them. Discovery reads
-    # only `crates/*`, and its `cut` takes a directory name as the package name. A guest breaks that
-    # rule: `example-contracts/counter` is the package `counter-guest`. No guest test names a helper
-    # today. One that did would get no cell, so extend the discovery before adding it.
-    # `cut -d/ -f2` takes the directory name as the package name. Every crate here matches; one that
-    # did not would read `did not build` with cargo's own "package not found" on stderr.
+    # The guest crates are out of scope, though `cargo test -p` now reaches them. The grep below,
+    # `targets_of` and `mode_of` all read `crates/`, so no guest reaches a cell. `cut -d/ -f2` takes
+    # the directory name as the package name. Every crate under `crates/` matches; one that did not
+    # would read `did not build` with cargo's own "package not found" on stderr. Six of the eight
+    # guests do not match: `example-contracts/counter` is the package `counter-guest`. No guest test
+    # names a helper today. Adding one means changing all four places, and the grep would then also
+    # match the `//!` mention in `disclosure-lib`.
     helper_crates=$(grep -rl --include='*.rs' 'create_args\|exercise_args' \
       crates/*/src crates/*/tests crates/*/examples 2>/dev/null \
       | cut -d/ -f2 | LC_ALL=C sort -u || true)
