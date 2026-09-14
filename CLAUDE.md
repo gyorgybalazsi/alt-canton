@@ -76,7 +76,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   two causes** — a second `just build-contracts` with no source change printed *zero* of those
   lines and the hashes matched, which measured nothing.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
-  guests whose own source never changed. Adding `From<&str> for PartyId` moved all six.
+  guests whose own source never changed. Adding `From<&str> for PartyId` moved all six. The guests
+  also resolve from the root `Cargo.lock`, so updating a package they depend on, such as `serde`,
+  can move them too.
 - **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
   installs both with the pin, so a bump carries them to every machine.
 - **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
@@ -86,7 +88,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
   build-contracts` as its second-to-last step. At this checkout's path, under the pin, the
   rebuild reproduces the committed bytes. Six modified `.wasm` files after a demo run mean the
-  path, the pin or the guest source differs from the commit's. Restore them with `git checkout --
+  path, the pin, the root `Cargo.lock` or the guest source differs from the commit's. Restore them with `git checkout --
   crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
