@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — thirteen focused crates rather than one. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — thirteen focused crates under `crates/` rather than one, plus the eight guest crates as members. See Architecture Notes for what each owns.
 - **`neo4rs` with a typed query layer** — Neo4j access goes through the `neo4rs` async driver, wrapped in a typed query layer so callers work with domain types rather than raw Cypher strings and untyped rows. Cypher is confined to that layer.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** Thirteen crates, three layers, and a Layer 3 demo
+**Layers 1, 2 and 3 are built and merged.** Thirteen crates under `crates/`, eight guest crates, three layers, and a Layer 3 demo
 that runs two participant processes against a real gRPC synchronizer. The payload encoding
 went typed in PRs #48 and #49.
 
@@ -28,14 +28,14 @@ state and read this file for what stays true.
 Verified, not aspirational. `just --list` is the full set.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy over the workspace **and** each of the eight crates outside it.
-  `cargo clippy --workspace` does not reach the example contracts.
+- Lint: `just lint` — clippy over the workspace, which includes the eight guest crates, plus a
+  `-D warnings` pass over those eight.
 - Guest fixtures: `just build-contracts` — builds the six WASM components and copies them
   into `crates/altcanton-execution/tests/fixtures/`.
 - Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
 - Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
 
-**Run the suite in six groups, never one command.** Four need Docker, and running two
+**Run the suite in five groups, never one command.** Four need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
 faults:
 
@@ -45,8 +45,10 @@ cargo test -p altcanton-participant -- --test-threads=1
 cargo test -p altcanton-store -- --test-threads=3
 cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
-just test-contracts
 ```
+
+**The workspace group runs the eight guest crates' tests too.** `just test-contracts` runs them
+alone, and it is not a suite group.
 
 **`altcanton-participant` runs at one thread.** Its `tests/apply_loop.rs` starts a Neo4j
 container per test, and six tests now do. Left in the workspace group they run in parallel,
@@ -74,7 +76,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   two causes** — a second `just build-contracts` with no source change printed *zero* of those
   lines and the hashes matched, which measured nothing.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
-  guests whose own source never changed. Adding `From<&str> for PartyId` moved all six.
+  guests whose own source never changed. Adding `From<&str> for PartyId` moved all six. The guests
+  also resolve from the root `Cargo.lock`, so updating a package they depend on, such as `serde`,
+  can move them too.
 - **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
   installs both with the pin, so a bump carries them to every machine.
 - **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
@@ -84,12 +88,22 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
   build-contracts` as its second-to-last step. At this checkout's path, under the pin, the
   rebuild reproduces the committed bytes. Six modified `.wasm` files after a demo run mean the
-  path, the pin or the guest source differs from the commit's. Restore them with `git checkout --
-  crates/altcanton-execution/tests/fixtures/`. Never commit them.
+  path, the pin, the root `Cargo.lock` or the guest source differs from the commit's. Restore them
+  with `git checkout -- crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
   Only `just build-contracts` catches drift from wit-bindgen's real output.
+- **The guest crates are root workspace members, listed by name.** rust-analyzer's references
+  then reach every guest: one `findReferences` on `altcanton_contract::create` returns all its
+  calls. A new guest needs a `members` entry in the root `Cargo.toml` and a `-p` in the `lint` and
+  `test-contracts` recipes. A component guest also needs its lines in `build-contracts`. Without
+  the `members` entry, cargo refuses to build the guest.
+- **`findReferences` does not return calls that macro output makes.** It searches neither a
+  `macro_rules!` body such as `guest!` nor a proc macro's output such as `#[derive(Payload)]`.
+  For such a symbol, search the macro's source for its name. Then list the invocation sites with
+  an anchored pattern: `rg -n '^altcanton_contract::guest!' --glob '*.rs'` or
+  `rg -n 'derive\(.*Payload' --glob '*.rs'`.
 - **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds one case per
   rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
   altcanton-contract --test compile_fail`, and **read the diff**. In PR #49 every change was
@@ -236,7 +250,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Thirteen crates, roughly by layer:
+**Workspace layout.** Thirteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|

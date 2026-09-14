@@ -10,50 +10,50 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It moved the guest crates toward the root workspace, from question to merged plan.** The session
-began with search errors recorded in memory. It measured that rust-analyzer's references miss calls
-in guest crates outside the workspace, and that led to a design and a plan. Nothing is implemented.
+**It executed the guest-workspace plan.** The eight guest crates are root workspace members, and
+the work is open as PR #143 on `feature/guests-in-root-workspace`. The plan ran as a relay of five
+agents in the canonical checkout.
 
-- **`c503ee1`** — PR #137: `rust-src` and `rust-analyzer` join the toolchain's components, so the
-  Claude Code LSP tool starts. `rust-src` moved no fixture byte, measured with and without it.
-- **`5478ead`** — PR #139: the design,
-  `docs/superpowers/specs/2026-09-13-altcanton-guests-in-root-workspace-design.md`. Three
-  fresh-context lens rounds returned 22 findings, and each was verified.
-- **`43e8f33`** — PR #140: the plan,
-  `docs/superpowers/plans/2026-09-13-altcanton-guests-in-root-workspace.md`. Three lens rounds
-  returned 34 findings, and each was verified.
-- **`0fcdd19`** — PR #141: `CLAUDE.md`'s inflated-sum check now filters `'; 0 filtered out;'`. The
-  bare pattern also matched `10 filtered out`. The plan's Task 1 guard now covers only build inputs.
-- **Issue #30** gained a comment. `rust-src` changes a fixture only when a guest compiles std code
-  with a panic location. The issue stays open, because the checkout-path dependence is untouched.
+- **`9e1743f`** — Task 1: the guests join the root workspace, and their lockfiles are deleted.
+- **`3237073`** — Task 2: `lint` and `test-contracts` name the guests with one `-p` list, and
+  `test` stops depending on `test-contracts`.
+- **`a66dfec`** — Task 3: `build-contracts` copies from the root `target/`, and all six fixtures
+  are rebuilt.
+- **`ac16937`** — Task 4: `CLAUDE.md`, `docs/contract-language.md` and `CHANGELOG.md`.
+- **`f2d2fe6`** — the first `/code-review high` found two documentation gaps. `CLAUDE.md` now names
+  the root `Cargo.lock` as a fixture input. The sabotage recipe's scope comment gives its real
+  reason, and promise 6 says "under `crates/`".
+- **`775926a`** — the pilot's follow-up: `cargo update -p wasip2 -p libredox`. It also raises
+  `wit-bindgen`, which `wasip2` pulls in.
+- **`aec4b22`** — this handover's first rewrite.
+- **The last commit** repairs six findings from a review scoped to `f2d2fe6`, `775926a` and
+  `aec4b22`. They sat in this handover and in two comments.
 
 ## Current measured state
 
 Each number below was measured on 2026-09-14 unless it names another date.
 
-- **`origin/main` and local `main` are at `0fcdd19`.** `main` is the only branch on the remote. 0
-  pull requests and 39 issues are open.
-- **No code changed since the last full suite run.** That run passed 688 on 2026-09-13, at
-  `2199508`, `7064d66` and `1b11cf4`. `git diff --stat 7064d66 origin/main` over `crates`,
-  `example-contracts`, `adversarial-guests`, `Cargo.toml`, `Cargo.lock` and `justfile` prints
-  nothing.
-- **`just lint` exits 0 at the seven known warning locations**, measured at `5478ead` on
-  2026-09-13.
-- **`findReferences` on `altcanton_contract::create` returns 5 of its 9 calls.** It misses every
-  call in `counter`, `iou`, `market` and `probes`. The plan's success criterion is 10 locations,
-  which is the definition plus all 9 calls.
-- **`.codegraph/` is gitignored.** Another tool created that directory, and it holds `config.json`,
-  `codegraph.db` and its own `.gitignore`. Before the rule, `git status --short` printed it.
-- **Docker holds no image, volume or build cache.** A cleanup on 2026-09-13 pruned everything,
-  named volumes included, so the next Docker test group pulls the Neo4j image first.
+- **`origin/main` is at `d8b9cd6`.** PR #143 is the only open pull request, and 39 issues are open.
+- **The suite passes 688 in five groups at `ac16937`:** 536 workspace, 100 `altcanton-participant`,
+  18 `altcanton-store`, 28 `altcanton-view` and 6 `altcanton-ledger`. Every group exits 0. The
+  later commits change comments and three lockfile entries that no built target uses.
+- **`just lint` exits 0 at the seven known warning locations**, measured at `3237073`.
+- **The six committed fixtures reproduce.** A rebuild after deleting `target/wasm32-wasip1` printed
+  six `Creating component` lines and left `git status` clean, at `a66dfec`.
+- **`findReferences` on `altcanton_contract::create` returns all 10 locations**, at `ac16937`. That
+  is the definition plus all 9 calls. The plan measured 5 locations on its base, `5478ead`.
+- **`775926a` changes no build.** `cargo tree -i` finds neither `wasip2` nor `libredox` for
+  `aarch64-apple-darwin` or `wasm32-wasip1`. It finds `wasip2` under `--target all`, which is the
+  control. `cargo check --workspace --all-targets` exits 0 and compiles nothing.
+- **No checkout on this machine holds an old `<guest>/target/` directory.** `find` over both guest
+  directories printed nothing, and `git worktree list` shows only the canonical checkout.
 - **`just sabotage` did not run.** No commit touches `create_args` or `exercise_args`.
 
 ## The next thing to do
 
-**Execute the guest-workspace plan in a fresh session.** Read the plan's Preconditions and Global
-Constraints first. It runs as a relay in `/Users/gyorgybalazsi/alt-canton`, never in a worktree,
-because fixture bytes depend on the build path. Four steps belong to the main session: the Docker
-window before Task 5, both LSP checks, and the final report.
+**Review and merge PR #143.** One fresh-context review covered `f2d2fe6`, `775926a` and `aec4b22`.
+The last commit's repairs have had no review of their own. After the merge, rewrite this handover on
+`main`.
 
 **Queued behind it: branch two's plan for the Solana ordering design**, which covers the program and
 `batch.rs`. The design's Constraints give that plan's first task two jobs. It generates the
@@ -61,14 +61,26 @@ program's address, and it measures whether the `.so` reproduces.
 
 ## Open decisions
 
-- **None blocks Task 1.** Its guard requires `git status --short` to print nothing except
-  `?? .claude/worktrees/`. This handover is committed, and `.codegraph/` is ignored.
-- **A dependency upgrade after the implementation merges is the pilot's follow-up.** The targeted
-  form is `cargo update -p wasip2 -p libredox`. The general form is `cargo update`, which moves the
-  fixtures.
+- **The general `cargo update` stays open.** A dry run on 2026-09-14 reported "Locking 137
+  packages", `tokio` and `wasm-encoder` among them. Four of them are in the guests' build graph:
+  `bitflags`, `serde_json`, `syn` and `zmij`. `cargo tree -e normal,build --target wasm32-wasip1`
+  over the eight guests measured that, at `aec4b22`. So the update can move the fixtures, and it
+  needs the full suite.
 
 ## Loose ends
 
+- **The Solana design counts test groups on the pre-#143 basis.** No branch two exists yet, and
+  its plan is unwritten. The design names six existing groups at lines 537, 606 and 674, and a
+  seventh group at lines 107, 541 and 552. PR #143 cuts the suite to five groups, so those become
+  five and a sixth. Branch two's plan must translate the design's counts. It must also add `just
+  build-program` beside the justfile recipes PR #143 rewrote. If branch two starts before PR #143
+  merges, whichever merges second resolves the conflict.
+- **A checkout made before PR #143 keeps its old `<guest>/target/` directories**, and nothing uses
+  them. Delete them with `find <checkout>/example-contracts <checkout>/adversarial-guests -maxdepth
+  2 -type d -name target -prune -exec rm -rf {} +`.
+- **A relay agent that waits on a `run_in_background` notice can stall.** Task 5's agent ended its
+  turn to wait, and it sat idle for about 70 minutes after the command exited. The cause is not
+  verified. Tell relay agents to run long commands in the foreground.
 - **The dated plans and the approved design still quote `grep -v '0 filtered out'`.** They are
   records. The guest-workspace plan and `CLAUDE.md` use the anchored pattern.
 - **Three obligations pass to Solana branch three.** Bound the chain's finality wait. Treat an

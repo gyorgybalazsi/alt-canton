@@ -93,59 +93,47 @@ demo-layer3-up: neo4j-layer3
     cargo run -p altcanton-participant --example demo_layer3
 
 # Run the full workspace test suite (needs Docker for the integration tests)
-test: test-contracts
+test:
     cargo test --workspace
 
-# Run each example crate's own tests on the host target. They sit outside the workspace, so
-# `cargo test --workspace` does not reach them. Each one pins the code refs the host registers.
-# `token-lib` and `disclosure-lib` are plain libraries rather than components, and they are where
-# their packages' templates live; `token` and `market` are the components that cross the package
-# boundary, and `disclosure` is the component the Layer 3 demo drives.
+# Run the guest crates' own tests on the host target, alone. The guests are root workspace
+# members, so `cargo test --workspace` runs these tests too. Each one pins the code refs the host
+# registers. `token-lib` and `disclosure-lib` are plain libraries rather than components, and they
+# are where their packages' templates live; `token` and `market` are the components that cross the
+# package boundary, and `disclosure` is the component the Layer 3 demo drives. A new guest needs its
+# own `-p` here and in `lint`.
 test-contracts:
-    cd example-contracts/counter && cargo test
-    cd example-contracts/iou && cargo test
-    cd example-contracts/disclosure-lib && cargo test
-    cd example-contracts/disclosure && cargo test
-    cd adversarial-guests/probes && cargo test
-    cd example-contracts/token-lib && cargo test
-    cd example-contracts/token && cargo test
-    cd example-contracts/market && cargo test
+    cargo test -p counter-guest -p iou-guest -p disclosure-lib -p disclosure-guest -p probes-guest -p token-lib -p token-guest -p market-guest
 
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
 #
-# The example crates need their own invocations. They sit outside the workspace, so
-# `cargo clippy --workspace` never reaches them, and three unused imports once shipped because of
-# that. All eight are clean, so they carry `-D warnings` and this recipe actually fails on a new one.
-# `cargo clippy` exits 0 on warnings, so without that flag these lines would print and pass.
-#
-# The workspace line cannot carry it: seven warnings stand there on purpose, and the README says so.
+# The workspace line reaches the eight guest crates, but it cannot carry `-D warnings`: seven
+# warnings stand there on purpose, and the `altcanton-sync` clippy note in CLAUDE.md counts them.
+# The second line holds the guests to `-D warnings`, so this recipe fails on a new guest warning.
+# Three unused imports once shipped from a guest when no lint line reached the guests, and
+# `cargo clippy` exits 0 on warnings. `--no-deps` keeps the flag off `altcanton-contract`, which the
+# guests depend on and which the workspace line already lints.
 lint:
     cargo clippy --workspace --all-targets
-    cd example-contracts/counter && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/iou && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/disclosure-lib && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/disclosure && cargo clippy --all-targets -- -D warnings
-    cd adversarial-guests/probes && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/token-lib && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/token && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/market && cargo clippy --all-targets -- -D warnings
+    cargo clippy --no-deps -p counter-guest -p iou-guest -p disclosure-lib -p disclosure-guest -p probes-guest -p token-lib -p token-guest -p market-guest --all-targets -- -D warnings
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
+# The guests are root workspace members, so each build lands in the root `target/`.
 build-contracts:
     rustup target add wasm32-wasip1
     cd example-contracts/counter && cargo component build --release
     mkdir -p crates/altcanton-execution/tests/fixtures
-    cp example-contracts/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
+    cp target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
     cd example-contracts/iou && cargo component build --release
-    cp example-contracts/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
+    cp target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
     cd adversarial-guests/probes && cargo component build --release
-    cp adversarial-guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
+    cp target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
     cd example-contracts/disclosure && cargo component build --release
-    cp example-contracts/disclosure/target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
+    cp target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
     cd example-contracts/token && cargo component build --release
-    cp example-contracts/token/target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
+    cp target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
     cd example-contracts/market && cargo component build --release
-    cp example-contracts/market/target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
+    cp target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
 
 # Re-read the sabotage table in HANDOVER.md, "Evidence the tests can fail".
 #
@@ -170,8 +158,8 @@ build-contracts:
 #      prints `failed without naming a test`. It is reported even when another target did name one.
 #   5. `cargo test` stops at the first failing target, so every run passes `--no-fail-fast`.
 #   6. The crates and their test targets are discovered rather than hardcoded, so a helper assertion
-#      added anywhere still reaches a cell. A crate whose only helper use is an example gets a cell
-#      saying no test names a helper, which is a reading rather than a silence.
+#      added anywhere under `crates/` still reaches a cell. A crate whose only helper use is an
+#      example gets a cell saying no test names a helper, which is a reading rather than a silence.
 #   7. A crate that names a helper through a path that is not a target — `tests/common/mod.rs`, say —
 #      would fall through to an unfiltered run of every target in it, reporting unrelated failures as
 #      this sabotage's. The recipe refuses instead, naming the file.
@@ -244,10 +232,13 @@ sabotage:
     # recipe at the assignment, before the guard below could say why.
     # `examples` too: issue #45's demo is the next helper caller and it lives there. A crate whose
     # only helper use is an example has no test to redden, and a 0 in its cell says exactly that.
-    # `example-contracts/` is deliberately out of scope — those crates sit outside the workspace, so
-    # `cargo test -p` cannot reach them, and `just test-contracts` covers them separately.
-    # `cut -d/ -f2` takes the directory name as the package name. Every crate here matches; one that
-    # did not would read `did not build` with cargo's own "package not found" on stderr.
+    # The guest crates are out of scope, though `cargo test -p` now reaches them. The grep below,
+    # `targets_of` and `mode_of` all read `crates/`, so no guest reaches a cell. `cut -d/ -f2` takes
+    # the directory name as the package name. Every crate under `crates/` matches; one that did not
+    # would read `did not build` with cargo's own "package not found" on stderr. Six of the eight
+    # guests do not match: `example-contracts/counter` is the package `counter-guest`. No guest test
+    # names a helper today. Adding one means changing all four places, and the grep would then also
+    # match the `//!` mention in `disclosure-lib`.
     helper_crates=$(grep -rl --include='*.rs' 'create_args\|exercise_args' \
       crates/*/src crates/*/tests crates/*/examples 2>/dev/null \
       | cut -d/ -f2 | LC_ALL=C sort -u || true)

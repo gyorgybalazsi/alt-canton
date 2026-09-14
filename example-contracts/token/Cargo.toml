@@ -3,11 +3,6 @@ name = "token-guest"
 version = "0.1.0"
 edition = "2024"
 
-# Its own workspace root, so cargo stops walking up. Without this a guest
-# built from a git worktree finds the repo's root manifest, which excludes
-# this path only relative to the real checkout.
-[workspace]
-
 [lib]
 crate-type = ["cdylib"]
 
