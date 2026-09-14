@@ -27,9 +27,9 @@ verified against the tree, and each is fixed below.
 
 - rustc 1.98.1, cargo 1.98.1, cargo-component 0.21.1, just 1.58.0. `rust-toolchain.toml` does not
   change.
-- **The base is `main` at `5478ead`.** Task 1's guard proves that no file this plan reads or edits has
-  changed since then. A merged plan pull request passes the guard, because it touches only
-  `docs/superpowers/plans/`.
+- **The base is `main` at `5478ead`.** Task 1's guard proves that no build input this plan reads or
+  edits has changed since then. The guard leaves out the three docs Task 4 edits: `CLAUDE.md:65`
+  changed after this plan merged, and Task 4 anchors every edit by exact text instead.
 - **Work only in `/Users/gyorgybalazsi/alt-canton`, never in a worktree.** Fixture bytes depend on
   the build path.
 - **Every path argument is absolute, and no path argument holds a shell variable.** This includes
@@ -48,7 +48,8 @@ verified against the tree, and each is fixed below.
   sessions create worktrees there, and the directory is not gitignored. Any other line is a failure.
 - **Never put two globs in one command.** Under zsh, one unmatched glob aborts the whole command.
 - **Edit by text, not by line number.** Earlier edits in the same file shift later lines. Each edit
-  below names the exact text to find. Use the Edit tool with that text.
+  below names the exact text to find. Use the Edit tool with that text. If the text is not in the
+  file, stop and report.
 - **Commit with a message file.** Use `git -C /Users/gyorgybalazsi/alt-canton commit -F - <<'EOF'`,
   and end every message with the `Co-Authored-By` and `Claude-Session` lines that your session's
   attribution instructions give. No message may put an issue reference such as `#30` after any form
@@ -136,12 +137,12 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 
   ```sh
   git -C /Users/gyorgybalazsi/alt-canton fetch origin
-  git -C /Users/gyorgybalazsi/alt-canton diff --stat 5478ead origin/main -- /Users/gyorgybalazsi/alt-canton/Cargo.toml /Users/gyorgybalazsi/alt-canton/Cargo.lock /Users/gyorgybalazsi/alt-canton/justfile /Users/gyorgybalazsi/alt-canton/rust-toolchain.toml /Users/gyorgybalazsi/alt-canton/crates /Users/gyorgybalazsi/alt-canton/example-contracts /Users/gyorgybalazsi/alt-canton/adversarial-guests /Users/gyorgybalazsi/alt-canton/CLAUDE.md /Users/gyorgybalazsi/alt-canton/CHANGELOG.md /Users/gyorgybalazsi/alt-canton/docs/contract-language.md
+  git -C /Users/gyorgybalazsi/alt-canton diff --stat 5478ead origin/main -- /Users/gyorgybalazsi/alt-canton/Cargo.toml /Users/gyorgybalazsi/alt-canton/Cargo.lock /Users/gyorgybalazsi/alt-canton/justfile /Users/gyorgybalazsi/alt-canton/rust-toolchain.toml /Users/gyorgybalazsi/alt-canton/crates /Users/gyorgybalazsi/alt-canton/example-contracts /Users/gyorgybalazsi/alt-canton/adversarial-guests
   git -C /Users/gyorgybalazsi/alt-canton status --short
   ```
 
-  The `diff` must print nothing. If it prints anything, **stop and report**: the expected values and
-  the text anchors below may be stale. `status` must print nothing.
+  The `diff` must print nothing. If it prints anything, **stop and report**: the expected values below
+  may be stale. `status` must print nothing.
 
 - [ ] **Create the branch.**
 
