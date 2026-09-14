@@ -93,42 +93,29 @@ demo-layer3-up: neo4j-layer3
     cargo run -p altcanton-participant --example demo_layer3
 
 # Run the full workspace test suite (needs Docker for the integration tests)
-test: test-contracts
+test:
     cargo test --workspace
 
-# Run each example crate's own tests on the host target. They sit outside the workspace, so
-# `cargo test --workspace` does not reach them. Each one pins the code refs the host registers.
-# `token-lib` and `disclosure-lib` are plain libraries rather than components, and they are where
-# their packages' templates live; `token` and `market` are the components that cross the package
-# boundary, and `disclosure` is the component the Layer 3 demo drives.
+# Run the guest crates' own tests on the host target, alone. The guests are root workspace
+# members, so `cargo test --workspace` runs these tests too. Each one pins the code refs the host
+# registers. `token-lib` and `disclosure-lib` are plain libraries rather than components, and they
+# are where their packages' templates live; `token` and `market` are the components that cross the
+# package boundary, and `disclosure` is the component the Layer 3 demo drives. A new guest needs its
+# own `-p` here and in `lint`.
 test-contracts:
-    cd example-contracts/counter && cargo test
-    cd example-contracts/iou && cargo test
-    cd example-contracts/disclosure-lib && cargo test
-    cd example-contracts/disclosure && cargo test
-    cd adversarial-guests/probes && cargo test
-    cd example-contracts/token-lib && cargo test
-    cd example-contracts/token && cargo test
-    cd example-contracts/market && cargo test
+    cargo test -p counter-guest -p iou-guest -p disclosure-lib -p disclosure-guest -p probes-guest -p token-lib -p token-guest -p market-guest
 
 # Format check + clippy (note: fmt is not enforced repo-wide; see README)
 #
-# The example crates need their own invocations. They sit outside the workspace, so
-# `cargo clippy --workspace` never reaches them, and three unused imports once shipped because of
-# that. All eight are clean, so they carry `-D warnings` and this recipe actually fails on a new one.
-# `cargo clippy` exits 0 on warnings, so without that flag these lines would print and pass.
-#
-# The workspace line cannot carry it: seven warnings stand there on purpose, and the README says so.
+# The workspace line reaches the eight guest crates, but it cannot carry `-D warnings`: seven
+# warnings stand there on purpose, and the `altcanton-sync` clippy note in CLAUDE.md counts them.
+# The second line holds the guests to `-D warnings`, so this recipe fails on a new guest warning.
+# Three unused imports once shipped from a guest when no lint line reached the guests, and
+# `cargo clippy` exits 0 on warnings. `--no-deps` keeps the flag off `altcanton-contract`, which the
+# guests depend on and which the workspace line already lints.
 lint:
     cargo clippy --workspace --all-targets
-    cd example-contracts/counter && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/iou && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/disclosure-lib && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/disclosure && cargo clippy --all-targets -- -D warnings
-    cd adversarial-guests/probes && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/token-lib && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/token && cargo clippy --all-targets -- -D warnings
-    cd example-contracts/market && cargo clippy --all-targets -- -D warnings
+    cargo clippy --no-deps -p counter-guest -p iou-guest -p disclosure-lib -p disclosure-guest -p probes-guest -p token-lib -p token-guest -p market-guest --all-targets -- -D warnings
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
 build-contracts:
@@ -244,8 +231,8 @@ sabotage:
     # recipe at the assignment, before the guard below could say why.
     # `examples` too: issue #45's demo is the next helper caller and it lives there. A crate whose
     # only helper use is an example has no test to redden, and a 0 in its cell says exactly that.
-    # `example-contracts/` is deliberately out of scope — those crates sit outside the workspace, so
-    # `cargo test -p` cannot reach them, and `just test-contracts` covers them separately.
+    # `example-contracts/` is deliberately out of scope. The discovery below reads only `crates/*`,
+    # and `just test-contracts` covers the guests separately.
     # `cut -d/ -f2` takes the directory name as the package name. Every crate here matches; one that
     # did not would read `did not build` with cargo's own "package not found" on stderr.
     helper_crates=$(grep -rl --include='*.rs' 'create_args\|exercise_args' \
