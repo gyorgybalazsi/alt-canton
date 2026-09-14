@@ -118,21 +118,22 @@ lint:
     cargo clippy --no-deps -p counter-guest -p iou-guest -p disclosure-lib -p disclosure-guest -p probes-guest -p token-lib -p token-guest -p market-guest --all-targets -- -D warnings
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
+# The guests are root workspace members, so each build lands in the root `target/`.
 build-contracts:
     rustup target add wasm32-wasip1
     cd example-contracts/counter && cargo component build --release
     mkdir -p crates/altcanton-execution/tests/fixtures
-    cp example-contracts/counter/target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
+    cp target/wasm32-wasip1/release/counter_guest.wasm crates/altcanton-execution/tests/fixtures/counter.wasm
     cd example-contracts/iou && cargo component build --release
-    cp example-contracts/iou/target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
+    cp target/wasm32-wasip1/release/iou_guest.wasm crates/altcanton-execution/tests/fixtures/iou.wasm
     cd adversarial-guests/probes && cargo component build --release
-    cp adversarial-guests/probes/target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
+    cp target/wasm32-wasip1/release/probes_guest.wasm crates/altcanton-execution/tests/fixtures/probes.wasm
     cd example-contracts/disclosure && cargo component build --release
-    cp example-contracts/disclosure/target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
+    cp target/wasm32-wasip1/release/disclosure_guest.wasm crates/altcanton-execution/tests/fixtures/disclosure.wasm
     cd example-contracts/token && cargo component build --release
-    cp example-contracts/token/target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
+    cp target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
     cd example-contracts/market && cargo component build --release
-    cp example-contracts/market/target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
+    cp target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
 
 # Re-read the sabotage table in HANDOVER.md, "Evidence the tests can fail".
 #
