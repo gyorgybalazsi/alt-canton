@@ -9,9 +9,10 @@ new layout, the six `.wasm` fixtures are rebuilt, and the docs say what changed.
 **Spec:** `docs/superpowers/specs/2026-09-13-altcanton-guests-in-root-workspace-design.md`
 (approved 2026-09-13, merged as `5478ead`).
 **Execution:** relay — five tasks in order, each run by a fresh agent in the canonical checkout.
-Each task consumes the tree the task before it left, so no two run together. **Three steps belong to
+Each task consumes the tree the task before it left, so no two run together. **Some steps belong to
 the main session**, because a relay agent has no LSP tool and cannot list or message other
-sessions: the Docker window before Task 5, and both LSP checks in Task 5.
+sessions. There are four: the Docker window before Task 5, both LSP checks in Task 5, and the final
+report, which reads the relay agent's logs under `/private/tmp/claude-501/`.
 
 **Revision.** Two fresh-context lenses reviewed the first version and returned 28 findings. All were
 verified against the tree, and each is fixed below.
@@ -36,16 +37,23 @@ verified against the tree, and each is fixed below.
   never `git -C /Users/gyorgybalazsi/alt-canton add justfile`. No command uses `cd`, and no `for`
   loop runs over paths. The permission checker cannot resolve a `cd` or a variable, fails closed,
   and prompts, and a prompt stalls unattended work.
-- **Only allowlisted commands.** `git`, `gh`, `cargo`, `just`, `python3`, `find`, `rg`, `sed`,
-  `strings`, `mkdir`, `docker`, `awk`, `cat`, `wc` and `printf` run without a prompt. `rm` and `tar`
-  do not: delete with `find … -exec rm -rf {} +`, and extract with `python3`.
+- **Only allowlisted commands.** The repo's rules allow `git`, `gh`, `cargo`, `just`, `python3`,
+  `find`, `rg`, `sed`, `mkdir`, `docker`, `awk`, `cat`, `wc` and `printf`. The pilot's user-level
+  rules add `grep` and `sort`. `rm`, `tar` and `echo` are not allowed: delete with
+  `find … -exec rm -rf {} +`, extract with `python3`, and print with `printf`.
+- **Read an exit code in the same command.** Write `cargo … > <log> 2>&1; printf 'exit=%s\n' $?` as one
+  command. A separate command starts a fresh shell, where `$?` is always 0, so the check would pass
+  whatever cargo did.
+- **Every `git status --short` expectation ignores one line, `?? .claude/worktrees/`.** Other
+  sessions create worktrees there, and the directory is not gitignored. Any other line is a failure.
 - **Never put two globs in one command.** Under zsh, one unmatched glob aborts the whole command.
 - **Edit by text, not by line number.** Earlier edits in the same file shift later lines. Each edit
   below names the exact text to find. Use the Edit tool with that text.
 - **Commit with a message file.** Use `git -C /Users/gyorgybalazsi/alt-canton commit -F - <<'EOF'`,
   and end every message with the `Co-Authored-By` and `Claude-Session` lines that your session's
-  attribution instructions give. No message may contain `close`, `closes`, `fix`, `fixes`,
-  `resolve` or `resolves`: a squash builds its message from the commits.
+  attribution instructions give. No message may put an issue reference such as `#30` after any form
+  of `close`, `fix` or `resolve`, even in a negated sentence. GitHub closes the issue at merge, and a
+  squash builds its message from the commits.
 - Resolve the lockfile online. A failed `--offline` resolve rewrites lockfile entries before it
   exits with an error.
 - The root workspace has 13 members on the base and 21 after Task 1.
@@ -205,22 +213,20 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
   ```
 
 - [ ] **Resolve and raise the root lockfile.** `--precise` takes one package per invocation. Run each
-  line as its own command.
+  line as its own command; the lines that print `exit=` read their own cargo's exit code.
 
   ```sh
-  cargo metadata --format-version 1 --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task1-resolve.json
-  echo $?
+  cargo metadata --format-version 1 --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task1-resolve.json; printf 'exit=%s\n' $?
   cargo update --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p wit-bindgen-rt --precise 0.44.0
   cargo update --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p memchr --precise 2.8.3
   cargo update --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p proc-macro2 --precise 1.0.107
   cargo update --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p quote --precise 1.0.47
   cargo update --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p serde --precise 1.0.229
   cargo update --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p bitflags@2.13.0 --precise 2.13.1
-  cargo metadata --locked --format-version 1 --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task1-locked.json
-  echo $?
+  cargo metadata --locked --format-version 1 --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task1-locked.json; printf 'exit=%s\n' $?
   ```
 
-  Both `echo $?` print 0. The `serde` update moves `serde_core` and `serde_derive` with it.
+  Both `exit=` lines print `exit=0`. The `serde` update moves `serde_core` and `serde_derive` with it.
 
 - [ ] **Watch it pass.**
 
@@ -283,11 +289,10 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 - [ ] **Build the workspace.**
 
   ```sh
-  cargo build --workspace --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task1-build.log 2>&1
-  echo $?
+  cargo build --workspace --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task1-build.log 2>&1; printf 'exit=%s\n' $?
   ```
 
-  Expected: 0. This exact command has not been run with the guests as members. Each of the six
+  Expected: `exit=0`. This exact command has not been run with the guests as members. Each of the six
   component guests linked on macOS when built alone, so a failure here is new information. Stop and
   report it.
 
@@ -406,11 +411,9 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
   print("guests:", guests)
   print("lint -p list matches:", plist("lint") == guests)
   print("test-contracts -p list matches:", plist("test-contracts") == guests)'
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton test-contracts > /private/tmp/claude-501/task2-tc.log 2>&1
-  echo $?
-  grep -oE '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task2-tc.log | awk '{s+=$4} END {print s}'
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton lint > /private/tmp/claude-501/task2-lint.log 2>&1
-  echo $?
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton test-contracts > /private/tmp/claude-501/task2-tc.log 2>&1; printf 'exit=%s\n' $?
+  rg -o '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task2-tc.log | awk '{s+=$4} END {print s}'
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton lint > /private/tmp/claude-501/task2-lint.log 2>&1; printf 'exit=%s\n' $?
   rg -o -- '--> [^ ]+' /private/tmp/claude-501/task2-lint.log | sort -u
   ```
 
@@ -424,18 +427,16 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 
   ```sh
   printf '\npub fn __lint_probe_guest() { let unused_in_guest = 1; }\n' >> /Users/gyorgybalazsi/alt-canton/example-contracts/counter/src/lib.rs
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton lint > /private/tmp/claude-501/task2-lint-guest.log 2>&1
-  echo $?
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton lint > /private/tmp/claude-501/task2-lint-guest.log 2>&1; printf 'exit=%s\n' $?
   rg -c 'error: unused variable: `unused_in_guest`' /private/tmp/claude-501/task2-lint-guest.log
   git -C /Users/gyorgybalazsi/alt-canton checkout -- /Users/gyorgybalazsi/alt-canton/example-contracts/counter/src/lib.rs
   printf '\npub fn __lint_probe_contract() { let unused_in_contract = 1; }\n' >> /Users/gyorgybalazsi/alt-canton/crates/altcanton-contract/src/lib.rs
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton lint > /private/tmp/claude-501/task2-lint-contract.log 2>&1
-  echo $?
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton lint > /private/tmp/claude-501/task2-lint-contract.log 2>&1; printf 'exit=%s\n' $?
   git -C /Users/gyorgybalazsi/alt-canton checkout -- /Users/gyorgybalazsi/alt-canton/crates/altcanton-contract/src/lib.rs
   git -C /Users/gyorgybalazsi/alt-canton status --short
   ```
 
-  Expected: the first `echo $?` is non-zero, and `rg -c` prints at least 1. The second `echo $?` is 0.
+  Expected: the first `exit=` line is not `exit=0`, and `rg -c` prints at least 1. The second `exit=` line is `exit=0`.
   `status` prints only ` M justfile`.
 
 - [ ] **Commit.**
@@ -475,8 +476,7 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 - [ ] **Watch the old recipe fail.**
 
   ```sh
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton build-contracts > /private/tmp/claude-501/task3-red.log 2>&1
-  echo $?
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton build-contracts > /private/tmp/claude-501/task3-red.log 2>&1; printf 'exit=%s\n' $?
   rg -n 'No such file' /private/tmp/claude-501/task3-red.log
   ```
 
@@ -517,8 +517,7 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 
   ```sh
   find /Users/gyorgybalazsi/alt-canton/target -maxdepth 1 -type d -name wasm32-wasip1 -prune -exec rm -rf {} +
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton build-contracts > /private/tmp/claude-501/task3-build.log 2>&1
-  echo $?
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton build-contracts > /private/tmp/claude-501/task3-build.log 2>&1; printf 'exit=%s\n' $?
   rg -c 'Creating component' /private/tmp/claude-501/task3-build.log
   git -C /Users/gyorgybalazsi/alt-canton diff --stat -- /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures
   python3 -c 'import sys; [print(p.rsplit("/", 1)[1], open(p, "rb").read().count(b"/Users/")) for p in sys.argv[1:]]' /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures/counter.wasm /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures/iou.wasm /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures/probes.wasm /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures/disclosure.wasm /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures/token.wasm /Users/gyorgybalazsi/alt-canton/crates/altcanton-execution/tests/fixtures/market.wasm
@@ -526,7 +525,7 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
   find /Users/gyorgybalazsi/alt-canton/example-contracts /Users/gyorgybalazsi/alt-canton/adversarial-guests -name Cargo.lock
   ```
 
-  Expected: `echo $?` prints 0. `rg -c` prints `6`. `diff --stat` names all six `.wasm` files. The
+  Expected: `exit=0`. `rg -c` prints `6`. `diff --stat` names all six `.wasm` files. The
   `python3` line prints six lines, each ending ` 0`; a mistyped path raises an error rather than
   printing nothing. `status` prints ` M justfile` and the six ` M` fixtures, and nothing else. A
   changed `src/bindings.rs` there means `cargo component` regenerated a committed file, which is a
@@ -538,11 +537,10 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 - [ ] **Run the execution crate's tests on the new fixtures.** They need no Docker.
 
   ```sh
-  cargo test -p altcanton-execution --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task3-exec.log 2>&1
-  echo $?
+  cargo test -p altcanton-execution --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml > /private/tmp/claude-501/task3-exec.log 2>&1; printf 'exit=%s\n' $?
   ```
 
-  Expected: 0. A failure is a behaviour change: apply the debugging rules in the pilot's CLAUDE.md,
+  Expected: `exit=0`. A failure is a behaviour change: apply the debugging rules in the pilot's CLAUDE.md,
   and never commit the old fixtures back.
 
 - [ ] **Commit.**
@@ -558,13 +556,12 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 
   ```sh
   find /Users/gyorgybalazsi/alt-canton/target -maxdepth 1 -type d -name wasm32-wasip1 -prune -exec rm -rf {} +
-  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton build-contracts > /private/tmp/claude-501/task3-control.log 2>&1
-  echo $?
+  just --justfile /Users/gyorgybalazsi/alt-canton/justfile --working-directory /Users/gyorgybalazsi/alt-canton build-contracts > /private/tmp/claude-501/task3-control.log 2>&1; printf 'exit=%s\n' $?
   rg -c 'Creating component' /private/tmp/claude-501/task3-control.log
   git -C /Users/gyorgybalazsi/alt-canton status --short
   ```
 
-  Expected: 0; `6`; `status` prints nothing.
+  Expected: `exit=0`; `6`; `status` prints nothing.
 
 ---
 
@@ -747,26 +744,21 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
   2026-09-13, so the first Docker group pulls the Neo4j image first.
 
 - [ ] **Relay agent: run the five groups, one at a time.** Run each line below as its own command,
-  in this order.
+  in this order. Each `cargo` line prints its own `exit=`.
 
   ```sh
-  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant > /private/tmp/claude-501/task5-g1.log 2>&1
-  echo $?
-  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-participant -- --test-threads=1 > /private/tmp/claude-501/task5-g2.log 2>&1
-  echo $?
+  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant > /private/tmp/claude-501/task5-g1.log 2>&1; printf 'exit=%s\n' $?
+  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-participant -- --test-threads=1 > /private/tmp/claude-501/task5-g2.log 2>&1; printf 'exit=%s\n' $?
   docker ps -q
-  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-store -- --test-threads=3 > /private/tmp/claude-501/task5-g3.log 2>&1
-  echo $?
+  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-store -- --test-threads=3 > /private/tmp/claude-501/task5-g3.log 2>&1; printf 'exit=%s\n' $?
   docker ps -q
-  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-view -- --test-threads=3 > /private/tmp/claude-501/task5-g4.log 2>&1
-  echo $?
+  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-view -- --test-threads=3 > /private/tmp/claude-501/task5-g4.log 2>&1; printf 'exit=%s\n' $?
   docker ps -q
-  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-ledger > /private/tmp/claude-501/task5-g5.log 2>&1
-  echo $?
+  cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-ledger > /private/tmp/claude-501/task5-g5.log 2>&1; printf 'exit=%s\n' $?
   docker ps -q
   ```
 
-  Expected: every `echo $?` prints 0, and every `docker ps -q` prints nothing.
+  Expected: every `exit=` line is `exit=0`, and every `docker ps -q` prints nothing.
 
   **If a group exits non-zero:** keep its log. Run `docker ps -q`; if it prints anything, stop and
   report, and never stop another session's container. Otherwise rerun that one group alone, once.
@@ -776,12 +768,12 @@ These are mine, taken while the pilot was away. Each is measured, and each is ov
 - [ ] **Relay agent: count.** Run each line as its own command.
 
   ```sh
-  grep -oE '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g1.log | awk '{s+=$4} END {print s}'
-  grep -oE '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g2.log | awk '{s+=$4} END {print s}'
-  grep -oE '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g3.log | awk '{s+=$4} END {print s}'
-  grep -oE '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g4.log | awk '{s+=$4} END {print s}'
-  grep -oE '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g5.log | awk '{s+=$4} END {print s}'
-  rg 'test result' /private/tmp/claude-501/task5-g1.log /private/tmp/claude-501/task5-g2.log /private/tmp/claude-501/task5-g3.log /private/tmp/claude-501/task5-g4.log /private/tmp/claude-501/task5-g5.log | rg -v '0 filtered out'
+  rg -o '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g1.log | awk '{s+=$4} END {print s}'
+  rg -o '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g2.log | awk '{s+=$4} END {print s}'
+  rg -o '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g3.log | awk '{s+=$4} END {print s}'
+  rg -o '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g4.log | awk '{s+=$4} END {print s}'
+  rg -o '^test result: ok\. [0-9]+ passed' /private/tmp/claude-501/task5-g5.log | awk '{s+=$4} END {print s}'
+  rg 'test result' /private/tmp/claude-501/task5-g1.log /private/tmp/claude-501/task5-g2.log /private/tmp/claude-501/task5-g3.log /private/tmp/claude-501/task5-g4.log /private/tmp/claude-501/task5-g5.log | rg -v '; 0 filtered out;'
   git -C /Users/gyorgybalazsi/alt-canton status --short
   find /Users/gyorgybalazsi/alt-canton/example-contracts /Users/gyorgybalazsi/alt-canton/adversarial-guests -name Cargo.lock
   ```
