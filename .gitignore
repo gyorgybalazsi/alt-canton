@@ -18,3 +18,6 @@ crates/altcanton-execution/src/bindings.rs
 # Editor / OS cruft
 .DS_Store
 *.swp
+
+# A local code-graph tool writes its index here. It is per machine and never belongs in the repo.
+.codegraph/
