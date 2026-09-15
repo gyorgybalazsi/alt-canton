@@ -30,6 +30,10 @@ clone of `main` at `a018469`, kept in the session's scratchpad. None of its code
 - **A fourth lens reviewed that repair alone.** It found that global envelope positions still
   revealed the envelope count, and that a verifier did not check the whole member list. Both are
   fixed in `batch.rs`, and its tests and every sabotage row were measured again.
+- **A fifth lens reviewed the second repair.** It found the merge's tie rule unstated, so a reader
+  could deliver an order the sequencer never delivers. On the pilot's choice, `batch::interleave`
+  now does the merge, with tests against the sequencer's own delivery order. A sixth lens found the
+  merge's tail unpinned, and a new test and two sabotage rows pin it.
 - **The addresses changed after the spike.** The spike used two throwaway addresses whose seed
   phrases reached a transcript. This plan's two were generated afterwards, printed without seeds,
   and their keypair files deleted. The literal executor built and tested with these two.
@@ -57,8 +61,8 @@ of the boundary.
   two obligations there**: `Store` carries one salt per leaf, and `Fetch` returns a leaf's salt.
 - The Solana submitter, the chain reader, `last_signature` in the store, and `apply_stream`'s
   `Stream` bound. **The submitter draws each salt from the operating system's RNG.** The reader
-  builds its `Members` from `--member-keys`, interleaves its own envelopes with the broadcasts by
-  `broadcasts_before`, and refuses an envelope whose count exceeds the broadcast leaf's length.
+  builds its `Members` from `--member-keys`, verifies its own leaf and the broadcast leaf, and
+  merges them with `batch::interleave`. It stops the node on `BeyondBroadcasts`.
 - Every new flag: `--ordering`, `--rpc-url`, `--relay`, `--keypair`, `--member-keys`,
   `--fetch-timeout-ms`, `--poll-interval-ms`, `--relay-keypair` and `--batch-dir`.
 - The sixth test group against `solana-test-validator`, the finality measurement, the adversarial
@@ -83,15 +87,18 @@ The author proposed each one with its alternatives, and the pilot took every rec
    - Sibling hashes are salted, so a node cannot tell that a neighbour's leaf is empty.
    - A global envelope position told each member the batch's envelope count. Now an envelope
      records only how many broadcasts precede it, which is enough to interleave a member's own
-     envelopes with the broadcasts it already sees. The pilot chose this in a second round.
+     envelopes with the broadcasts it already sees. The pilot chose this in a second round, and in
+     a third chose `batch::interleave` to do that merge: an own envelope counting `k` broadcasts
+     comes before broadcast `k`.
    - A verifier holding another member list of the same length could still verify. Now the root
      commits to every key of the list.
    - A relay colluding with a submitter could order a tree with two broadcast leaves, or an
      unsorted one. Now every node checks the broadcast leaf at position 0 against one root, and a
-     proof carries no position or count to lie about.
+     proof carries no leaf position or leaf count to lie about. An envelope's broadcasts-before
+     count could still be inflated by collusion, and `interleave` refuses one above the broadcast
+     leaf's length.
    - **The costs:** every node's member list must be identical, or every delivery fails; branch
-     three's `Store` carries the salts, and its reader does the interleave. The design's three
-     separators suffice again.
+     three's `Store` carries the salts. The design's three separators suffice again.
    - The rejected alternative kept recipient-keyed leaves and absence proofs, with salts and a
      padded tree. Neighbour ids still leaked, and the canonical-tree assumption stayed.
 2. **One residue is a named accept.** A submitter colluding with the relay could still give two
@@ -359,10 +366,11 @@ every task." Several lines govern branch three only.
   - `pub struct Delivered { pub broadcasts_before: u32, pub recipients: Vec<String>, pub payload: Vec<u8> }`
   - `pub struct DeliveryProof { pub salt: Salt, pub envelopes: Vec<Delivered>, pub siblings: Vec<Hash> }`
   - `pub enum BatchError { EmptyMember, DuplicateMember { member: String }, SaltCount { leaves: usize, salts: usize }, EmptyRecipient { envelope: u32 }, UnknownRecipient { envelope: u32, recipient: String } }`
-  - `pub enum ProofError { NotAMember { recipient: String }, RootMismatch, WrongPathLength, OutOfOrder, NotAddressed { index: u32 } }`
+  - `pub enum ProofError { NotAMember { recipient: String }, RootMismatch, WrongPathLength, OutOfOrder, NotAddressed { index: u32 }, BeyondBroadcasts { count: u32, broadcasts: u32 } }`
   - `impl Members { pub fn new<S: Into<String>>(ids: impl IntoIterator<Item = S>) -> Result<Members, BatchError>; pub fn leaf_count(&self) -> usize; pub fn position_of(&self, key: &str) -> Option<usize> }`
   - `impl Batch { pub fn new<'a>(members: &Members, salts: &[Salt], envelopes: impl IntoIterator<Item = (&'a [String], &'a [u8])>) -> Result<Batch, BatchError>; pub fn root(&self) -> Hash; pub fn prove(&self, key: &str) -> Option<DeliveryProof> }`
   - `pub fn verify(root: &Hash, members: &Members, key: &str, proof: &DeliveryProof) -> Result<Vec<Delivered>, ProofError>`
+  - `pub fn interleave(own: &[Delivered], broadcasts: &[Delivered]) -> Result<Vec<Delivered>, ProofError>`
   - `ParticipantConfig::parse` refuses `--id ""` and `--mediator ""`; `SyncConfig::parse` refuses `--mediator ""`.
 
 **`Batch::new` takes pairs of slices, not `altcanton_proto::Envelope`.** `altcanton-proto` depends
@@ -399,8 +407,8 @@ pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
 
 - [ ] **Write `batch.rs`, with its tests** — measured. The shared fixture carries a two-recipient
   envelope listed out of order, two broadcasts, a member with two envelopes, non-zero
-  broadcasts-before counts, and a member with no envelopes. Seven tests build their own batch, and
-  each says why.
+  broadcasts-before counts, and a member with no envelopes. Ten tests build their own batch or their
+  own delivered lists, and each says why.
 
 ```rust
 //! The batch commitment of the Solana ordering design: one Merkle leaf per member.
@@ -477,6 +485,8 @@ pub enum ProofError {
     OutOfOrder,
     #[error("delivered envelope {index} is not addressed to this leaf's member")]
     NotAddressed { index: u32 },
+    #[error("an envelope counts {count} broadcasts before it, and the broadcast leaf holds {broadcasts}")]
+    BeyondBroadcasts { count: u32, broadcasts: u32 },
 }
 
 /// The configured members, sorted, with the broadcast key first. The root commits to the whole
@@ -608,6 +618,34 @@ pub fn verify(root: &Hash, members: &Members, key: &str, proof: &DeliveryProof)
     Ok(proof.envelopes.clone())
 }
 
+/// A member's envelopes merged with the broadcasts, in the order the batch holds them, which is the
+/// order the in-memory sequencer delivers today. Pass each list after `verify` has accepted it.
+///
+/// **An own envelope with count `k` comes before broadcast `k`.** It had exactly `k` broadcasts
+/// before it, so broadcast `k` was not one of them. The mediator's verdict batch is this tie: each
+/// verdict counts 0 and the settlement notice is broadcast 0, and the sequencer delivers the verdict
+/// first. `run.rs` handles the other order too (issue #120's test), so the rule is about delivering
+/// what the sequencer delivers, not about a consumer that needs it.
+///
+/// `verify` checks one leaf at a time, so only here can a count above the broadcast leaf's length
+/// be seen. A submitter colluding with the relay could order such a leaf.
+pub fn interleave(own: &[Delivered], broadcasts: &[Delivered]) -> Result<Vec<Delivered>, ProofError> {
+    let mut out = Vec::with_capacity(own.len() + broadcasts.len());
+    let mut mine = own.iter().peekable();
+    for (k, broadcast) in broadcasts.iter().enumerate() {
+        while let Some(e) = mine.next_if(|e| e.broadcasts_before as usize <= k) { out.push(e.clone()); }
+        out.push(broadcast.clone());
+    }
+    for e in mine {
+        if e.broadcasts_before as usize > broadcasts.len() {
+            return Err(ProofError::BeyondBroadcasts { count: e.broadcasts_before,
+                broadcasts: broadcasts.len() as u32 });
+        }
+        out.push(e.clone());
+    }
+    Ok(out)
+}
+
 /// The tree hash a leaf reaches along its path. The index and the leaf count fix each step's
 /// direction, and the verifier supplies both.
 fn fold(leaf: Hash, index: usize, leaf_count: usize, siblings: &[Hash]) -> Result<Hash, ProofError> {
@@ -682,7 +720,7 @@ mod tests {
 
     /// The shared fixture: an envelope with two recipients listed out of order, two broadcasts, a
     /// member with two envelopes, non-zero broadcasts-before counts, and `p4`, a member with no
-    /// envelopes. Seven tests build their own batch, and each says why.
+    /// envelopes. Ten tests build their own batch or their own delivered lists, and each says why.
     fn fixture() -> Vec<(Vec<String>, Vec<u8>)> {
         vec![
             (s(&["p2", "p1"]), b"to p1 and p2".to_vec()),
@@ -917,6 +955,71 @@ mod tests {
         assert_eq!(verify(&b.root(), &m, "p4", &p), Ok(vec![]));
     }
 
+    /// What the in-memory sequencer's `addressed_to` delivers to `key`: the batch's envelopes that
+    /// name it or name nobody, in batch order.
+    fn addressed_to(envelopes: &[(Vec<String>, Vec<u8>)], key: &str) -> Vec<Vec<u8>> {
+        envelopes.iter().filter(|(r, _)| r.is_empty() || r.iter().any(|x| x == key))
+            .map(|(_, p)| p.clone()).collect()
+    }
+
+    fn merged(b: &Batch, m: &Members, key: &str) -> Vec<Vec<u8>> {
+        let own = verify(&b.root(), m, key, &proof(b, key)).unwrap();
+        let broadcasts = verify(&b.root(), m, BROADCAST, &proof(b, BROADCAST)).unwrap();
+        interleave(&own, &broadcasts).unwrap().into_iter().map(|d| d.payload).collect()
+    }
+
+    /// Every member's merge reproduces the sequencer's order, for the fixture and for a batch with no
+    /// broadcast at all. `p1`, `p2` and `p3` each hold a tie in the fixture: an own envelope counting
+    /// as many broadcasts as a broadcast's index. The second batch is every envelope past the last
+    /// broadcast, which is the shape of a confirmation request.
+    #[test]
+    fn interleave_reproduces_the_order_the_sequencer_delivers() {
+        let m = members();
+        let no_broadcast = vec![(s(&["p1"]), b"view one".to_vec()), (s(&["p2", "p1"]), b"view two".to_vec())];
+        for envelopes in [fixture(), no_broadcast] {
+            let b = batch_of(&m, &envelopes);
+            for key in ["p1", "p2", "p3", "p4"] {
+                assert_eq!(merged(&b, &m, key), addressed_to(&envelopes, key), "{key}");
+            }
+        }
+    }
+
+    /// Its own shape: the mediator's verdict batch, one verdict per participant and then the
+    /// settlement notice. The sequencer delivers each participant its verdict before the notice.
+    #[test]
+    fn a_verdict_precedes_the_notice_that_follows_it() {
+        let m = Members::new(["p1", "p2"]).unwrap();
+        let envelopes = vec![(s(&["p1"]), b"verdict for p1".to_vec()), (s(&["p2"]), b"verdict for p2".to_vec()),
+            (s(&[]), b"notice".to_vec())];
+        let b = batch_of(&m, &envelopes);
+        assert_eq!(merged(&b, &m, "p1"), vec![b"verdict for p1".to_vec(), b"notice".to_vec()]);
+    }
+
+    /// Its own lists: no batch can produce this count, so the test builds the delivered lists
+    /// directly, as a colluding submitter and relay could.
+    #[test]
+    fn a_count_beyond_the_broadcasts_is_refused() {
+        let own = vec![Delivered { broadcasts_before: 3, recipients: s(&["p1"]), payload: b"x".to_vec() }];
+        let broadcasts: Vec<Delivered> = (0..2)
+            .map(|i| Delivered { broadcasts_before: i, recipients: vec![], payload: b"b".to_vec() }).collect();
+        assert_eq!(interleave(&own, &broadcasts), Err(ProofError::BeyondBroadcasts { count: 3, broadcasts: 2 }));
+    }
+
+    /// Its own lists: an own envelope counting every broadcast goes after the last one, and with no
+    /// broadcast at all the own envelopes come back unchanged. Both run through the loop after the
+    /// broadcasts, which the batches above never reach with a count equal to the broadcast length.
+    #[test]
+    fn an_envelope_after_the_last_broadcast_is_placed_last() {
+        let d = |count: u32, payload: &[u8], recipients: &[&str]| Delivered { broadcasts_before: count,
+            recipients: s(recipients), payload: payload.to_vec() };
+        let broadcasts = vec![d(0, b"b0", &[]), d(1, b"b1", &[])];
+        let own = vec![d(1, b"middle", &["p1"]), d(2, b"last", &["p1"])];
+        let order: Vec<Vec<u8>> = interleave(&own, &broadcasts).unwrap().into_iter().map(|e| e.payload).collect();
+        assert_eq!(order, vec![b"b0".to_vec(), b"middle".to_vec(), b"b1".to_vec(), b"last".to_vec()]);
+        let alone = vec![d(0, b"one", &["p1"]), d(0, b"two", &["p1"])];
+        assert_eq!(interleave(&alone, &[]), Ok(alone.clone()));
+    }
+
     /// The leak the salt closes. `p2`'s first sibling is `p3`'s leaf, and `p3` has no envelope in
     /// this batch. Without the salt, `p2` could compute that empty leaf's hash from the public id
     /// alone and learn that `p3` received nothing.
@@ -937,7 +1040,7 @@ mod tests {
 cargo test -p altcanton-validation --lib -- batch:: hash::
 ```
 
-  Expect `test result: ok. 44 passed; 0 failed` with `54 filtered out`: 23 batch tests and 21 hash
+  Expect `test result: ok. 48 passed; 0 failed` with `54 filtered out`: 27 batch tests and 21 hash
   tests.
 
 - [ ] **Fail each test by sabotage** — measured. Stage the three files first:
@@ -967,6 +1070,11 @@ cargo test -p altcanton-validation --lib -- batch:: hash::
 | `Batch::new` pushes a duplicate recipient's envelope twice | `a_recipient_named_twice_in_one_envelope_receives_it_once` |
 | `Members::new` drops the `EmptyMember` check | `a_member_list_naming_the_broadcast_key_or_a_member_twice_is_refused` |
 | `Members::new` drops the `DuplicateMember` check | `a_member_list_naming_the_broadcast_key_or_a_member_twice_is_refused` |
+| `interleave` takes own envelopes while `(e.broadcasts_before as usize) < k` instead of `<= k` | `a_verdict_precedes_the_notice_that_follows_it`, `an_envelope_after_the_last_broadcast_is_placed_last`, `interleave_reproduces_the_order_the_sequencer_delivers` |
+| `interleave` deletes its `for (k, broadcast)` loop and pushes every broadcast after the tail loop, with `out.extend(broadcasts.iter().cloned());` before `Ok(out)` | `an_envelope_after_the_last_broadcast_is_placed_last`, `interleave_reproduces_the_order_the_sequencer_delivers` |
+| `interleave`'s tail loop drops `out.push(e.clone());` | `an_envelope_after_the_last_broadcast_is_placed_last`, `interleave_reproduces_the_order_the_sequencer_delivers` |
+| `interleave`'s refusal compares `>=` instead of `>` | `an_envelope_after_the_last_broadcast_is_placed_last`, `interleave_reproduces_the_order_the_sequencer_delivers` |
+| `interleave` never refuses: the comparison becomes `> usize::MAX - 1` | `a_count_beyond_the_broadcasts_is_refused` |
 | In `hash.rs`, `BATCH_DS` becomes `b"altcanton-batch-"` | `no_domain_separator_is_a_prefix_of_another` |
 | `leaf_hash` replaces `put_str(&mut out, key);` with `let _ = key;` | **none — accept, see below** |
 | `leaf_hash` drops `put_u32(&mut out, envelopes.len() as u32);` | **none — accept, see below** |
@@ -1085,7 +1193,7 @@ and `reason` (§7.2's closed reason-code set).
 - [ ] **Update `CHANGELOG.md`.** Under `### Added`, after the `altcanton-chain` line, add:
 
 ```markdown
-- The batch commitment (`altcanton-validation`): `batch::Batch` builds one salted Merkle leaf per configured member of a batch, empty or not, plus a broadcast leaf under the reserved key `""`, and `batch::verify` checks one member's envelopes against a root that commits to the member list. A proof carries no leaf position and no leaf count, a sibling hash reveals nothing about the leaf behind it, and an envelope records only how many broadcasts precede it. Three new domain separators join `hash.rs`.
+- The batch commitment (`altcanton-validation`): `batch::Batch` builds one salted Merkle leaf per configured member of a batch, empty or not, plus a broadcast leaf under the reserved key `""`, and `batch::verify` checks one member's envelopes against a root that commits to the member list. A proof carries no leaf position and no leaf count, a sibling hash reveals nothing about the leaf behind it, and an envelope records only how many broadcasts precede it. `batch::interleave` merges a member's envelopes with the broadcasts in the order the sequencer delivers them. Three new domain separators join `hash.rs`.
 ```
 
   Under `### Changed`, as its first line, add:
@@ -2955,12 +3063,12 @@ The relay agents do not run these. They need the Docker window, and the counts n
 
 | Group | Before | After | Source of "after" |
 |---|---|---|---|
-| workspace | 536 | 581 | +23 batch, +21 program, +1 synchronizer config. The literal executor measured 580 on the first revision, whose batch and program counts were 24 and 19. |
+| workspace | 536 | 585 | +27 batch, +21 program, +1 synchronizer config. The literal executor measured 580 on the first revision, whose batch and program counts were 24 and 19. |
 | `altcanton-participant` | 100 | 102 | measured in the spike: +2 config |
 | `altcanton-store` | 18 | 18 | not rerun; no change reaches its tests |
 | `altcanton-view` | 28 | 28 | not rerun; no change reaches its tests |
 | `altcanton-ledger` | 6 | 6 | not rerun; no change reaches its tests |
-| **total** | **688** | **735** | |
+| **total** | **688** | **739** | |
 
    Sum with `grep -oE '^test result: ok\. [0-9]+ passed'`, and check
    `grep 'test result' <log> | grep -v '; 0 filtered out;'` prints nothing.
@@ -2999,16 +3107,17 @@ The relay agents do not run these. They need the Docker window, and the counts n
 - **Three obligations still pass to branch three** from branch one: bound the chain's finality
   wait, treat an aborted submit as possibly landed, and revisit issue #84's two verdicts for one
   root.
-- **Decision 1 gives branch three five more:** `Relay.Store` carries a salt per leaf, `Relay.Fetch`
+- **Decision 1 gives branch three four more:** `Relay.Store` carries a salt per leaf, `Relay.Fetch`
   returns a leaf's salt, and the submitter draws salts from the operating system's RNG. The reader
-  interleaves by `broadcasts_before`, and refuses a member envelope whose count exceeds the
-  broadcast leaf's length, because `verify` checks one leaf at a time and cannot see the other.
+  merges with `batch::interleave` and stops the node on `BeyondBroadcasts`.
 - **Several design sentences are now false**, and this plan records the corrections rather than
   editing the design. A design amendment can carry all of them after the branch merges:
   - the per-recipient tree, its global positions and its absence proof (design lines 364-396),
     replaced by decision 1;
   - "The per-recipient Merkle commitment, its proofs" in the component table (223);
-  - "a wrong recipient id, a forged absence" among the `batch.rs` tests (558);
+  - "a changed position", "a wrong recipient id, a forged absence" and "non-zero positions" among
+    the `batch.rs` tests (557-560), which become the broadcasts-before count, a member's own leaf,
+    and non-zero counts;
   - "claims a false absence" for branch three's adversarial relay (579), an attack that no longer
     exists;
   - the reader's two leaves, its own and the broadcast leaf (445-448), which still holds, with an
@@ -3018,4 +3127,6 @@ The relay agents do not run these. They need the Docker window, and the counts n
   - "outside the workspace as `example-contracts/` is" (222), false since PR #143;
   - the clause "on a machine that has `rust-src`" (548-549);
   - "six existing groups" and "a seventh group" (536-541, 552-554 and 606), which are five and a
-    sixth.
+    sixth;
+  - the error table (488-499), which needs a case for `BeyondBroadcasts`: it belongs with row 490,
+    a delivery the node cannot apply, and the node stops.
