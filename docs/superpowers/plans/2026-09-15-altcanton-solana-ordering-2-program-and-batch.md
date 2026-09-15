@@ -25,8 +25,11 @@ clone of `main` at `a018469`, kept in the session's scratchpad. None of its code
   below includes them without a new reading.
 - **Three fresh-context lenses then reviewed the plan**, and one of them executed all four tasks
   literally in its own clone. Every predicted count matched. Their findings changed the batch
-  commitment and repaired about thirty statements; the pilot's two decisions of that round are
+  commitment and repaired about thirty statements; the pilot's decisions of that round are
   decisions 1 and 2.
+- **A fourth lens reviewed that repair alone.** It found that global envelope positions still
+  revealed the envelope count, and that a verifier did not check the whole member list. Both are
+  fixed in `batch.rs`, and its tests and every sabotage row were measured again.
 - **The addresses changed after the spike.** The spike used two throwaway addresses whose seed
   phrases reached a transcript. This plan's two were generated afterwards, printed without seeds,
   and their keypair files deleted. The literal executor built and tested with these two.
@@ -53,8 +56,9 @@ of the boundary.
 - `Relay.Store`, `Relay.Fetch`, `relay.proto` and the relay's `--batch-dir`. **Decision 1 adds
   two obligations there**: `Store` carries one salt per leaf, and `Fetch` returns a leaf's salt.
 - The Solana submitter, the chain reader, `last_signature` in the store, and `apply_stream`'s
-  `Stream` bound. **The submitter draws each salt from the operating system's RNG**, and the
-  reader builds its `Members` from `--member-keys`.
+  `Stream` bound. **The submitter draws each salt from the operating system's RNG.** The reader
+  builds its `Members` from `--member-keys`, interleaves its own envelopes with the broadcasts by
+  `broadcasts_before`, and refuses an envelope whose count exceeds the broadcast leaf's length.
 - Every new flag: `--ordering`, `--rpc-url`, `--relay`, `--keypair`, `--member-keys`,
   `--fetch-timeout-ms`, `--poll-interval-ms`, `--relay-keypair` and `--batch-dir`.
 - The sixth test group against `solana-test-validator`, the finality measurement, the adversarial
@@ -77,11 +81,17 @@ The author proposed each one with its alternatives, and the pilot took every rec
    - An absence proof showed a node its neighbours' ids, and every proof showed the recipient
      count. Now no absence proof exists, and a verifier derives the tree's size from its own list.
    - Sibling hashes are salted, so a node cannot tell that a neighbour's leaf is empty.
+   - A global envelope position told each member the batch's envelope count. Now an envelope
+     records only how many broadcasts precede it, which is enough to interleave a member's own
+     envelopes with the broadcasts it already sees. The pilot chose this in a second round.
+   - A verifier holding another member list of the same length could still verify. Now the root
+     commits to every key of the list.
    - A relay colluding with a submitter could order a tree with two broadcast leaves, or an
      unsorted one. Now every node checks the broadcast leaf at position 0 against one root, and a
      proof carries no position or count to lie about.
    - **The costs:** every node's member list must be identical, or every delivery fails; branch
-     three's `Store` carries the salts. The design's three separators suffice again.
+     three's `Store` carries the salts, and its reader does the interleave. The design's three
+     separators suffice again.
    - The rejected alternative kept recipient-keyed leaves and absence proofs, with salts and a
      padded tree. Neighbour ids still leaked, and the canonical-tree assumption stayed.
 2. **One residue is a named accept.** A submitter colluding with the relay could still give two
@@ -89,8 +99,8 @@ The author proposed each one with its alternatives, and the pilot took every rec
    its own copy. A malicious submitter could already send them different envelopes. 3d stops such
    a transaction committing: a recipient checks its view against the root hash
    (`spine.rs:109-126`), and the mediator ignores a response under another root (`mediator.rs:405`
-   and `:748`). The rejected alternative committed each envelope once, in a second tree, which leaks
-   the envelope count unless padded.
+   and `:748`). The rejected alternative committed each envelope once, in a second tree whose size
+   would reveal the envelope count that decision 1 hides, unless padded.
 3. **The programs are a Cargo workspace of their own**, at `solana-programs/ordering/`, as the
    design's component table places them. The global rule wants one workspace per repository, and
    the measured reason sits beside the nested `[workspace]` table. Anchor's release profile can
@@ -304,8 +314,9 @@ every task." Several lines govern branch three only.
 - **Before any sabotage, stage the task's files.** Restore a sabotaged file from the index with
   `git -C /Users/gyorgybalazsi/alt-canton restore <absolute path>`. **Never restore with
   `git checkout HEAD -- <file>`**, which reads the previous task's commit. A program sabotage also
-  rebuilds a fixture, so restore the edited source and both `.so` paths, rerun `just
-  build-program`, and compare the fixture hashes with their readings before the sabotage.
+  rebuilds a fixture, so restore the edited source and every `.so` fixture that exists at that
+  task, rerun `just build-program`, and compare the fixture hashes with their readings before the
+  sabotage.
 - **`cargo fmt` is not a gate.** Never reformat an existing line. Write a new line in the style of
   the file it joins.
 - **Run the five groups one at a time**, as `CLAUDE.md` lists them. The participant group runs at
@@ -345,10 +356,10 @@ every task." Several lines govern branch three only.
 - Consumes: `altcanton_model::canon::{put_bytes, put_str, put_u32}`, existing.
 - Produces, for branch three:
   - `pub const altcanton_validation::batch::BROADCAST: &str = ""` and `pub type Salt = [u8; 32]`
-  - `pub struct Delivered { pub position: u32, pub recipients: Vec<String>, pub payload: Vec<u8> }`
+  - `pub struct Delivered { pub broadcasts_before: u32, pub recipients: Vec<String>, pub payload: Vec<u8> }`
   - `pub struct DeliveryProof { pub salt: Salt, pub envelopes: Vec<Delivered>, pub siblings: Vec<Hash> }`
-  - `pub enum BatchError { EmptyMember, DuplicateMember { member: String }, SaltCount { leaves: usize, salts: usize }, EmptyRecipient { position: u32 }, UnknownRecipient { position: u32, recipient: String } }`
-  - `pub enum ProofError { NotAMember { recipient: String }, RootMismatch, WrongPathLength, PositionsOutOfOrder, NotAddressed { position: u32 } }`
+  - `pub enum BatchError { EmptyMember, DuplicateMember { member: String }, SaltCount { leaves: usize, salts: usize }, EmptyRecipient { envelope: u32 }, UnknownRecipient { envelope: u32, recipient: String } }`
+  - `pub enum ProofError { NotAMember { recipient: String }, RootMismatch, WrongPathLength, OutOfOrder, NotAddressed { index: u32 } }`
   - `impl Members { pub fn new<S: Into<String>>(ids: impl IntoIterator<Item = S>) -> Result<Members, BatchError>; pub fn leaf_count(&self) -> usize; pub fn position_of(&self, key: &str) -> Option<usize> }`
   - `impl Batch { pub fn new<'a>(members: &Members, salts: &[Salt], envelopes: impl IntoIterator<Item = (&'a [String], &'a [u8])>) -> Result<Batch, BatchError>; pub fn root(&self) -> Hash; pub fn prove(&self, key: &str) -> Option<DeliveryProof> }`
   - `pub fn verify(root: &Hash, members: &Members, key: &str, proof: &DeliveryProof) -> Result<Vec<Delivered>, ProofError>`
@@ -387,8 +398,9 @@ pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
   after `pub mod authorization;`.
 
 - [ ] **Write `batch.rs`, with its tests** — measured. The shared fixture carries a two-recipient
-  envelope listed out of order, two broadcasts, a member with two envelopes, non-zero positions,
-  and a member with no envelopes. Five tests build their own batch, and each says why.
+  envelope listed out of order, two broadcasts, a member with two envelopes, non-zero
+  broadcasts-before counts, and a member with no envelopes. Seven tests build their own batch, and
+  each says why.
 
 ```rust
 //! The batch commitment of the Solana ordering design: one Merkle leaf per member.
@@ -405,6 +417,11 @@ pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
 //! receives. A sibling hash in a proof then says nothing about the leaf behind it, even for an
 //! empty leaf whose id is public. The broadcast leaf's salt reaches every member, because every
 //! member checks that leaf.
+//!
+//! **An envelope records how many broadcasts precede it, not its place in the batch.** A global
+//! position would tell every member how many envelopes the batch holds. The broadcasts-before count
+//! is enough to rebuild a member's own envelopes interleaved with the broadcasts, which is all a
+//! member receives, and it says nothing about any other member's envelopes.
 
 use crate::hash::{hash_with, Hash, BATCH_DS, BATCH_LEAF_DS, BATCH_NODE_DS};
 use altcanton_model::canon::{put_bytes, put_str, put_u32};
@@ -416,10 +433,11 @@ pub const BROADCAST: &str = "";
 /// A leaf's salt. The submitter draws one per leaf, per batch.
 pub type Salt = [u8; 32];
 
-/// One envelope as a member receives it, with its position in the batch.
+/// One envelope as a member receives it. `broadcasts_before` is the number of broadcast envelopes
+/// that precede it in the batch; a broadcast's own is its index among the broadcasts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delivered {
-    pub position: u32,
+    pub broadcasts_before: u32,
     pub recipients: Vec<String>,
     pub payload: Vec<u8>,
 }
@@ -441,10 +459,10 @@ pub enum BatchError {
     DuplicateMember { member: String },
     #[error("a batch over {leaves} leaves needs {leaves} salts, and {salts} were given")]
     SaltCount { leaves: usize, salts: usize },
-    #[error("envelope {position} names the empty recipient, which the broadcast leaf reserves")]
-    EmptyRecipient { position: u32 },
-    #[error("envelope {position} names {recipient}, who is not a member")]
-    UnknownRecipient { position: u32, recipient: String },
+    #[error("envelope {envelope} names the empty recipient, which the broadcast leaf reserves")]
+    EmptyRecipient { envelope: u32 },
+    #[error("envelope {envelope} names {recipient}, who is not a member")]
+    UnknownRecipient { envelope: u32, recipient: String },
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -455,14 +473,14 @@ pub enum ProofError {
     RootMismatch,
     #[error("the proof's sibling count does not fit this member list's tree")]
     WrongPathLength,
-    #[error("the delivered envelopes are not in batch order")]
-    PositionsOutOfOrder,
-    #[error("envelope {position} is not addressed to this leaf's member")]
-    NotAddressed { position: u32 },
+    #[error("the delivered envelopes' broadcasts-before counts are not in batch order")]
+    OutOfOrder,
+    #[error("delivered envelope {index} is not addressed to this leaf's member")]
+    NotAddressed { index: u32 },
 }
 
-/// The configured members, sorted, with the broadcast key first. Every node must hold the same
-/// list, or their roots differ and every delivery fails.
+/// The configured members, sorted, with the broadcast key first. The root commits to the whole
+/// list, so a node holding any other list fails every delivery rather than accepting one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Members {
     leaves: Vec<String>,
@@ -509,21 +527,23 @@ impl Batch {
             return Err(BatchError::SaltCount { leaves: members.leaf_count(), salts: salts.len() });
         }
         let mut leaves: Vec<(Salt, Vec<Delivered>)> = salts.iter().map(|s| (*s, Vec::new())).collect();
+        let mut broadcasts = 0u32;
         for (i, (recipients, payload)) in envelopes.into_iter().enumerate() {
-            let position = i as u32;
-            let delivered = Delivered { position, recipients: recipients.to_vec(), payload: payload.to_vec() };
+            let envelope = i as u32;
+            let delivered = Delivered { broadcasts_before: broadcasts, recipients: recipients.to_vec(),
+                payload: payload.to_vec() };
             if recipients.is_empty() {
                 leaves[0].1.push(delivered);
+                broadcasts += 1;
                 continue;
             }
-            for r in recipients {
-                if r.is_empty() { return Err(BatchError::EmptyRecipient { position }); }
+            for (j, r) in recipients.iter().enumerate() {
+                if r.is_empty() { return Err(BatchError::EmptyRecipient { envelope }); }
                 let at = members.position_of(r)
-                    .ok_or_else(|| BatchError::UnknownRecipient { position, recipient: r.clone() })?;
-                let leaf = &mut leaves[at].1;
+                    .ok_or_else(|| BatchError::UnknownRecipient { envelope, recipient: r.clone() })?;
                 // A recipient named twice in one envelope receives it once.
-                if leaf.last().map(|d| d.position) != Some(position) {
-                    leaf.push(delivered.clone());
+                if !recipients[..j].contains(r) {
+                    leaves[at].1.push(delivered.clone());
                 }
             }
         }
@@ -539,7 +559,7 @@ impl Batch {
     }
 
     pub fn root(&self) -> Hash {
-        root_hash(self.leaves.len() as u32, self.levels.last().unwrap()[0])
+        root_hash(&self.members, self.levels.last().unwrap()[0])
     }
 
     /// The proof for one key's leaf, or `None` for a key that is not a member.
@@ -567,17 +587,24 @@ pub fn verify(root: &Hash, members: &Members, key: &str, proof: &DeliveryProof)
 {
     let index = members.position_of(key)
         .ok_or_else(|| ProofError::NotAMember { recipient: key.to_string() })?;
-    for pair in proof.envelopes.windows(2) {
-        if pair[0].position >= pair[1].position { return Err(ProofError::PositionsOutOfOrder); }
+    if key == BROADCAST {
+        // The broadcast leaf counts its own envelopes: the n-th has n broadcasts before it.
+        for (i, e) in proof.envelopes.iter().enumerate() {
+            if e.broadcasts_before != i as u32 { return Err(ProofError::OutOfOrder); }
+        }
+    } else {
+        for pair in proof.envelopes.windows(2) {
+            if pair[0].broadcasts_before > pair[1].broadcasts_before { return Err(ProofError::OutOfOrder); }
+        }
     }
-    for e in &proof.envelopes {
+    for (i, e) in proof.envelopes.iter().enumerate() {
         let addressed = if key == BROADCAST { e.recipients.is_empty() }
             else { e.recipients.iter().any(|r| r == key) };
-        if !addressed { return Err(ProofError::NotAddressed { position: e.position }); }
+        if !addressed { return Err(ProofError::NotAddressed { index: i as u32 }); }
     }
     let tree = fold(leaf_hash(key, &proof.salt, &proof.envelopes), index, members.leaf_count(),
         &proof.siblings)?;
-    if root_hash(members.leaf_count() as u32, tree) != *root { return Err(ProofError::RootMismatch); }
+    if root_hash(members, tree) != *root { return Err(ProofError::RootMismatch); }
     Ok(proof.envelopes.clone())
 }
 
@@ -602,8 +629,8 @@ fn fold(leaf: Hash, index: usize, leaf_count: usize, siblings: &[Hash]) -> Resul
 /// The key, then the salt, then the envelopes. The salt is fixed-width, so it needs no prefix.
 fn leaf_hash(key: &str, salt: &Salt, envelopes: &[Delivered]) -> Hash {
     let mut out = Vec::new();
-    // Accept: no test pins the key. The position a verifier derives from its member list already
-    // binds a leaf to one member, so the key is defence.
+    // Accept: no test pins the key. The root commits to the member list, and the verifier derives
+    // the position from that list, so a leaf is already bound to one member; the key is defence.
     put_str(&mut out, key);
     out.extend_from_slice(salt);
     // Accept: no test pins this count. The recipient count below makes each record
@@ -611,7 +638,7 @@ fn leaf_hash(key: &str, salt: &Salt, envelopes: &[Delivered]) -> Hash {
     // `root_hash_from_parts`'s count.
     put_u32(&mut out, envelopes.len() as u32);
     for e in envelopes {
-        put_u32(&mut out, e.position);
+        put_u32(&mut out, e.broadcasts_before);
         // Load-bearing: without it, one leaf's bytes re-split into other envelopes, and
         // `a_re_split_of_one_leafs_bytes_fails_the_root` pins it.
         put_u32(&mut out, e.recipients.len() as u32);
@@ -628,11 +655,15 @@ fn node_hash(left: &Hash, right: &Hash) -> Hash {
     hash_with(BATCH_NODE_DS, &out)
 }
 
-/// The root commits to the leaf count, so a verifier holding a longer member list rejects a proof
-/// whose path its own tree shares. `a_proof_from_another_member_list_fails` pins it.
-fn root_hash(leaf_count: u32, tree: Hash) -> Hash {
+/// The root commits to every leaf's key, so a verifier holding any other member list rejects the
+/// proof, even one whose own position and leaf count agree. `a_proof_from_another_member_list_fails`
+/// pins it.
+fn root_hash(members: &Members, tree: Hash) -> Hash {
     let mut out = Vec::new();
-    put_u32(&mut out, leaf_count);
+    // Accept: no test pins this count. The design has the root commit to the leaf count, and the
+    // key list the verifier supplies already fixes it.
+    put_u32(&mut out, members.leaves.len() as u32);
+    for key in &members.leaves { put_str(&mut out, key); }
     put_bytes(&mut out, &tree.0);
     hash_with(BATCH_DS, &out)
 }
@@ -650,8 +681,8 @@ mod tests {
     fn salts(n: usize) -> Vec<Salt> { (0..n).map(|i| [i as u8 + 1; 32]).collect() }
 
     /// The shared fixture: an envelope with two recipients listed out of order, two broadcasts, a
-    /// member with two envelopes, non-zero positions, and `p4`, a member with no envelopes. Tests
-    /// that need another shape build their own batch and say why.
+    /// member with two envelopes, non-zero broadcasts-before counts, and `p4`, a member with no
+    /// envelopes. Seven tests build their own batch, and each says why.
     fn fixture() -> Vec<(Vec<String>, Vec<u8>)> {
         vec![
             (s(&["p2", "p1"]), b"to p1 and p2".to_vec()),
@@ -667,7 +698,7 @@ mod tests {
             .unwrap()
     }
 
-    fn positions(delivered: &[Delivered]) -> Vec<u32> { delivered.iter().map(|d| d.position).collect() }
+    fn before(delivered: &[Delivered]) -> Vec<u32> { delivered.iter().map(|d| d.broadcasts_before).collect() }
 
     fn proof(b: &Batch, key: &str) -> DeliveryProof { b.prove(key).unwrap() }
 
@@ -676,12 +707,12 @@ mod tests {
         let m = members();
         let b = batch_of(&m, &fixture());
         let root = b.root();
-        assert_eq!(positions(&verify(&root, &m, "p1", &proof(&b, "p1")).unwrap()), vec![0, 2]);
-        assert_eq!(positions(&verify(&root, &m, "p2", &proof(&b, "p2")).unwrap()), vec![0]);
-        assert_eq!(positions(&verify(&root, &m, "p3", &proof(&b, "p3")).unwrap()), vec![3]);
+        assert_eq!(before(&verify(&root, &m, "p1", &proof(&b, "p1")).unwrap()), vec![0, 1]);
+        assert_eq!(before(&verify(&root, &m, "p2", &proof(&b, "p2")).unwrap()), vec![0]);
+        assert_eq!(before(&verify(&root, &m, "p3", &proof(&b, "p3")).unwrap()), vec![1]);
         assert_eq!(verify(&root, &m, "p4", &proof(&b, "p4")), Ok(vec![]));
         let broadcast = verify(&root, &m, BROADCAST, &proof(&b, BROADCAST)).unwrap();
-        assert_eq!(positions(&broadcast), vec![1, 4]);
+        assert_eq!(before(&broadcast), vec![0, 1]);
         assert_eq!(broadcast[1].payload, b"broadcast two".to_vec());
         let p1 = verify(&root, &m, "p1", &proof(&b, "p1")).unwrap();
         assert_eq!(p1[0].recipients, s(&["p2", "p1"]));
@@ -704,7 +735,7 @@ mod tests {
     fn a_recipient_named_twice_in_one_envelope_receives_it_once() {
         let m = members();
         let b = batch_of(&m, &[(s(&["p1", "p1"]), b"x".to_vec())]);
-        assert_eq!(positions(&verify(&b.root(), &m, "p1", &proof(&b, "p1")).unwrap()), vec![0]);
+        assert_eq!(before(&verify(&b.root(), &m, "p1", &proof(&b, "p1")).unwrap()), vec![0]);
     }
 
     #[test]
@@ -713,6 +744,7 @@ mod tests {
         assert_eq!(Members::new(["p2", "p1", "p2"]), Err(BatchError::DuplicateMember { member: "p2".into() }));
     }
 
+    /// Its own shape: no envelope, because the salt count is checked before any envelope is read.
     #[test]
     fn a_batch_with_the_wrong_number_of_salts_is_refused() {
         let m = members();
@@ -720,20 +752,22 @@ mod tests {
         assert_eq!(err, Some(BatchError::SaltCount { leaves: 5, salts: 4 }));
     }
 
+    /// Its own shape: the fixture names no empty recipient, so this batch adds one.
     #[test]
     fn an_envelope_naming_the_broadcast_key_is_refused() {
         let m = members();
         let envelopes = [(s(&["p1"]), b"x".to_vec()), (s(&["p2", ""]), b"y".to_vec())];
         let err = Batch::new(&m, &salts(5), envelopes.iter().map(|(r, p)| (r.as_slice(), p.as_slice()))).err();
-        assert_eq!(err, Some(BatchError::EmptyRecipient { position: 1 }));
+        assert_eq!(err, Some(BatchError::EmptyRecipient { envelope: 1 }));
     }
 
+    /// Its own shape: the fixture names no stranger, so this batch adds one.
     #[test]
     fn an_envelope_naming_a_stranger_is_refused() {
         let m = members();
         let envelopes = [(s(&["p1"]), b"x".to_vec()), (s(&["p9"]), b"y".to_vec())];
         let err = Batch::new(&m, &salts(5), envelopes.iter().map(|(r, p)| (r.as_slice(), p.as_slice()))).err();
-        assert_eq!(err, Some(BatchError::UnknownRecipient { position: 1, recipient: "p9".into() }));
+        assert_eq!(err, Some(BatchError::UnknownRecipient { envelope: 1, recipient: "p9".into() }));
     }
 
     #[test]
@@ -753,11 +787,12 @@ mod tests {
         assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::RootMismatch));
     }
 
+    /// The change keeps the leaf's counts non-decreasing, so the order check cannot be what catches it.
     #[test]
-    fn a_changed_position_fails_the_root() {
+    fn a_changed_broadcasts_before_count_fails_the_root() {
         let (m, b) = (members(), batch_of(&members(), &fixture()));
         let mut p = proof(&b, "p1");
-        p.envelopes[1].position = 3;
+        p.envelopes[1].broadcasts_before = 2;
         assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::RootMismatch));
     }
 
@@ -795,8 +830,9 @@ mod tests {
         assert_eq!(verify(&b.root(), &m, "p1", &proof(&b, "p2")), Err(ProofError::RootMismatch));
     }
 
-    /// Without the recipient count, `{0, [p1, x], y}` then `{1, [p1], "w"}` and `{0, [p1], "x"}`
-    /// then `{10, [p1], tail}` write the same bytes, with the same envelope count. `y` is chosen to
+    /// Without the recipient count, `{0, [p1, x], y}` then `{0, [p1], "w"}` and `{0, [p1], "x"}`
+    /// then `{10, [p1], tail}` write the same bytes, with the same envelope count. The first field of
+    /// each is its broadcasts-before count. `y` is chosen to
     /// read as a second recipient and a length prefix that swallows the honest second envelope.
     #[test]
     fn a_re_split_of_one_leafs_bytes_fails_the_root() {
@@ -804,20 +840,30 @@ mod tests {
         let y = vec![0, 0, 0, 2, b'p', b'1', 0, 0, 0, 15];
         let b = batch_of(&m, &[(s(&["p1", "x"]), y), (s(&["p1"]), b"w".to_vec())]);
         let mut p = proof(&b, "p1");
-        let tail = vec![0, 0, 0, 1, 0, 0, 0, 2, b'p', b'1', 0, 0, 0, 1, b'w'];
+        let tail = vec![0, 0, 0, 0, 0, 0, 0, 2, b'p', b'1', 0, 0, 0, 1, b'w'];
         p.envelopes = vec![
-            Delivered { position: 0, recipients: s(&["p1"]), payload: b"x".to_vec() },
-            Delivered { position: 10, recipients: s(&["p1"]), payload: tail },
+            Delivered { broadcasts_before: 0, recipients: s(&["p1"]), payload: b"x".to_vec() },
+            Delivered { broadcasts_before: 10, recipients: s(&["p1"]), payload: tail },
         ];
         assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::RootMismatch));
     }
 
     #[test]
-    fn envelopes_out_of_batch_order_are_refused() {
+    fn a_members_envelopes_out_of_batch_order_are_refused() {
         let (m, b) = (members(), batch_of(&members(), &fixture()));
         let mut p = proof(&b, "p1");
         p.envelopes.swap(0, 1);
-        assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::PositionsOutOfOrder));
+        assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::OutOfOrder));
+    }
+
+    /// The broadcast leaf's counts must be exactly 0, 1, 2 and so on. `[0, 2]` is still increasing,
+    /// so only the exact rule catches it.
+    #[test]
+    fn a_broadcast_leaf_that_skips_a_count_is_refused() {
+        let (m, b) = (members(), batch_of(&members(), &fixture()));
+        let mut p = proof(&b, BROADCAST);
+        p.envelopes[1].broadcasts_before = 2;
+        assert_eq!(verify(&b.root(), &m, BROADCAST, &p), Err(ProofError::OutOfOrder));
     }
 
     #[test]
@@ -825,7 +871,7 @@ mod tests {
         let (m, b) = (members(), batch_of(&members(), &fixture()));
         let mut p = proof(&b, "p1");
         p.envelopes[1].recipients = s(&["p3"]);
-        assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::NotAddressed { position: 2 }));
+        assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::NotAddressed { index: 1 }));
     }
 
     /// The broadcast leaf is the other half of the addressing rule: it holds only envelopes with
@@ -835,7 +881,7 @@ mod tests {
         let (m, b) = (members(), batch_of(&members(), &fixture()));
         let mut p = proof(&b, BROADCAST);
         p.envelopes[0].recipients = s(&["p1"]);
-        assert_eq!(verify(&b.root(), &m, BROADCAST, &p), Err(ProofError::NotAddressed { position: 1 }));
+        assert_eq!(verify(&b.root(), &m, BROADCAST, &p), Err(ProofError::NotAddressed { index: 0 }));
     }
 
     #[test]
@@ -849,14 +895,17 @@ mod tests {
         assert_eq!(verify(&b.root(), &m, "p1", &p), Err(ProofError::WrongPathLength));
     }
 
-    /// A proof built over one member list does not verify against a longer one, even for a key
-    /// both lists hold at the same position with the same path. Only the root's leaf count differs.
+    /// A proof built over one member list does not verify against another. The longer list keeps
+    /// `p1`'s path, and the same-length list keeps `p1`'s position and the leaf count, so only the
+    /// root's commitment to the keys refuses either.
     #[test]
     fn a_proof_from_another_member_list_fails() {
         let m = members();
-        let wider = Members::new(["p1", "p2", "p3", "p4", "p5"]).unwrap();
         let b = batch_of(&m, &fixture());
+        let wider = Members::new(["p1", "p2", "p3", "p4", "p5"]).unwrap();
         assert_eq!(verify(&b.root(), &wider, "p1", &proof(&b, "p1")), Err(ProofError::RootMismatch));
+        let renamed = Members::new(["p1", "p2", "p3", "p5"]).unwrap();
+        assert_eq!(verify(&b.root(), &renamed, "p1", &proof(&b, "p1")), Err(ProofError::RootMismatch));
     }
 
     /// Five leaves: `p4` at index 4 has no partner at the first two levels.
@@ -888,7 +937,7 @@ mod tests {
 cargo test -p altcanton-validation --lib -- batch:: hash::
 ```
 
-  Expect `test result: ok. 43 passed; 0 failed` with `54 filtered out`: 22 batch tests and 21 hash
+  Expect `test result: ok. 44 passed; 0 failed` with `54 filtered out`: 23 batch tests and 21 hash
   tests.
 
 - [ ] **Fail each test by sabotage** — measured. Stage the three files first:
@@ -899,18 +948,20 @@ cargo test -p altcanton-validation --lib -- batch:: hash::
 | Sabotage | Red |
 |---|---|
 | `leaf_hash` replaces `out.extend_from_slice(salt);` with `let _ = salt;` | `a_changed_salt_fails_the_root`, `an_empty_leaf_cannot_be_recognised_without_its_salt` |
-| `leaf_hash` drops `put_u32(&mut out, e.position);` | `a_changed_position_fails_the_root` |
+| `leaf_hash` drops `put_u32(&mut out, e.broadcasts_before);` | `a_changed_broadcasts_before_count_fails_the_root` |
 | `leaf_hash` drops `put_bytes(&mut out, &e.payload);` | `a_changed_payload_fails_the_root` |
 | `leaf_hash` drops the `for r in &e.recipients` line | `a_changed_recipient_list_fails_the_root` |
 | `leaf_hash` drops `put_u32(&mut out, e.recipients.len() as u32);` | `a_re_split_of_one_leafs_bytes_fails_the_root` |
-| `root_hash` replaces `put_u32(&mut out, leaf_count);` with `let _ = leaf_count;` | `a_proof_from_another_member_list_fails` |
+| `root_hash` drops `for key in &members.leaves { put_str(&mut out, key); }` | `a_proof_from_another_member_list_fails` |
 | `fold`'s odd-index arm hashes `node_hash(&h, sibling)` instead | `a_recipient_named_twice_in_one_envelope_receives_it_once`, `an_empty_batch_proves_an_empty_leaf_for_every_member`, `each_member_receives_exactly_its_envelopes_in_batch_order`, `the_promoted_leaf_proves_with_one_sibling` |
 | The odd node is `node_hash(one, one)` instead of `*one` | `an_empty_batch_proves_an_empty_leaf_for_every_member`, `each_member_receives_exactly_its_envelopes_in_batch_order`, `the_promoted_leaf_proves_with_one_sibling` |
-| `verify` drops the `PositionsOutOfOrder` check | `envelopes_out_of_batch_order_are_refused` |
+| `verify` drops the member leaf's `OutOfOrder` check | `a_members_envelopes_out_of_batch_order_are_refused` |
+| `verify` drops the broadcast leaf's `OutOfOrder` check | `a_broadcast_leaf_that_skips_a_count_is_refused` |
 | `verify` drops the `NotAddressed` check | `an_addressed_envelope_in_the_broadcast_leaf_is_refused`, `an_envelope_not_addressed_to_the_member_is_refused` |
 | `verify` takes `members.position_of(key).unwrap_or(0)` | `a_stranger_gets_no_proof_and_verifies_none` |
 | `fold` drops the trailing `WrongPathLength` check | `a_path_with_a_sibling_too_many_or_too_few_is_refused` |
 | `Batch::new` drops the `SaltCount` check | `a_batch_with_the_wrong_number_of_salts_is_refused` |
+| `Batch::new` drops `broadcasts += 1;` | `a_members_envelopes_out_of_batch_order_are_refused`, `an_addressed_envelope_in_the_broadcast_leaf_is_refused`, `each_member_receives_exactly_its_envelopes_in_batch_order` |
 | `Batch::new` drops the `EmptyRecipient` check | `an_envelope_naming_the_broadcast_key_is_refused` |
 | `Batch::new` skips a stranger with `let Some(at) = members.position_of(r) else { continue };` | `an_envelope_naming_a_stranger_is_refused` |
 | `Batch::new` pushes a duplicate recipient's envelope twice | `a_recipient_named_twice_in_one_envelope_receives_it_once` |
@@ -919,12 +970,14 @@ cargo test -p altcanton-validation --lib -- batch:: hash::
 | In `hash.rs`, `BATCH_DS` becomes `b"altcanton-batch-"` | `no_domain_separator_is_a_prefix_of_another` |
 | `leaf_hash` replaces `put_str(&mut out, key);` with `let _ = key;` | **none — accept, see below** |
 | `leaf_hash` drops `put_u32(&mut out, envelopes.len() as u32);` | **none — accept, see below** |
+| `root_hash` drops `put_u32(&mut out, members.leaves.len() as u32);` | **none — accept, see below** |
 
-  **Two sabotages leave every test green, and `batch.rs` says so beside each line.** The position
-  a verifier derives already binds a leaf to one member, so the key in the leaf is defence. The
-  recipient count makes each record self-delimiting, so the envelope count is defence.
-  **Two tests pin no single line:** `another_members_proof_fails_the_root` and
-  `a_dropped_envelope_fails_the_root`. Each fails only when two independent bindings break together.
+  **Three sabotages leave every test green, and `batch.rs` says so beside each line.** The root
+  commits to the member list and a verifier derives each position from it, so the leaf's key is
+  defence. The recipient count makes each record self-delimiting, so the envelope count is defence.
+  The member keys fix the leaf count, so the root's count is defence. **Two tests pin no single
+  line:** `another_members_proof_fails_the_root` and `a_dropped_envelope_fails_the_root`. Each
+  fails only when two independent bindings break together.
 
 - [ ] **Write the participant's two guard tests.** Append to
   `crates/altcanton-participant/tests/config.rs`:
@@ -1032,7 +1085,7 @@ and `reason` (§7.2's closed reason-code set).
 - [ ] **Update `CHANGELOG.md`.** Under `### Added`, after the `altcanton-chain` line, add:
 
 ```markdown
-- The batch commitment (`altcanton-validation`): `batch::Batch` builds one salted Merkle leaf per configured member of a batch, empty or not, plus a broadcast leaf under the reserved key `""`, and `batch::verify` checks one member's envelopes against the root. A proof carries no position and no count, and a sibling hash reveals nothing about the leaf behind it. Three new domain separators join `hash.rs`.
+- The batch commitment (`altcanton-validation`): `batch::Batch` builds one salted Merkle leaf per configured member of a batch, empty or not, plus a broadcast leaf under the reserved key `""`, and `batch::verify` checks one member's envelopes against a root that commits to the member list. A proof carries no leaf position and no leaf count, a sibling hash reveals nothing about the leaf behind it, and an envelope records only how many broadcasts precede it. Three new domain separators join `hash.rs`.
 ```
 
   Under `### Changed`, as its first line, add:
@@ -2902,12 +2955,12 @@ The relay agents do not run these. They need the Docker window, and the counts n
 
 | Group | Before | After | Source of "after" |
 |---|---|---|---|
-| workspace | 536 | 580 | +22 batch, +21 program, +1 synchronizer config. The literal executor measured 580 on the earlier revision, whose batch and program counts were 24 and 19. |
+| workspace | 536 | 581 | +23 batch, +21 program, +1 synchronizer config. The literal executor measured 580 on the first revision, whose batch and program counts were 24 and 19. |
 | `altcanton-participant` | 100 | 102 | measured in the spike: +2 config |
 | `altcanton-store` | 18 | 18 | not rerun; no change reaches its tests |
 | `altcanton-view` | 28 | 28 | not rerun; no change reaches its tests |
 | `altcanton-ledger` | 6 | 6 | not rerun; no change reaches its tests |
-| **total** | **688** | **734** | |
+| **total** | **688** | **735** | |
 
    Sum with `grep -oE '^test result: ok\. [0-9]+ passed'`, and check
    `grep 'test result' <log> | grep -v '; 0 filtered out;'` prints nothing.
@@ -2930,8 +2983,8 @@ The relay agents do not run these. They need the Docker window, and the counts n
 
 **The author's accepts, which the pilot has not reviewed:**
 
-- **`batch.rs`'s leaf key and envelope count are unpinned defence.** Each sabotage left every test
-  green, measured, and each line carries its reason as a comment.
+- **`batch.rs`'s leaf key, envelope count and root leaf count are unpinned defence.** Each sabotage
+  left every test green, measured, and each line carries its reason as a comment.
 - **Two batch tests pin no single line:** `another_members_proof_fails_the_root` and
   `a_dropped_envelope_fails_the_root`.
 - **The program's two `MalformedReceipt` checks on `.get()` are unreachable.** Agave's precompile
@@ -2946,15 +2999,23 @@ The relay agents do not run these. They need the Docker window, and the counts n
 - **Three obligations still pass to branch three** from branch one: bound the chain's finality
   wait, treat an aborted submit as possibly landed, and revisit issue #84's two verdicts for one
   root.
-- **Decision 1 gives branch three three more:** `Relay.Store` carries a salt per leaf, `Relay.Fetch`
-  returns a leaf's salt, and the submitter draws salts from the operating system's RNG.
+- **Decision 1 gives branch three five more:** `Relay.Store` carries a salt per leaf, `Relay.Fetch`
+  returns a leaf's salt, and the submitter draws salts from the operating system's RNG. The reader
+  interleaves by `broadcasts_before`, and refuses a member envelope whose count exceeds the
+  broadcast leaf's length, because `verify` checks one leaf at a time and cannot see the other.
 - **Several design sentences are now false**, and this plan records the corrections rather than
   editing the design. A design amendment can carry all of them after the branch merges:
-  - the per-recipient tree and its absence proof (design lines 364-396), replaced by decision 1;
+  - the per-recipient tree, its global positions and its absence proof (design lines 364-396),
+    replaced by decision 1;
+  - "The per-recipient Merkle commitment, its proofs" in the component table (223);
+  - "a wrong recipient id, a forged absence" among the `batch.rs` tests (558);
+  - "claims a false absence" for branch three's adversarial relay (579), an attack that no longer
+    exists;
   - the reader's two leaves, its own and the broadcast leaf (445-448), which still holds, with an
     empty leaf where the design had an absence proof;
   - the address "nowhere else" (line 113), and "generated once by the plan's first task" (112);
   - "the measurement the plan's first task makes" (119), which Task 2 makes;
   - "outside the workspace as `example-contracts/` is" (222), false since PR #143;
   - the clause "on a machine that has `rust-src`" (548-549);
-  - "six existing groups" and "a seventh group" (536-541 and 606), which are five and a sixth.
+  - "six existing groups" and "a seventh group" (536-541, 552-554 and 606), which are five and a
+    sixth.
