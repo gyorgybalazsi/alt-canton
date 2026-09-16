@@ -22,6 +22,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "altcanton-ordering-probe"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "solana-instructions-sysvar",
+ "solana-sdk-ids",
+]
+
+[[package]]
 name = "anchor-attribute-access-control"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -138,19 +138,21 @@ build-contracts:
     cd example-contracts/market && cargo component build --release
     cp target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
 
-# Build the ordering program with Anchor, and copy its `.so` into the chain crate's fixtures.
+# Build the ordering program and its test probe with Anchor, and copy both `.so` files into the
+# chain crate's fixtures.
 #
 # A recipe of its own: no other recipe runs this build, so no second silent fixture rewrite exists,
-# and only this one needs avm's anchor-cli 1.2.0, Agave 4.2.2 and platform-tools v1.57. The `.so`
-# is committed, because the build reproduces byte for byte (measured 2026-09-15).
+# and only this one needs avm's anchor-cli 1.2.0, Agave 4.2.2 and platform-tools v1.57. Both `.so`
+# files are committed, because the build reproduces byte for byte (measured 2026-09-15).
 #
 # The PATH prefix is there because avm's `anchor` proxy calls `agave-install`, and a shell without
 # Agave's bin directory fails the build. `--ignore-keys` silences a warning about the deploy keypair
-# `anchor build` writes to `target/deploy`. Nothing deploys this program: a test loads the `.so`.
+# `anchor build` writes to `target/deploy`. Nothing deploys these programs: a test loads the `.so`.
 build-program:
     cd solana-programs/ordering && PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH" anchor build --ignore-keys
     mkdir -p crates/altcanton-chain/tests/fixtures
     cp solana-programs/ordering/target/deploy/altcanton_ordering.so crates/altcanton-chain/tests/fixtures/altcanton_ordering.so
+    cp solana-programs/ordering/target/deploy/altcanton_ordering_probe.so crates/altcanton-chain/tests/fixtures/altcanton_ordering_probe.so
 
 # Re-read the sabotage table in HANDOVER.md, "Evidence the tests can fail".
 #

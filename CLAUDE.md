@@ -17,7 +17,7 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 **Layers 1, 2 and 3 are built and merged.** Thirteen crates under `crates/`, eight guest crates, three layers, and a Layer 3 demo
 that runs two participant processes against a real gRPC synchronizer. The payload encoding
-went typed in PRs #48 and #49. The Solana ordering program sits under `solana-programs/ordering/`, in a Cargo workspace of its own.
+went typed in PRs #48 and #49. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
 `HANDOVER.md` at the repo root carries what the last session did, and the sabotage table
 that says which tests can fail. It is rewritten per piece of work, so read it for *current*
@@ -32,8 +32,8 @@ Verified, not aspirational. `just --list` is the full set.
   `-D warnings` pass over those eight and one over the Anchor programs.
 - Guest fixtures: `just build-contracts` — builds the six WASM components and copies them
   into `crates/altcanton-execution/tests/fixtures/`.
-- Program fixtures: `just build-program` — builds the ordering program with Anchor and copies
-  its `.so` into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
+- Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
+  both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
 - Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
 - Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.

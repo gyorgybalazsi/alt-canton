@@ -94,10 +94,11 @@ struct Chain {
 }
 
 impl Chain {
-    /// The ordering program loaded, two funded keys, and the relay's counter initialized.
+    /// Both programs loaded, two funded keys, and the relay's counter initialized.
     fn new() -> Chain {
         let mut svm = LiteSVM::new();
         svm.add_program(ordering_id(), ORDERING_SO).unwrap();
+        svm.add_program(probe_id(), PROBE_SO).unwrap();
         let relay = Keypair::new();
         let submitter = Keypair::new();
         svm.airdrop(&relay.pubkey(), 10_000_000_000).unwrap();
@@ -230,4 +231,188 @@ fn the_three_copies_of_the_program_address_agree() {
     let id = altcanton_chain::ORDERING_PROGRAM_ID;
     assert_eq!(source.matches(&format!("declare_id!(\"{id}\")")).count(), 1, "declare_id! differs");
     assert_eq!(anchor.matches(&format!("altcanton_ordering = \"{id}\"")).count(), 1, "Anchor.toml differs");
+}
+
+// Task 3: the receipt.
+
+const PROBE_SO: &[u8] = include_bytes!("fixtures/altcanton_ordering_probe.so");
+const PROBE_ID: &str = "6iwJtxKGZ1HwyW5uqXQZRjKrEkg8fCfA8bqoSMGpfEbV";
+const MISSING_RECEIPT: u32 = 6002;
+const MALFORMED_RECEIPT: u32 = 6003;
+const WRONG_SIGNATURE_COUNT: u32 = 6004;
+const RECEIPT_NOT_INLINE: u32 = 6005;
+const WRONG_RECEIPT_LENGTH: u32 = 6006;
+const WRONG_RELAY: u32 = 6007;
+const WRONG_ROOT: u32 = 6008;
+const WRONG_SUBMITTER: u32 = 6009;
+/// The probe's single error.
+const PROBE_REJECTED: u32 = 6000;
+
+fn probe_id() -> Address { PROBE_ID.parse().unwrap() }
+
+/// The design permits an instruction before `order` besides the receipt, and names a
+/// compute-budget instruction as the one a client adds. It sits between the receipt and `order`
+/// here, so a check that reads only the instruction just before `order` fails this test.
+#[test]
+fn an_instruction_between_the_receipt_and_the_order_is_permitted() {
+    let mut chain = Chain::new();
+    let root = [3u8; 32];
+    let submitter = chain.submitter.insecure_clone();
+    let mut limit = vec![2u8];
+    limit.extend_from_slice(&200_000u32.to_le_bytes());
+    let budget = Instruction { program_id: solana_sdk_ids::compute_budget::ID, accounts: vec![], data: limit };
+    let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())), budget,
+        order_ix(&submitter.pubkey(), &chain.counter, root)];
+    let meta = chain.send(&submitter, &ixs, &[]).unwrap();
+    assert_eq!(meta.return_data.data, 0u64.to_le_bytes().to_vec());
+}
+
+#[test]
+fn an_order_with_no_receipt_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let ixs = [order_ix(&submitter.pubkey(), &chain.counter, [1u8; 32])];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (0, MISSING_RECEIPT));
+    assert_eq!(chain.next(), 0);
+}
+
+#[test]
+fn a_receipt_over_another_root_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let ixs = [receipt_ix(&chain.relay, &receipt_message([9u8; 32], &submitter.pubkey())),
+        order_ix(&submitter.pubkey(), &chain.counter, [1u8; 32])];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_ROOT));
+}
+
+#[test]
+fn a_receipt_signed_by_another_key_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let stranger = Keypair::new();
+    let ixs = [receipt_ix(&stranger, &receipt_message(root, &submitter.pubkey())),
+        order_ix(&submitter.pubkey(), &chain.counter, root)];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_RELAY));
+}
+
+/// A receipt is 64 public bytes once it lands, so anyone can lift it. It names its submitter,
+/// which is what stops a second key re-ordering the same root.
+#[test]
+fn a_receipt_lifted_by_another_submitter_is_rejected() {
+    let mut chain = Chain::new();
+    let root = [1u8; 32];
+    let lifter = Keypair::new();
+    chain.svm.airdrop(&lifter.pubkey(), 1_000_000_000).unwrap();
+    let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &chain.submitter.pubkey())),
+        order_ix(&lifter.pubkey(), &chain.counter, root)];
+    assert_eq!(custom(chain.send(&lifter, &ixs, &[])), (1, WRONG_SUBMITTER));
+}
+
+#[test]
+fn a_receipt_over_a_longer_message_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let mut message = receipt_message(root, &submitter.pubkey());
+    message.push(0);
+    let ixs = [receipt_ix(&chain.relay, &message), order_ix(&submitter.pubkey(), &chain.counter, root)];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_RECEIPT_LENGTH));
+}
+
+/// One ed25519 instruction carrying two inline signatures, the relay's first. The precompile
+/// verifies both, so only the count pin rejects it.
+#[test]
+fn a_receipt_with_two_signatures_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let message = receipt_message(root, &submitter.pubkey());
+    let other = Keypair::new();
+    let one = receipt_ix(&chain.relay, &message).data;
+    let two = receipt_ix(&other, &message).data;
+    // Each single-signature receipt is 2 header bytes, a 14-byte offsets record, then key,
+    // signature and message. Two records push every payload offset 14 bytes further.
+    let payload = |d: &[u8]| d[16..].to_vec();
+    let record = |d: &[u8], shift: u16| {
+        let mut r = d[2..16].to_vec();
+        for field in [0usize, 4, 8] {
+            let v = u16::from_le_bytes([r[field], r[field + 1]]) + shift;
+            r[field..field + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        r
+    };
+    let first_len = payload(&one).len() as u16;
+    let mut data = vec![2u8, 0];
+    data.extend(record(&one, 14));
+    data.extend(record(&two, 14 + first_len));
+    data.extend(payload(&one));
+    data.extend(payload(&two));
+    let receipt = Instruction { program_id: solana_sdk_ids::ed25519_program::ID, accounts: vec![], data };
+    let ixs = [receipt, order_ix(&submitter.pubkey(), &chain.counter, root)];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_SIGNATURE_COUNT));
+}
+
+/// The precompile accepts an instruction with no signatures and no data past its header, so the
+/// program reads a receipt too short to hold one offsets record.
+#[test]
+fn a_receipt_too_short_to_hold_its_offsets_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let empty = Instruction { program_id: solana_sdk_ids::ed25519_program::ID, accounts: vec![],
+        data: vec![0, 0] };
+    let ixs = [empty, order_ix(&submitter.pubkey(), &chain.counter, [1u8; 32])];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, MALFORMED_RECEIPT));
+}
+
+/// The forgery the 2026-09-12 spike proved. Instruction 0 points all three offsets into
+/// instruction 1, which carries a stranger's key, signature and message, so the precompile
+/// verifies the stranger. Instruction 0's own bytes at those offsets carry the relay's key and
+/// the target root. **The control is the first half**: an unpinned check accepts the forgery.
+#[test]
+fn a_forged_receipt_passes_an_unpinned_check_and_fails_the_pinned_one() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let stranger = Keypair::new();
+    let decoy = receipt_ix(&stranger, &receipt_message([7u8; 32], &submitter.pubkey()));
+    let mut forged = receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey()));
+    // Point the signature, key and message indices (offsets 4, 8 and 14) at instruction 1. The
+    // offsets themselves stay: the decoy lays its data out exactly as the forgery does.
+    for at in [4usize, 8, 14] { forged.data[at..at + 2].copy_from_slice(&1u16.to_le_bytes()); }
+
+    let mut unpinned_data = discriminator("order_unpinned").to_vec();
+    unpinned_data.extend_from_slice(chain.relay.pubkey().as_ref());
+    unpinned_data.extend_from_slice(&root);
+    let unpinned = Instruction {
+        program_id: probe_id(),
+        accounts: vec![AccountMeta::new_readonly(submitter.pubkey(), true),
+            AccountMeta::new_readonly(solana_sdk_ids::sysvar::instructions::ID, false)],
+        data: unpinned_data,
+    };
+    chain.send(&submitter, &[forged.clone(), decoy.clone(), unpinned], &[])
+        .expect("an unpinned check accepts the forgery");
+
+    let ixs = [forged, decoy, order_ix(&submitter.pubkey(), &chain.counter, root)];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (2, RECEIPT_NOT_INLINE));
+    assert_eq!(chain.next(), 0);
+}
+
+/// The control's own control: the probe's unpinned check does reject a receipt for another root,
+/// so its acceptance above is about the pins and not a check that accepts everything.
+#[test]
+fn the_unpinned_probe_still_rejects_a_receipt_over_another_root() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let mut data = discriminator("order_unpinned").to_vec();
+    data.extend_from_slice(chain.relay.pubkey().as_ref());
+    data.extend_from_slice(&[1u8; 32]);
+    let unpinned = Instruction {
+        program_id: probe_id(),
+        accounts: vec![AccountMeta::new_readonly(submitter.pubkey(), true),
+            AccountMeta::new_readonly(solana_sdk_ids::sysvar::instructions::ID, false)],
+        data,
+    };
+    let ixs = [receipt_ix(&chain.relay, &receipt_message([9u8; 32], &submitter.pubkey())), unpinned];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, PROBE_REJECTED));
 }

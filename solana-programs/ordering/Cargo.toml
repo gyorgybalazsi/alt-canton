@@ -3,7 +3,7 @@
 # adding it there moved `counter_guest.wasm`'s bytes (measured 2026-09-15). No crate here shares
 # a symbol with the root workspace, so rust-analyzer loses no reference by the split.
 [workspace]
-members = ["programs/altcanton-ordering"]
+members = ["programs/altcanton-ordering", "programs/altcanton-ordering-probe"]
 resolver = "2"
 
 [profile.release]

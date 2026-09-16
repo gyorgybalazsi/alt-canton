@@ -11,6 +11,7 @@ skip-lint = false
 # does not name the program, so it stays. `tests/program.rs` checks this copy against the others.
 [programs.localnet]
 altcanton_ordering = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3"
+altcanton_ordering_probe = "6iwJtxKGZ1HwyW5uqXQZRjKrEkg8fCfA8bqoSMGpfEbV"
 
 [provider]
 cluster = "localnet"
