@@ -85,3 +85,11 @@ fn the_reserved_synchronizer_identifier_is_refused() {
         "--mediator", "synchronizer"].map(String::from)).unwrap_err();
     assert!(err.contains("synchronizer"), "{err}");
 }
+
+/// The batch commitment keys its broadcast leaf by the empty string.
+#[test]
+fn an_empty_mediator_identifier_is_refused() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
+        "--mediator", ""].map(String::from)).unwrap_err();
+    assert!(err.contains("--mediator") && err.contains("empty"), "{err}");
+}

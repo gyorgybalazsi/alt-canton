@@ -237,3 +237,17 @@ fn listen_requires_the_party_map() {
     .unwrap_err();
     assert!(err.contains("--party-map"), "{err}");
 }
+
+/// The batch commitment keys its broadcast leaf by the empty string, so a node named `""` would
+/// receive every broadcast as its own envelopes.
+#[test]
+fn an_empty_node_id_is_refused() {
+    let err = parse_err(&["--id", "", "--synchronizer", "http://127.0.0.1:1"]);
+    assert!(err.contains("--id") && err.contains("empty"), "{err}");
+}
+
+#[test]
+fn an_empty_mediator_identifier_is_refused() {
+    let err = parse_err(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--mediator", ""]);
+    assert!(err.contains("--mediator") && err.contains("empty"), "{err}");
+}

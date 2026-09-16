@@ -24,6 +24,11 @@ const ANCHORS_DS: &[u8] = b"altcanton-view-anchors-v1";
 const VIEW_DS: &[u8] = b"altcanton-view-v1";
 const SUBMITTERS_DS: &[u8] = b"altcanton-submitters-v1";
 const ROOT_DS: &[u8] = b"altcanton-root-v1";
+// The batch commitment's three, which `batch.rs` uses. They live here beside the other seven so
+// that one test checks all ten against each other.
+pub(crate) const BATCH_LEAF_DS: &[u8] = b"altcanton-batch-leaf-v1";
+pub(crate) const BATCH_NODE_DS: &[u8] = b"altcanton-batch-node-v1";
+pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -45,7 +50,7 @@ impl fmt::Display for Hash {
 /// attacker-influenced and the separators are not, so the constants above are
 /// the whole guarantee. `no_domain_separator_is_a_prefix_of_another` is what
 /// checks them.
-fn hash_with(ds: &[u8], body: &[u8]) -> Hash {
+pub(crate) fn hash_with(ds: &[u8], body: &[u8]) -> Hash {
     let mut h = Sha256::new();
     h.update(ds);
     h.update(body);
@@ -310,7 +315,8 @@ mod tests {
     fn no_domain_separator_is_a_prefix_of_another() {
         let all = [("core", CORE_DS), ("inputs", INPUTS_DS), ("informees", INFORMEES_DS),
             ("anchors", ANCHORS_DS), ("view", VIEW_DS), ("submitters", SUBMITTERS_DS),
-            ("root", ROOT_DS)];
+            ("root", ROOT_DS), ("batch-leaf", BATCH_LEAF_DS), ("batch-node", BATCH_NODE_DS),
+            ("batch", BATCH_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {
