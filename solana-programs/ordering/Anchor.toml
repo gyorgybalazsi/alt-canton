@@ -1,0 +1,17 @@
+[toolchain]
+anchor_version = "1.2.0"
+# Without this pin avm installs the Solana CLI it maps Anchor 1.2.0 to, which is 3.1.10.
+solana_version = "4.2.2"
+
+[features]
+resolution = true
+skip-lint = false
+
+# `anchor build` rewrites a program's `declare_id!` to a fresh keypair's address when this table
+# does not name the program, so it stays. `tests/program.rs` checks this copy against the others.
+[programs.localnet]
+altcanton_ordering = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"

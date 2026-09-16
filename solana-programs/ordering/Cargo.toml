@@ -1,0 +1,17 @@
+# A Cargo workspace of its own, deliberately outside the root one. Anchor's release profile below
+# can live only in a workspace root, and in the root it changes every guest's release build:
+# adding it there moved `counter_guest.wasm`'s bytes (measured 2026-09-15). No crate here shares
+# a symbol with the root workspace, so rust-analyzer loses no reference by the split.
+[workspace]
+members = ["programs/altcanton-ordering"]
+resolver = "2"
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[profile.release.build-override]
+opt-level = 3
+incremental = false
+codegen-units = 1

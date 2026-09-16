@@ -113,9 +113,12 @@ test-contracts:
 # Three unused imports once shipped from a guest when no lint line reached the guests, and
 # `cargo clippy` exits 0 on warnings. `--no-deps` keeps the flag off `altcanton-contract`, which the
 # guests depend on and which the workspace line already lints.
+# The third line lints the Anchor programs. They are a workspace of their own, so the first line
+# never reaches them.
 lint:
     cargo clippy --workspace --all-targets
     cargo clippy --no-deps -p counter-guest -p iou-guest -p disclosure-lib -p disclosure-guest -p probes-guest -p token-lib -p token-guest -p market-guest --all-targets -- -D warnings
+    cargo clippy --manifest-path solana-programs/ordering/Cargo.toml --workspace --all-targets -- -D warnings
 
 # Build the example-contract WASM components and copy them into the execution crate's test fixtures.
 # The guests are root workspace members, so each build lands in the root `target/`.
@@ -134,6 +137,20 @@ build-contracts:
     cp target/wasm32-wasip1/release/token_guest.wasm crates/altcanton-execution/tests/fixtures/token.wasm
     cd example-contracts/market && cargo component build --release
     cp target/wasm32-wasip1/release/market_guest.wasm crates/altcanton-execution/tests/fixtures/market.wasm
+
+# Build the ordering program with Anchor, and copy its `.so` into the chain crate's fixtures.
+#
+# A recipe of its own: no other recipe runs this build, so no second silent fixture rewrite exists,
+# and only this one needs avm's anchor-cli 1.2.0, Agave 4.2.2 and platform-tools v1.57. The `.so`
+# is committed, because the build reproduces byte for byte (measured 2026-09-15).
+#
+# The PATH prefix is there because avm's `anchor` proxy calls `agave-install`, and a shell without
+# Agave's bin directory fails the build. `--ignore-keys` silences a warning about the deploy keypair
+# `anchor build` writes to `target/deploy`. Nothing deploys this program: a test loads the `.so`.
+build-program:
+    cd solana-programs/ordering && PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH" anchor build --ignore-keys
+    mkdir -p crates/altcanton-chain/tests/fixtures
+    cp solana-programs/ordering/target/deploy/altcanton_ordering.so crates/altcanton-chain/tests/fixtures/altcanton_ordering.so
 
 # Re-read the sabotage table in HANDOVER.md, "Evidence the tests can fail".
 #

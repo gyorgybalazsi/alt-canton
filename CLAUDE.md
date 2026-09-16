@@ -17,7 +17,7 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 **Layers 1, 2 and 3 are built and merged.** Thirteen crates under `crates/`, eight guest crates, three layers, and a Layer 3 demo
 that runs two participant processes against a real gRPC synchronizer. The payload encoding
-went typed in PRs #48 and #49.
+went typed in PRs #48 and #49. The Solana ordering program sits under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
 `HANDOVER.md` at the repo root carries what the last session did, and the sabotage table
 that says which tests can fail. It is rewritten per piece of work, so read it for *current*
@@ -29,9 +29,12 @@ Verified, not aspirational. `just --list` is the full set.
 
 - Build: `cargo build --workspace`
 - Lint: `just lint` — clippy over the workspace, which includes the eight guest crates, plus a
-  `-D warnings` pass over those eight.
+  `-D warnings` pass over those eight and one over the Anchor programs.
 - Guest fixtures: `just build-contracts` — builds the six WASM components and copies them
   into `crates/altcanton-execution/tests/fixtures/`.
+- Program fixtures: `just build-program` — builds the ordering program with Anchor and copies
+  its `.so` into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
+  Agave 4.2.2; the first run installs Agave itself.
 - Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
 - Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
 
@@ -197,6 +200,24 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   before the generated `&mut self` one, and the call fails with E0061. Name the trait by its full
   path there instead: `altcanton_chain::Orderer::submit(&client, sender, envelopes)`. Measured on
   `sequencing_grpc.rs` and `apply_loop.rs` while planning the first Solana branch.
+- **The Anchor programs are a Cargo workspace of their own, on purpose.** Anchor's release
+  profile can live only in a workspace root. In the root it changes every guest's release build,
+  and it moved `counter_guest.wasm`'s bytes when measured on 2026-09-15. No crate there shares a
+  symbol with the root workspace, and its `Cargo.lock` is committed beside it.
+- **The `.so` fixtures reproduce byte for byte on this machine.** Three checkout paths, and
+  `cargo-build-sbf` 4.1.0 and 4.3.0, gave one hash, measured 2026-09-15 under one `CARGO_HOME`.
+  **An unchanged hash has two causes here too**: read the `Compiling altcanton-ordering v` line
+  before the hash, with the `v`, because the probe's name also matches without it.
+- **`anchor build` rewrites `declare_id!`** when `Anchor.toml` does not name the program and
+  `target/deploy` holds no keypair, and `--ignore-keys` does not stop it. That is why
+  `Anchor.toml` keeps the address, and why `the_three_copies_of_the_program_address_agree` exists.
+- **avm installs a Solana CLI per project**, from `Anchor.toml`'s `[toolchain] solana_version`.
+  Without that pin, Anchor 1.2.0 gets Solana 3.1.10. **Never run `anchor` outside
+  `solana-programs/ordering`**: it switches the machine's active Solana to 3.1.10. `just
+  build-program` switches it back, and puts Agave's bin directory on PATH itself.
+- **The program's errors are numbered by declaration order**, from 6000, and the tests pin the
+  numbers. A new variant goes at the end of `OrderingError`.
+- **The program's LiteSVM tests run in the workspace group.** They need no validator and no Docker.
 
 ## The measurement discipline that keeps paying
 
@@ -262,7 +283,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
-| `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
+| `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 
