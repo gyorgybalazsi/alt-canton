@@ -416,3 +416,65 @@ fn the_unpinned_probe_still_rejects_a_receipt_over_another_root() {
     let ixs = [receipt_ix(&chain.relay, &receipt_message([9u8; 32], &submitter.pubkey())), unpinned];
     assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, PROBE_REJECTED));
 }
+
+// Task 4: rules 3 and 4.
+
+const CALLED_THROUGH_CPI: u32 = 6000;
+const INSTRUCTION_FOLLOWS_ORDER: u32 = 6001;
+const COUNTER_EXHAUSTED: u32 = 6010;
+/// Anchor's own `ConstraintAddress`.
+const CONSTRAINT_ADDRESS: u32 = 2012;
+
+#[test]
+fn an_order_through_cpi_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let mut data = discriminator("call_order").to_vec();
+    data.extend_from_slice(&root);
+    let call = Instruction {
+        program_id: probe_id(),
+        accounts: vec![
+            AccountMeta::new_readonly(submitter.pubkey(), true),
+            AccountMeta::new(chain.counter, false),
+            AccountMeta::new_readonly(solana_sdk_ids::sysvar::instructions::ID, false),
+            AccountMeta::new_readonly(ordering_id(), false),
+        ],
+        data,
+    };
+    let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())), call];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, CALLED_THROUGH_CPI));
+    assert_eq!(chain.next(), 0);
+}
+
+#[test]
+fn an_order_followed_by_another_instruction_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let receipt = receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey()));
+    let ixs = [receipt.clone(), order_ix(&submitter.pubkey(), &chain.counter, root), receipt];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, INSTRUCTION_FOLLOWS_ORDER));
+}
+
+/// Rule 4 reads the instructions sysvar, and a wrong account there must not read as "nothing
+/// follows". The accounts struct's address pin rejects it first.
+#[test]
+fn an_order_given_another_account_for_the_instructions_sysvar_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())),
+        order_ix_with_sysvar(&submitter.pubkey(), &chain.counter, root, solana_sdk_ids::sysvar::clock::ID)];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, CONSTRAINT_ADDRESS));
+}
+
+#[test]
+fn an_exhausted_counter_refuses_to_order() {
+    let mut chain = Chain::new();
+    let mut account: solana_account::Account = chain.svm.get_account(&chain.counter).unwrap();
+    account.data[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+    let counter = chain.counter;
+    chain.svm.set_account(counter, account).unwrap();
+    assert_eq!(custom(chain.order([1u8; 32])), (1, COUNTER_EXHAUSTED));
+}

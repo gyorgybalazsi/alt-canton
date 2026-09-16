@@ -4,7 +4,9 @@
 //! return data. Its four rules are the Solana ordering design's, in the order it lists them.
 
 use anchor_lang::prelude::*;
-use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
+use solana_instruction::{syscalls::get_stack_height, TRANSACTION_LEVEL_STACK_HEIGHT};
+use solana_instructions_sysvar::{get_instruction_relative, load_current_index_checked,
+    load_instruction_at_checked};
 
 declare_id!("3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3");
 
@@ -30,7 +32,17 @@ pub mod altcanton_ordering {
     }
 
     pub fn order(ctx: Context<Order>, batch_root: [u8; 32]) -> Result<u64> {
+        // Rule 3: at the transaction level, never through CPI.
+        require!(get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT, OrderingError::CalledThroughCpi);
+
         let sysvar = ctx.accounts.instructions.to_account_info();
+
+        // Rule 4: nothing follows `order`. Only the out-of-bounds error means that.
+        match get_instruction_relative(1, &sysvar) {
+            Err(ProgramError::InvalidArgument) => {}
+            Ok(_) => return err!(OrderingError::InstructionFollowsOrder),
+            Err(e) => return Err(e.into()),
+        }
 
         // Rules 1 and 2: the submitter signed (the accounts struct), and the relay's receipt for
         // this root and this submitter sits in an earlier instruction.
@@ -46,7 +58,7 @@ pub mod altcanton_ordering {
 
         let counter = &mut ctx.accounts.counter;
         let sequence = counter.next;
-        counter.next = sequence + 1;
+        counter.next = sequence.checked_add(1).ok_or(OrderingError::CounterExhausted)?;
         Ok(sequence)
     }
 }
@@ -101,7 +113,8 @@ pub struct Order<'info> {
     pub submitter: Signer<'info>,
     #[account(mut, seeds = [b"counter", counter.relay.as_ref()], bump = counter.bump)]
     pub counter: Account<'info, Counter>,
-    /// CHECK: the receipt check reads it through the sysvar crate, which refuses any other account.
+    /// CHECK: the address pin is the whole check; rule 4 reads it through the sysvar crate.
+    #[account(address = solana_instructions_sysvar::ID)]
     pub instructions: UncheckedAccount<'info>,
 }
 

@@ -1,18 +1,45 @@
 //! A test-only program that attacks `altcanton_ordering`, the way `adversarial-guests/` attacks
 //! the host. It is never deployed outside a test.
 //!
+//! - `call_order` reaches `order` through CPI, which `order`'s third rule forbids.
 //! - `order_unpinned` is `order`'s receipt check without the offset pins. The forgery test sends
 //!   one transaction to it and to `order`. This one must accept, which proves the transaction
 //!   really is a forgery that the pins, and nothing else, reject.
 
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::program::invoke;
+use anchor_lang::solana_program::instruction::Instruction;
 use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
 
 declare_id!("6iwJtxKGZ1HwyW5uqXQZRjKrEkg8fCfA8bqoSMGpfEbV");
 
+/// `sha256("global:order")[..8]`, as the ordering program's IDL records it.
+const ORDER_DISCRIMINATOR: [u8; 8] = [26, 124, 48, 51, 126, 66, 100, 15];
+
 #[program]
 pub mod altcanton_ordering_probe {
     use super::*;
+
+    pub fn call_order(ctx: Context<CallOrder>, batch_root: [u8; 32]) -> Result<()> {
+        let mut data = ORDER_DISCRIMINATOR.to_vec();
+        data.extend_from_slice(&batch_root);
+        let ix = Instruction {
+            program_id: ctx.accounts.ordering.key(),
+            accounts: vec![
+                AccountMeta::new_readonly(ctx.accounts.submitter.key(), true),
+                AccountMeta::new(ctx.accounts.counter.key(), false),
+                AccountMeta::new_readonly(ctx.accounts.instructions.key(), false),
+            ],
+            data,
+        };
+        invoke(&ix, &[
+            ctx.accounts.submitter.to_account_info(),
+            ctx.accounts.counter.to_account_info(),
+            ctx.accounts.instructions.to_account_info(),
+            ctx.accounts.ordering.to_account_info(),
+        ])?;
+        Ok(())
+    }
 
     /// Reads the receipt's key and message at its offsets, and never asks which instruction those
     /// offsets resolve against.
@@ -34,6 +61,18 @@ pub mod altcanton_ordering_probe {
         require!(&d[msg_at + 32..msg_at + 64] == ctx.accounts.submitter.key().as_ref(), ProbeError::Rejected);
         Ok(())
     }
+}
+
+#[derive(Accounts)]
+pub struct CallOrder<'info> {
+    pub submitter: Signer<'info>,
+    /// CHECK: passed through to the ordering program, which checks it.
+    #[account(mut)]
+    pub counter: UncheckedAccount<'info>,
+    /// CHECK: passed through to the ordering program, which checks it.
+    pub instructions: UncheckedAccount<'info>,
+    /// CHECK: the program this probe calls.
+    pub ordering: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
