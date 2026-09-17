@@ -17,15 +17,15 @@ Task 3 consumes both, and Task 4 replaces Task 3's submitter and test file.
 `a4b4eef`. A clone then replayed the four tasks literally from this plan's own files, one commit
 per task, and every count here is that replay's reading unless a line names another source.
 
-- **The replay's heads are** `e12e3ac` (Task 1), `638e59a` (Task 2), `1b2299e` (Task 3) and
-  `4414631` (Task 4).
-- **Four fresh-context lenses reviewed the first revision**, and one of them executed all four
-  tasks literally in its own clone. They returned 36 findings, none of them a blocker: three
-  majors were reported by more than one lens. **This revision repairs every one of them**, and the
-  repair list sits in "What the review round changed" below.
+- **The replay's heads are** `579e208` (Task 1), `012d461` (Task 2), `d400eb0` (Task 3) and
+  `b9c55cc` (Task 4).
+- **Six fresh-context lenses have reviewed this plan over two rounds**, and two of them executed
+  all four tasks literally in their own clones. Round one returned 36 findings and round two nine
+  more, none of them a blocker. **This revision repairs every one**, and both rounds are summarised
+  in "What the review rounds changed" below.
 - **Every sabotage row ran after the repair.** Rows W and R ran at the end of Task 4, so their
   readings name tests that later tasks add; each row says which file each red test is in, and at
-  the task's own commit only that task's file exists. Task 3's rows ran at `1b2299e` and Task 4's
+  the task's own commit only that task's file exists. Task 3's rows ran at `d400eb0` and Task 4's
   at the branch head.
 - **Task 4's six red readings ran twice**, once in the first revision's spike and again in this
   revision's replay, with the same messages.
@@ -58,9 +58,9 @@ swap, and the design amendment.
 
 ---
 
-## What the review round changed
+## What the review rounds changed
 
-Four lenses read the first revision. Their majors, and what this revision does:
+**Round one.** Four lenses read the first revision. Their majors, and what this revision does:
 
 - **A failure below finalized ended the wait.** Three lenses found it. `resolve` now reads
   `status.err` only inside the finalized arm, because a failure on an abandoned fork can still
@@ -82,6 +82,27 @@ test that the submitter's instruction bytes equal its own; the harness caches a 
 prints the log's tail, keeps the faucet off the websocket port, passes its paths as arguments and
 ignores SIGINT; the restart test stops the first server; three loose matches now name their values;
 and the plan's own text lost a broken code fence and its ambiguous sabotage cells.
+
+**Round two.** Two more lenses read the repair: one as new code, one executing it. Their majors,
+and what this revision does:
+
+- **The harness tailed the wrong stream.** Under `--quiet` the validator writes to
+  `<ledger>/validator.log`, and `--log` cannot be combined with `--quiet`. Measured 2026-09-17: the
+  ledger's log held 1.2 MB where the captured file held 108 bytes. `tail` now reads both, the
+  ledger's first.
+- **Every sabotage block was indented two spaces**, so a literal search for the quoted text found
+  nothing. The blocks now sit at column 0.
+
+Their minors, each repaired: `free_port` returns a `Result`, so no panic can restart the cell's
+initialiser (decision 25); a failed write removes its own temporary file (decision 22); a malformed
+relay root is reported as such and has its own test and row (S18); the salt-count test now sends
+five salts as well as three; and the text that said `interleave` has no caller in 3.1, that nothing
+constructs `NoReturnData`, and that one `Store` in four failed the race is corrected below.
+
+**One finding of round two was a real defect the repair introduced, and measuring it found a
+second.** The watchdog polled `kill -0`, which succeeds on a zombie: a killed test binary that its
+parent has not reaped kept the validator alive. Measured over 60 s twice. The watchdog now reads the
+process state, and cleanup takes about a second after a normal exit, a `kill -9` or a Ctrl-C.
 
 ---
 
@@ -161,9 +182,11 @@ Each names its alternative.
     a panic.** 3.2's reader needs the same decode, and four unit tests cover it here. The program's
     rules 3 and 4 make the error unreachable, and a panic on data from an RPC server would take a
     node down for a remote fault. The alternative keeps the decode private.
-22. **Each write gets its own temporary name, and the directory is synced after the rename.** Two
-    stores of one root run at once, and a shared name let one truncate the file the other was
-    renaming. The alternative serialises `Store` behind a lock, which the root's own collision
+22. **Each write gets its own temporary name, removes it on failure, and syncs the directory after
+    the rename.** Two stores of one root run at once, and a shared name let one truncate the file the
+    other was renaming: measured, three `Store`s in four then answered `Internal`. A name unique per
+    write is never reused, so a failed write that left it behind would grow a directory nothing
+    prunes. The alternative serialises `Store` behind a lock, which the root's own collision
     resistance makes unnecessary.
 23. **The relay's file work runs on `tokio::task::spawn_blocking`.** `sync_all` is `F_FULLFSYNC` on
     macOS, and 3.3 puts this service on the runtime the sequencer and the mediator share. The
@@ -172,9 +195,18 @@ Each names its alternative.
     build instructions by hand, and only that test catches a change to one of them without a
     validator. The alternative has `program.rs` call the submitter's builders, which its own
     `order_ix_with_sysvar` cases cannot use.
-25. **A failed validator start is cached, not retried.** tokio's `OnceCell` restarts an
-    initialiser that panics, so ten waiting tests would have started ten validators over one ledger
-    and one port range. The cell now holds the failure, and every test reports the first cause.
+25. **A failed validator start is cached, not retried, and no path inside it panics.** tokio's
+    `OnceCell` restarts an initialiser that panics, so ten waiting tests would have started ten
+    validators over one ledger and one port range. The cell holds the failure, every test reports
+    the first cause, and `free_port` returns a `Result` rather than unwrapping three times.
+26. **The watchdog reads the test binary's process state, not `kill -0`.** A killed binary is a
+    zombie until its parent reaps it, and `kill -0` succeeds on a zombie: measured, the validator
+    then outlived a Ctrl-C by more than 60 s. Reading the state ends the wait at once. The
+    alternative polls with `kill -0` and tells the reader to wait.
+27. **The relay's `Fetch` blames itself, not the caller, for a stored file.** A file that no longer
+    decodes, no longer forms a batch under the relay's member map, or no longer hashes to its name
+    answers `Internal`. The file was accepted when it was stored. The alternative reports
+    `InvalidArgument`, which sends a node hunting its own request.
 
 ---
 
@@ -186,10 +218,13 @@ Each names its alternative.
 | The guests' build graph | Unchanged: 28 packages before and after the branch. | `cargo tree -p <guest> -e normal,build --target wasm32-wasip1 --prefix none` per guest, sorted and diffed |
 | A slot at `--ticks-per-slot 8` | **About 73 ms, not the 50 ms the design derived.** The processed slot advanced 73 → 148 over 5.5 s. | `getSlot` sampled once a second |
 | Finalized trails processed | About 30 slots, so about 2.2 s. | The same samples |
-| One submit, call to finalized sequence | **2.39 s to 2.60 s** over three runs. Three in a row took 7.2 s to 7.8 s. | `orders_take_sequences_from_zero_in_the_order_they_finalize`, read with `--nocapture` |
-| A send that never reaches the cluster | **Expires after 11.1 s to 12.3 s.** | `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`, with `--nocapture` |
+| One submit, call to finalized sequence | **2.42 s to 2.44 s** over three idle runs, and **2.74 s** while other builds shared the machine. Three in a row took 7.1 s to 7.9 s. | `orders_take_sequences_from_zero_in_the_order_they_finalize`, read with `--nocapture` |
+| A send that never reaches the cluster | **Expires after 11.0 s to 12.3 s**, the upper figure under load. | `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`, with `--nocapture` |
+| The validator group's wall time | 15 s for Task 3's five tests, 21 s to 24 s for Task 4's twelve. | The group's own result line |
 | Sequence 0's return data | **Arrives as 8 bytes.** The RPC does not trim it to empty. | The first order in every test reads 0 |
-| The watchdog after the test binary exits | Validator and ledger gone in 0.6 s after a normal exit, under 4 s after `kill -9`, and 15 s to 20 s after a SIGINT to the whole process group. | `kill`/`killpg` on a running binary, then `ps` polled every 0.5 s |
+| The watchdog after the test binary exits | Validator and ledger gone in 1.1 s after a normal exit, 0.1 s after `kill -9`, and 0.6 s after a SIGINT to the whole process group. | `kill`/`killpg` on a running binary, then `ps` polled every 0.5 s |
+| The same watchdog polling `kill -0` instead of the process state | Over 60 s, twice: a killed binary is a zombie until its parent reaps it, and `kill -0` succeeds on a zombie. | The same method, before decision 26 |
+| Where the validator writes its log | `<ledger>/validator.log` holds 1.2 MB; the shell captures 108 bytes. `--quiet` with `--log` is rejected outright. | Two real starts, `wc -c` on both files |
 | A validator that never serves | Every waiting test fails after 60.0 s with the same cause and the log's tail, and **one** start attempt. | A fake `solana-test-validator` on PATH that reports 4.2.2 and sleeps |
 | Free ports on this machine | Consecutive, so the faucet would take the RPC websocket's port without the skip. | Five runs of three bind-and-release calls |
 | A validator's resident memory | About 440 MB. | `ps -o rss` |
@@ -197,7 +232,7 @@ Each names its alternative.
 | A second `initialize` | `InstructionError(0, Custom(0))`, the system program's `AccountAlreadyInUse`. | `a_second_initialize_fails` |
 | A receipt the precompile rejects | Fails at instruction 0 with custom error 2 before `order` runs. | Task 4's red readings |
 | The client's `..._with_spinner_...` methods | Draw an `indicatif` progress bar. | `solana-rpc-client-4.2.2/src/spinner.rs` |
-| Concurrent stores of one root under one temporary name | One `Store` in four answered `Internal` in 200 of 200 rounds. | A lens ran `persist`'s logic in a standalone program with four threads behind a barrier |
+| Concurrent stores of one root under one temporary name | **Three `Store`s in four** answered `Internal`: 600 errors over 800 calls, in 200 of 200 rounds. With a name per write, 0 of 800. | A lens ran `persist`'s logic in a standalone program with four threads behind a barrier |
 
 ---
 
@@ -255,13 +290,16 @@ Each names its alternative.
   `altcanton-ledger/examples/demo.rs:5` and `:7`. The recipe exits 0 whatever the count, so read it.
 - **The validator group needs `solana-test-validator` 4.2.2 on PATH.** The harness checks the
   version and fails every test with one message when it differs.
-- **After a validator run that ended normally, `pgrep -fl solana-test-validator` prints nothing
-  within three seconds.** After a killed run, wait 30 s before checking: a SIGINT to the process
-  group took 15 s to 20 s to clear, measured. The watchdog's own command line matches that pattern
-  too, so read what `pgrep` prints. A leftover dies with
-  `pkill -f 'solana-test-validator --reset --quiet --ledger'`.
-- **Never run the validator group beside a Docker group.** A validator holds about 440 MB and
-  spawns many threads.
+- **After any validator run, normal or killed, `pgrep -fl solana-test-validator` prints nothing
+  within three seconds.** Measured at 1.1 s, 0.1 s and 0.6 s for a normal exit, a `kill -9` and a
+  Ctrl-C. The watchdog's own command line matches that pattern too, so read what `pgrep` prints. A
+  leftover dies with `pkill -f 'solana-test-validator --reset --quiet --ledger'`.
+- **Run the validator group alone.** Never beside a Docker group, and never beside another agent's
+  validator: each holds about 440 MB and spawns many threads, and the timings above stretch under
+  load.
+- **Commit or stage a repair before sabotaging anything.** The restore step reads the index, so an
+  uncommitted repair in the file being sabotaged is lost. It happened while this plan was being
+  written, twice.
 - **A measurement an `eprintln!` prints needs `--nocapture`**, because libtest captures a passing
   test's output.
 - **A new test is shown to fail, with the output pasted.** Tasks 1, 2 and 3 introduce the
@@ -709,156 +747,157 @@ fn a_leaf_with_a_short_salt_or_sibling_does_not_decode() {
   Expected: `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
 
 - [ ] **Fail each by sabotage.** Stage the task's files first. Apply one row, run the command above,
-  read the red, restore the file from the index, and take the next row. Every row is in
+  read the red, restore the file from the index, and take the next row. Each block below is the
+  file's own text, at column 0, so it can be searched for literally. Every row is in
   `crates/altcanton-chain/src/relay.rs`. **Each row's reading was measured at the end of Task 4**,
   so a row naming a test in `relay_service.rs` reddens that test only from Task 2 on; at this
   commit only `relay_wire.rs` exists.
 
-- **W1, map: empty id allowed.** Red: `relay_wire.rs` — `the_map_refuses_the_empty_id`.
+**W1, map: empty id allowed.** Red: `relay_wire.rs` — `the_map_refuses_the_empty_id`.
 
-  Replace:
+Replace:
 
-  ```rust
-              if id.is_empty() { return Err(MemberKeysError::EmptyId); }
-  ```
+```rust
+            if id.is_empty() { return Err(MemberKeysError::EmptyId); }
+```
 
-  with:
+with:
 
-  ```rust
-  <nothing: delete those lines>
-  ```
+```rust
+<nothing: delete those lines>
+```
 
-- **W2, map: shared key allowed.** Red: `relay_wire.rs` — `the_map_refuses_one_key_for_two_ids`.
+**W2, map: shared key allowed.** Red: `relay_wire.rs` — `the_map_refuses_one_key_for_two_ids`.
 
-  Replace:
+Replace:
 
-  ```rust
-  by_id.iter().find(|(_, k)| **k == key)
-  ```
+```rust
+by_id.iter().find(|(_, k)| **k == key)
+```
 
-  with:
+with:
 
-  ```rust
-  by_id.iter().find(|(_, k)| **k == key && false)
-  ```
+```rust
+by_id.iter().find(|(_, k)| **k == key && false)
+```
 
-- **W3, map: duplicate id allowed.** Red: `relay_wire.rs` — `the_map_refuses_an_id_named_twice`.
+**W3, map: duplicate id allowed.** Red: `relay_wire.rs` — `the_map_refuses_an_id_named_twice`.
 
-  Replace:
+Replace:
 
-  ```rust
-  if by_id.insert(id.clone(), key).is_some() {
-  ```
+```rust
+if by_id.insert(id.clone(), key).is_some() {
+```
 
-  with:
+with:
 
-  ```rust
-  if by_id.insert(id.clone(), key).is_some() && false {
-  ```
+```rust
+if by_id.insert(id.clone(), key).is_some() && false {
+```
 
-- **W4, fetch message drops the member.** Red: `relay_wire.rs` — `each_signed_message_is_bound_to_what_it_names`, `each_signed_message_starts_with_its_own_prefix`.
+**W4, fetch message drops the member.** Red: `relay_wire.rs` — `each_signed_message_is_bound_to_what_it_names`, `each_signed_message_starts_with_its_own_prefix`.
 
-  Replace:
+Replace:
 
-  ```rust
-      m.extend_from_slice(member.as_bytes());
-  ```
+```rust
+    m.extend_from_slice(member.as_bytes());
+```
 
-  with:
+with:
 
-  ```rust
-      let _ = member;
-  ```
+```rust
+    let _ = member;
+```
 
-- **W5, store message drops the root.** Red: `relay_service.rs` — `a_store_whose_signature_covers_another_root_is_refused`; `relay_wire.rs` — `each_signed_message_is_bound_to_what_it_names`, `each_signed_message_starts_with_its_own_prefix`.
+**W5, store message drops the root.** Red: `relay_service.rs` — `a_store_whose_signature_covers_another_root_is_refused`; `relay_wire.rs` — `each_signed_message_is_bound_to_what_it_names`, `each_signed_message_starts_with_its_own_prefix`.
 
-  Replace:
+Replace:
 
-  ```rust
-      let mut m = STORE_DS.to_vec();
-      m.extend_from_slice(&root.0);
-  ```
+```rust
+    let mut m = STORE_DS.to_vec();
+    m.extend_from_slice(&root.0);
+```
 
-  with:
+with:
 
-  ```rust
-      let mut m = STORE_DS.to_vec();
-      let _ = root;
-  ```
+```rust
+    let mut m = STORE_DS.to_vec();
+    let _ = root;
+```
 
-- **W6, leaf to wire drops broadcasts_before.** Red: `relay_service.rs` — `a_restarted_relay_serves_a_batch_it_stored_before`, `a_stored_batch_is_fetched_back_and_verifies_against_the_root`, `concurrent_stores_of_one_batch_all_get_receipts`, `each_member_fetches_its_own_leaf`; `relay_wire.rs` — `a_leaf_survives_the_wire_with_every_field`.
+**W6, leaf to wire drops broadcasts_before.** Red: `relay_service.rs` — `a_restarted_relay_serves_a_batch_it_stored_before`, `a_stored_batch_is_fetched_back_and_verifies_against_the_root`, `concurrent_stores_of_one_batch_all_get_receipts`, `each_member_fetches_its_own_leaf`; `relay_wire.rs` — `a_leaf_survives_the_wire_with_every_field`.
 
-  Replace:
+Replace:
 
-  ```rust
-          envelopes: proof.envelopes.iter().map(|e| relay_proto::Delivered {
-              broadcasts_before: e.broadcasts_before,
-  ```
+```rust
+        envelopes: proof.envelopes.iter().map(|e| relay_proto::Delivered {
+            broadcasts_before: e.broadcasts_before,
+```
 
-  with:
+with:
 
-  ```rust
-          envelopes: proof.envelopes.iter().map(|e| relay_proto::Delivered {
-              broadcasts_before: 0,
-  ```
+```rust
+        envelopes: proof.envelopes.iter().map(|e| relay_proto::Delivered {
+            broadcasts_before: 0,
+```
 
-- **W7, receipt is submitter then root.** Red: `relay_wire.rs` — `the_receipt_is_root_then_submitter`.
+**W7, receipt is submitter then root.** Red: `relay_wire.rs` — `the_receipt_is_root_then_submitter`.
 
-  Replace:
+Replace:
 
-  ```rust
-      m[..32].copy_from_slice(&root.0);
-      m[32..].copy_from_slice(submitter.as_ref());
-  ```
+```rust
+    m[..32].copy_from_slice(&root.0);
+    m[32..].copy_from_slice(submitter.as_ref());
+```
 
-  with:
+with:
 
-  ```rust
-      m[..32].copy_from_slice(submitter.as_ref());
-      m[32..].copy_from_slice(&root.0);
-  ```
+```rust
+    m[..32].copy_from_slice(submitter.as_ref());
+    m[32..].copy_from_slice(&root.0);
+```
 
-- **W8, leaf from wire drops siblings.** Red: `relay_service.rs` — `a_restarted_relay_serves_a_batch_it_stored_before`, `a_stored_batch_is_fetched_back_and_verifies_against_the_root`, `concurrent_stores_of_one_batch_all_get_receipts`, `each_member_fetches_its_own_leaf`; `relay_wire.rs` — `a_leaf_survives_the_wire_with_every_field`, `a_leaf_with_a_short_salt_or_sibling_does_not_decode`.
+**W8, leaf from wire drops siblings.** Red: `relay_service.rs` — `a_restarted_relay_serves_a_batch_it_stored_before`, `a_stored_batch_is_fetched_back_and_verifies_against_the_root`, `concurrent_stores_of_one_batch_all_get_receipts`, `each_member_fetches_its_own_leaf`; `relay_wire.rs` — `a_leaf_survives_the_wire_with_every_field`, `a_leaf_with_a_short_salt_or_sibling_does_not_decode`.
 
-  Replace:
+Replace:
 
-  ```rust
-          siblings: leaf.siblings.iter().map(|s| hash_of(s)).collect::<Result<_, _>>()?,
-  ```
+```rust
+        siblings: leaf.siblings.iter().map(|s| hash_of(s)).collect::<Result<_, _>>()?,
+```
 
-  with:
+with:
 
-  ```rust
-          siblings: { let _ = leaf.siblings; Vec::new() },
-  ```
+```rust
+        siblings: { let _ = leaf.siblings; Vec::new() },
+```
 
-- **W9, store message takes the fetch prefix.** Red: `relay_wire.rs` — `each_signed_message_starts_with_its_own_prefix`.
+**W9, store message takes the fetch prefix.** Red: `relay_wire.rs` — `each_signed_message_starts_with_its_own_prefix`.
 
-  Replace:
+Replace:
 
-  ```rust
-      let mut m = STORE_DS.to_vec();
-  ```
+```rust
+    let mut m = STORE_DS.to_vec();
+```
 
-  with:
+with:
 
-  ```rust
-      let mut m = FETCH_DS.to_vec();
-  ```
+```rust
+    let mut m = FETCH_DS.to_vec();
+```
 
-- **W10, a shared key's error names no key.** Red: `relay_wire.rs` — `the_map_refuses_one_key_for_two_ids`.
+**W10, a shared key's error names no key.** Red: `relay_wire.rs` — `the_map_refuses_one_key_for_two_ids`.
 
-  Replace:
+Replace:
 
-  ```rust
-  return Err(MemberKeysError::DuplicateKey { key: key.to_string(), first: first.clone(),
-  ```
+```rust
+return Err(MemberKeysError::DuplicateKey { key: key.to_string(), first: first.clone(),
+```
 
-  with:
+with:
 
-  ```rust
-  return Err(MemberKeysError::DuplicateKey { key: String::new(), first: first.clone(),
-  ```
+```rust
+return Err(MemberKeysError::DuplicateKey { key: String::new(), first: first.clone(),
+```
 
 - [ ] **Update `CLAUDE.md`.** In `CLAUDE.md`, replace:
 
@@ -903,8 +942,8 @@ git -C /Users/gyorgybalazsi/alt-canton commit -m "Add the relay wire and what th
     `dir` must exist.
   - `impl altcanton_proto::relay_proto::relay_server::Relay for RelayService`, answering:
     `Store` with `PermissionDenied` for a key outside the map, `InvalidArgument` for a malformed
-    field, a salt count off by any amount or a recipient outside the map, `Unauthenticated` for a
-    signature that does not verify, and `Internal` when the write fails; `Fetch` with
+    field, a salt count either side of the leaf count, or a recipient outside the map,
+    `Unauthenticated` for a signature that does not verify, and `Internal` when the write fails; `Fetch` with
     `PermissionDenied` for an id outside the map (the broadcast key `""` included),
     `Unauthenticated` for a bad signature, `NotFound` for a root never stored, and `Internal` for a
     stored file that no longer decodes, no longer forms a batch under this member map, or no longer
@@ -1027,11 +1066,17 @@ fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
         return Ok(());
     }
     let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut file = std::fs::File::create(&tmp)?;
-    std::io::Write::write_all(&mut file, bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, &path)?;
-    std::fs::File::open(dir)?.sync_all()
+    // Written through a closure so one arm removes the temporary file on every failure after it
+    // exists. A name unique per write is never reused, so a leak here would grow a directory
+    // nothing prunes.
+    let write = |tmp: &Path| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(tmp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, &path)?;
+        std::fs::File::open(dir)?.sync_all()
+    };
+    write(&tmp).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
 }
 
 #[tonic::async_trait]
@@ -1305,14 +1350,18 @@ async fn a_store_whose_signature_covers_another_root_is_refused() {
 }
 
 #[tokio::test]
-async fn a_store_with_a_salt_missing_is_refused() {
+async fn a_store_whose_salts_do_not_match_the_leaves_is_refused() {
     let net = Net::new();
     let (mut client, _serving) = net.serve().await;
     let root = root_of(&net, &envelopes(), &salts());
-    let err = client.store(store_request(&net.alice, &net.alice, &root, envelopes(), &salts()[..3]))
-        .await.unwrap_err();
-    assert_eq!(err.code(), Code::InvalidArgument, "{err}");
-    assert!(err.message().contains("salts"), "{err}");
+    // Both directions: four leaves need four salts, so three and five are equally wrong.
+    let surplus = [salts().as_slice(), &salts()[..1]].concat();
+    for (what, salts) in [("three", salts()[..3].to_vec()), ("five", surplus)] {
+        let err = client.store(store_request(&net.alice, &net.alice, &root, envelopes(), &salts))
+            .await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument, "{what}: {err}");
+        assert!(err.message().contains("salts"), "{what}: {err}");
+    }
 }
 
 #[tokio::test]
@@ -1487,336 +1536,349 @@ async fn concurrent_stores_of_one_batch_all_get_receipts() {
   is in `crates/altcanton-sync/src/relay.rs`. **R13 is a race**, so it was run four times and
   reddened every time.
 
-- **R1, store: no member check.** Red: `relay_service.rs` — `a_store_from_a_key_outside_the_map_is_refused`.
+**R1, store: no member check.** Red: `relay_service.rs` — `a_store_from_a_key_outside_the_map_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-          let Some(id) = self.keys.id_of(&submitter).map(str::to_string) else {
-              return Err(Status::permission_denied(format!("{submitter} is not a member's key")));
-          };
-  ```
+```rust
+        let Some(id) = self.keys.id_of(&submitter).map(str::to_string) else {
+            return Err(Status::permission_denied(format!("{submitter} is not a member's key")));
+        };
+```
 
-  with:
+with:
 
-  ```rust
-          let id = self.keys.id_of(&submitter).map(str::to_string).unwrap_or_default();
-  ```
+```rust
+        let id = self.keys.id_of(&submitter).map(str::to_string).unwrap_or_default();
+```
 
-- **R2, store: no signature check.** Red: `relay_service.rs` — `a_store_signed_by_another_members_key_is_refused`, `a_store_whose_signature_covers_another_root_is_refused`.
+**R2, store: no signature check.** Red: `relay_service.rs` — `a_store_signed_by_another_members_key_is_refused`, `a_store_whose_signature_covers_another_root_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-  if !signature.verify(submitter.as_ref(), &relay::store_message(&root)) {
-  ```
+```rust
+if !signature.verify(submitter.as_ref(), &relay::store_message(&root)) {
+```
 
-  with:
+with:
 
-  ```rust
-  if false && !signature.verify(submitter.as_ref(), &relay::store_message(&root)) {
-  ```
+```rust
+if false && !signature.verify(submitter.as_ref(), &relay::store_message(&root)) {
+```
 
-- **R3, store: a write error still issues a receipt.** Red: `relay_service.rs` — `a_relay_that_cannot_write_the_batch_issues_no_receipt`.
+**R3, store: a write error still issues a receipt.** Red: `relay_service.rs` — `a_relay_that_cannot_write_the_batch_issues_no_receipt`.
 
-  Replace:
+Replace:
 
-  ```rust
-          if let Err(e) = written {
-  ```
+```rust
+        if let Err(e) = written {
+```
 
-  with:
+with:
 
-  ```rust
-          let _ = written;
-          if let Err(e) = Ok::<(), std::io::Error>(()) {
-  ```
+```rust
+        let _ = written;
+        if let Err(e) = Ok::<(), std::io::Error>(()) {
+```
 
-- **R4, persist: write in place, no rename.** **Green everywhere: a named accept below.**
+**R4, persist: write in place, no rename.** **Green everywhere: a named accept below.**
 
-  Replace:
+Replace:
 
-  ```rust
-      let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-  ```
+```rust
+    let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+```
 
-  with:
+with:
 
-  ```rust
-      let _ = &NEXT;
-      let tmp = path.clone();
-  ```
+```rust
+    let _ = &NEXT;
+    let tmp = path.clone();
+```
 
-- **R5, persist: rewrite an existing batch.** **Green everywhere: a named accept below.**
+**R5, persist: rewrite an existing batch.** **Green everywhere: a named accept below.**
 
-  Replace:
+Replace:
 
-  ```rust
-      if path.exists() {
-  ```
+```rust
+    if path.exists() {
+```
 
-  with:
+with:
 
-  ```rust
-      if false {
-  ```
+```rust
+    if false {
+```
 
-- **R6, persist: no sync_all on the file.** **Green everywhere: a named accept below.**
+**R6, persist: no sync_all on the file.** **Green everywhere: a named accept below.**
 
-  Replace:
+Replace:
 
-  ```rust
-      file.sync_all()?;
-  ```
+```rust
+        file.sync_all()?;
+```
 
-  with:
+with:
 
-  ```rust
-  <nothing: delete those lines>
-  ```
+```rust
+<nothing: delete those lines>
+```
 
-- **R7, receipt over the root alone.** Red: `relay_service.rs` — `a_stored_batch_is_fetched_back_and_verifies_against_the_root`.
+**R7, receipt over the root alone.** Red: `relay_service.rs` — `a_stored_batch_is_fetched_back_and_verifies_against_the_root`.
 
-  Replace:
+Replace:
 
-  ```rust
-  let receipt = self.keypair.sign_message(&relay::receipt_message(&root, &submitter));
-  ```
+```rust
+let receipt = self.keypair.sign_message(&relay::receipt_message(&root, &submitter));
+```
 
-  with:
+with:
 
-  ```rust
-  let receipt = self.keypair.sign_message(&root.0);
-  ```
+```rust
+let receipt = self.keypair.sign_message(&root.0);
+```
 
-- **R8, fetch: no signature check.** Red: `relay_service.rs` — `a_fetch_signed_by_another_member_is_refused`, `a_fetch_whose_signature_covers_another_root_is_refused`.
+**R8, fetch: no signature check.** Red: `relay_service.rs` — `a_fetch_signed_by_another_member_is_refused`, `a_fetch_whose_signature_covers_another_root_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-  if !signature.verify(key.as_ref(), &relay::fetch_message(&root, &req.member)) {
-  ```
+```rust
+if !signature.verify(key.as_ref(), &relay::fetch_message(&root, &req.member)) {
+```
 
-  with:
+with:
 
-  ```rust
-  if false && !signature.verify(key.as_ref(), &relay::fetch_message(&root, &req.member)) {
-  ```
+```rust
+if false && !signature.verify(key.as_ref(), &relay::fetch_message(&root, &req.member)) {
+```
 
-- **R9, fetch: no on-disk root check.** Red: `relay_service.rs` — `a_batch_damaged_on_disk_is_not_served`.
+**R9, fetch: no on-disk root check.** Red: `relay_service.rs` — `a_batch_damaged_on_disk_is_not_served`.
 
-  Replace:
+Replace:
 
-  ```rust
-          if batch.root() != root {
-  ```
+```rust
+        if batch.root() != root {
+```
 
-  with:
+with:
 
-  ```rust
-          if false {
-  ```
+```rust
+        if false {
+```
 
-- **R10, fetch: own leaf is the broadcast leaf.** Red: `relay_service.rs` — `a_restarted_relay_serves_a_batch_it_stored_before`, `a_stored_batch_is_fetched_back_and_verifies_against_the_root`, `concurrent_stores_of_one_batch_all_get_receipts`, `each_member_fetches_its_own_leaf`.
+**R10, fetch: own leaf is the broadcast leaf.** Red: `relay_service.rs` — `a_restarted_relay_serves_a_batch_it_stored_before`, `a_stored_batch_is_fetched_back_and_verifies_against_the_root`, `concurrent_stores_of_one_batch_all_get_receipts`, `each_member_fetches_its_own_leaf`.
 
-  Replace:
+Replace:
 
-  ```rust
-  let own = batch.prove(&req.member)
-  ```
+```rust
+let own = batch.prove(&req.member)
+```
 
-  with:
+with:
 
-  ```rust
-  let own = batch.prove(BROADCAST)
-  ```
+```rust
+let own = batch.prove(BROADCAST)
+```
 
-- **R11, fetch: a missing file is Internal.** Red: `relay_service.rs` — `a_fetch_for_a_root_never_stored_is_not_found`.
+**R11, fetch: a missing file is Internal.** Red: `relay_service.rs` — `a_fetch_for_a_root_never_stored_is_not_found`.
 
-  Replace:
+Replace:
 
-  ```rust
-  Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-  ```
+```rust
+Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+```
 
-  with:
+with:
 
-  ```rust
-  Err(e) if e.kind() == std::io::ErrorKind::NotFound && false => {
-  ```
+```rust
+Err(e) if e.kind() == std::io::ErrorKind::NotFound && false => {
+```
 
-- **R12, fetch: no member check.** Red: `relay_service.rs` — `a_fetch_for_a_non_member_or_the_broadcast_key_is_refused`.
+**R12, fetch: no member check.** Red: `relay_service.rs` — `a_fetch_for_a_non_member_or_the_broadcast_key_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-          let Some(key) = self.keys.key_of(&req.member) else {
-  ```
+```rust
+        let Some(key) = self.keys.key_of(&req.member) else {
+```
 
-  with:
+with:
 
-  ```rust
-          let fallback = self.keys.key_of("p1").copied();
-          let Some(key) = self.keys.key_of(&req.member).or(fallback.as_ref()) else {
-  ```
+```rust
+        let fallback = self.keys.key_of("p1").copied();
+        let Some(key) = self.keys.key_of(&req.member).or(fallback.as_ref()) else {
+```
 
-- **R13, persist: one temporary name per process.** Red: `relay_service.rs` — `concurrent_stores_of_one_batch_all_get_receipts`.
+**R13, persist: one temporary name per process.** Red: `relay_service.rs` — `concurrent_stores_of_one_batch_all_get_receipts`.
 
-  Replace:
+Replace:
 
-  ```rust
-      let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-  ```
+```rust
+    let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+```
 
-  with:
+with:
 
-  ```rust
-      let _ = &NEXT;
-      let tmp = dir.join(format!("{root}.{}.tmp", std::process::id()));
-  ```
+```rust
+    let _ = &NEXT;
+    let tmp = dir.join(format!("{root}.{}.tmp", std::process::id()));
+```
 
-- **R14, persist: no sync of the directory.** **Green everywhere: a named accept below.**
+**R14, persist: no sync of the directory.** **Green everywhere: a named accept below.**
 
-  Replace:
+Replace:
 
-  ```rust
-      std::fs::rename(&tmp, &path)?;
-      std::fs::File::open(dir)?.sync_all()
-  ```
+```rust
+        std::fs::File::open(dir)?.sync_all()
+```
 
-  with:
+with:
 
-  ```rust
-      std::fs::rename(&tmp, &path)
-  ```
+```rust
+        Ok(())
+```
 
-- **R15, fetch: a batch that no longer forms is the caller's fault.** Red: `relay_service.rs` — `a_batch_stored_under_another_member_map_is_the_relays_fault`.
+**R15, fetch: a batch that no longer forms is the caller's fault.** Red: `relay_service.rs` — `a_batch_stored_under_another_member_map_is_the_relays_fault`.
 
-  Replace:
+Replace:
 
-  ```rust
-  .map_err(|e| Status::internal(format!("batch {root} no longer forms a batch: {e}")))?;
-  ```
+```rust
+.map_err(|e| Status::internal(format!("batch {root} no longer forms a batch: {e}")))?;
+```
 
-  with:
+with:
 
-  ```rust
-  .map_err(Status::invalid_argument)?;
-  ```
+```rust
+.map_err(Status::invalid_argument)?;
+```
 
-- **R16, fetch: an undecodable file reads as empty.** Red: `relay_service.rs` — `a_stored_file_that_no_longer_decodes_is_the_relays_fault`.
+**R16, fetch: an undecodable file reads as empty.** Red: `relay_service.rs` — `a_stored_file_that_no_longer_decodes_is_the_relays_fault`.
 
-  Replace:
+Replace:
 
-  ```rust
-          let stored = StoreRequest::decode(bytes.as_slice())
-              .map_err(|e| Status::internal(format!("batch {root} does not decode: {e}")))?;
-  ```
+```rust
+        let stored = StoreRequest::decode(bytes.as_slice())
+            .map_err(|e| Status::internal(format!("batch {root} does not decode: {e}")))?;
+```
 
-  with:
+with:
 
-  ```rust
-          let stored = StoreRequest::decode(bytes.as_slice()).unwrap_or_default();
-  ```
+```rust
+        let stored = StoreRequest::decode(bytes.as_slice()).unwrap_or_default();
+```
 
-- **R17, store: a short submitter is padded.** Red: `relay_service.rs` — `a_store_with_a_short_field_is_refused`.
+**R17, store: a short submitter is padded.** Red: `relay_service.rs` — `a_store_with_a_short_field_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-  let submitter = relay::key_of(&stored.submitter)
-  ```
+```rust
+let submitter = relay::key_of(&stored.submitter)
+```
 
-  with:
+with:
 
-  ```rust
-  let submitter = relay::key_of(&{ let mut k = stored.submitter.clone(); k.resize(32, 0); k })
-  ```
+```rust
+let submitter = relay::key_of(&{ let mut k = stored.submitter.clone(); k.resize(32, 0); k })
+```
 
-- **R18, store: a short salt is padded.** Red: `relay_service.rs` — `a_store_with_a_short_field_is_refused`.
+**R18, store: a short salt is padded.** Red: `relay_service.rs` — `a_store_with_a_short_field_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-  stored.salts.iter().map(|s| relay::salt_of(s))
-  ```
+```rust
+stored.salts.iter().map(|s| relay::salt_of(s))
+```
 
-  with:
+with:
 
-  ```rust
-  stored.salts.iter().map(|s| relay::salt_of(&{ let mut v = s.clone(); v.resize(32, 0); v }))
-  ```
+```rust
+stored.salts.iter().map(|s| relay::salt_of(&{ let mut v = s.clone(); v.resize(32, 0); v }))
+```
 
-- **R19, store: a short signature is padded.** Red: `relay_service.rs` — `a_store_with_a_short_field_is_refused`.
+**R19, store: a short signature is padded.** Red: `relay_service.rs` — `a_store_with_a_short_field_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-          let signature = relay::signature_of(&stored.signature)
-  ```
+```rust
+        let signature = relay::signature_of(&stored.signature)
+```
 
-  with:
+with:
 
-  ```rust
-          let signature = relay::signature_of(&{ let mut v = stored.signature.clone(); v.resize(64, 0); v })
-  ```
+```rust
+        let signature = relay::signature_of(&{ let mut v = stored.signature.clone(); v.resize(64, 0); v })
+```
 
-- **R20, fetch: a short root is padded.** Red: `relay_service.rs` — `a_fetch_with_a_short_field_is_refused`.
+**R20, fetch: a short root is padded.** Red: `relay_service.rs` — `a_fetch_with_a_short_field_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-  let root = relay::hash_of(&req.root)
-  ```
+```rust
+let root = relay::hash_of(&req.root)
+```
 
-  with:
+with:
 
-  ```rust
-  let root = relay::hash_of(&{ let mut v = req.root.clone(); v.resize(32, 0); v })
-  ```
+```rust
+let root = relay::hash_of(&{ let mut v = req.root.clone(); v.resize(32, 0); v })
+```
 
-- **R21, fetch: a short signature is padded.** Red: `relay_service.rs` — `a_fetch_with_a_short_field_is_refused`.
+**R21, fetch: a short signature is padded.** Red: `relay_service.rs` — `a_fetch_with_a_short_field_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-          let signature = relay::signature_of(&req.signature)
-  ```
+```rust
+        let signature = relay::signature_of(&req.signature)
+```
 
-  with:
+with:
 
-  ```rust
-          let signature = relay::signature_of(&{ let mut v = req.signature.clone(); v.resize(64, 0); v })
-  ```
+```rust
+        let signature = relay::signature_of(&{ let mut v = req.signature.clone(); v.resize(64, 0); v })
+```
 
-- **R22, receipt names one fixed member.** Red: `relay_service.rs` — `a_stored_batch_is_fetched_back_and_verifies_against_the_root`.
+**R22, receipt names one fixed member.** Red: `relay_service.rs` — `a_stored_batch_is_fetched_back_and_verifies_against_the_root`.
 
-  Replace:
+Replace:
 
-  ```rust
-  let receipt = self.keypair.sign_message(&relay::receipt_message(&root, &submitter));
-  ```
+```rust
+let receipt = self.keypair.sign_message(&relay::receipt_message(&root, &submitter));
+```
 
-  with:
+with:
 
-  ```rust
-  let receipt = self.keypair.sign_message(&relay::receipt_message(&root, self.keys.key_of("p1").unwrap()));
-  ```
+```rust
+let receipt = self.keypair.sign_message(&relay::receipt_message(&root, self.keys.key_of("p1").unwrap()));
+```
 
-- **R23, file I/O inline on the runtime.** **Green everywhere: a named accept below.**
+**R23, file I/O inline on the runtime.** **Green everywhere: a named accept below.**
 
-  Replace:
+Replace:
 
-  ```rust
-          let written = tokio::task::spawn_blocking(move || persist(&dir, &root, &bytes)).await
-              .map_err(|e| Status::internal(format!("writing batch {root}: {e}")))?;
-  ```
+```rust
+        let written = tokio::task::spawn_blocking(move || persist(&dir, &root, &bytes)).await
+            .map_err(|e| Status::internal(format!("writing batch {root}: {e}")))?;
+```
 
-  with:
+with:
 
-  ```rust
-          let written = persist(&dir, &root, &bytes);
-  ```
+```rust
+        let written = persist(&dir, &root, &bytes);
+```
+
+**R24, persist: a failed write leaves its temporary file.** Red: `solana_orderer_offline.rs` — `a_relay_that_never_answers_is_unresolved_before_any_transaction_exists`.
+
+Replace:
+
+```rust
+    write(&tmp).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+```
+
+with:
+
+```rust
+    write(&tmp)
+```
 
 - [ ] **Update `CLAUDE.md`.** In `CLAUDE.md`, replace:
 
@@ -1830,7 +1892,9 @@ async fn concurrent_stores_of_one_batch_all_get_receipts() {
 `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
 ```
 
-- [ ] **Add the CHANGELOG entry.** In `CHANGELOG.md`, replace:
+- [ ] **Add the CHANGELOG entry.** The text below is the **start** of an existing line, not the
+  whole line, and the replacement ends with that same start, so the rest of the original line
+  survives and the new entry lands above it. in `CHANGELOG.md`, replace:
 
 ```markdown
 - Layer 2 contract-author model layer (`altcanton-contract`)
@@ -2314,8 +2378,14 @@ fn fresh_salts(n: usize) -> Vec<Salt> {
 //!
 //! **The validator outlives nothing.** A static is never dropped, so the harness cannot kill the
 //! process from Rust. A shell watchdog does it instead: it polls the test binary's pid, and kills
-//! the validator and deletes its ledger once the test binary has exited. The watchdog ignores
-//! SIGINT, so a Ctrl-C that reaches the whole process group still leaves it to clean up.
+//! the validator and deletes its ledger once the test binary has exited. A Ctrl-C to the whole
+//! process group leaves both alive: a background child of `sh -c` ignores SIGINT whatever the
+//! shell does, and the `trap` below says so rather than relying on that. The watchdog then stops
+//! the validator itself.
+//!
+//! **It watches the process state, not `kill -0`.** A killed test binary is a zombie until its
+//! parent reaps it, and `kill -0` succeeds on a zombie. Measured 2026-09-17: with `kill -0` the
+//! watchdog waited over 60 s after a Ctrl-C; reading the state ends the wait at once.
 //!
 //! **A start is attempted once per binary.** The cell holds the failure too, so every test reports
 //! the first start's cause instead of starting another validator over the same ledger and ports.
@@ -2342,10 +2412,14 @@ static VALIDATOR: OnceCell<Result<Validator, String>> = OnceCell::const_new();
 
 /// A free port that is not `avoid`. The OS hands out consecutive ports here, and the validator
 /// takes the port after `--rpc-port` for its websocket.
-fn free_port(avoid: &[u16]) -> u16 {
+///
+/// **It returns a `Result` rather than unwrapping.** A panic inside the cell's initialiser would
+/// let the next waiting test start a second validator over this one's ledger and ports.
+fn free_port(avoid: &[u16]) -> Result<u16, String> {
     loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        if !avoid.contains(&port) { return port; }
+        let bound = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("no free port: {e}"))?;
+        let port = bound.local_addr().map_err(|e| format!("no local address: {e}"))?.port();
+        if !avoid.contains(&port) { return Ok(port); }
     }
 }
 
@@ -2360,11 +2434,25 @@ pub async fn validator() -> &'static Validator {
     }
 }
 
-/// The last lines of the validator's log, read before the watchdog can delete it.
-fn tail(log: &std::path::Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_else(|e| format!("<no log at {}: {e}>", log.display()));
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(20)..].join("\n")
+/// The last lines of the validator's own log.
+///
+/// **Under `--quiet` the validator writes to `<ledger>/validator.log`**, and the shell captures
+/// only the few lines it prints before that. `--log` would stream to the captured file instead, and
+/// the two flags cannot be combined: `--quiet` with `--log` is rejected outright. Measured
+/// 2026-09-17: the ledger's log held 1.2 MB where the captured file held 108 bytes. Both are read
+/// here, the ledger's first, and the watchdog deletes neither before the binary exits.
+fn tail(ledger: &std::path::Path, captured: &std::path::Path) -> String {
+    let mut out = String::new();
+    for log in [&ledger.join("validator.log"), captured] {
+        let text = match std::fs::read_to_string(log) {
+            Ok(text) => text,
+            Err(e) => { out += &format!("<no log at {}: {e}>\n", log.display()); continue; }
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        out += &format!("--- the last lines of {} ---\n{}\n", log.display(),
+            lines[lines.len().saturating_sub(20)..].join("\n"));
+    }
+    out
 }
 
 async fn start() -> Result<Validator, String> {
@@ -2375,9 +2463,9 @@ async fn start() -> Result<Validator, String> {
         return Err(format!("the validator group needs {VALIDATOR_VERSION}, found {version}"));
     }
 
-    let rpc = free_port(&[]);
-    let faucet = free_port(&[rpc, rpc + 1]);
-    let gossip = free_port(&[rpc, rpc + 1, faucet]);
+    let rpc = free_port(&[])?;
+    let faucet = free_port(&[rpc, rpc + 1])?;
+    let gossip = free_port(&[rpc, rpc + 1, faucet])?;
     // The dynamic range must not overlap the ports above, which the OS hands out from 49152 on
     // this machine. A start between 20000 and 48900 that derives from this process id keeps two
     // test binaries run back to back apart.
@@ -2390,7 +2478,7 @@ solana-test-validator --reset --quiet --ledger "$1" --bind-address 127.0.0.1 \
   --rpc-port "$3" --faucet-port "$4" --gossip-port "$5" --dynamic-port-range "$6" \
   --ticks-per-slot "$7" --bpf-program "$8" "$9" >"$2" 2>&1 &
 v=$!
-while kill -0 "${10}" 2>/dev/null; do sleep 1; done
+while state=$(ps -p "${10}" -o state= 2>/dev/null) && [ -n "$state" ] && [ "${state#Z}" = "$state" ]; do sleep 1; done
 kill "$v"; wait "$v"; rm -rf "$1" "$2""#;
     // Never waited on, deliberately: the watchdog must outlive this call, because it is what stops
     // the validator once the test binary exits.
@@ -2412,8 +2500,8 @@ kill "$v"; wait "$v"; rm -rf "$1" "$2""#;
         if let Ok(slot) = client.get_slot_with_commitment(CommitmentConfig::finalized()).await
             && slot > 0 { break; }
         if started.elapsed() > Duration::from_secs(60) {
-            return Err(format!("the validator did not finalize a slot within 60 s; the end of its log:\n{}",
-                tail(&log)));
+            return Err(format!("the validator did not finalize a slot within 60 s:\n{}",
+                tail(&ledger, &log)));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -2808,157 +2896,158 @@ fn the_three_copies_of_the_program_address_agree() {
 - [ ] **Run the validator tests, watch them pass.**
   `cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-chain --test solana_orderer -- --ignored`
   Expected: `test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, in about
-  15 s. Then `pgrep -fl solana-test-validator` prints nothing within three seconds.
+  15 s. Then `pgrep -fl solana-test-validator` prints nothing within three seconds. **Add
+  `--nocapture` to read the `MEASURED` lines**, which libtest captures on a pass.
 
 - [ ] **Fail each by sabotage.** The same procedure. Every row is in
   `crates/altcanton-chain/src/solana.rs`, except S17, which is the same file and reddens a test in
   `program.rs`. Run the command for the file each row's red test lives in. Measured at this task's
   own commit:
 
-- **S7, return data from any program.** Red: `solana_orderer_offline.rs` — `return_data_from_another_program_or_of_another_length_is_no_sequence`.
+**S7, return data from any program.** Red: `solana_orderer_offline.rs` — `return_data_from_another_program_or_of_another_length_is_no_sequence`.
 
-  Replace:
+Replace:
 
-  ```rust
-      if data.program_id != ORDERING_PROGRAM_ID {
-  ```
+```rust
+    if data.program_id != ORDERING_PROGRAM_ID {
+```
 
-  with:
+with:
 
-  ```rust
-      if false {
-  ```
+```rust
+    if false {
+```
 
-- **S8, no WrongSender check.** Red: `solana_orderer_offline.rs` — `a_submit_under_another_members_name_is_refused`.
+**S8, no WrongSender check.** Red: `solana_orderer_offline.rs` — `a_submit_under_another_members_name_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-              if sender != inner.id {
-  ```
+```rust
+            if sender != inner.id {
+```
 
-  with:
+with:
 
-  ```rust
-              if sender != inner.id && false {
-  ```
+```rust
+            if sender != inner.id && false {
+```
 
-- **S9, constructor accepts any keypair.** Red: `solana_orderer_offline.rs` — `a_submitter_whose_keypair_is_not_its_ids_key_is_refused`.
+**S9, constructor accepts any keypair.** Red: `solana_orderer_offline.rs` — `a_submitter_whose_keypair_is_not_its_ids_key_is_refused`.
 
-  Replace:
+Replace:
 
-  ```rust
-              Some(key) if *key == keypair.pubkey() => {}
-  ```
+```rust
+            Some(key) if *key == keypair.pubkey() => {}
+```
 
-  with:
+with:
 
-  ```rust
-              Some(key) if *key == keypair.pubkey() || true => {}
-  ```
+```rust
+            Some(key) if *key == keypair.pubkey() || true => {}
+```
 
-- **S15, a relay failure reads as a chain failure.** Red: `solana_orderer_offline.rs` — `an_unreachable_relay_is_a_relay_error_and_nothing_is_sent`.
+**S15, a relay failure reads as a chain failure.** Red: `solana_orderer_offline.rs` — `an_unreachable_relay_is_a_relay_error_and_nothing_is_sent`.
 
-  Replace:
+Replace:
 
-  ```rust
-  }).await.map_err(OrderError::Relay)?.into_inner();
-  ```
+```rust
+}).await.map_err(OrderError::Relay)?.into_inner();
+```
 
-  with:
+with:
 
-  ```rust
-  }).await.map_err(chain)?.into_inner();
-  ```
+```rust
+}).await.map_err(chain)?.into_inner();
+```
 
-- **S16, no deadline on prepare (Task 3 text).** Red: `solana_orderer_offline.rs` — `a_relay_that_never_answers_is_unresolved_before_any_transaction_exists`.
+**S16, no deadline on prepare (Task 3 text).** Red: `solana_orderer_offline.rs` — `a_relay_that_never_answers_is_unresolved_before_any_transaction_exists`.
 
-  Replace:
+Replace:
 
-  ```rust
-          let tx = tokio::time::timeout_at(deadline, self.prepare(envelopes)).await
-              .unwrap_or(Err(OrderError::Unresolved { signature: None }))?;
-  ```
+```rust
+        let tx = tokio::time::timeout_at(deadline, self.prepare(envelopes)).await
+            .unwrap_or(Err(OrderError::Unresolved { signature: None }))?;
+```
 
-  with:
+with:
 
-  ```rust
-          let tx = self.prepare(envelopes).await?;
-  ```
+```rust
+        let tx = self.prepare(envelopes).await?;
+```
 
-- **S17, order instruction lists the counter first.** Red: `program.rs` — `the_submitters_instructions_are_the_bytes_these_tests_send`.
+**S17, order instruction lists the counter first.** Red: `program.rs` — `the_submitters_instructions_are_the_bytes_these_tests_send`.
 
-  Replace:
+Replace:
 
-  ```rust
-              AccountMeta::new_readonly(*submitter, true),
-              AccountMeta::new(counter_address(relay), false),
-  ```
+```rust
+            AccountMeta::new_readonly(*submitter, true),
+            AccountMeta::new(counter_address(relay), false),
+```
 
-  with:
+with:
 
-  ```rust
-              AccountMeta::new(counter_address(relay), false),
-              AccountMeta::new_readonly(*submitter, true),
-  ```
+```rust
+            AccountMeta::new(counter_address(relay), false),
+            AccountMeta::new_readonly(*submitter, true),
+```
 
-- **S5, a timeout after sending names no signature.** Red: `solana_orderer.rs` — `an_order_that_cannot_be_resolved_in_time_is_unresolved_and_names_its_transaction`.
+**S5, a timeout after sending names no signature.** Red: `solana_orderer.rs` — `an_order_that_cannot_be_resolved_in_time_is_unresolved_and_names_its_transaction`.
 
-  Replace:
+Replace:
 
-  ```rust
-  Err(OrderError::Unresolved { signature: Some(signature.to_string()) })
-  ```
+```rust
+Err(OrderError::Unresolved { signature: Some(signature.to_string()) })
+```
 
-  with:
+with:
 
-  ```rust
-  Err(OrderError::Unresolved { signature: None })
-  ```
+```rust
+Err(OrderError::Unresolved { signature: None })
+```
 
-- **S10, every salt zero.** Red: `solana_orderer.rs` — `concurrent_submits_take_distinct_contiguous_sequences`, `orders_take_sequences_from_zero_in_the_order_they_finalize`.
+**S10, every salt zero.** Red: `solana_orderer.rs` — `concurrent_submits_take_distinct_contiguous_sequences`, `orders_take_sequences_from_zero_in_the_order_they_finalize`.
 
-  Replace:
+Replace:
 
-  ```rust
-          getrandom::fill(&mut salt).expect("the operating system's RNG is available");
-  ```
+```rust
+        getrandom::fill(&mut salt).expect("the operating system's RNG is available");
+```
 
-  with:
+with:
 
-  ```rust
-          let _ = getrandom::fill;
-  ```
+```rust
+        let _ = getrandom::fill;
+```
 
-- **S11, a preflight error is resolved like a lost send.** Red: `solana_orderer.rs` — `an_order_against_a_counter_never_initialized_fails_with_the_programs_error`.
+**S11, a preflight error is resolved like a lost send.** Red: `solana_orderer.rs` — `an_order_against_a_counter_never_initialized_fails_with_the_programs_error`.
 
-  Replace:
+Replace:
 
-  ```rust
-              if let Some(error) = e.get_transaction_error() {
-                  return Err(OrderError::Failed { signature: tx_signature.to_string(), error });
-              }
-  ```
+```rust
+            if let Some(error) = e.get_transaction_error() {
+                return Err(OrderError::Failed { signature: tx_signature.to_string(), error });
+            }
+```
 
-  with:
+with:
 
-  ```rust
-              let _ = e.get_transaction_error();
-  ```
+```rust
+            let _ = e.get_transaction_error();
+```
 
-- **S12, the sequence read big-endian.** Red: `solana_orderer.rs` — `an_order_that_cannot_be_resolved_in_time_is_unresolved_and_names_its_transaction`, `concurrent_submits_take_distinct_contiguous_sequences`, `orders_take_sequences_from_zero_in_the_order_they_finalize`; `solana_orderer_offline.rs` — `a_sequence_is_eight_little_endian_bytes_from_the_ordering_program`.
+**S12, the sequence read big-endian.** Red: `solana_orderer.rs` — `an_order_that_cannot_be_resolved_in_time_is_unresolved_and_names_its_transaction`, `concurrent_submits_take_distinct_contiguous_sequences`, `orders_take_sequences_from_zero_in_the_order_they_finalize`; `solana_orderer_offline.rs` — `a_sequence_is_eight_little_endian_bytes_from_the_ordering_program`.
 
-  Replace:
+Replace:
 
-  ```rust
-      Some(u64::from_le_bytes(bytes.try_into().ok()?))
-  ```
+```rust
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+```
 
-  with:
+with:
 
-  ```rust
-      Some(u64::from_be_bytes(bytes.try_into().ok()?))
-  ```
+```rust
+    Some(u64::from_be_bytes(bytes.try_into().ok()?))
+```
 
 - [ ] **Update `CLAUDE.md`, three places.** First, in `CLAUDE.md`, replace:
 
@@ -3059,7 +3148,8 @@ git -C /Users/gyorgybalazsi/alt-canton commit -m "Add the Solana submitter and t
   retries a failed read of the finalized transaction.
 
 - [ ] **Write the failing tests.** Replace `crates/altcanton-chain/tests/solana_orderer.rs` whole.
-  It keeps Task 3's five tests and adds six, a lying relay, and three proxy rules:
+  It keeps Task 3's five tests and adds seven, a lying relay with three lies, and three proxy
+  rules:
 
 ```rust
 //! The Solana submitter against a real `solana-test-validator` and a real relay.
@@ -3180,7 +3270,7 @@ async fn concurrent_submits_take_distinct_contiguous_sequences() {
 struct LyingRelay { honest: RelayService, key: Arc<Keypair>, lie: Lie }
 
 #[derive(Clone, Copy)]
-enum Lie { AnotherRoot, ReceiptByAnotherKey }
+enum Lie { AnotherRoot, ReceiptByAnotherKey, ShortRoot }
 
 #[tonic::async_trait]
 impl Relay for LyingRelay {
@@ -3198,6 +3288,7 @@ impl Relay for LyingRelay {
                 response.receipt = Keypair::new().sign_message(&relay::receipt_message(&root, &submitter))
                     .as_ref().to_vec();
             }
+            Lie::ShortRoot => { response.root.pop(); }
         }
         Ok(tonic::Response::new(response))
     }
@@ -3399,11 +3490,22 @@ async fn an_order_that_fails_on_chain_after_preflight_reports_the_programs_error
     assert_eq!(*error, TransactionError::InstructionError(1,
         solana_instruction::error::InstructionError::Custom(3012)), "{err}");
 }
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_that_answers_with_a_malformed_root_is_refused() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let lying = lying_relay_url(&net, Lie::ShortRoot).await;
+    let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(&err, OrderError::BadReceipt(why) if why.contains("root is unusable")), "{err}");
+}
 ```
 
-- [ ] **Run them, watch six fail.**
+- [ ] **Run them, watch seven fail.**
   `cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-chain --test solana_orderer -- --ignored`
-  Expected `test result: FAILED. 5 passed; 6 failed`, and each failure for its own reason. The
+  Expected `test result: FAILED. 5 passed; 7 failed`, and each failure for its own reason. The
   transaction signatures and the port numbers differ per run:
 
 ```
@@ -3419,10 +3521,13 @@ a_finalized_order_whose_first_read_fails_still_returns_its_sequence
     called `Result::unwrap()` on an `Err` value: Chain("error sending request for url (http://127.0.0.1:<port>/)")
 an_order_that_fails_on_chain_after_preflight_reports_the_programs_error
     order transaction <signature> carries no sequence
+a_relay_that_answers_with_a_malformed_root_is_refused
+    called `Result::unwrap_err()` on an `Ok` value: 0
 ```
 
   **The first two fail at the ed25519 precompile**, instruction 0, before `order` runs. That is the
-  chain refusing what Task 4 refuses before paying a fee.
+  chain refusing what Task 4 refuses before paying a fee. **The last one returns a sequence**,
+  because Task 3 never reads the relay's root at all.
 
 - [ ] **Write the implementation.** Replace `crates/altcanton-chain/src/solana.rs` whole:
 
@@ -3619,7 +3724,8 @@ impl Inner {
         }).await.map_err(OrderError::Relay)?.into_inner();
 
         // The relay recomputed the root. A different one is a relay that stored another batch.
-        let relay_root = relay::hash_of(&response.root).map_err(|e| OrderError::BadReceipt(e.to_string()))?;
+        let relay_root = relay::hash_of(&response.root)
+            .map_err(|e| OrderError::BadReceipt(format!("the relay's root is unusable: {e}")))?;
         if relay_root != root {
             return Err(OrderError::RelayRootMismatch { ours: root, relay: relay_root });
         }
@@ -3747,121 +3853,137 @@ fn fresh_salts(n: usize) -> Vec<Salt> {
 ```
 
 - [ ] **Run them, watch them pass.** The same command. Expected
-  `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, in about 21 s.
+  `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, in about 21 s.
   Then `pgrep -fl solana-test-validator` prints nothing within three seconds.
 
 - [ ] **Fail each by sabotage.** The same procedure, the validator command. Every row is in
   `crates/altcanton-chain/src/solana.rs`. Measured at the branch head:
 
-- **S1, no root-mismatch check.** Red: `solana_orderer.rs` — `a_relay_that_stores_another_root_is_refused_and_nothing_is_ordered`.
+**S1, no root-mismatch check.** Red: `solana_orderer.rs` — `a_relay_that_stores_another_root_is_refused_and_nothing_is_ordered`.
 
-  Replace:
+Replace:
 
-  ```rust
-          if relay_root != root {
-  ```
+```rust
+        if relay_root != root {
+```
 
-  with:
+with:
 
-  ```rust
-          if false {
-  ```
+```rust
+        if false {
+```
 
-- **S2, no local receipt check.** Red: `solana_orderer.rs` — `a_receipt_by_another_key_is_refused_and_nothing_is_ordered`.
+**S2, no local receipt check.** Red: `solana_orderer.rs` — `a_receipt_by_another_key_is_refused_and_nothing_is_ordered`.
 
-  Replace:
+Replace:
 
-  ```rust
-          if !signature.verify(self.relay_key.as_ref(), &receipt) {
-  ```
+```rust
+        if !signature.verify(self.relay_key.as_ref(), &receipt) {
+```
 
-  with:
+with:
 
-  ```rust
-          if false {
-  ```
+```rust
+        if false {
+```
 
-- **S3, a send error ends the submit.** Red: `solana_orderer.rs` — `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`, `a_send_whose_answer_is_lost_resolves_by_signature_to_its_sequence`.
+**S3, a send error ends the submit.** Red: `solana_orderer.rs` — `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`, `a_send_whose_answer_is_lost_resolves_by_signature_to_its_sequence`.
 
-  Replace:
+Replace:
 
-  ```rust
-              tracing::warn!(node = %self.id, signature = %tx_signature, error = %e,
-                  "sending the order failed; resolving it by signature");
-  ```
+```rust
+            tracing::warn!(node = %self.id, signature = %tx_signature, error = %e,
+                "sending the order failed; resolving it by signature");
+```
 
-  with:
+with:
 
-  ```rust
-              return Err(chain(e));
-  ```
+```rust
+            return Err(chain(e));
+```
 
-- **S4, no expiry check.** Red: `solana_orderer.rs` — `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`.
+**S4, no expiry check.** Red: `solana_orderer.rs` — `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`.
 
-  Replace:
+Replace:
 
-  ```rust
-  Ok(height) if height > last_valid => {
-  ```
+```rust
+Ok(height) if height > last_valid => {
+```
 
-  with:
+with:
 
-  ```rust
-  Ok(height) if height > last_valid && false => {
-  ```
+```rust
+Ok(height) if height > last_valid && false => {
+```
 
-- **S6, an on-chain failure is not read.** Red: `solana_orderer.rs` — `an_order_that_fails_on_chain_after_preflight_reports_the_programs_error`.
+**S6, an on-chain failure is not read.** Red: `solana_orderer.rs` — `an_order_that_fails_on_chain_after_preflight_reports_the_programs_error`.
 
-  Replace:
+Replace:
 
-  ```rust
-                          if let Some(error) = status.err {
-                              return Err(OrderError::Failed { signature: signature.to_string(), error });
-                          }
-  ```
+```rust
+                        if let Some(error) = status.err {
+                            return Err(OrderError::Failed { signature: signature.to_string(), error });
+                        }
+```
 
-  with:
+with:
 
-  ```rust
-                          let _ = status.err;
-  ```
+```rust
+                        let _ = status.err;
+```
 
-- **S13, a failed read of the finalized order ends the submit.** Red: `solana_orderer.rs` — `a_finalized_order_whose_first_read_fails_still_returns_its_sequence`.
+**S13, a failed read of the finalized order ends the submit.** Red: `solana_orderer.rs` — `a_finalized_order_whose_first_read_fails_still_returns_its_sequence`.
 
-  Replace:
+Replace:
 
-  ```rust
-                  tracing::warn!(node = %self.id, %signature, error = %e,
-                      "reading the finalized order failed; retrying");
-                  return Ok(None);
-  ```
+```rust
+                tracing::warn!(node = %self.id, %signature, error = %e,
+                    "reading the finalized order failed; retrying");
+                return Ok(None);
+```
 
-  with:
+with:
 
-  ```rust
-                  return Err(chain(e));
-  ```
+```rust
+                return Err(chain(e));
+```
 
-- **S14, a failure below finalized ends the wait.** **Green everywhere: a named accept below.**
+**S14, a failure below finalized ends the wait.** **Green everywhere: a named accept below.**
 
-  Replace:
+Replace:
 
-  ```rust
-                      Some(_) => {}
-                      None => match
-  ```
+```rust
+                    Some(_) => {}
+                    None => match
+```
 
-  with:
+with:
 
-  ```rust
-                      Some(status) if status.err.is_some() => {
-                          return Err(OrderError::Failed { signature: signature.to_string(), error: status.err.unwrap() });
-                      }
-                      Some(_) => {}
-                      None => match
-  ```
+```rust
+                    Some(status) if status.err.is_some() => {
+                        return Err(OrderError::Failed { signature: signature.to_string(), error: status.err.unwrap() });
+                    }
+                    Some(_) => {}
+                    None => match
+```
 
-- [ ] **Add the CHANGELOG entry.** In `CHANGELOG.md`, replace:
+**S18, a malformed relay root passes as ours.** Red: `solana_orderer_offline.rs` — `a_relay_that_never_answers_is_unresolved_before_any_transaction_exists`.
+
+Replace:
+
+```rust
+        let relay_root = relay::hash_of(&response.root)
+            .map_err(|e| OrderError::BadReceipt(format!("the relay's root is unusable: {e}")))?;
+```
+
+with:
+
+```rust
+        let relay_root = relay::hash_of(&response.root).unwrap_or(root);
+```
+
+- [ ] **Add the CHANGELOG entry.** The text below is the **start** of an existing line, as in
+  Task 2. in `CHANGELOG.md`, replace:
 
 ```markdown
 - Layer 2 contract-author model layer (`altcanton-contract`)
@@ -3894,13 +4016,13 @@ The relay agents do not run these. They need the Docker window and one reader fo
 
 | Group | Before | After | Source of "after" |
 |---|---|---|---|
-| workspace | 586 | 626 | +11 wire, +20 relay service, +8 offline, +1 program. **Measured** at the replay's `4414631`: 626 passed, 16 ignored (5 before, +11 validator). |
+| workspace | 586 | 626 | +11 wire, +20 relay service, +8 offline, +1 program. **Measured** at the replay's `b9c55cc`: 626 passed, 17 ignored (5 before, +12 validator). |
 | `altcanton-participant` | 102 | 102 | not rerun; no test changes, and its build gains only the relay module |
 | `altcanton-store` | 18 | 18 | not rerun; no change reaches its tests |
 | `altcanton-view` | 28 | 28 | not rerun; no change reaches its tests |
 | `altcanton-ledger` | 6 | 6 | not rerun; no change reaches its tests |
-| validator | — | 11 | **Measured** at the replay's `4414631` |
-| **total** | **740** | **791** | |
+| validator | — | 12 | **Measured** at the replay's `b9c55cc` |
+| **total** | **740** | **792** | |
 
    Sum with `grep -oE '^test result: ok\. [0-9]+ passed'`, and check
    `grep 'test result' <log> | grep -v '; 0 filtered out;'` prints nothing.
@@ -3916,17 +4038,21 @@ The relay agents do not run these. They need the Docker window and one reader fo
 **The author's accepts, which the pilot has not reviewed:**
 
 - **The relay's crash-consistency steps are unpinned.** Writing in place instead of through a
-  temporary file (R4), rewriting an existing batch (R5), and dropping either `sync_all` (R6, R14)
-  each left every test green. Each matters only when the process or the machine dies mid-write, and
-  no test kills one.
+  temporary file (R4), rewriting an existing batch (R5), dropping either `sync_all` (R6, R14), and
+  leaving a failed write's temporary file behind (R24) each left every test green. Each matters
+  only when the process or the machine dies mid-write, and no test kills one. R24's own leak is
+  bounded by the one write-failure test's shape: it fails at `File::create`, before a temporary
+  file exists.
 - **Moving the relay's file work off the blocking pool is unpinned** (R23). It is a latency
   property of a runtime this branch does not yet share with the sequencer.
 - **Ending the wait on a failure below finalized is unpinned** (S14, decision 19). One local
   validator produces no fork, so no test can tell the two readings apart. The code and its comment
   carry the reason.
 - **The preflight commitment level is unpinned.** No test tells finalized preflight from confirmed.
-- **`NoReturnData` is unreachable**, so nothing constructs it. The program's rules 3 and 4 keep
-  `order`'s return data last, and `sequence_from_return_data` is pinned by four unit tests instead.
+- **`NoReturnData` is unreachable once Task 4's finalized-failure arm exists.** Task 3's state
+  reaches it, which is one of Task 4's red readings, and after Task 4 a failed transaction returns
+  `Failed` first. Nothing reaches it on the finished branch, and `sequence_from_return_data` is
+  pinned by four unit tests instead.
 - **`initialize`'s `Chain` can follow a send.** Its confirm stage has no retry, so a lost
   connection there reports a chain error for a counter that may exist. A second `initialize` then
   fails with `AccountAlreadyInUse`, which 3.3 must read as "already created" when it checks the
@@ -3944,6 +4070,13 @@ The relay agents do not run these. They need the Docker window and one reader fo
   to strangers only. Issue #128's retention rule covers it.
 - **`Unresolved { signature: None }` means "nothing was sent"** (decision 18). A reader must know the
   variant's doc to tell its two meanings apart.
+- **A send error that carries no `TransactionError` now ends in `Expired`, about eleven seconds
+  later.** Task 3 returned `Chain` at once. The RPC's own message survives only in a `WARN`, and
+  `Expired`'s text says "expired unprocessed", which is true of the transaction and says nothing
+  about the RPC. The trade is deliberate: the send may have reached the cluster, so only expiry
+  proves it did not.
+- **A malformed root from the relay reports `BadReceipt`**, whose message names the root. The
+  variant is not renamed, because 3.2 and 3.3 match on it already.
 
 **The pilot's earlier accepts that this branch relies on:** the unpruned batch directory (#128), and
 a replayable signed `Fetch`, both from 2026-09-12.
@@ -3955,8 +4088,9 @@ a replayable signed `Fetch`, both from 2026-09-12.
 - The reader builds its member list with `MemberKeys::members`, maps a signer with
   `MemberKeys::id_of`, signs with `relay::fetch_message`, decodes with `relay::leaf_from_wire`, and
   reads a sequence with `solana::sequence_from_return_data`.
-- **`batch::interleave` and its stop on `BeyondBroadcasts` belong to the reader**, with the error
-  table row branch two asked for. Nothing in 3.1 calls either.
+- **`interleave`'s stop on `BeyondBroadcasts` belongs to the reader**, with the error-table row
+  branch two asked for. 3.1 calls `batch::interleave` itself, in the relay service's fetch test, and
+  asserts the merged order; only the stop is untouched here.
 - **The counter's current value has no reader yet.** The design starts a fresh participant and the
   mediator there. `Counter { relay, next, bump }` sits behind Anchor's 8-byte discriminator, so
   `next` is bytes 40 to 48 of the account, little-endian, as `tests/program.rs` already reads it.
