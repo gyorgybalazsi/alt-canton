@@ -10,106 +10,113 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It executed Solana ordering branch two's plan, and merged it.** The plan is
-`docs/superpowers/plans/2026-09-15-altcanton-solana-ordering-2-program-and-batch.md`. The pilot
-chose to branch the code from `main` at `a018469`, so the plan and the code merged as separate PRs.
+**It planned the first third of the Solana design's branch three, and merged that plan.** No code
+changed. `docs/superpowers/plans/2026-09-17-altcanton-solana-ordering-3-1-relay-and-submitter.md`
+is on `main`, 4163 lines, four tasks.
 
-The code went in as PR #146, squashed to `e69737d`. Its branch commits were:
+**The pilot split branch three into three sub-branches**, on the session's recommendation:
 
-- **`b9f6629`** — Task 1: `altcanton_validation::batch`, three new domain separators, and the
-  empty `--id` and `--mediator` guards.
-- **`cf4a22e`** — Task 2: the Anchor workspace at `solana-programs/ordering/`, the counter, the
-  LiteSVM harness, `just build-program`, and a third `just lint` line.
-- **`a05d370`** — Task 3: the pinned ed25519 receipt check, and the test-only probe program.
-- **`72c58b6`** — Task 4: the CPI rule, the trailing-instruction rule, the sysvar address pin, and
-  the counter's overflow check.
-- **`9ea59af`** — the probe address check. The pilot's `/code-review high --fix` found that
-  nothing compared the probe's three address copies.
+- **3.1, this plan:** `relay.proto`, the relay service, the Solana submitter, the validator
+  harness, and a sixth test group.
+- **3.2:** the chain reader, `apply_stream`'s `Stream` bound, `last_signature` beside the
+  watermark, `--poll-interval-ms`, `interleave`'s stop on `BeyondBroadcasts`, and an adversarial
+  relay.
+- **3.3:** every flag, both binaries' wiring, `initialize` only when the counter is absent,
+  `just demo-layer3-up solana`, the end-to-end test, issue #84, and the design amendment.
 
-The session also merged the plan and the previous handover:
+**The pilot also chose the validator shape:** one `solana-test-validator` per test binary, shared
+by its tests, each test isolated by a fresh relay key, because the counter's address derives from
+that key.
 
-- **PR #145, the plan, is squashed to `11f7f61`.**
-- **PR #144, the previous handover, is squashed to `eaddeb5`.** Its text predated the execution.
-  This PR replaces it.
-- **Local `main` is fast-forwarded to `eaddeb5`.** The three merged branches are deleted, locally
-  and on the remote, on the pilot's yes.
+**The plan was built from code, not from prose.** A spike built the whole branch in a clone of
+`main`; three replays then executed the plan's own text, one commit per task. None of that code is
+committed — the plan carries it.
 
-The main session ran every task itself. No relay agent ran. Two `/code-review high` runs found no
-defect.
+**Six fresh-context lenses reviewed it over two rounds, and two of them executed all four tasks.**
+Round one returned 36 findings, round two nine. No blockers, and every finding is repaired. The
+three commits are the draft and the two repairs; `git log origin/main -1` holds all three messages.
+
+**PR #148 merged as `bae351f`.** `git diff 13e5efa origin/main` is empty, so the squash carried the
+reviewed tree exactly. 39 issues stayed open. The branch was deleted locally and on the remote on
+the pilot's yes, so `main` is the only branch.
 
 ## Current measured state
 
-Each number below was measured on 2026-09-17 unless it names another date.
+Every number below was measured on 2026-09-17 or 2026-09-18, on this machine.
 
-- **`origin/main` is at `eaddeb5`.** `main` is the only branch, locally and on the remote. No pull
-  request was open before this one, and 39 issues are open.
-- **The merged trees match the reviewed heads.** `git diff b42ebb2 origin/main` over the plan file
-  and `git diff bc0e526 origin/main -- HANDOVER.md` print nothing. `git diff 9ea59af origin/main`
-  shows only those two files.
-- **The suite passed 739 in five groups at `72c58b6`:** 585 workspace, 102
-  `altcanton-participant`, 18 `altcanton-store`, 28 `altcanton-view` and 6 `altcanton-ledger`. The
-  plan predicted 739. Every group exited 0, and `docker ps` was empty before and after each one.
-- **The workspace group passed 586 at `9ea59af`,** so the total is 740. The other four groups were
-  not rerun. That commit changes one test file in `altcanton-chain`, which none of them runs. No
-  group was rerun on the merged `main`.
-- **`cargo check --workspace --all-targets` exits 0 with no warning,** at `72c58b6`.
-- **`just lint` exits 0 at the seven known warning locations,** at `9ea59af`. Its new line holds
-  the Anchor programs to `-D warnings`.
-- **Both `.so` fixtures reproduce.** Deleting `solana-programs/ordering/target` and running `just
-  build-program` gave identical hashes at the end of Tasks 2, 3 and 4. Each build printed both
-  `Compiling … v` lines.
-- **No `.wasm` fixture moved.** `git diff --stat main -- crates/altcanton-execution/tests/fixtures`
-  printed nothing at `9ea59af`.
-- **Every sabotage row in the plan was run.** The four tables hold 51 rows. Four rows leave every
-  test green on purpose, and the plan names each one as an accept.
-- **The active Solana install is Agave 4.2.2.**
-- **`just sabotage` did not run.** No commit touches `create_args` or `exercise_args`.
+- **`origin/main` is at `bae351f`**, local `main` equals it, the checkout is clean, and `main` is
+  the only branch. 39 issues open, and this handover's own PR is the only one open.
+- **No code changed, so no suite group was rerun on `main`.** The last full reading stands at
+  `9ea59af`: 740 in five groups.
+- **What the plan predicts, measured in its replay** at the replay's `b9c55cc`: the workspace group
+  reads **626 passed and 17 ignored**, a sixth validator group reads **12**, and the total is
+  **792**. Per task: 11 wire, 20 relay service, 8 offline, 23 program (22 plus one), 5 validator,
+  then seven red and 12 green.
+- **`just lint` stays at the seven known warning locations** after every task of the replay, and
+  `cargo check --workspace --all-targets` exits 0 with no warning.
+- **`solana-client = "=4.2.2"` resolves against this lockfile.** It adds 145 packages and moves
+  none; `tokio` 1.52.3, `tonic` 0.14.6 and `prost` 0.14.4 stay. The guests' build graph is
+  identical before and after, 28 packages each way, so no `.wasm` fixture can move.
+- **The chain's own numbers, against a local validator at `--ticks-per-slot 8`:** a slot takes
+  about 73 ms, finalized trails processed by about 30 slots, one submit takes 2.42 s to 2.74 s from
+  call to finalized sequence, and a send that never reaches the cluster expires after 11.0 s to
+  12.3 s. **The design's 50 ms slot and 1.6 s finality are arithmetic, and both are wrong.**
+- **Sequence 0 comes back as 8 bytes of return data.** The RPC does not trim it.
+- **The active Solana install is Agave 4.2.2**, and the validator group refuses any other version.
 
 ## Open decisions
 
+- **Twenty-five of the plan's twenty-seven decisions are the author's and unreviewed.** Each names
+  its alternative. The three that change the trust story are 3 (`Store` accepts only a member's
+  signed request), 14 (the submitter checks the relay's root and receipt before paying a fee) and
+  19 (a failure ends the wait only at finalized).
 - **The general `cargo update` stays open.** A dry run on 2026-09-14 reported "Locking 137
-  packages". Four of them are in the guests' build graph, so the update can move the `.wasm`
-  fixtures, and it needs the full suite.
+  packages". Four of them are in the guests' build graph, so it can move the `.wasm` fixtures, and
+  it needs the full suite.
 
 ## Loose ends
 
 None of these blocks a merge.
 
-- **Branch three owns the rest of the Solana design:** the relay, the chain reader, every new flag,
-  and the validator test group. The plan's "Accepted gaps and open items" lists seven obligations
-  for it.
-- **Branch three's chain orderer must not resubmit on an `OrderError`.** An error does not prove
-  the batch went unordered.
-- **Finality at `--ticks-per-slot 8` is unmeasured.** No test in this branch runs a validator.
-  Branch three measures it.
-- **Reproducibility under a different `CARGO_HOME` is unmeasured.** The pilot stopped that run on
-  2026-09-15. The fixtures reproduce under this machine's one `CARGO_HOME`.
-- **Several sentences in the Solana design are now false.** The plan's last section lists each one
-  with its line numbers. #146 has merged, so a design amendment can correct them now.
-- **Task 1's sabotage rows 7, 8 and 15 redden more tests than the plan names.** Each reddens every
-  named test, plus tests that later review rounds added. The coverage is stronger than the plan
-  says. #146's description records the extra tests.
-- **The program's two `.get()` checks for `MalformedReceipt` are unreachable.** The precompile
-  refuses an out-of-range offset before `order` runs. The plan accepts this.
-- **A checkout made before PR #143 keeps its old `<guest>/target/` directories**, and nothing uses
-  them. Delete them with `find <checkout>/example-contracts <checkout>/adversarial-guests -maxdepth
-  2 -type d -name target -prune -exec rm -rf {} +`.
-- **The dated plans and the approved designs still quote `grep -v '0 filtered out'`.** They are
-  records. `CLAUDE.md` uses the anchored pattern.
-- **`demo_layer3.rs` drops the result of `mediator::run`.** A verdict fails only after the sequencer
-  task stops, so the demo loses nothing today.
+- **The next step is executing plan 3.1 in a fresh session**, in the canonical checkout, on
+  `feature/relay-and-submitter` branched from `bae351f`. The plan's own constraints say how.
+- **The plan hands four measurements and three obligations onward.** 3.2 owns the fetch-timeout
+  measurement, `interleave`'s stop, a counter-account reader and the reader's poll interval; 3.3
+  owns the finality-timeout flag, issue #84 and the design amendment.
+- **Five design sentences are now false**, and the plan lists each one for 3.3's amendment: the
+  50 ms slot, the 1.6 s finality, `Store`'s unauthenticated shape, the two-call `Fetch`, and the
+  idempotent retry.
+- **Six sabotage rows in the plan leave every test green**, each a named accept: the relay's four
+  crash-consistency steps, its blocking-pool move, and the finalized-only failure gate, which one
+  local validator cannot exercise because it produces no fork.
+- **`altcanton-chain` will gain 145 packages when Task 3 lands.** Nothing in this session's diff
+  touches `Cargo.lock`.
 - **The demo has not run under rustc 1.98.1.**
+- **`demo_layer3.rs` drops the result of `mediator::run`.** A verdict fails only after the
+  sequencer task stops, so the demo loses nothing today.
 
 ## What not to relearn
 
-**The editor's rust-analyzer holds the lock on the shared `target/`.** Three instances ran against
-this checkout. One `cargo test` that edits and rebuilds in a loop ran past ten minutes. Setting
-`CARGO_TARGET_DIR` to a scratchpad path cut each cycle to about seven seconds. Do not kill the
-editor's processes.
+**A sabotage restore reads the index, so it reverts an uncommitted repair.** The runner restores
+each sabotaged file with `git checkout -- <file>`. Two repairs written but not committed sat in
+files a later row sabotaged, and both vanished silently; one test then measured a guard that was no
+longer there. Commit or stage every repair before running a single row, and read
+`git status --short` after a run. The plans already tell the implementer this; it holds for the
+plan's author too.
 
-**Two shell habits hid a long run's result.** Under zsh, `${PIPESTATUS[0]}` reads empty, so print
-`$?` directly after the command. A `| tail -N` buffers until the command ends, so a background run
-shows no progress. Redirect to a file and read the file.
+**A validator's own log is not the log a shell captures.** Under `--quiet` the validator writes to
+`<ledger>/validator.log` — 1.2 MB against the captured file's 108 bytes, measured — and `--quiet`
+with `--log` is rejected outright. A harness that tails the wrong one reports a start failure with
+no cause.
+
+**`kill -0 <pid>` succeeds on a zombie.** A watchdog that polls it waits until the dead process is
+reaped, which kept a validator alive for over 60 s after a Ctrl-C, twice. Reading `ps -o state=`
+ends the wait at once: cleanup then took 1.1 s after a normal exit, 0.1 s after `kill -9` and 0.6 s
+after a Ctrl-C.
+
+**A "your number is unsupported" finding is worth measuring, not rewording.** Both defects above
+came out of one minor lens finding about a timing claim. The instinct to widen the range in the
+text would have kept both.
 
 ## The sabotage table
 
