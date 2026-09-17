@@ -250,6 +250,18 @@ const PROBE_REJECTED: u32 = 6000;
 
 fn probe_id() -> Address { PROBE_ID.parse().unwrap() }
 
+/// The probe's address has the same three copies: `PROBE_ID`, the probe's `declare_id!`, and its
+/// `Anchor.toml` entry. A mismatch would still load, and the forgery test would then fail at its
+/// `.expect`, which names the symptom and not the cause.
+#[test]
+fn the_three_copies_of_the_probe_address_agree() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../solana-programs/ordering");
+    let source = std::fs::read_to_string(format!("{root}/programs/altcanton-ordering-probe/src/lib.rs")).unwrap();
+    let anchor = std::fs::read_to_string(format!("{root}/Anchor.toml")).unwrap();
+    assert_eq!(source.matches(&format!("declare_id!(\"{PROBE_ID}\")")).count(), 1, "declare_id! differs");
+    assert_eq!(anchor.matches(&format!("altcanton_ordering_probe = \"{PROBE_ID}\"")).count(), 1, "Anchor.toml differs");
+}
+
 /// The design permits an instruction before `order` besides the receipt, and names a
 /// compute-budget instruction as the one a client adds. It sits between the receipt and `order`
 /// here, so a check that reads only the instruction just before `order` fails this test.
