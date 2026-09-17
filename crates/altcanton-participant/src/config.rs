@@ -144,6 +144,12 @@ impl ParticipantConfig {
         if listen.is_some() && party_map.is_empty() {
             return Err("--listen requires --party-map: a submitter resolves every recipient through it".into());
         }
+        // The Solana ordering design's batch commitment keys its broadcast leaf by the empty
+        // string, so no node may take that name. `Topology::parse` refuses an empty participant,
+        // and nothing refused an empty `--id` or `--mediator` until this check.
+        if mediator.is_empty() {
+            return Err("--mediator must not be empty: a batch reserves the empty name for its broadcasts".into());
+        }
         // §19 point 14. The mediator's identifier must appear in no map value:
         // a participant whose identifier collides with it receives every
         // informee tree.
@@ -153,6 +159,9 @@ impl ParticipantConfig {
         // The same collision seen from this node's own identifier. Nothing in
         // the map need name it for the two to clash.
         let id = id.ok_or("--id is required")?;
+        if id.is_empty() {
+            return Err("--id must not be empty: a batch reserves the empty name for its broadcasts".into());
+        }
         if mediator == id {
             return Err(format!("--mediator {mediator} collides with this node's own --id"));
         }

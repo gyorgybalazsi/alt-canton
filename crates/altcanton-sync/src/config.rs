@@ -68,6 +68,10 @@ impl SyncConfig {
         if !parties.parties_of(&mediator, 0).is_empty() {
             return Err(format!("--mediator {mediator} collides with a participant name"));
         }
+        // A batch keys its broadcast leaf by the empty string, so the mediator may not take it.
+        if mediator.is_empty() {
+            return Err("--mediator must not be empty: a batch reserves the empty name for its broadcasts".into());
+        }
         if mediator == SYNCHRONIZER {
             return Err(format!("--mediator {mediator} is reserved for the sequencer's own events"));
         }

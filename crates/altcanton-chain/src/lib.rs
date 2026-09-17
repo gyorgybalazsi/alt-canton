@@ -7,6 +7,12 @@
 use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
 use tonic::transport::Channel;
 
+/// The ordering program's address, in base58. **It has exactly three copies**: this constant, the
+/// program's `declare_id!`, and its `Anchor.toml` entry. `tests/program.rs` checks that they
+/// agree. `anchor build` rewrites a `declare_id!` that disagrees with `Anchor.toml`, so the
+/// `Anchor.toml` copy cannot be dropped.
+pub const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";
+
 /// Why the caller got no sequence for a batch.
 ///
 /// **An error does not prove the batch went unordered.** A gRPC call can fail at the transport

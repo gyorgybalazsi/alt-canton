@@ -1,4 +1,5 @@
 pub mod authorization;
+pub mod batch;
 pub mod checks;
 pub mod confirmation;
 pub mod consistency;
