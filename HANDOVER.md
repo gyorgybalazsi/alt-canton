@@ -10,98 +10,106 @@ the commands, the repo's traps, the measurement discipline, and the architecture
 
 ## What this session did
 
-**It closed out PR #143 and wrote this handover.** The pilot merged PR #143 on 2026-09-15.
+**It executed Solana ordering branch two's plan, and merged it.** The plan is
+`docs/superpowers/plans/2026-09-15-altcanton-solana-ordering-2-program-and-batch.md`. The pilot
+chose to branch the code from `main` at `a018469`, so the plan and the code merged as separate PRs.
 
-- **PR #143 is squashed to `main` as `a018469`.** The eight guest crates are root workspace members.
-  Their lockfiles are gone, and `lint`, `test-contracts` and `build-contracts` name them from the
-  root. `git diff --stat origin/main 50adde9` prints nothing, so the merged tree equals the reviewed
-  head.
-- **Local `main` is fast-forwarded to `a018469`.**
-- **`feature/guests-in-root-workspace` is deleted**, locally and on the remote, on the pilot's yes.
-- **This PR rewrites the handover.** It changes no code.
+The code went in as PR #146, squashed to `e69737d`. Its branch commits were:
+
+- **`b9f6629`** — Task 1: `altcanton_validation::batch`, three new domain separators, and the
+  empty `--id` and `--mediator` guards.
+- **`cf4a22e`** — Task 2: the Anchor workspace at `solana-programs/ordering/`, the counter, the
+  LiteSVM harness, `just build-program`, and a third `just lint` line.
+- **`a05d370`** — Task 3: the pinned ed25519 receipt check, and the test-only probe program.
+- **`72c58b6`** — Task 4: the CPI rule, the trailing-instruction rule, the sysvar address pin, and
+  the counter's overflow check.
+- **`9ea59af`** — the probe address check. The pilot's `/code-review high --fix` found that
+  nothing compared the probe's three address copies.
+
+The session also merged the plan and the previous handover:
+
+- **PR #145, the plan, is squashed to `11f7f61`.**
+- **PR #144, the previous handover, is squashed to `eaddeb5`.** Its text predated the execution.
+  This PR replaces it.
+- **Local `main` is fast-forwarded to `eaddeb5`.** The three merged branches are deleted, locally
+  and on the remote, on the pilot's yes.
+
+The main session ran every task itself. No relay agent ran. Two `/code-review high` runs found no
+defect.
 
 ## Current measured state
 
-Each number below was measured on 2026-09-14 unless it names another date.
+Each number below was measured on 2026-09-17 unless it names another date.
 
-- **`origin/main` is at `a018469`**, measured 2026-09-15. No other pull request is open, `main` is
-  the only remote branch, and 39 issues are open.
-- **The suite passes 688 in five groups at `ac16937`:** 536 workspace, 100 `altcanton-participant`,
-  18 `altcanton-store`, 28 `altcanton-view` and 6 `altcanton-ledger`. Every group exits 0. The
-  later commits change comments and three lockfile entries that no built target uses.
-- **`just lint` exits 0 at the seven known warning locations**, measured at `3237073`.
-- **The six committed fixtures reproduce.** A rebuild after deleting `target/wasm32-wasip1` printed
-  six `Creating component` lines and left `git status` clean, at `a66dfec`.
-- **`findReferences` on `altcanton_contract::create` returns all 10 locations**, at `ac16937`. That
-  is the definition plus all 9 calls. The plan measured 5 locations on its base, `5478ead`.
-- **`775926a` changes no build.** `cargo tree -i` finds neither `wasip2` nor `libredox` for
-  `aarch64-apple-darwin` or `wasm32-wasip1`. It finds `wasip2` under `--target all`, which is the
-  control. `cargo check --workspace --all-targets` exits 0 and compiles nothing.
-- **No checkout on this machine holds an old `<guest>/target/` directory.** `find` over both guest
-  directories printed nothing, and `git worktree list` shows only the canonical checkout.
+- **`origin/main` is at `eaddeb5`.** `main` is the only branch, locally and on the remote. No pull
+  request was open before this one, and 39 issues are open.
+- **The merged trees match the reviewed heads.** `git diff b42ebb2 origin/main` over the plan file
+  and `git diff bc0e526 origin/main -- HANDOVER.md` print nothing. `git diff 9ea59af origin/main`
+  shows only those two files.
+- **The suite passed 739 in five groups at `72c58b6`:** 585 workspace, 102
+  `altcanton-participant`, 18 `altcanton-store`, 28 `altcanton-view` and 6 `altcanton-ledger`. The
+  plan predicted 739. Every group exited 0, and `docker ps` was empty before and after each one.
+- **The workspace group passed 586 at `9ea59af`,** so the total is 740. The other four groups were
+  not rerun. That commit changes one test file in `altcanton-chain`, which none of them runs. No
+  group was rerun on the merged `main`.
+- **`cargo check --workspace --all-targets` exits 0 with no warning,** at `72c58b6`.
+- **`just lint` exits 0 at the seven known warning locations,** at `9ea59af`. Its new line holds
+  the Anchor programs to `-D warnings`.
+- **Both `.so` fixtures reproduce.** Deleting `solana-programs/ordering/target` and running `just
+  build-program` gave identical hashes at the end of Tasks 2, 3 and 4. Each build printed both
+  `Compiling … v` lines.
+- **No `.wasm` fixture moved.** `git diff --stat main -- crates/altcanton-execution/tests/fixtures`
+  printed nothing at `9ea59af`.
+- **Every sabotage row in the plan was run.** The four tables hold 51 rows. Four rows leave every
+  test green on purpose, and the plan names each one as an accept.
+- **The active Solana install is Agave 4.2.2.**
 - **`just sabotage` did not run.** No commit touches `create_args` or `exercise_args`.
-
-## The next thing to do
-
-**Write branch two's plan for the Solana ordering design**, with the `plan` skill. Branch two
-covers the program and `batch.rs`. The design is
-`docs/superpowers/specs/2026-09-12-altcanton-solana-ordering-design.md`. Its Constraints give the
-plan's first task two jobs. That task generates the program's address, and it measures whether the
-`.so` reproduces.
-
-**`50adde9`'s repairs had no review of their own before the merge.** They touch only this handover
-and two comments.
 
 ## Open decisions
 
 - **The general `cargo update` stays open.** A dry run on 2026-09-14 reported "Locking 137
-  packages", `tokio` and `wasm-encoder` among them. Four of them are in the guests' build graph:
-  `bitflags`, `serde_json`, `syn` and `zmij`. `cargo tree -e normal,build --target wasm32-wasip1`
-  over the eight guests measured that, at `aec4b22`. So the update can move the fixtures, and it
-  needs the full suite.
+  packages". Four of them are in the guests' build graph, so the update can move the `.wasm`
+  fixtures, and it needs the full suite.
 
 ## Loose ends
 
-- **The Solana design counts test groups on the pre-#143 basis.** No branch two exists yet, and
-  its plan is unwritten. The design names six existing groups at lines 537, 606 and 674, and a
-  seventh group at lines 107, 541 and 552. PR #143 cuts the suite to five groups, so those become
-  five and a sixth. Branch two's plan must translate the design's counts. It must also add `just
-  build-program` beside the justfile recipes PR #143 rewrote.
+None of these blocks a merge.
+
+- **Branch three owns the rest of the Solana design:** the relay, the chain reader, every new flag,
+  and the validator test group. The plan's "Accepted gaps and open items" lists seven obligations
+  for it.
+- **Branch three's chain orderer must not resubmit on an `OrderError`.** An error does not prove
+  the batch went unordered.
+- **Finality at `--ticks-per-slot 8` is unmeasured.** No test in this branch runs a validator.
+  Branch three measures it.
+- **Reproducibility under a different `CARGO_HOME` is unmeasured.** The pilot stopped that run on
+  2026-09-15. The fixtures reproduce under this machine's one `CARGO_HOME`.
+- **Several sentences in the Solana design are now false.** The plan's last section lists each one
+  with its line numbers. #146 has merged, so a design amendment can correct them now.
+- **Task 1's sabotage rows 7, 8 and 15 redden more tests than the plan names.** Each reddens every
+  named test, plus tests that later review rounds added. The coverage is stronger than the plan
+  says. #146's description records the extra tests.
+- **The program's two `.get()` checks for `MalformedReceipt` are unreachable.** The precompile
+  refuses an out-of-range offset before `order` runs. The plan accepts this.
 - **A checkout made before PR #143 keeps its old `<guest>/target/` directories**, and nothing uses
   them. Delete them with `find <checkout>/example-contracts <checkout>/adversarial-guests -maxdepth
   2 -type d -name target -prune -exec rm -rf {} +`.
-- **A relay agent that waits on a `run_in_background` notice can stall.** Task 5's agent ended its
-  turn to wait, and it sat idle for about 70 minutes after the command exited. The cause is not
-  verified. Tell relay agents to run long commands in the foreground.
-- **The dated plans and the approved design still quote `grep -v '0 filtered out'`.** They are
-  records. The guest-workspace plan and `CLAUDE.md` use the anchored pattern.
-- **Three obligations pass to Solana branch three.** Bound the chain's finality wait. Treat an
-  aborted submit as possibly landed. Revisit issue #84's two verdicts for one root, which can now
-  take their sequences in either order.
+- **The dated plans and the approved designs still quote `grep -v '0 filtered out'`.** They are
+  records. `CLAUDE.md` uses the anchored pattern.
 - **`demo_layer3.rs` drops the result of `mediator::run`.** A verdict fails only after the sequencer
   task stops, so the demo loses nothing today.
-- **Branch three's chain orderer must not resubmit on an `OrderError`.** An error does not prove the
-  batch went unordered.
-- **The Solana design's reason for a separate `just build-program` recipe no longer holds.** Line
-  549 cites the demo's `rust-src` rewrite, and PR #137 measured that `rust-src` moves no current
-  fixture. Branch two's plan should restate the reason.
-- **The five chain facts the Solana design leaves unmeasured still stand.** Branch two's plan
-  measures them first.
 - **The demo has not run under rustc 1.98.1.**
-- **`cargo-build-sbf` 4.3.0 and platform-tools v1.57 are installed on this machine.** Branch two
-  uses them.
 
 ## What not to relearn
 
-**An unattended run stalls on command shape, not on real permission needs.** The permission checker
-cannot follow a `cd`, a relative file argument after `git -C`, or a shell variable in a path. `rm`,
-`tar` and `echo` are not allowlisted. A standalone `echo $?` reads a fresh shell's 0, and under
-zsh one unmatched glob aborts a whole `ls` or `rm`. The plan's Global Constraints encode all of it.
+**The editor's rust-analyzer holds the lock on the shared `target/`.** Three instances ran against
+this checkout. One `cargo test` that edits and rebuilds in a loop ran past ten minutes. Setting
+`CARGO_TARGET_DIR` to a scratchpad path cut each cycle to about seven seconds. Do not kill the
+editor's processes.
 
-**`findReferences` undercounts silently in two cases.** It sees only crates in the root workspace.
-It also returns no call that macro output makes, from `macro_rules!` bodies or proc macros such as
-`#[derive(Payload)]`, whatever the layout. For such a symbol, search the macro source, then list the
-invocation sites with an anchored `rg` pattern.
+**Two shell habits hid a long run's result.** Under zsh, `${PIPESTATUS[0]}` reads empty, so print
+`$?` directly after the command. A `| tail -N` buffers until the command ends, so a background run
+shows no progress. Redirect to a file and read the file.
 
 ## The sabotage table
 
