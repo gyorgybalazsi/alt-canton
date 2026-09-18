@@ -7,10 +7,12 @@
 
 pub mod config;
 pub mod mediator;
+pub mod relay;
 pub mod sequencer;
 pub mod service;
 
 pub use config::SyncConfig;
+pub use relay::RelayService;
 pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse, Ignored,
     Verdict, VerdictNotOrdered, ViewResponse};
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
