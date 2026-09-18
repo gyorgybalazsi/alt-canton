@@ -19,6 +19,14 @@ fn the_map_refuses_an_id_named_twice() {
 }
 
 #[test]
+fn the_map_refuses_one_pair_given_twice_as_a_duplicate_id() {
+    let key = Keypair::new().pubkey();
+    let err = MemberKeys::new([("p1", key), ("p1", key)]).unwrap_err();
+    assert_eq!(err, MemberKeysError::DuplicateId { id: "p1".into() },
+        "one id given twice with one key is a duplicate id, not a shared key");
+}
+
+#[test]
 fn the_map_refuses_one_key_for_two_ids() {
     let key = Keypair::new().pubkey();
     let err = MemberKeys::new([("p1", key), ("p2", key)]).unwrap_err();

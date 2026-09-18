@@ -42,6 +42,9 @@ impl RelayService {
 
 fn path_of(dir: &Path, root: &Hash) -> PathBuf { dir.join(format!("{root}.batch")) }
 
+/// `sync_all` on the directory, which is what makes a rename inside it durable.
+fn sync_dir(dir: &Path) -> std::io::Result<()> { std::fs::File::open(dir)?.sync_all() }
+
 /// The batch a stored request commits to, rebuilt from its envelopes and salts.
 fn batch_of(members: &Members, stored: &StoreRequest) -> Result<Batch, String> {
     let salts = stored.salts.iter().map(|s| relay::salt_of(s)).collect::<Result<Vec<_>, _>>()
@@ -61,8 +64,11 @@ fn batch_of(members: &Members, stored: &StoreRequest) -> Result<Batch, String> {
 fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = path_of(dir, root);
+    // **Synced here too, not just after this write's own rename.** Another store of this root may
+    // have renamed its file moments ago and not yet reached its own sync, so returning without one
+    // would sign a receipt for a batch a crash could still lose.
     if path.exists() {
-        return Ok(());
+        return sync_dir(dir);
     }
     let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     // Written through a closure so one arm removes the temporary file on every failure after it
@@ -73,7 +79,7 @@ fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
         std::io::Write::write_all(&mut file, bytes)?;
         file.sync_all()?;
         std::fs::rename(tmp, &path)?;
-        std::fs::File::open(dir)?.sync_all()
+        sync_dir(dir)
     };
     write(&tmp).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
 }

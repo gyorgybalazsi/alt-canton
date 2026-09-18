@@ -219,10 +219,6 @@ fn an_order_against_a_copied_counter_is_refused() {
     assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, CONSTRAINT_SEEDS));
 }
 
-/// A mismatch between the program's `declare_id!` and this crate's constant would still load: the
-/// test harness puts the `.so` wherever it is told. Anchor's entrypoint then refuses every call,
-/// which the other tests would report, but not as this. `Anchor.toml` is the third copy, and only
-/// this test reads it.
 /// **The submitter sends exactly the bytes these tests send.** Both build every instruction by
 /// hand, so this is what keeps a change to one from passing here while the chain refuses the other.
 #[test]
@@ -241,6 +237,10 @@ fn the_submitters_instructions_are_the_bytes_these_tests_send() {
         receipt_ix(&relay, &message));
 }
 
+/// A mismatch between the program's `declare_id!` and this crate's constant would still load: the
+/// test harness puts the `.so` wherever it is told. Anchor's entrypoint then refuses every call,
+/// which the other tests would report, but not as this. `Anchor.toml` is the third copy, and only
+/// this test reads it.
 #[test]
 fn the_three_copies_of_the_program_address_agree() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../solana-programs/ordering");

@@ -67,13 +67,14 @@ impl MemberKeys {
         for (id, key) in pairs {
             let id = id.into();
             if id.is_empty() { return Err(MemberKeysError::EmptyId); }
+            // Checked before the key search, so one pair given twice reports its duplicate id
+            // rather than blaming itself for a shared key.
+            if by_id.contains_key(&id) { return Err(MemberKeysError::DuplicateId { id }); }
             if let Some((first, _)) = by_id.iter().find(|(_, k)| **k == key) {
                 return Err(MemberKeysError::DuplicateKey { key: key.to_string(), first: first.clone(),
                     second: id });
             }
-            if by_id.insert(id.clone(), key).is_some() {
-                return Err(MemberKeysError::DuplicateId { id });
-            }
+            by_id.insert(id, key);
         }
         Ok(MemberKeys { by_id })
     }
