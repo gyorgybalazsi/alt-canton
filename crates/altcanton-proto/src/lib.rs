@@ -18,6 +18,10 @@ pub mod confirmation_proto {
     tonic::include_proto!("altcanton.confirmation");
 }
 
+pub mod relay_proto {
+    tonic::include_proto!("altcanton.relay");
+}
+
 pub mod codec;
 pub mod confirmation;
 

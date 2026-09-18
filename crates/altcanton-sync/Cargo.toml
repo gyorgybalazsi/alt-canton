@@ -9,6 +9,9 @@ altcanton-chain = { path = "../altcanton-chain" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
+prost = { workspace = true }
+solana-keypair = "3.1.2"
+solana-signer = "3.0.1"
 tokio = { workspace = true }
 tonic = { workspace = true }
 thiserror = { workspace = true }

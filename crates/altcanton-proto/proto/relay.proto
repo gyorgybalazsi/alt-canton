@@ -1,0 +1,30 @@
+syntax = "proto3";
+package altcanton.relay;
+
+import "sequencer.proto";
+
+// The relay of the Solana ordering design. A chain orders a batch's 32-byte root, and the relay
+// holds the payloads that root commits to. `altcanton_validation::batch` defines the commitment.
+service Relay {
+  // A member hands over one batch. The relay recomputes the root, writes the batch to disk, and
+  // signs `root ‖ submitter`, the receipt the ordering program demands.
+  rpc Store(StoreRequest) returns (StoreResponse);
+  // A member asks for its own leaf and the broadcast leaf of one ordered root.
+  rpc Fetch(FetchRequest) returns (FetchResponse);
+}
+
+// `salts` holds one 32-byte salt per leaf, in leaf order: the broadcast leaf first, then every
+// member sorted by id. `signature` is the submitter's over "altcanton-relay-store-v1" ‖ root.
+message StoreRequest {
+  bytes submitter = 1;
+  repeated altcanton.sequencer.Envelope envelopes = 2;
+  repeated bytes salts = 3;
+  bytes signature = 4;
+}
+message StoreResponse { bytes root = 1; bytes receipt = 2; }
+
+// `signature` is the member's over "altcanton-relay-fetch-v1" ‖ root ‖ member.
+message FetchRequest { bytes root = 1; string member = 2; bytes signature = 3; }
+message FetchResponse { Leaf own = 1; Leaf broadcast = 2; }
+message Leaf { bytes salt = 1; repeated Delivered envelopes = 2; repeated bytes siblings = 3; }
+message Delivered { uint32 broadcasts_before = 1; repeated string recipients = 2; bytes payload = 3; }

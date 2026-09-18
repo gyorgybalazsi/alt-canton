@@ -38,9 +38,9 @@ Verified, not aspirational. `just --list` is the full set.
 - Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
 - Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
 
-**Run the suite in five groups, never one command.** Four need Docker, and running two
+**Run the suite in six groups, never one command.** Four need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
-faults:
+faults. The sixth needs a Solana validator:
 
 ```sh
 cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant
@@ -48,7 +48,22 @@ cargo test -p altcanton-participant -- --test-threads=1
 cargo test -p altcanton-store -- --test-threads=3
 cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
+cargo test -p altcanton-chain --test solana_orderer -- --ignored
 ```
+
+**The validator group's tests are `#[ignore]`d**, so the workspace group compiles them and runs
+none. It reports them as ignored. `--ignored` runs exactly those. The group needs
+`solana-test-validator` 4.2.2 on PATH, and the harness refuses any other version.
+
+**One validator runs per test binary, and a shell watchdog stops it.** `tests/common/mod.rs`
+starts it once and shares it, and a failed start fails every test with the same cause rather than
+starting another. Each test isolates itself with a fresh relay key, because the counter's address
+derives from that key. A static is never dropped, so a watchdog shell polls the test binary's pid,
+and kills the validator and deletes its ledger after the binary exits. It ignores SIGINT, so a
+Ctrl-C does not stop it first. Measured 2026-09-17: cleanup took 0.6 s after a normal exit, under
+4 s after a `kill -9` of the binary, and 15 to 20 s after a SIGINT to the whole process group. After
+a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
+line also matches that pattern.
 
 **The workspace group runs the eight guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
@@ -218,6 +233,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The program's errors are numbered by declaration order**, from 6000, and the tests pin the
   numbers. A new variant goes at the end of `OrderingError`.
 - **The program's LiteSVM tests run in the workspace group.** They need no validator and no Docker.
+- **At `--ticks-per-slot 8` a slot takes about 73 ms, not the 50 ms the design derived.** One
+  submit took 2.39 to 2.73 s from call to finalized sequence, and a send that never reached the
+  cluster expired after 11.1 to 12.4 s. Measured 2026-09-17 and 2026-09-18 on this machine, over
+  five runs. A loaded machine reads at the top of both ranges.
 
 ## The measurement discipline that keeps paying
 
@@ -283,8 +302,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
-| `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
-| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. |
+| `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
+| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,
