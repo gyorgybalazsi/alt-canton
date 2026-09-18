@@ -288,7 +288,8 @@ async fn a_batch_damaged_on_disk_is_not_served() {
     std::fs::copy(net.dir.join(format!("{other}.batch")), net.dir.join(format!("{root}.batch"))).unwrap();
     let err = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap_err();
     assert_eq!(err.code(), Code::Internal, "{err}");
-    // All three internal branches answer `Internal`, so the code alone does not say which ran.
+    // `fetch` answers `Internal` at five sites, so the code alone does not say which ran. This
+    // test exists for the on-disk root check, and the message is what names it.
     assert!(err.message().contains("hashes to"), "{err}");
 }
 

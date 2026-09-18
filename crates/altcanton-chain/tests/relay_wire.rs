@@ -26,6 +26,17 @@ fn the_map_refuses_one_pair_given_twice_as_a_duplicate_id() {
         "one id given twice with one key is a duplicate id, not a shared key");
 }
 
+/// **A repeated id wins over a shared key wherever both hold.** The map checks the id first, so a
+/// misconfiguration that repeats an id and reuses its key is reported as the repeat, which is the
+/// fault an operator can act on. Both inputs were refused before the order changed; only the
+/// message moved.
+#[test]
+fn a_repeated_id_is_reported_even_when_it_also_shares_a_key() {
+    let (k1, k2) = (Keypair::new().pubkey(), Keypair::new().pubkey());
+    let err = MemberKeys::new([("p1", k1), ("p2", k2), ("p1", k2)]).unwrap_err();
+    assert_eq!(err, MemberKeysError::DuplicateId { id: "p1".into() });
+}
+
 #[test]
 fn the_map_refuses_one_key_for_two_ids() {
     let key = Keypair::new().pubkey();

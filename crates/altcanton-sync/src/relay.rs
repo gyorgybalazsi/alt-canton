@@ -67,6 +67,9 @@ fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
     // **Synced here too, not just after this write's own rename.** Another store of this root may
     // have renamed its file moments ago and not yet reached its own sync, so returning without one
     // would sign a receipt for a batch a crash could still lose.
+    //
+    // **No test pins it**, like the four crash-consistency steps the plan already accepts: only a
+    // machine dying in that window tells the two readings apart, and no test kills one.
     if path.exists() {
         return sync_dir(dir);
     }
