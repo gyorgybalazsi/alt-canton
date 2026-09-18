@@ -1,14 +1,17 @@
 //! Ordering, behind one seam. A node hands a batch of envelopes to an [`Orderer`] and gets back
-//! the sequence the network assigned it. The synchronizer's gRPC client implements it here. The
-//! Solana ordering design adds a chain behind the same trait, and [`relay`] holds what that
-//! design's relay and its members agree on. This crate exists apart from
+//! the sequence the network assigned it. The synchronizer's gRPC client implements it here, and
+//! [`solana::SolanaOrderer`] implements it for the Solana ordering design's chain. [`relay`] holds
+//! what that design's relay and its members agree on. This crate exists apart from
 //! `altcanton-sync` and `altcanton-participant` because both need the trait, and neither may
 //! depend on the other.
 
 use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
+use altcanton_validation::batch::BatchError;
+use altcanton_validation::Hash;
 use tonic::transport::Channel;
 
 pub mod relay;
+pub mod solana;
 
 /// The ordering program's address, in base58. **It has exactly three copies**: this constant, the
 /// program's `declare_id!`, and its `Anchor.toml` entry. `tests/program.rs` checks that they
@@ -32,6 +35,43 @@ pub enum OrderError {
     /// The synchronizer's gRPC call failed, at the transport or in the service.
     #[error("the synchronizer's submit call failed: {0}")]
     Rpc(tonic::Status),
+    /// A Solana submitter was handed another node's name. The chain attributes an order to the
+    /// key that signs it, so the name cannot change who the order comes from.
+    #[error("this submitter orders as {id}, and was asked to order as {sender}")]
+    WrongSender { sender: String, id: String },
+    /// The envelopes name a recipient the member-key map does not, so no batch commits to them.
+    #[error("the envelopes do not form a batch: {0}")]
+    Batch(BatchError),
+    /// The relay's `Store` call failed. Nothing was ordered.
+    #[error("the relay's store call failed: {0}")]
+    Relay(tonic::Status),
+    /// The relay answered with another root than the one this submitter computed. Nothing was
+    /// ordered.
+    #[error("the relay stored root {relay}, and this submitter computed {ours}")]
+    RelayRootMismatch { ours: Hash, relay: Hash },
+    /// The relay's receipt is malformed or does not verify. Nothing was ordered.
+    #[error("the relay's receipt is unusable: {0}")]
+    BadReceipt(String),
+    /// A chain call failed. From `submit` it comes before the order transaction was sent, so
+    /// nothing was ordered. **From `solana::initialize` it can come after the send**, so the
+    /// counter may exist.
+    #[error("the chain call failed: {0}")]
+    Chain(String),
+    /// The chain executed the order transaction and it failed, so no sequence was assigned.
+    #[error("order transaction {signature} failed: {error}")]
+    Failed { signature: String, error: solana_transaction_error::TransactionError },
+    /// The blockhash expired with no status for the transaction, so no sequence was assigned.
+    #[error("order transaction {signature} expired unprocessed")]
+    Expired { signature: String },
+    /// **The order may still land.** The finality timeout passed before the transaction was
+    /// resolved either way. `signature` is `None` when the timeout passed before the transaction
+    /// was built.
+    #[error("the order was not resolved within the finality timeout (transaction {signature:?})")]
+    Unresolved { signature: Option<String> },
+    /// The finalized, successful transaction carries no 8-byte return data from the ordering
+    /// program. The program's rules 3 and 4 make this unreachable.
+    #[error("order transaction {signature} carries no sequence")]
+    NoReturnData { signature: String },
 }
 
 /// Assigns a sequence to one batch.

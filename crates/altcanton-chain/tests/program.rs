@@ -223,6 +223,24 @@ fn an_order_against_a_copied_counter_is_refused() {
 /// test harness puts the `.so` wherever it is told. Anchor's entrypoint then refuses every call,
 /// which the other tests would report, but not as this. `Anchor.toml` is the third copy, and only
 /// this test reads it.
+/// **The submitter sends exactly the bytes these tests send.** Both build every instruction by
+/// hand, so this is what keeps a change to one from passing here while the chain refuses the other.
+#[test]
+fn the_submitters_instructions_are_the_bytes_these_tests_send() {
+    use altcanton_chain::solana;
+    use altcanton_validation::Hash;
+    let (relay, submitter) = (Keypair::new(), Keypair::new().pubkey());
+    let root = [7u8; 32];
+    assert_eq!(solana::initialize_instruction(&relay.pubkey()), initialize_ix(&relay.pubkey(), &relay.pubkey()));
+    assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root)),
+        order_ix(&submitter, &counter_address(&relay.pubkey()), root));
+    let message = receipt_message(root, &submitter);
+    assert_eq!(altcanton_chain::relay::receipt_message(&Hash(root), &submitter).to_vec(), message);
+    let signature = relay.sign_message(&message);
+    assert_eq!(solana::receipt_instruction(&relay.pubkey(), &message.clone().try_into().unwrap(), &signature),
+        receipt_ix(&relay, &message));
+}
+
 #[test]
 fn the_three_copies_of_the_program_address_agree() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../solana-programs/ordering");
