@@ -143,8 +143,13 @@ impl Relay for RelayService {
         // member map, or no longer hashes to its name answers `Internal`.
         let stored = StoreRequest::decode(bytes.as_slice())
             .map_err(|e| Status::internal(format!("batch {root} does not decode: {e}")))?;
-        let batch = batch_of(&self.members, &stored)
-            .map_err(|e| Status::internal(format!("batch {root} no longer forms a batch: {e}")))?;
+        // The message names the member list, because that is the likeliest cause and it reads as
+        // corruption otherwise. The root commits to the list, so a batch stored under one list
+        // cannot be rebuilt under another, and every batch stored before a membership change
+        // becomes unservable. Issue #151 carries the durable fix.
+        let batch = batch_of(&self.members, &stored).map_err(|e| Status::internal(format!(
+            "batch {root} no longer forms a batch under this relay's member list, which is the \
+             likeliest cause if that list changed after the batch was stored: {e}")))?;
         if batch.root() != root {
             return Err(Status::internal(format!("batch {root} on disk hashes to {}", batch.root())));
         }
