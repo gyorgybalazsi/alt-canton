@@ -290,7 +290,12 @@ async fn a_batch_damaged_on_disk_is_not_served() {
     assert_eq!(err.code(), Code::Internal, "{err}");
     // `fetch` answers `Internal` at five sites, so the code alone does not say which ran. This
     // test exists for the on-disk root check, and the message is what names it.
-    assert!(err.message().contains("hashes to"), "{err}");
+    //
+    // **The root is named, not just the phrase.** `BatchError::UnknownRecipient` carries a
+    // recipient string read off disk, so the "no longer forms a batch" branch can quote arbitrary
+    // caller text. Naming `other` pins the branch whatever a future fixture stores, and pins that
+    // the file served was the copied batch.
+    assert!(err.message().contains(&format!("hashes to {other}")), "{err}");
 }
 
 #[tokio::test]
