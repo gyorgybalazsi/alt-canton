@@ -1,11 +1,14 @@
 //! Ordering, behind one seam. A node hands a batch of envelopes to an [`Orderer`] and gets back
 //! the sequence the network assigned it. The synchronizer's gRPC client implements it here. The
-//! Solana ordering design adds a chain behind the same trait. This crate exists apart from
+//! Solana ordering design adds a chain behind the same trait, and [`relay`] holds what that
+//! design's relay and its members agree on. This crate exists apart from
 //! `altcanton-sync` and `altcanton-participant` because both need the trait, and neither may
 //! depend on the other.
 
 use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
 use tonic::transport::Channel;
+
+pub mod relay;
 
 /// The ordering program's address, in base58. **It has exactly three copies**: this constant, the
 /// program's `declare_id!`, and its `Anchor.toml` entry. `tests/program.rs` checks that they
