@@ -165,15 +165,15 @@ impl Inner {
     /// **Two stages, one deadline.** Until the transaction is signed, a timeout proves nothing was
     /// sent. After it, a timeout names the signature, because the order may still land.
     async fn order(&self, envelopes: Vec<Envelope>, deadline: tokio::time::Instant) -> Result<u64, OrderError> {
-        let tx = tokio::time::timeout_at(deadline, self.prepare(envelopes)).await
+        let (tx, last_valid) = tokio::time::timeout_at(deadline, self.prepare(envelopes)).await
             .unwrap_or(Err(OrderError::Unresolved { signature: None }))?;
         let signature = tx.signatures[0];
-        tokio::time::timeout_at(deadline, self.send_and_resolve(&tx)).await
+        tokio::time::timeout_at(deadline, self.send_and_resolve(&tx, last_valid)).await
             .unwrap_or_else(|_| Err(OrderError::Unresolved { signature: Some(signature.to_string()) }))
     }
 
     /// Store the batch, check the receipt, and sign the order transaction.
-    async fn prepare(&self, envelopes: Vec<Envelope>) -> Result<Transaction, OrderError> {
+    async fn prepare(&self, envelopes: Vec<Envelope>) -> Result<(Transaction, u64), OrderError> {
         let members = self.members.members();
         let salts = fresh_salts(members.leaf_count());
         let root = Batch::new(&members, &salts,
@@ -189,20 +189,30 @@ impl Inner {
             signature: self.keypair.sign_message(&relay::store_message(&root)).as_ref().to_vec(),
         }).await.map_err(OrderError::Relay)?.into_inner();
 
+        // The relay recomputed the root. A different one is a relay that stored another batch.
+        let relay_root = relay::hash_of(&response.root)
+            .map_err(|e| OrderError::BadReceipt(format!("the relay's root is unusable: {e}")))?;
+        if relay_root != root {
+            return Err(OrderError::RelayRootMismatch { ours: root, relay: relay_root });
+        }
         let receipt = relay::receipt_message(&root, &submitter);
         let signature = relay::signature_of(&response.receipt)
             .map_err(|e| OrderError::BadReceipt(e.to_string()))?;
+        // Checked here, where it costs nothing. The chain would refuse it too, after a fee.
+        if !signature.verify(self.relay_key.as_ref(), &receipt) {
+            return Err(OrderError::BadReceipt("the receipt does not verify under the relay's key".into()));
+        }
 
-        let blockhash = self.rpc
-            .get_latest_blockhash_with_commitment(CommitmentConfig::finalized()).await.map_err(chain)?.0;
+        let (blockhash, last_valid) = self.rpc
+            .get_latest_blockhash_with_commitment(CommitmentConfig::finalized()).await.map_err(chain)?;
         let message = Message::new(
             &[receipt_instruction(&self.relay_key, &receipt, &signature),
               order_instruction(&submitter, &self.relay_key, &root)],
             Some(&submitter));
-        Ok(Transaction::new(&[&self.keypair], message, blockhash))
+        Ok((Transaction::new(&[&self.keypair], message, blockhash), last_valid))
     }
 
-    async fn send_and_resolve(&self, tx: &Transaction) -> Result<u64, OrderError> {
+    async fn send_and_resolve(&self, tx: &Transaction, last_valid: u64) -> Result<u64, OrderError> {
         let tx_signature = tx.signatures[0];
 
         let config = RpcSendTransactionConfig {
@@ -211,25 +221,46 @@ impl Inner {
         };
         if let Err(e) = self.rpc.send_transaction_with_config(tx, config).await {
             // A preflight rejection is final: the RPC simulated the transaction and never
-            // forwarded it.
+            // forwarded it. Any other error may have come after the transaction reached the
+            // cluster, so the status loop below resolves it.
             if let Some(error) = e.get_transaction_error() {
                 return Err(OrderError::Failed { signature: tx_signature.to_string(), error });
             }
-            return Err(chain(e));
+            tracing::warn!(node = %self.id, signature = %tx_signature, error = %e,
+                "sending the order failed; resolving it by signature");
         }
-        self.resolve(tx_signature).await
+        self.resolve(tx_signature, last_valid).await
     }
 
-    /// Wait until the transaction is finalized. An RPC error retries, and the caller's
-    /// `finality_timeout` bounds the retries.
-    async fn resolve(&self, signature: Signature) -> Result<u64, OrderError> {
+    /// Wait until the transaction is finalized or provably never will be.
+    ///
+    /// **Only two outcomes end the wait without a sequence.** The finalized transaction failed,
+    /// or the finalized block height passed the blockhash's last valid height with no status, so
+    /// no validator can include it any more. **A failure seen below finalized does not end it**: a
+    /// failure on a fork that is abandoned can still land and succeed on another. An RPC error
+    /// proves nothing either, so it retries, and the caller's `finality_timeout` bounds the retries.
+    async fn resolve(&self, signature: Signature, last_valid: u64) -> Result<u64, OrderError> {
         loop {
             match self.rpc.get_signature_statuses_with_history(&[signature]).await {
-                Ok(response) => {
-                    let finalized = response.value.into_iter().next().flatten().is_some_and(|status|
-                        status.confirmation_status == Some(TransactionConfirmationStatus::Finalized));
-                    if finalized { return self.sequence_of(&signature).await; }
-                }
+                Ok(response) => match response.value.into_iter().next().flatten() {
+                    Some(status) if status.confirmation_status == Some(TransactionConfirmationStatus::Finalized) => {
+                        if let Some(error) = status.err {
+                            return Err(OrderError::Failed { signature: signature.to_string(), error });
+                        }
+                        if let Some(sequence) = self.sequence_of(&signature).await? {
+                            return Ok(sequence);
+                        }
+                    }
+                    Some(_) => {}
+                    None => match self.rpc.get_block_height_with_commitment(CommitmentConfig::finalized()).await {
+                        Ok(height) if height > last_valid => {
+                            return Err(OrderError::Expired { signature: signature.to_string() });
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(node = %self.id, %signature, error = %e,
+                            "reading the finalized block height failed; retrying"),
+                    },
+                },
                 Err(e) => tracing::warn!(node = %self.id, %signature, error = %e,
                     "reading the order's status failed; retrying"),
             }
@@ -237,20 +268,32 @@ impl Inner {
         }
     }
 
-    /// The sequence of a finalized order, read from its return data.
-    async fn sequence_of(&self, signature: &Signature) -> Result<u64, OrderError> {
+    /// The sequence of a finalized, successful order, or `None` when the transaction cannot be
+    /// read yet. **A read failure retries rather than failing**: the order holds its sequence
+    /// already, and reporting an error would report one for a transaction every node applies.
+    async fn sequence_of(&self, signature: &Signature) -> Result<Option<u64>, OrderError> {
         let config = RpcTransactionConfig {
             encoding: Some(UiTransactionEncoding::Base64),
             commitment: Some(CommitmentConfig::finalized()),
             max_supported_transaction_version: Some(0),
         };
-        let tx = self.rpc.get_transaction_with_config(signature, config).await.map_err(chain)?;
+        let tx = match self.rpc.get_transaction_with_config(signature, config).await {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::warn!(node = %self.id, %signature, error = %e,
+                    "reading the finalized order failed; retrying");
+                return Ok(None);
+            }
+        };
         let data = match tx.transaction.meta.map(|meta| meta.return_data) {
             Some(OptionSerializer::Some(data)) => Some(data),
             _ => None,
         };
-        data.as_ref().and_then(sequence_from_return_data)
-            .ok_or_else(|| OrderError::NoReturnData { signature: signature.to_string() })
+        // Unreachable under the program's rules 3 and 4, which keep `order`'s return data last.
+        match data.as_ref().and_then(sequence_from_return_data) {
+            Some(sequence) => Ok(Some(sequence)),
+            None => Err(OrderError::NoReturnData { signature: signature.to_string() }),
+        }
     }
 }
 

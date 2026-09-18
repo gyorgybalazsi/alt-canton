@@ -4,21 +4,24 @@
 //! workspace group then compiles them without starting a validator.
 //!
 //! **Faults are injected, not waited for.** A proxy sits between the submitter and the RPC endpoint,
-//! and can hang up on a chosen method instead of forwarding it.
+//! and can hang up on a chosen method after forwarding it, or before.
 
 mod common;
 
-use altcanton_chain::relay::MemberKeys;
+use altcanton_chain::relay::{self, MemberKeys};
 use altcanton_chain::solana::{self, SolanaOrderer, Timing};
 use altcanton_chain::{OrderError, Orderer};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::relay_server::{Relay, RelayServer};
+use altcanton_proto::relay_proto::{FetchRequest, FetchResponse, StoreRequest, StoreResponse};
 use altcanton_proto::Envelope;
 use altcanton_sync::RelayService;
+use altcanton_validation::Hash;
 use common::{fund, rpc, validator};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -109,6 +112,69 @@ async fn concurrent_submits_take_distinct_contiguous_sequences() {
     assert_eq!(got, vec![0, 1, 2, 3]);
 }
 
+/// A relay that answers `Store` with the honest relay's receipt over a root of its choosing.
+struct LyingRelay { honest: RelayService, key: Arc<Keypair>, lie: Lie }
+
+#[derive(Clone, Copy)]
+enum Lie { AnotherRoot, ReceiptByAnotherKey, ShortRoot }
+
+#[tonic::async_trait]
+impl Relay for LyingRelay {
+    async fn store(&self, request: tonic::Request<StoreRequest>) -> Result<tonic::Response<StoreResponse>, tonic::Status> {
+        let submitter = relay::key_of(&request.get_ref().submitter).unwrap();
+        let mut response = self.honest.store(request).await?.into_inner();
+        match self.lie {
+            Lie::AnotherRoot => {
+                let root = Hash([9; 32]);
+                response.root = root.0.to_vec();
+                response.receipt = self.key.sign_message(&relay::receipt_message(&root, &submitter)).as_ref().to_vec();
+            }
+            Lie::ReceiptByAnotherKey => {
+                let root = relay::hash_of(&response.root).unwrap();
+                response.receipt = Keypair::new().sign_message(&relay::receipt_message(&root, &submitter))
+                    .as_ref().to_vec();
+            }
+            Lie::ShortRoot => { response.root.pop(); }
+        }
+        Ok(tonic::Response::new(response))
+    }
+    async fn fetch(&self, request: tonic::Request<FetchRequest>) -> Result<tonic::Response<FetchResponse>, tonic::Status> {
+        self.honest.fetch(request).await
+    }
+}
+
+async fn lying_relay_url(net: &Net, lie: Lie) -> String {
+    serve(LyingRelay { honest: RelayService::new(net.relay.clone(), net.keys.clone(), net.dir.clone()),
+        key: net.relay.clone(), lie }).await
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_that_stores_another_root_is_refused_and_nothing_is_ordered() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let lying = lying_relay_url(&net, Lie::AnotherRoot).await;
+    let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(err, OrderError::RelayRootMismatch { ours, relay } if relay == Hash([9; 32]) && ours != relay),
+        "{err}");
+    let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 0, "the refused order must not take a sequence");
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_receipt_by_another_key_is_refused_and_nothing_is_ordered() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let lying = lying_relay_url(&net, Lie::ReceiptByAnotherKey).await;
+    let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(err, OrderError::BadReceipt(_)), "{err}");
+    let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 0, "the refused order must not take a sequence");
+}
+
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_second_initialize_fails() {
@@ -139,7 +205,7 @@ async fn an_order_against_a_counter_never_initialized_fails_with_the_programs_er
 
 /// What the proxy does with one JSON-RPC method.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Rule { Forward, HangUp }
+enum Rule { Forward, ForwardThenHangUp, HangUp, ForwardSkippingPreflight }
 
 type Rules = Arc<Mutex<Box<dyn Fn(&str) -> Rule + Send>>>;
 
@@ -159,12 +225,16 @@ async fn proxy(target: String, rules: Rules) -> String {
                     let Some(end) = read_request(&mut socket, &mut buf).await else { return };
                     let request: Vec<u8> = buf.drain(..end).collect();
                     let split = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-                    let json: serde_json::Value = serde_json::from_slice(&request[split..]).unwrap();
+                    let mut json: serde_json::Value = serde_json::from_slice(&request[split..]).unwrap();
                     let rule = (rules.lock().unwrap())(json["method"].as_str().unwrap_or(""));
                     if rule == Rule::HangUp { return; }
-                    let body = request[split..].to_vec();
+                    if rule == Rule::ForwardSkippingPreflight {
+                        json["params"][1]["skipPreflight"] = serde_json::Value::Bool(true);
+                    }
+                    let body = serde_json::to_vec(&json).unwrap();
                     let answer = http.post(&target).header("content-type", "application/json").body(body)
                         .send().await.unwrap().bytes().await.unwrap();
+                    if rule == Rule::ForwardThenHangUp { return; }
                     let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
                         answer.len());
                     if socket.write_all(head.as_bytes()).await.is_err() { return; }
@@ -197,6 +267,28 @@ fn rules(f: impl Fn(&str) -> Rule + Send + 'static) -> Rules { Arc::new(Mutex::n
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_send_whose_answer_is_lost_resolves_by_signature_to_its_sequence() {
+    let net = net().await;
+    let url = proxy(validator().await.rpc_url.clone(),
+        rules(|m| if m == "sendTransaction" { Rule::ForwardThenHangUp } else { Rule::Forward })).await;
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    assert_eq!(p1.submit("p1".into(), batch()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_finalized_order_whose_first_read_fails_still_returns_its_sequence() {
+    let net = net().await;
+    let hung = AtomicBool::new(false);
+    let url = proxy(validator().await.rpc_url.clone(), rules(move |m| {
+        if m == "getTransaction" && !hung.swap(true, Ordering::SeqCst) { Rule::HangUp } else { Rule::Forward }
+    })).await;
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    assert_eq!(p1.submit("p1".into(), batch()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn an_order_that_cannot_be_resolved_in_time_is_unresolved_and_names_its_transaction() {
     let net = net().await;
     let url = proxy(validator().await.rpc_url.clone(),
@@ -209,4 +301,49 @@ async fn an_order_that_cannot_be_resolved_in_time_is_unresolved_and_names_its_tr
     let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &validator().await.rpc_url, TIMING).await;
     assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 1,
         "the unresolved order must have taken sequence 0; a 0 here means the 5 s deadline fired before the send");
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_send_that_never_reaches_the_cluster_expires_with_no_sequence() {
+    let net = net().await;
+    let url = proxy(validator().await.rpc_url.clone(),
+        rules(|m| if m == "sendTransaction" { Rule::HangUp } else { Rule::Forward })).await;
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    let started = Instant::now();
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(err, OrderError::Expired { .. }), "{err}");
+    eprintln!("MEASURED expiry after {:?}", started.elapsed());
+    let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &validator().await.rpc_url, TIMING).await;
+    assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 0, "the expired order must not take a sequence");
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn an_order_that_fails_on_chain_after_preflight_reports_the_programs_error() {
+    let net = net().await;
+    let v = validator().await;
+    // Preflight would refuse this order, so the proxy skips it and the chain executes it.
+    let url = proxy(v.rpc_url.clone(),
+        rules(|m| if m == "sendTransaction" { Rule::ForwardSkippingPreflight } else { Rule::Forward })).await;
+    let uninitialized = Arc::new(Keypair::new());
+    let relay_url = serve(RelayService::new(uninitialized.clone(), net.keys.clone(), net.dir.clone())).await;
+    let p1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), uninitialized.pubkey(), net.keys.clone(),
+        RelayClient::connect(relay_url).await.unwrap(),
+        solana_client::nonblocking::rpc_client::RpcClient::new(url), TIMING).unwrap();
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    let OrderError::Failed { error, .. } = &err else { panic!("{err}") };
+    assert_eq!(*error, TransactionError::InstructionError(1,
+        solana_instruction::error::InstructionError::Custom(3012)), "{err}");
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_that_answers_with_a_malformed_root_is_refused() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let lying = lying_relay_url(&net, Lie::ShortRoot).await;
+    let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(&err, OrderError::BadReceipt(why) if why.contains("root is unusable")), "{err}");
 }

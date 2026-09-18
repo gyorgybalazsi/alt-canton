@@ -234,8 +234,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   numbers. A new variant goes at the end of `OrderingError`.
 - **The program's LiteSVM tests run in the workspace group.** They need no validator and no Docker.
 - **At `--ticks-per-slot 8` a slot takes about 73 ms, not the 50 ms the design derived.** One
-  submit took 2.39 to 2.60 s from call to finalized sequence, and a send that never reached the
-  cluster expired after 11.1 to 12.3 s. Measured 2026-09-17 on this machine, over three runs.
+  submit took 2.39 to 2.73 s from call to finalized sequence, and a send that never reached the
+  cluster expired after 11.1 to 12.4 s. Measured 2026-09-17 and 2026-09-18 on this machine, over
+  five runs. A loaded machine reads at the top of both ranges.
 
 ## The measurement discipline that keeps paying
 
