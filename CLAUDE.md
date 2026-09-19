@@ -40,8 +40,8 @@ to the repository root.
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
 - Layer 3 demo: `cargo xtask demo-layer3-up`, then `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`.
-- Sabotage table: `cargo xtask sabotage` — prints the rows of the table in `docs/sabotage.md`. Paste them over
-  the old rows, and never edit a cell.
+- Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
+  says how to restore the task from git.
 
 **Run the suite in six groups, never one command.** Four need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
