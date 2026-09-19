@@ -102,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cfg.components.clone(),
             c.clone(),
             outcomes,
+            altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
         ));
 
         let Some(listen) = cfg.listen.clone() else {

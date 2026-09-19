@@ -680,6 +680,7 @@ async fn main() -> Result<(), BoxError> {
         components.clone(),
         alice_client.clone(),
         alice_outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
@@ -690,6 +691,7 @@ async fn main() -> Result<(), BoxError> {
         components.clone(),
         bob_client.clone(),
         bob_outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
 
     let alice_submission_addr = start_submission(
