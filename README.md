@@ -33,11 +33,11 @@ The ledger is built in layers, each with its own spec/plan/implementation cycle:
 
 See Layer 1 populate a real Neo4j you can click around in.
 
-With [`just`](https://github.com/casey/just) — one command starts Neo4j, waits for it, and runs the demo:
+One command starts Neo4j, waits for it, and runs the demo. `cargo xtask` alone lists every task:
 
 ```sh
-just demo-up      # then open http://localhost:7474 (neo4j / password)
-just neo4j-stop   # tear the container down when done
+cargo xtask demo-up      # then open http://localhost:7474 (neo4j / password)
+cargo xtask neo4j-stop   # tear the container down when done
 ```
 
 Or manually:

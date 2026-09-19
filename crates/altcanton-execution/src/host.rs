@@ -163,7 +163,7 @@ impl ComponentRegistry {
         config.consume_fuel(true);
         // §12 measured this over the six committed fixtures at `703c1ee`, in the
         // dev profile: 1346 ms to compile them cold, 55 ms warm in a new
-        // process. The first run after `just build-contracts` pays the cold cost
+        // process. The first run after `cargo xtask build-contracts` pays the cold cost
         // again, because the components' bytes changed.
         config.cache(cache);
         let engine = Engine::new(&config)?;

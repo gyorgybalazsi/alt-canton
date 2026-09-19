@@ -25,18 +25,19 @@ state and read this file for what stays true.
 
 ## Commands
 
-Verified, not aspirational. `just --list` is the full set.
+Verified, not aspirational. `cargo xtask` lists the full set, and `xtask/src/main.rs` holds it.
+The alias lives in `.cargo/config.toml`.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy over the workspace, which includes the eight guest crates, plus a
+- Lint: `cargo xtask lint` — clippy over the workspace, which includes the eight guest crates, plus a
   `-D warnings` pass over those eight and one over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the six WASM components and copies them
+- Guest fixtures: `cargo xtask build-contracts` — builds the six WASM components and copies them
   into `crates/altcanton-execution/tests/fixtures/`.
-- Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
+- Program fixtures: `cargo xtask build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
-- Layer 3 demo: `just demo-layer3-up`, then `pkill -f demo_layer3 && just neo4j-layer3-stop`.
-- Sabotage table: `just sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
+- Layer 3 demo: `cargo xtask demo-layer3-up`, then `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`.
+- Sabotage table: `cargo xtask sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
 
 **Run the suite in six groups, never one command.** Four need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
@@ -65,7 +66,7 @@ Ctrl-C does not stop it first. Measured 2026-09-17: cleanup took 0.6 s after a n
 a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the eight guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the eight guest crates' tests too.** `cargo xtask test-contracts` runs them
 alone, and it is not a suite group.
 
 **`altcanton-participant` runs at one thread.** Its `tests/apply_loop.rs` starts a Neo4j
@@ -91,7 +92,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   on a local run whose output you paste.
 - **The build is reproducible at one path.** A forced rebuild of all six fixtures, with six
   `Creating component` lines proving it ran, produced identical bytes. **An unchanged hash has
-  two causes** — a second `just build-contracts` with no source change printed *zero* of those
+  two causes** — a second `cargo xtask build-contracts` with no source change printed *zero* of those
   lines and the hashes matched, which measured nothing.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. Adding `From<&str> for PartyId` moved all six. The guests
@@ -103,7 +104,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   code that can panic, such as `str::split`. rustc then embeds the local std path instead of
   `/rustc/<hash>/`. Today's six guests compile none, so their bytes do not change. Issue #30
   carries the measurement.
-- **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
+- **The demo rebuilds the fixtures, silently.** `cargo xtask demo-layer3-up` runs `cargo xtask
   build-contracts` as its second-to-last step. At this checkout's path, under the pin, the
   rebuild reproduces the committed bytes. Six modified `.wasm` files after a demo run mean the
   path, the pin, the root `Cargo.lock` or the guest source differs from the commit's. Restore them
@@ -111,11 +112,12 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
-  Only `just build-contracts` catches drift from wit-bindgen's real output.
+  Only `cargo xtask build-contracts` catches drift from wit-bindgen's real output.
 - **The guest crates are root workspace members, listed by name.** rust-analyzer's references
   then reach every guest: one `findReferences` on `altcanton_contract::create` returns all its
-  calls. A new guest needs a `members` entry in the root `Cargo.toml` and a `-p` in the `lint` and
-  `test-contracts` recipes. A component guest also needs its lines in `build-contracts`. Without
+  calls. A new guest needs a `members` entry in the root `Cargo.toml` and an entry in `GUESTS` in
+  `xtask/src/main.rs`, which `lint` and `test-contracts` read. A component guest also needs a row
+  in `COMPONENTS`, which `build-contracts` reads. Without
   the `members` entry, cargo refuses to build the guest.
 - **`findReferences` does not return calls that macro output makes.** It searches neither a
   `macro_rules!` body such as `guest!` nor a proc macro's output such as `#[derive(Payload)]`.
@@ -136,7 +138,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   wrong. A node that says nothing did nothing. Each binary builds its own subscriber inline in
   `main`; there is no shared helper, and the three copies are identical.
 - **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
-  `just demo-layer3-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+  `cargo xtask demo-layer3-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
   event that has a node in scope carries `node` as a field of its own — at every level, not
   only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names
@@ -174,7 +176,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   shared across the process behind a `OnceLock`. The design measured a cold run at 1346 ms over
   the six fixtures and a warm one at 55 ms, at `703c1ee`. This branch reproduced the same shape
   at its own commit. It measured 1.476 s cold and 57.0 ms warm, over the six fixtures, at
-  `1af24a1` on Darwin 25.5.0 arm64. `just build-contracts` rewrites every fixture's bytes, so it
+  `1af24a1` on Darwin 25.5.0 arm64. `cargo xtask build-contracts` rewrites every fixture's bytes, so it
   makes the next run cold again.
 - **`altcanton-validation` now carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
@@ -228,10 +230,14 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `Anchor.toml` keeps the address, and why `the_three_copies_of_the_program_address_agree` exists.
 - **avm installs a Solana CLI per project**, from `Anchor.toml`'s `[toolchain] solana_version`.
   Without that pin, Anchor 1.2.0 gets Solana 3.1.10. **Never run `anchor` outside
-  `solana-programs/ordering`**: it switches the machine's active Solana to 3.1.10. `just
+  `solana-programs/ordering`**: it switches the machine's active Solana to 3.1.10. `cargo xtask
   build-program` switches it back, and puts Agave's bin directory on PATH itself.
 - **The program's errors are numbered by declaration order**, from 6000, and the tests pin the
   numbers. A new variant goes at the end of `OrderingError`.
+- **`cargo xtask` builds itself before it runs**, so it waits whenever another cargo process or
+  rust-analyzer holds the lock on `target/`. On an unchanged tree the build takes 0.3 s. After an
+  edit to the root `Cargo.toml`, rust-analyzer re-checks the whole workspace and the wait ran to
+  minutes, measured 2026-09-18.
 - **The program's LiteSVM tests run in the workspace group.** They need no validator and no Docker.
 - **At `--ticks-per-slot 8` a slot takes about 73 ms, not the 50 ms the design derived.** One
   submit took 2.39 to 2.73 s from call to finalized sequence, and a send that never reached the
