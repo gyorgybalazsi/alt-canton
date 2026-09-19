@@ -19,22 +19,22 @@ Task 2's `Delivery`, and Task 4 appends to Task 3's test file.
 `b523eaa`, on the local branch `spike/3-2-chain-reader`. Every count in this plan is that spike's
 reading unless a line names another source.
 
-- **The spike's head is `62cbb73`.** At that commit `cargo check --workspace --all-targets` exits 0
+- **The spike's head is `435a73f`.** At that commit `cargo check --workspace --all-targets` exits 0
   with no `warning` line, and `just lint` exits 0 at the seven known locations.
-- **All six groups pass, run one at a time: 643 + 106 + 18 + 33 + 6 + 35 = 841.** The groups were
-  628 + 102 + 18 + 28 + 6 + 12 = 794 before. `docker ps -q` printed nothing before and after each
-  Docker group, and `pgrep -fl solana-test-validator` printed nothing after the sixth.
-- **Every sabotage row ran: 46 rows, over 86 runs.** Two repairs to the reader re-measured every
-  validator row, and one flaky run of P3 was measured again. **40 read red and 6 read green**, and
+- **All six groups pass, run one at a time: 644 + 106 + 18 + 33 + 6 + 43 = 850.** The groups were
+  628 + 102 + 18 + 28 + 6 + 12 = 794 before. The workspace group also reports 48 ignored: the 43
+  validator tests and five doc examples. `docker ps -q` printed nothing before and after each Docker
+  group, and no validator was left after the sixth.
+- **Every sabotage row ran: 62 rows, over 137 runs.** The first revision's 46 rows ran first. Two
+  repairs to the reader, and the review round's repair, re-measured every row whose code or tests
+  they touched, and one flaky run of P3 was measured again. **54 read red and 8 read green**, and
   each green row is a named accept below. Counted from the run log, one line per run, the last
-  reading of each row kept. The rows ran at `cce0ea6`; `62cbb73` then changed one `vec!` in a test
-  to an array, which reads the same three values.
-- **Each task's own intermediate state was compiled.** The spike never committed the states between
-  tasks, so each was rebuilt from this plan's own text and checked: Task 1's with
-  `cargo check --workspace --all-targets`, Task 2's with the chain and participant crates, and
-  Task 3's test file with the chain crate. All three exit 0 with no warning.
-- **No fresh-context lens has read this plan yet.** "Verifying this plan" at the end names the
-  lenses it gets before anyone executes it.
+  reading of each row kept. The rows last ran at `2c96c91`; `435a73f` changed one test's comment.
+- **Each task's own intermediate state was compiled** in the first revision, and a literal executor
+  then replayed all four tasks from this plan's text to a tree byte-identical to the spike's. The
+  review round changed Task 3's and Task 4's code blocks since; they are spliced from the spike.
+- **Four fresh-context lenses read the first revision.** "What the review round changed", at the
+  end, records what they found and what this revision did about each.
 
 ---
 
@@ -77,6 +77,10 @@ against the validator, and the cursor's write against Neo4j, each in the group i
 2. **The test that joins the reader, `apply_stream` and a real store belongs to 3.3.** The rejected
    alternative put it here, in a seventh group holding Docker and a validator at once.
 
+**After the review round, the pilot also took two more, on 2026-09-19.** Issue #154, the submitter's
+expiry boundary, stays out of this branch, because this branch changes no submitter code. Row P3's
+container flake earns no issue, because it is the repository's recorded testcontainers class.
+
 ### The author's, which the pilot has not reviewed
 
 Each names its alternative.
@@ -99,11 +103,19 @@ Each names its alternative.
    order submitted after `read` returns is delivered. `run::subscribe` states the same rule for the
    synchronizer. The alternative reads the counter inside the task, which races the first submit.
 8. **A counter that does not exist yet reads as 0.** `initialize` writes 0, and 3.3 may start a
-   participant before the synchronizer initializes. The alternative refuses to start, which turns a
-   start-up order into a failure.
-9. **Each pass pages newest first, with `until` set to the cursor, and stops at the first order below
-   `next`.** A live start has no cursor, and every order older than that one was ordered before it.
-   The alternative pages the whole history on a live start.
+   participant before the synchronizer initializes. `a_live_reader_started_before_initialize_reads_from_zero`
+   pins it. **The cost is that a wrong relay key reads as a counter not yet created**, and that reader
+   idles without an error; 3.3's configuration check is where a wrong key belongs. The alternative
+   refuses to start, which turns a start-up order into a failure.
+9. **Each pass pages newest first, with `until` set to the cursor, and stops at the first slot older
+   than an order below `next`.** A live start has no cursor, and every older slot was ordered before
+   that order. **It waits for an older slot, not for the next entry**, because the RPC does not define
+   the order within a slot: an order at `next` may be listed below one under it. Three review lenses
+   found that the first form, stopping at the entry itself, depended on Agave's order within a slot.
+   **Measured, that dependence was not the first form's alone**: the next pass's `until` cuts by the
+   same order, so a server that truly lists a slot out of counter order breaks a resume whichever
+   stop runs (accepted gap 6). The slot-bound stop is kept because it makes one pass right on its own,
+   and row C13 stays green. The alternative pages the whole history on a live start.
 10. **Each pass sorts its orders by sequence and delivers only the consecutive run from `next`.** A
     later order with an earlier one missing holds the cursor, so the next pass lists the missing one
     again. After the fetch timeout the reader stops with `ReadError::Gap`. The alternative delivers in
@@ -111,17 +123,21 @@ Each names its alternative.
 11. **The fetch timeout bounds every retry**: a fetch, a chain read and a gap. The design says the
     RPC case "retries in the same window". The alternative gives each its own bound, and no flag
     exists for two of them.
-12. **A fetch retries every status, not only `NotFound`.** The relay signed a receipt for the root,
-    so any refusal to serve it is the relay's fault until the timeout says otherwise. The alternative
-    stops at once on a status other than `NotFound`.
+12. **A fetch retries every status, not only `NotFound`, and one guard ends it.** The relay signed a
+    receipt for the root, so any refusal to serve it is the relay's fault until the timeout says
+    otherwise. `timeout_at` on each call is the only deadline check: a deadline that passes during the
+    pause ends the next call before it answers. The error names the relay's last answer, not the
+    deadline's silence. The alternative stops at once on a status other than `NotFound`.
 13. **The reader dials the relay lazily and takes its URI, not a client.** An unreachable relay is
     then a fetch failure inside the timeout rather than a start failure, and every error the reader
     blames on the relay can name it. `SolanaOrderer` takes a client, and 3.3 builds both from one
     flag. The alternative takes a `RelayClient` and names no relay.
 14. **`parse_order` is public, pure, and takes the failure as a flag.** The offline tests then pin each
-    of its checks without a validator. The reader does not also check the listing's `err`: a second
-    guard on one condition leaves each unpinned, because sabotaging either one alone changes no test.
-    The alternative checks both and pins neither.
+    of its checks without a validator. The reader does not also check the listing's `err`, because a
+    second guard on one condition leaves each unpinned. **One such pair remains, and it is an accept
+    below**: a failed order carries no return data from the ordering program, so `parse_order` refuses
+    it at the return data too, and the `failed` flag `order_at` passes is pinned only offline. The
+    alternative checks the listing's `err` as well and pins neither.
 15. **An order by a key no member holds is delivered empty without asking the relay.** The relay would
     refuse the fetch anyway, and the design gives that sender as the key in base58. The alternative
     asks and waits out the fetch timeout.
@@ -135,9 +151,24 @@ Each names its alternative.
 18. **The adversarial relay is a test-side `Relay` implementation.** It stores through the honest
     service, so every order holds a genuine receipt, and serves proofs from the batches it recorded.
     The alternative is a crate of its own, as `adversarial-guests/` is, for a type one test file uses.
-19. **The executor works in the canonical checkout, and stops if it is not clean.** On 2026-09-19 a
-    peer session held it dirty. The alternative is `EnterWorktree`, where a session refuses commands
+19. **The executor works in the canonical checkout, and stops if it is not clean.** A peer session
+    held it dirty until 2026-09-19. The alternative is `EnterWorktree`, where a session refuses commands
     with computed arguments, and every command here would change path.
+20. **A transaction the RPC cannot return as one of ours is not an order.** A `getTransaction` that
+    answers -32015, a version this read does not ask for, and a transaction that does not decode both
+    stay so on every retry. Retrying them would let a stranger's transaction stop every node at the
+    fetch timeout, where the design says the reader ignores it. An order skipped this way is not lost:
+    the next order reads as a gap, and the gap stops the reader. The alternative retries, which a
+    review lens showed turns one stranger into a network-wide stop.
+21. **Every validator test polls at 50 ms, although a slot here takes about 73 ms.** The design asks
+    its validator group for 50 ms. Polling faster than a slot costs only RPC calls on a local
+    validator, and it keeps every latency in these tests on the chain rather than on the poll timer.
+    Plan 3.1 left this value to this plan. The alternative is 75 ms, one measured slot.
+22. **Each test is written with its code, watched passing, and then failed by sabotage.** The design
+    says every test is watched failing before the code that makes it pass. These tests call the
+    signatures their own task introduces, so no test can fail before its code exists except by not
+    compiling. A sabotage row per guarded line gives the red instead, and plans two and 3.1 did the
+    same. The alternative writes each test against a stub first.
 
 ---
 
@@ -146,16 +177,17 @@ Each names its alternative.
 | Fact | Reading on 2026-09-19 | How |
 |---|---|---|
 | `getSignaturesForAddress` with an `until` the ledger does not hold | **Error -32020**, `JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND`. The design's error table named the code; this measured it. | `a_cursor_the_ledger_does_not_hold_stops_the_reader`, with a signature of 64 bytes of 7 |
-| Orders submitted at once | **All six landed in one slot**, in each of three runs: slots 231, 267 and 268. | `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`, with `--nocapture` |
+| Orders submitted at once | **All six landed in one slot**, in each of four runs: slots 231, 267, 268 and 367. | `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`, with `--nocapture` |
 | `until` within a slot | **It keeps the counter's order.** A reader resumed after each of the five cursors that share a slot with the next order received exactly the orders after it. | The same test |
 | The listing's own fields | Each entry also carries `transaction_index`, the position within its slot. The reader does not use it. | `solana-rpc-client-types` 4.2.2, `response.rs:506-515` |
 | An idle reader at a 200 ms interval | **10 history pages in 2 s.** | `an_idle_reader_pages_the_history_once_per_poll_interval`, through a counting proxy |
 | An order with no receipt, preflight skipped | Fails on chain and **stays in the counter's history**. | `a_failed_order_in_the_history_is_skipped` |
 | A system transfer that lists the counter as a spare account | Succeeds, and **stays in the counter's history**. | `a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped` |
 | A confirmed order, 500 ms after the counter moved at confirmed | The finalized counter still read 0, so the window between the two is wider than 500 ms here. | `a_confirmed_order_is_not_delivered_before_it_is_finalized` |
-| The reader's validator tests | 23 in 30.26 s, sharing one validator. With `solana_orderer`'s 12, the sixth group takes about a minute plus two validator starts. | The sixth group's own result lines |
+| The reader's validator tests | 31 in 36.90 s, sharing one validator. With `solana_orderer`'s 12, the sixth group takes about a minute plus two validator starts. | The sixth group's own result lines |
+| One `Fetch` from the honest relay | **1.1 ms**, reading the batch from disk and rebuilding its tree. The design's decision 4 asked for this number as the input to `--fetch-timeout-ms`. | `an_honest_adversary_is_believed`, with `--nocapture` |
 | A neo4rs 0.8 parameter of `None` | Removes the property it sets, and `get::<Option<String>>` reads the absent property as `None`. | `a_skip_writes_its_cursor_and_a_passed_sequence_writes_none` |
-| The view group's `pipeline` binary | 31 tests in 224 s at three threads; a sabotaged run took 345 s. | Its own result line |
+| The view group's `pipeline` binary | 31 tests in 171 s to 224 s at three threads; a sabotaged run took up to 345 s. | Its own result line |
 | The participant's `apply_loop` binary | 12 tests in 163 s at one thread. | Its own result line |
 | A workspace `cargo check --all-targets` | 8 to 12 minutes, with another session's cargo-mutants run holding the load average at 14 to 26. | Wall clock |
 | `Cargo.lock` | **Does not change.** `tokio-stream` moves from `[dev-dependencies]` to `[dependencies]` in two crates, and the lock already lists it for both. | `git status` after the build |
@@ -195,10 +227,16 @@ Each names its alternative.
 
 ### This branch's own
 
-- **Before Task 1, the canonical checkout is clean and on `main` at this plan's merge commit.**
+- **Before Task 1, the canonical checkout is clean, and the branch starts from `origin/main`.**
   `git -C /Users/gyorgybalazsi/alt-canton status --short` prints nothing. If it prints anything,
-  stop and ask the pilot: on 2026-09-19 a peer session held that checkout dirty, and a `git add`
-  that names the wrong file would commit its work. Then branch `feature/chain-reader` from `main`.
+  stop and ask the pilot: a peer session held that checkout dirty until 2026-09-19, and a `git add`
+  that names the wrong file would commit its work. **Local `main` is stale**, at `3b549df` on
+  2026-09-19, which lacks plan 3.1's code, so branch from the remote:
+  `git -C /Users/gyorgybalazsi/alt-canton fetch origin`, then
+  `git -C /Users/gyorgybalazsi/alt-canton switch -c feature/chain-reader origin/main`.
+  `git -C /Users/gyorgybalazsi/alt-canton log --oneline -1` must print this plan's merge commit, or
+  a later one. If it prints `3b549df`, stop.
+- **Every "Append" step adds one blank line before its block**, after the file's last item.
 - **The compile gate is `cargo check --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml
   --workspace --all-targets`: exit 0 and zero `warning` lines.** It runs at the end of every task.
   Test targets are not built by `cargo build --workspace`, so a green build proves nothing about them.
@@ -411,9 +449,12 @@ async fn set_applied(store: &ParticipantStore, seq: u64, cursor: Option<&str>) -
         .param("next", s + 1).param("sig", cursor)).await
 ```
 
-- [ ] **Check the counts.** `rg -c 'set_applied\(store, seq, None\)' crates/altcanton-view/src/pipeline.rs`
-  prints 5, `rg -c 'set_applied\(store, seq, cursor\)'` prints 4 (three in `apply_views`, one in
-  `record_skipped`), and `rg -c 'set_applied\(store, seq\)'` prints nothing. Use absolute paths.
+- [ ] **Check the counts.** Each command names the file in full:
+  `rg -c 'set_applied\(store, seq, None\)' /Users/gyorgybalazsi/alt-canton/crates/altcanton-view/src/pipeline.rs`
+  prints 5; `rg -c 'set_applied\(store, seq, cursor\)' /Users/gyorgybalazsi/alt-canton/crates/altcanton-view/src/pipeline.rs`
+  prints 4, three in `apply_views` and one in `record_skipped`; and
+  `rg -c 'set_applied\(store, seq\)' /Users/gyorgybalazsi/alt-canton/crates/altcanton-view/src/pipeline.rs`
+  prints nothing.
 
 - [ ] **Read the cursor back.** In `crates/altcanton-view/src/store.rs`, replace the end of
   `impl ParticipantStore`:
@@ -512,6 +553,10 @@ async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
     assert_eq!(out, ApplyOutcome::Applied);
     assert_eq!(store.applied_seq().await.unwrap(), 0);
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
+    // The same write with no cursor removes the one before it, which ordered another sequence.
+    apply_views(&store, 1, Hash([8u8; 32]), &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1);
+    assert_eq!(cursor(&store).await, None);
 }
 
 #[tokio::test]
@@ -690,6 +735,22 @@ with:
 
 ```rust
 Some(_) => Ok(None),
+```
+
+**V9, `write_projection` keeps an old cursor when given none.** In `crates/altcanton-view/src/pipeline.rs`. Red: `pipeline.rs` — `an_applied_view_writes_its_cursor_beside_the_watermark`.
+
+Replace:
+
+```rust
+c.last_signature = $sig")
+        .param("next"
+```
+
+with:
+
+```rust
+c.last_signature = coalesce($sig, c.last_signature)")
+        .param("next"
 ```
 
 
@@ -1196,8 +1257,8 @@ git -C /Users/gyorgybalazsi/alt-canton commit -m "Let apply_stream drain any str
 - Modify: `crates/altcanton-chain/Cargo.toml` — `tokio-stream` moves to `[dependencies]`
 - Modify: `crates/altcanton-chain/src/lib.rs` — one `pub mod`
 - Create: `crates/altcanton-chain/src/reader.rs`
-- Test: `crates/altcanton-chain/tests/reader_offline.rs` — replaced whole, fourteen tests
-- Test: `crates/altcanton-chain/tests/chain_reader.rs` — created, twelve validator tests
+- Test: `crates/altcanton-chain/tests/reader_offline.rs` — replaced whole, fifteen tests
+- Test: `crates/altcanton-chain/tests/chain_reader.rs` — created, seventeen validator tests
 - Modify: `CLAUDE.md` — the sixth group's command, and a measurement bullet
 - Modify: `CHANGELOG.md` — one line under `## [Unreleased]` → `### Added`
 
@@ -1213,15 +1274,17 @@ git -C /Users/gyorgybalazsi/alt-canton commit -m "Let apply_stream drain any str
   - `pub fn parse_order(tx: &VersionedTransaction, failed: bool, return_data: Option<&UiTransactionReturnData>, counter: &Address) -> Option<Ordered>`
     and `pub struct Ordered { pub sequence: u64, pub root: Hash, pub submitter: Address }`
   - `pub const DEFAULT_POLL_INTERVAL: Duration` (400 ms) and `pub const DEFAULT_FETCH_TIMEOUT: Duration` (30 s)
-  - In `tests/chain_reader.rs`, for Task 4: `Net`, `net()`, `serve`, `config`, `item`, `delivery`,
-    `to`, `all`, `payloads`, `send_raw`, `order_with_receipt`, `history`, `history_proxy`, `POLL`,
-    `FETCH_TIMEOUT`, `TIMING`.
+  - In `tests/chain_reader.rs`, for Task 4: every helper Task 3 writes, among them `Net`, `net()`,
+    `serve`, `orderer`, `config`, `item`, `delivery`, `to`, `all`, `payloads`, `send_raw`,
+    `order_with_receipt`, `POLL`, `FETCH_TIMEOUT` and `TIMING`.
 
 **How 3.3 wires it**, which this branch does not do: a participant with a persisted store reads
 `applied_seq()` and `last_signature()`, and starts `Start::After { next: applied + 1, signature }`
 when both exist; otherwise it starts `Start::Live`, and so does the mediator. `apply_stream` takes the
 returned stream as it is. The mediator's `run` takes an `mpsc::Receiver<SequencedMessage>`, so 3.3
-forwards each delivery's `message` into one.
+forwards each delivery's `message` into one. **An `Err` item is a stop, for the mediator too**: 3.3
+logs it at ERROR and exits non-zero, as the design's error table asks, and tests that for the
+mediator and for a participant. This branch tests only that `apply_stream` returns the error.
 
 - [ ] **Move `tokio-stream` into the chain crate's dependencies.** In
   `crates/altcanton-chain/Cargo.toml`, replace:
@@ -1287,7 +1350,8 @@ use solana_client::client_error::{ClientError, ClientErrorKind};
 use solana_client::nonblocking::rpc_client::RpcClient;
 use solana_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
 use solana_client::rpc_config::RpcTransactionConfig;
-use solana_client::rpc_custom_error::JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND;
+use solana_client::rpc_custom_error::{JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND,
+    JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION};
 use solana_client::rpc_request::RpcError;
 use solana_commitment_config::CommitmentConfig;
 use solana_keypair::Keypair;
@@ -1530,12 +1594,15 @@ impl Reader {
 
     /// Every order newer than `cursor`, newest first from the RPC, returned sorted by sequence.
     ///
-    /// **Paging stops at the cursor, or at the first order below `next`.** A fresh start has no
-    /// cursor, and everything older than that order was ordered before it.
+    /// **Paging stops at the cursor, or at the first slot older than an order below `next`.** A
+    /// fresh start has no cursor, and every older slot was ordered before that order. **The stop
+    /// waits for an older slot, not for the next entry**, because the RPC does not define the order
+    /// within a slot: an order above `next` can be listed below one under it.
     async fn pass(&self, cursor: Option<Signature>, next: u64) -> Result<Pass, Fault> {
         let mut orders = Vec::new();
         let mut newest = None;
         let mut before = None;
+        let mut stop_below: Option<u64> = None;
         'pages: loop {
             let page = self.rpc.get_signatures_for_address_with_config(&self.counter,
                 GetConfirmedSignaturesForAddress2Config {
@@ -1543,20 +1610,25 @@ impl Reader {
                     until: cursor,
                     limit: Some(PAGE),
                     commitment: Some(CommitmentConfig::finalized()),
-                }).await.map_err(|e| match (cursor, filter_not_found(&e)) {
+                }).await.map_err(|e| match (cursor, rpc_code(&e) == Some(JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND)) {
                     (Some(signature), true) => Fault::Stop(ReadError::LedgerGone { signature: signature.to_string() }),
                     _ => Fault::Retry(e.to_string()),
                 })?;
             let Some(last) = page.last() else { break };
             before = Some(last.signature.parse::<Signature>().map_err(|e| Fault::Retry(e.to_string()))?);
             for entry in &page {
+                // The listing is newest slot first, which the RPC does define.
+                if stop_below.is_some_and(|slot| entry.slot < slot) { break 'pages; }
                 let signature = entry.signature.parse::<Signature>().map_err(|e| Fault::Retry(e.to_string()))?;
                 newest.get_or_insert(signature);
                 // **A failed transaction is in the history too, and `parse_order` refuses it.** The
                 // listing's own `err` would save a read, and a second guard on one condition leaves
                 // each unpinned: sabotaging either one alone changes no test.
                 if let Some(order) = self.order_at(&signature).await? {
-                    if order.sequence < next { break 'pages; }
+                    if order.sequence < next {
+                        stop_below.get_or_insert(entry.slot);
+                        continue;
+                    }
                     orders.push((order, signature));
                 }
             }
@@ -1573,10 +1645,24 @@ impl Reader {
             commitment: Some(CommitmentConfig::finalized()),
             max_supported_transaction_version: Some(0),
         };
-        let found = self.rpc.get_transaction_with_config(signature, config).await
-            .map_err(|e| Fault::Retry(format!("reading transaction {signature}: {e}")))?;
-        let decoded = found.transaction.transaction.decode()
-            .ok_or_else(|| Fault::Retry(format!("transaction {signature} does not decode")))?;
+        // **Two answers are final, and both mean "not an order".** A transaction of a version this
+        // read does not ask for, and one that does not decode, stay so on every retry. Retrying
+        // them would let a stranger's transaction stop every node at the fetch timeout. An order
+        // skipped here is not lost: the next order then reads as a gap, and the gap stops the reader.
+        let found = match self.rpc.get_transaction_with_config(signature, config).await {
+            Ok(found) => found,
+            Err(e) if rpc_code(&e) == Some(JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) => {
+                tracing::warn!(node = %self.config.id, %signature, error = %e,
+                    "a transaction naming the counter has a version this reader does not read; skipping it");
+                return Ok(None);
+            }
+            Err(e) => return Err(Fault::Retry(format!("reading transaction {signature}: {e}"))),
+        };
+        let Some(decoded) = found.transaction.transaction.decode() else {
+            tracing::warn!(node = %self.config.id, %signature,
+                "a transaction naming the counter does not decode; skipping it");
+            return Ok(None);
+        };
         let meta = found.transaction.meta
             .ok_or_else(|| Fault::Retry(format!("transaction {signature} carries no status")))?;
         let return_data = match &meta.return_data {
@@ -1660,10 +1746,9 @@ impl Reader {
                         relay: self.config.relay_uri.clone(), sequence: order.sequence, root: order.root, reason }));
                 }
                 Ok(Err(status)) => last = status.to_string(),
+                // The one place the deadline ends a fetch. A deadline that passes during the sleep
+                // below ends the next call here, before it can answer.
                 Err(_) => return Err(unserved(last)),
-            }
-            if Instant::now() + self.config.poll_interval >= deadline {
-                return Err(unserved(last));
             }
             tracing::warn!(node = %self.config.id, seq = order.sequence, root = %order.root, error = %last,
                 "fetching an ordered batch failed; retrying");
@@ -1685,10 +1770,12 @@ impl Reader {
     }
 }
 
-/// `getSignaturesForAddress` answers -32020 when its `until` signature is not in the ledger.
-fn filter_not_found(e: &ClientError) -> bool {
-    matches!(e.kind(), ClientErrorKind::RpcError(RpcError::RpcResponseError { code, .. })
-        if *code == JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND)
+/// The JSON-RPC error code a server answered with, if the failure was one.
+fn rpc_code(e: &ClientError) -> Option<i64> {
+    match e.kind() {
+        ClientErrorKind::RpcError(RpcError::RpcResponseError { code, .. }) => Some(*code),
+        _ => None,
+    }
 }
 ```
 
@@ -1800,6 +1887,17 @@ fn an_order_whose_submitter_did_not_sign_is_not_an_order() {
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)), None);
 }
 
+/// Every other fixture has the submitter pay the fee, so the submitter sits at key 0 there. Here a
+/// second signer pays, and the order still names the account in the submitter's place.
+#[test]
+fn an_order_paid_for_by_another_signer_is_attributed_to_its_submitter() {
+    let (submitter, relay, payer) = (Address::new_unique(), Address::new_unique(), Address::new_unique());
+    let tx = transaction(&payer, &relay, solana::order_instruction(&submitter, &relay, &ROOT));
+    assert_eq!(tx.message.static_account_keys()[0], payer, "the payer is the first key");
+    assert_eq!(parse_order(&tx, false, Some(&ours(7)), &counter_address(&relay)),
+        Some(Ordered { sequence: 7, root: ROOT, submitter }));
+}
+
 #[test]
 fn an_order_without_the_ordering_programs_return_data_is_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
@@ -1856,7 +1954,9 @@ async fn a_live_start_on_an_unreachable_chain_stops_at_the_fetch_timeout() {
     let key = Keypair::new();
     let keys = MemberKeys::new([("p1", key.pubkey())]).unwrap();
     let started = Instant::now();
-    let err = reader::read(config("p1", key, keys, NOWHERE), Start::Live).await.err().unwrap();
+    // The outer timeout turns a start that retries for ever into a failure instead of a hang.
+    let err = tokio::time::timeout(Duration::from_secs(5), reader::read(config("p1", key, keys, NOWHERE), Start::Live))
+        .await.expect("the fetch timeout must bound a live start on an unreachable chain").err().unwrap();
     assert!(matches!(err, ReadError::Unreadable { .. }), "{err}");
     assert!(started.elapsed() >= Duration::from_millis(250), "it retried for {:?}", started.elapsed());
 }
@@ -1880,7 +1980,7 @@ async fn a_resumed_start_on_an_unreachable_chain_ends_its_stream_at_the_fetch_ti
 
 - [ ] **Run them, watch them pass.**
   `cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-chain --test reader_offline`
-  Expected: `test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
+  Expected: `test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
 
 - [ ] **Write the validator tests.** Create `crates/altcanton-chain/tests/chain_reader.rs`. Task 4
   replaces its `use` block and appends the adversarial relay.
@@ -1913,7 +2013,7 @@ use solana_message::Message;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1942,12 +2042,17 @@ async fn serve<R: Relay>(relay: R) -> String {
 }
 
 /// A funded relay with its counter initialized, two funded members, and an honest relay service.
-async fn net() -> Net {
+async fn net() -> Net { net_with(true).await }
+
+/// The same network, with the counter created only when `initialized` says so.
+async fn net_with(initialized: bool) -> Net {
     let v = validator().await;
     let (relay, p1, p2) = (Arc::new(Keypair::new()), Keypair::new(), Keypair::new());
     let (r, a, b) = (relay.pubkey(), p1.pubkey(), p2.pubkey());
     tokio::join!(fund(v, &r), fund(v, &a), fund(v, &b));
-    solana::initialize(&rpc(v), &relay).await.unwrap();
+    if initialized {
+        solana::initialize(&rpc(v), &relay).await.unwrap();
+    }
     let keys = MemberKeys::new([("p1", p1.pubkey()), ("p2", p2.pubkey())]).unwrap();
     let dir = std::env::temp_dir().join(format!("altcanton-relay-{}", relay.pubkey()));
     std::fs::create_dir(&dir).unwrap();
@@ -2045,6 +2150,20 @@ async fn a_live_reader_starts_at_the_counter_and_skips_what_came_before() {
     assert_eq!(o1.submit("p1".into(), vec![all("after")]).await.unwrap(), 1);
     let first = delivery(&mut r2).await;
     assert_eq!((first.message.sequence, payloads(&first)), (1, vec!["after".to_string()]));
+}
+
+/// A counter that does not exist yet reads as 0, which is what `initialize` writes. 3.3 may start
+/// a participant before the synchronizer creates the counter, and it must then read from 0.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_live_reader_started_before_initialize_reads_from_zero() {
+    let net = net_with(false).await;
+    let mut r2 = reading(&net, "p2", &net.p2, Start::Live).await;
+    solana::initialize(&rpc(validator().await), &net.relay).await.unwrap();
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "first")]).await.unwrap(), 0);
+    let first = delivery(&mut r2).await;
+    assert_eq!((first.message.sequence, payloads(&first)), (0, vec!["first".to_string()]));
 }
 
 /// A restarted participant resumes after the signature stored beside its watermark, and gets
@@ -2163,6 +2282,19 @@ async fn history(net: &Net) -> Vec<String> {
         .await.unwrap().into_iter().map(|s| s.signature).collect()
 }
 
+/// A transfer of one lamport from `p1` to `p2` that lists the counter as a spare account, which
+/// puts it in the counter's history. It returns once the transfer is there.
+async fn transfer_naming_the_counter(net: &Net) -> Signature {
+    let mut data = 2u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&1u64.to_le_bytes());
+    let transfer = Instruction { program_id: solana_sdk_ids::system_program::ID, data, accounts: vec![
+        AccountMeta::new(net.p1.pubkey(), true), AccountMeta::new(net.p2.pubkey(), false),
+        AccountMeta::new_readonly(counter_address(&net.relay.pubkey()), false)] };
+    let signature = send_raw(&net.p1, &[transfer]).await;
+    assert!(history(net).await.contains(&signature.to_string()), "the transfer must be in the counter's history");
+    signature
+}
+
 /// A transfer that lists the counter as a spare account lands in the counter's history, and it is
 /// not an order. The reader skips it, and the sequences on either side stay consecutive.
 #[tokio::test]
@@ -2172,13 +2304,7 @@ async fn a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped() {
     let mut r2 = reading(&net, "p2", &net.p2, Start::Live).await;
     let o1 = orderer(&net, "p1", &net.p1).await;
     assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "before")]).await.unwrap(), 0);
-    let mut data = 2u32.to_le_bytes().to_vec();
-    data.extend_from_slice(&1u64.to_le_bytes());
-    let transfer = Instruction { program_id: solana_sdk_ids::system_program::ID, data, accounts: vec![
-        AccountMeta::new(net.p1.pubkey(), true), AccountMeta::new(net.p2.pubkey(), false),
-        AccountMeta::new_readonly(counter_address(&net.relay.pubkey()), false)] };
-    let stranger = send_raw(&net.p1, &[transfer]).await;
-    assert!(history(&net).await.contains(&stranger.to_string()), "the transfer must be in the counter's history");
+    transfer_naming_the_counter(&net).await;
     assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "after")]).await.unwrap(), 1);
     assert_eq!(payloads(&delivery(&mut r2).await), vec!["before"]);
     let second = delivery(&mut r2).await;
@@ -2208,7 +2334,8 @@ async fn counter_at(net: &Net, commitment: CommitmentConfig) -> u64 {
 }
 
 /// The design's commitment rule: an order the cluster has confirmed and not finalized is not
-/// delivered. Confirmed trails finalized by about 2.2 s here, and the reader polls every 50 ms.
+/// delivered. **The finalized counter pins it, not a timer**: it only grows, so if it already
+/// counts the order when the delivery arrives, the delivery waited for finality.
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_confirmed_order_is_not_delivered_before_it_is_finalized() {
@@ -2217,14 +2344,13 @@ async fn a_confirmed_order_is_not_delivered_before_it_is_finalized() {
     let o1 = orderer(&net, "p1", &net.p1).await;
     let submit = tokio::spawn(async move { o1.submit("p1".into(), vec![to(&["p2"], "x")]).await });
     while counter_at(&net, CommitmentConfig::confirmed()).await == 0 { tokio::time::sleep(Duration::from_millis(10)).await; }
-    // Ten polls' worth: a reader listing at confirmed would have delivered it by now.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let early = tokio::time::timeout(Duration::from_millis(1), r2.next()).await;
     assert_eq!(counter_at(&net, CommitmentConfig::finalized()).await, 0,
-        "the order finalized within 500 ms of confirming, so this run measured nothing");
-    assert!(early.is_err(), "the reader delivered an order that was not finalized: {early:?}");
+        "the order was final by the time it was confirmed, so this run measured nothing");
+    let first = delivery(&mut r2).await;
+    let finalized = counter_at(&net, CommitmentConfig::finalized()).await;
+    assert_eq!(first.message.sequence, 0);
+    assert!(finalized >= 1, "sequence 0 arrived while the finalized counter read {finalized}");
     assert_eq!(submit.await.unwrap().unwrap(), 0);
-    assert_eq!(delivery(&mut r2).await.message.sequence, 0);
 }
 
 /// A validator whose ledger was reset no longer holds the signature a participant stopped at.
@@ -2239,17 +2365,35 @@ async fn a_cursor_the_ledger_does_not_hold_stops_the_reader() {
     assert!(r2.next().await.is_none(), "a stop ends the stream");
 }
 
-/// A plain HTTP/1.1 proxy in front of the validator's RPC port. It counts the
-/// `getSignaturesForAddress` calls, removes every signature in `hidden` from their answers, and
-/// forwards every other call untouched.
-async fn history_proxy(target: String, count: Arc<AtomicUsize>, hidden: Arc<Mutex<Vec<String>>>) -> String {
+/// What the RPC proxy changes. Each field is read on every call, so a test can change one while a
+/// reader runs.
+#[derive(Default)]
+struct Tamper {
+    /// The `getSignaturesForAddress` calls seen.
+    listings: AtomicUsize,
+    /// Signatures removed from every listing.
+    hidden: Mutex<Vec<String>>,
+    /// A signature moved to the top of its slot in every listing, which the RPC's undefined order
+    /// within a slot permits.
+    lead: Mutex<Option<String>>,
+    /// Signatures whose `getTransaction` answers a transaction that does not decode.
+    garbled: Mutex<Vec<String>>,
+    /// Signatures whose `getTransaction` answers error -32015, a version the read did not ask for.
+    unsupported: Mutex<Vec<String>>,
+    /// While set, every `getSignaturesForAddress` answers a server error.
+    down: AtomicBool,
+}
+
+/// A plain HTTP/1.1 proxy in front of the validator's RPC port, which applies `tamper` to the calls
+/// it names and forwards every other call untouched.
+async fn rpc_proxy(target: String, tamper: Arc<Tamper>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let http = reqwest::Client::new();
     tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let (target, http, count, hidden) = (target.clone(), http.clone(), count.clone(), hidden.clone());
+            let (target, http, tamper) = (target.clone(), http.clone(), tamper.clone());
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 loop {
@@ -2257,18 +2401,36 @@ async fn history_proxy(target: String, count: Arc<AtomicUsize>, hidden: Arc<Mute
                     let request: Vec<u8> = buf.drain(..end).collect();
                     let split = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
                     let json: serde_json::Value = serde_json::from_slice(&request[split..]).unwrap();
-                    let history = json["method"] == "getSignaturesForAddress";
-                    if history { count.fetch_add(1, Ordering::SeqCst); }
-                    let mut answer = http.post(&target).header("content-type", "application/json")
-                        .body(request[split..].to_vec()).send().await.unwrap().bytes().await.unwrap().to_vec();
-                    if history {
+                    let method = json["method"].as_str().unwrap_or("").to_string();
+                    let signature = json["params"][0].as_str().unwrap_or("").to_string();
+                    let error = |code: i64, message: &str| serde_json::to_vec(&serde_json::json!(
+                        {"jsonrpc": "2.0", "id": json["id"], "error": {"code": code, "message": message}})).unwrap();
+                    let listing = method == "getSignaturesForAddress";
+                    if listing { tamper.listings.fetch_add(1, Ordering::SeqCst); }
+                    let answer = if listing && tamper.down.load(Ordering::SeqCst) {
+                        error(-32000, "the proxy is down")
+                    } else if method == "getTransaction" && tamper.unsupported.lock().unwrap().contains(&signature) {
+                        error(-32015, "Transaction version (1) is not supported by the requesting client")
+                    } else {
+                        let answer = http.post(&target).header("content-type", "application/json")
+                            .body(request[split..].to_vec()).send().await.unwrap().bytes().await.unwrap().to_vec();
                         let mut value: serde_json::Value = serde_json::from_slice(&answer).unwrap();
-                        let hidden = hidden.lock().unwrap().clone();
-                        if let Some(entries) = value["result"].as_array_mut() {
+                        if listing && let Some(entries) = value["result"].as_array_mut() {
+                            let hidden = tamper.hidden.lock().unwrap().clone();
                             entries.retain(|e| !hidden.iter().any(|h| e["signature"] == h.as_str()));
+                            let lead = tamper.lead.lock().unwrap().clone();
+                            if let Some(i) = lead.and_then(|l| entries.iter().position(|e| e["signature"] == l.as_str())) {
+                                let slot = entries[i]["slot"].clone();
+                                let top = entries.iter().position(|e| e["slot"] == slot).unwrap();
+                                let moved = entries.remove(i);
+                                entries.insert(top, moved);
+                            }
                         }
-                        answer = serde_json::to_vec(&value).unwrap();
-                    }
+                        if method == "getTransaction" && tamper.garbled.lock().unwrap().contains(&signature) {
+                            value["result"]["transaction"][0] = serde_json::Value::from("!! not base64 !!");
+                        }
+                        serde_json::to_vec(&value).unwrap()
+                    };
                     let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
                         answer.len());
                     if socket.write_all(head.as_bytes()).await.is_err() { return; }
@@ -2303,14 +2465,13 @@ async fn read_request(socket: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) -> 
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn an_idle_reader_pages_the_history_once_per_poll_interval() {
     let net = net().await;
-    let count = Arc::new(AtomicUsize::new(0));
-    let url = history_proxy(validator().await.rpc_url.clone(), count.clone(), Arc::default()).await;
+    let tamper = Arc::new(Tamper::default());
     let mut config = config(&net, "p2", &net.p2, &net.relay_url);
-    config.rpc_url = url;
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper.clone()).await;
     config.poll_interval = Duration::from_millis(200);
     let _r2 = reader::read(config, Start::Live).await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let n = count.load(Ordering::SeqCst);
+    let n = tamper.listings.load(Ordering::SeqCst);
     eprintln!("MEASURED history pages in 2 s at a 200 ms interval: {n}");
     assert!((5..=11).contains(&n), "{n} pages in 2 s at a 200 ms interval");
 }
@@ -2321,52 +2482,148 @@ async fn an_idle_reader_pages_the_history_once_per_poll_interval() {
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_reader_whose_stream_is_dropped_stops_paging() {
     let net = net().await;
-    let count = Arc::new(AtomicUsize::new(0));
-    let url = history_proxy(validator().await.rpc_url.clone(), count.clone(), Arc::default()).await;
+    let tamper = Arc::new(Tamper::default());
     let mut config = config(&net, "p2", &net.p2, &net.relay_url);
-    config.rpc_url = url;
-    drop(reader::read(config, Start::Live).await.unwrap());
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper.clone()).await;
+    let r2 = reader::read(config, Start::Live).await.unwrap();
+    // The reader pages through the proxy before the drop, or this test would measure nothing.
+    while tamper.listings.load(Ordering::SeqCst) == 0 { tokio::time::sleep(POLL).await; }
+    drop(r2);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let then = count.load(Ordering::SeqCst);
+    let then = tamper.listings.load(Ordering::SeqCst);
     // Twenty polls' worth at 50 ms.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(count.load(Ordering::SeqCst), then, "the reader kept paging after its stream was dropped");
+    assert_eq!(tamper.listings.load(Ordering::SeqCst), then, "the reader kept paging after its stream was dropped");
+}
+
+/// Two orders from `p1`, each final before the next is sent, and a reader of `p2`'s that resumes
+/// after `initialize` through a proxy hiding order 0. It returns the reader and the proxy's tamper.
+async fn a_reader_missing_order_zero(net: &Net) -> (Deliveries, Arc<Tamper>) {
+    let o1 = orderer(net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "hidden")]).await.unwrap(), 0);
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "seen")]).await.unwrap(), 1);
+    // Newest first, and each order finalized before the next was sent, so they sit in this order.
+    let listed = history(net).await;
+    assert_eq!(listed.len(), 3, "initialize and two orders: {listed:?}");
+    let (order0, initialize) = (listed[1].clone(), listed[2].parse().unwrap());
+    let tamper = Arc::new(Tamper { hidden: Mutex::new(vec![order0]), ..Tamper::default() });
+    let mut config = config(net, "p2", &net.p2, &net.relay_url);
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper.clone()).await;
+    (reader::read(config, Start::After { next: 0, signature: initialize }).await.unwrap(), tamper)
 }
 
 /// A history that hides an order is a history that lies, and the counter proves it: a later
 /// sequence is there and an earlier one is not. The reader waits the fetch timeout for the order to
-/// appear, then stops, rather than skipping it or waiting for ever. The proxy hides order 0 from
-/// every listing, and the reader resumes after `initialize`, the only transaction before it.
+/// appear, then stops, rather than skipping it or waiting for ever.
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_history_that_hides_an_order_stops_the_reader_with_a_gap() {
     let net = net().await;
-    let o1 = orderer(&net, "p1", &net.p1).await;
-    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "hidden")]).await.unwrap(), 0);
-    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "seen")]).await.unwrap(), 1);
-    // Newest first, and each order finalized before the next was sent, so they sit in this order.
-    let listed = history(&net).await;
-    assert_eq!(listed.len(), 3, "initialize and two orders: {listed:?}");
-    let (order0, initialize) = (listed[1].clone(), listed[2].parse().unwrap());
-    let url = history_proxy(validator().await.rpc_url.clone(), Arc::default(), Arc::new(Mutex::new(vec![order0]))).await;
-    let mut config = config(&net, "p2", &net.p2, &net.relay_url);
-    config.rpc_url = url;
-    let mut r2 = reader::read(config, Start::After { next: 0, signature: initialize }).await.unwrap();
+    let (mut r2, _) = a_reader_missing_order_zero(&net).await;
+    let started = std::time::Instant::now();
     let err = item(&mut r2).await.unwrap_err();
     assert!(matches!(err, ReadError::Gap { expected: 0, found: 1 }), "{err}");
+    assert!(started.elapsed() >= FETCH_TIMEOUT - POLL, "the gap stopped the reader after {:?}", started.elapsed());
+}
+
+/// A gap the history closes within the fetch timeout is waited out. The cursor stays before the
+/// gap, so the next pass lists the missing order, and both orders are delivered in counter order.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_history_that_hides_an_order_briefly_still_delivers_it() {
+    let net = net().await;
+    let (mut r2, tamper) = a_reader_missing_order_zero(&net).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tamper.hidden.lock().unwrap().clear();
+    let (first, second) = (delivery(&mut r2).await, delivery(&mut r2).await);
+    assert_eq!((first.message.sequence, payloads(&first)), (0, vec!["hidden".to_string()]));
+    assert_eq!((second.message.sequence, payloads(&second)), (1, vec!["seen".to_string()]));
+}
+
+/// The RPC does not define the order within a slot, so a listing may put an order below `next`
+/// above one at `next` in the same slot. The proxy moves order 0 to the top of its slot, and a
+/// reader resumed after `initialize` with `next` at 1 must still deliver order 1.
+///
+/// **The proxy reorders what the reader sees, not what `until` cuts**, which follows Agave's own
+/// order. So this test pins the delivery, and it cannot tell the paging stop's two forms apart:
+/// row C13 stays green, and accepted gap 6 carries why.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_slot_listed_out_of_counter_order_still_delivers_every_order() {
+    let net = net().await;
+    let mut live = reading(&net, "p2", &net.p2, Start::Live).await;
+    let (o1, o2) = (orderer(&net, "p1", &net.p1).await, orderer(&net, "p2", &net.p2).await);
+    let (a, b) = tokio::join!(o1.submit("p1".into(), vec![to(&["p2"], "a")]), o2.submit("p2".into(), vec![to(&["p2"], "b")]));
+    let mut got = [a.unwrap(), b.unwrap()];
+    got.sort();
+    assert_eq!(got, [0, 1]);
+    let seen = [delivery(&mut live).await, delivery(&mut live).await];
+    let slots = slots(&seen).await;
+    assert_eq!(slots[0], slots[1], "the two orders landed in slots {slots:?}, so this run measured nothing");
+    let initialize = history(&net).await.last().unwrap().parse().unwrap();
+    let tamper = Arc::new(Tamper { lead: Mutex::new(seen[0].cursor.clone()), ..Tamper::default() });
+    let mut config = config(&net, "p2", &net.p2, &net.relay_url);
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper).await;
+    let mut resumed = reader::read(config, Start::After { next: 1, signature: initialize }).await.unwrap();
+    assert_eq!(delivery(&mut resumed).await, seen[1]);
+}
+
+/// A transaction naming the counter that the RPC cannot return as one of ours is not an order, on
+/// every read. The reader skips it rather than retrying until the fetch timeout stops every node.
+/// The proxy makes one stranger's transaction undecodable and answers -32015 for another.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_transaction_the_rpc_cannot_return_as_an_order_is_skipped() {
+    let net = net().await;
+    let (garbled, unsupported) = (transfer_naming_the_counter(&net).await, transfer_naming_the_counter(&net).await);
+    let initialize = history(&net).await.last().unwrap().parse().unwrap();
+    let tamper = Arc::new(Tamper { garbled: Mutex::new(vec![garbled.to_string()]),
+        unsupported: Mutex::new(vec![unsupported.to_string()]), ..Tamper::default() });
+    let mut config = config(&net, "p2", &net.p2, &net.relay_url);
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper).await;
+    let mut r2 = reader::read(config, Start::After { next: 0, signature: initialize }).await.unwrap();
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "first")]).await.unwrap(), 0);
+    let first = delivery(&mut r2).await;
+    assert_eq!((first.message.sequence, payloads(&first)), (0, vec!["first".to_string()]));
+}
+
+/// An RPC outage shorter than the fetch timeout skips nothing. The order ordered during it is
+/// delivered once the chain answers again.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_chain_outage_shorter_than_the_fetch_timeout_skips_nothing() {
+    let net = net().await;
+    let tamper = Arc::new(Tamper::default());
+    let mut config = config(&net, "p2", &net.p2, &net.relay_url);
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper.clone()).await;
+    let mut r2 = reader::read(config, Start::Live).await.unwrap();
+    tamper.down.store(true, Ordering::SeqCst);
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "during")]).await.unwrap(), 0);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let refused = tamper.listings.load(Ordering::SeqCst);
+    tamper.down.store(false, Ordering::SeqCst);
+    assert!(refused >= 2, "the proxy refused {refused} listings, so the outage was not seen");
+    let first = delivery(&mut r2).await;
+    assert_eq!((first.message.sequence, payloads(&first)), (0, vec!["during".to_string()]));
 }
 ```
 
 - [ ] **Run them, watch them pass.** No Docker group and no other validator may run.
   `cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-chain --test chain_reader -- --ignored --nocapture`
-  Expected: `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`. Read two
+  Expected: `test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`. Read two
   `MEASURED` lines. The shared-slot test prints six slots, and at least two must be equal, or the
-  test fails and says it measured nothing. The poll test prints a page count between 5 and 11. Then
+  test fails and says it measured nothing; the out-of-order-slot test fails the same way if its two
+  orders land in different slots. The poll test prints a page count between 5 and 11. Then
   `pgrep -fl solana-test-validator` prints nothing within three seconds.
 
 - [ ] **Fail each by sabotage.** Rows R1 to R11 run the `reader_offline` command, and rows C1 to C20
   the `chain_reader` one. **Each C row's reading was measured at the end of Task 4**, over all
-  twenty-three validator tests, so a row naming an adversarial test reddens it only from Task 4 on.
+  thirty-one validator tests, so a row naming an adversarial test reddens it only from Task 4 on.
+  **At Task 3, skip rows C5, C6, C8, C9, C19, C29, C30, C31 and C32**: every test on their red lines
+  arrives in Task 4, which reruns them. Rows C1+C2, C17 and C33 read red at Task 3 on the tests Task 3
+  has.
 
 **R1, a failed transaction parses.** In `crates/altcanton-chain/src/reader.rs`. Red: `reader_offline.rs` — `a_failed_order_is_not_an_order`.
 
@@ -2376,11 +2633,7 @@ Replace:
     if failed { return None; }
 ```
 
-with:
-
-```rust
-<nothing: delete those lines>
-```
+with nothing: delete those lines.
 
 **R2, any program's instruction parses.** In `crates/altcanton-chain/src/reader.rs`. Red: `reader_offline.rs` — `the_same_bytes_sent_to_another_program_are_not_an_order`.
 
@@ -2405,11 +2658,7 @@ Replace:
             && ix.data.len() == 40
 ```
 
-with:
-
-```rust
-<nothing: delete those lines>
-```
+with nothing: delete those lines.
 
 **R4, any discriminator parses.** In `crates/altcanton-chain/src/reader.rs`. Red: `reader_offline.rs` — `another_instruction_of_the_ordering_program_is_not_an_order`.
 
@@ -2420,11 +2669,7 @@ Replace:
             && ix.data[..8] == discriminator("order")
 ```
 
-with:
-
-```rust
-<nothing: delete those lines>
-```
+with nothing: delete those lines.
 
 **R5, any counter parses.** In `crates/altcanton-chain/src/reader.rs`. Red: `reader_offline.rs` — `an_order_against_another_counter_is_not_an_order`.
 
@@ -2531,6 +2776,34 @@ with:
                         Some(ReadError::Unreadable { last })
 ```
 
+**R12, the payer is taken for the submitter.** In `crates/altcanton-chain/src/reader.rs`. Red: `reader_offline.rs` — `an_order_paid_for_by_another_signer_is_attributed_to_its_submitter`.
+
+Replace:
+
+```rust
+submitter: *keys.get(submitter_index)?,
+```
+
+with:
+
+```rust
+submitter: *keys.first()?,
+```
+
+**R13, a relay URI that does not parse reads as an unreachable chain.** In `crates/altcanton-chain/src/reader.rs`. Red: `reader_offline.rs` — `a_relay_uri_that_does_not_parse_is_refused`.
+
+Replace:
+
+```rust
+.map_err(|e| ReadError::Config(format!("--relay {}: {e}", config.relay_uri)))?
+```
+
+with:
+
+```rust
+.map_err(|e| ReadError::Unreadable { last: e.to_string() })?
+```
+
 
 **C1, the history is listed at confirmed.** In `crates/altcanton-chain/src/reader.rs`. **Green, a named accept below.**
 
@@ -2564,7 +2837,7 @@ with:
             max_supported_transaction_version
 ```
 
-**C1+C2, both the listing and the read at confirmed.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`.
+**C1+C2, both the listing and the read at confirmed.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_nobody_listens_at_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`.
 
 Replace:
 
@@ -2664,23 +2937,21 @@ with:
                 _ = std::future::ready(()) => {}
 ```
 
-**C8, a fetch never retries.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`.
+**C8, a fetch never retries.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_nobody_listens_at_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`.
 
 Replace:
 
 ```rust
-            if Instant::now() + self.config.poll_interval >= deadline {
-                return Err(unserved(last));
+Ok(Err(status)) => last = status.to_string(),
 ```
 
 with:
 
 ```rust
-            if true {
-                return Err(unserved(last));
+Ok(Err(status)) => return Err(unserved(status.to_string())),
 ```
 
-**C9, a fetch has no deadline.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal`.
+**C9, a fetch has no deadline.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_nobody_listens_at_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal`.
 
 Replace:
 
@@ -2694,7 +2965,7 @@ with:
 match Ok::<_, ()>(self.relay.clone().fetch(request.clone()).await) {
 ```
 
-**C10, a delivery carries no cursor.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_delivers_every_order_in_counter_order`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`.
+**C10, a delivery carries no cursor.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_delivers_every_order_in_counter_order`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`.
 
 Replace:
 
@@ -2708,7 +2979,7 @@ with:
 cursor: None,
 ```
 
-**C11, a pass is not sorted.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`.
+**C11, a pass is not sorted.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_history_that_hides_an_order_briefly_still_delivers_it`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`.
 
 Replace:
 
@@ -2716,13 +2987,9 @@ Replace:
         orders.sort_by_key(|(o, _)| o.sequence);
 ```
 
-with:
+with nothing: delete those lines.
 
-```rust
-<nothing: delete those lines>
-```
-
-**C12, a live start begins at 0.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_starts_at_the_counter_and_skips_what_came_before`.
+**C12, a live start begins at 0.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_starts_at_the_counter_and_skips_what_came_before`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`.
 
 Replace:
 
@@ -2736,18 +3003,19 @@ with:
 Start::Live => { let _ = reader.counter_now().await?; 0 }
 ```
 
-**C13, paging does not stop below `next`.** In `crates/altcanton-chain/src/reader.rs`. **Green, a named accept below.**
+**C13, paging stops at the first order below `next`, not at an older slot.** In `crates/altcanton-chain/src/reader.rs`. **Green, a named accept below.**
 
 Replace:
 
 ```rust
-if order.sequence < next { break 'pages; }
+                        stop_below.get_or_insert(entry.slot);
+                        continue;
 ```
 
 with:
 
 ```rust
-if order.sequence < next { continue; }
+                        break 'pages;
 ```
 
 **C14, the cursor never advances past a pass.** In `crates/altcanton-chain/src/reader.rs`. **Green, a named accept below.**
@@ -2758,11 +3026,7 @@ Replace:
                 if pass.newest.is_some() { *cursor = pass.newest; }
 ```
 
-with:
-
-```rust
-<nothing: delete those lines>
-```
+with nothing: delete those lines.
 
 **C15, a gap never stops the reader.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_history_that_hides_an_order_stops_the_reader_with_a_gap`.
 
@@ -2794,7 +3058,7 @@ with:
 let _ = tx.send(Ok(delivery)).await;
 ```
 
-**C17, the counter is read at the wrong offset.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_drops_an_envelope_stops_the_reader`, `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_relay_that_claims_nothing_was_addressed_here_stops_the_reader`, `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_live_reader_starts_at_the_counter_and_skips_what_came_before`, `a_failed_order_in_the_history_is_skipped`, `a_live_reader_delivers_every_order_in_counter_order`, `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal`, `a_relay_that_serves_another_batch_stops_the_reader`, `a_relay_that_tampers_with_a_payload_stops_the_reader`, `an_honest_adversary_is_believed`, `a_relay_that_withholds_the_broadcast_leaf_stops_the_reader`, `an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_reader`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`, `an_order_by_a_key_no_member_holds_is_delivered_empty_under_that_key`, `a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`.
+**C17, the counter is read at the wrong offset.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_nobody_listens_at_stops_the_reader_at_the_fetch_timeout`, `a_chain_outage_shorter_than_the_fetch_timeout_skips_nothing`, `a_failed_order_in_the_history_is_skipped`, `a_live_reader_starts_at_the_counter_and_skips_what_came_before`, `a_live_reader_delivers_every_order_in_counter_order`, `a_relay_that_claims_nothing_was_addressed_here_stops_the_reader`, `a_relay_that_drops_an_envelope_stops_the_reader`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `a_relay_that_tampers_with_a_payload_stops_the_reader`, `a_relay_that_serves_another_batch_stops_the_reader`, `a_relay_that_withholds_the_broadcast_leaf_stops_the_reader`, `a_relay_that_withholds_this_nodes_leaf_stops_the_reader`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_reader`, `a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped`, `an_honest_adversary_is_believed`, `an_order_by_a_key_no_member_holds_is_delivered_empty_under_that_key`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`.
 
 Replace:
 
@@ -2822,7 +3086,7 @@ with:
 Ok(true) => None,
 ```
 
-**C19, a call cut off at the deadline replaces the relay's last answer.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal`.
+**C19, a call cut off at the deadline replaces the relay's last answer.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal`.
 
 Replace:
 
@@ -2844,10 +3108,197 @@ Replace:
                 _ = tx.closed() => return,
 ```
 
+with nothing: delete those lines.
+
+**C21, paging never stops at an older slot.** In `crates/altcanton-chain/src/reader.rs`. **Green, a named accept below.**
+
+Replace:
+
+```rust
+                if stop_below.is_some_and(|slot| entry.slot < slot) { break 'pages; }
+```
+
+with nothing: delete those lines.
+
+**C22, a transaction that does not decode is retried.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_transaction_the_rpc_cannot_return_as_an_order_is_skipped`.
+
+Replace:
+
+```rust
+"a transaction naming the counter does not decode; skipping it");
+            return Ok(None);
+```
+
 with:
 
 ```rust
-<nothing: delete those lines>
+"a transaction naming the counter does not decode; skipping it");
+            return Err(Fault::Retry("does not decode".into()));
+```
+
+**C23, error -32015 is retried.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_transaction_the_rpc_cannot_return_as_an_order_is_skipped`.
+
+Replace:
+
+```rust
+"a transaction naming the counter has a version this reader does not read; skipping it");
+                return Ok(None);
+```
+
+with:
+
+```rust
+"a transaction naming the counter has a version this reader does not read; skipping it");
+                return Err(Fault::Retry(e.to_string()));
+```
+
+**C24, a counter that does not exist is retried.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_started_before_initialize_reads_from_zero`.
+
+Replace:
+
+```rust
+None => return Ok(0),
+```
+
+with:
+
+```rust
+None => "the counter does not exist".to_string(),
+```
+
+**C25, a gap stops the reader at once.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_history_that_hides_an_order_stops_the_reader_with_a_gap`, `a_history_that_hides_an_order_briefly_still_delivers_it`.
+
+Replace:
+
+```rust
+                if since.elapsed() >= self.config.fetch_timeout {
+                    return Err(Fault::Stop(ReadError::Gap
+```
+
+with:
+
+```rust
+                if true {
+                    return Err(Fault::Stop(ReadError::Gap
+```
+
+**C26, a gap advances the cursor anyway.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `a_history_that_hides_an_order_stops_the_reader_with_a_gap`, `a_history_that_hides_an_order_briefly_still_delivers_it`.
+
+Replace:
+
+```rust
+            None => {
+                *gap_since = None;
+                if pass.newest.is_some() { *cursor = pass.newest; }
+            }
+        }
+```
+
+with:
+
+```rust
+            None => { *gap_since = None; }
+        }
+        if pass.newest.is_some() { *cursor = pass.newest; }
+```
+
+**C27, a healed gap keeps its clock.** In `crates/altcanton-chain/src/reader.rs`. **Green, a named accept below.**
+
+Replace:
+
+```rust
+                *gap_since = None;
+```
+
+with nothing: delete those lines.
+
+**C28, a chain outage stops the reader at once.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_chain_outage_shorter_than_the_fetch_timeout_skips_nothing`.
+
+Replace:
+
+```rust
+                    if since.elapsed() >= self.config.fetch_timeout {
+                        Some(ReadError::Unreadable { last })
+```
+
+with:
+
+```rust
+                    if true {
+                        Some(ReadError::Unreadable { last })
+```
+
+**C29, the fetch deadline is four timeouts.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`, `a_relay_nobody_listens_at_stops_the_reader_at_the_fetch_timeout`, `a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout`.
+
+Replace:
+
+```rust
+let deadline = Instant::now() + self.config.fetch_timeout;
+        let unserved
+```
+
+with:
+
+```rust
+let deadline = Instant::now() + 4 * self.config.fetch_timeout;
+        let unserved
+```
+
+**C30, no pause between fetch retries.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout`.
+
+Replace:
+
+```rust
+                "fetching an ordered batch failed; retrying");
+            tokio::time::sleep(self.config.poll_interval).await;
+```
+
+with:
+
+```rust
+                "fetching an ordered batch failed; retrying");
+```
+
+**C31, a lie names no relay.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_claims_nothing_was_addressed_here_stops_the_reader`, `a_relay_that_drops_an_envelope_stops_the_reader`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `a_relay_that_serves_another_batch_stops_the_reader`, `a_relay_that_tampers_with_a_payload_stops_the_reader`, `a_relay_that_withholds_this_nodes_leaf_stops_the_reader`, `a_relay_that_withholds_the_broadcast_leaf_stops_the_reader`.
+
+Replace:
+
+```rust
+relay: self.config.relay_uri.clone(), sequence: order.sequence, root: order.root, reason }
+```
+
+with:
+
+```rust
+relay: String::new(), sequence: order.sequence, root: order.root, reason }
+```
+
+**C32, a missing own leaf reads as an empty one.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_withholds_this_nodes_leaf_stops_the_reader`.
+
+Replace:
+
+```rust
+let own = response.own.ok_or("the relay served no leaf for this node")?;
+```
+
+with:
+
+```rust
+let own = response.own.unwrap_or_default();
+```
+
+**C33, a malformed salt is replaced before the proof.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_started_before_initialize_reads_from_zero`, `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_chain_outage_shorter_than_the_fetch_timeout_skips_nothing`, `a_failed_order_in_the_history_is_skipped`, `a_live_reader_starts_at_the_counter_and_skips_what_came_before`, `a_history_that_hides_an_order_briefly_still_delivers_it`, `a_live_reader_delivers_every_order_in_counter_order`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_reader`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `an_honest_adversary_is_believed`, `a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped`, `a_transaction_the_rpc_cannot_return_as_an_order_is_skipped`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`, `an_order_by_a_key_no_member_holds_is_delivered_empty_under_that_key`.
+
+Replace:
+
+```rust
+let own = relay::leaf_from_wire(own).map_err(|e| e.to_string())?;
+```
+
+with:
+
+```rust
+let own = relay::leaf_from_wire(altcanton_proto::relay_proto::Leaf { salt: vec![0; 32], ..own }).map_err(|e| e.to_string())?;
 ```
 
 
@@ -2872,7 +3323,7 @@ cargo test -p altcanton-chain --test solana_orderer --test chain_reader -- --ign
   with:
 
 ```markdown
-**The group runs two binaries, each with its own validator, one after the other.**
+**The sixth group runs two binaries, each with its own validator, one after the other.**
 `solana_orderer.rs` tests the submitter and `chain_reader.rs` the reader.
 
 **The validator group's tests are `#[ignore]`d**, so the workspace group compiles them and runs
@@ -2893,7 +3344,7 @@ cargo test -p altcanton-chain --test solana_orderer --test chain_reader -- --ign
   `- The Solana submitter (`, add:
 
 ```markdown
-- The chain reader (`altcanton-chain`, `altcanton-participant`, `altcanton-view`, `altcanton-validation`). `reader::read` pages the ordering program's counter history at finalized and parses each transaction itself. For each order it fetches the node's own leaf and the broadcast leaf from the relay, and proves both against the ordered root. It yields `Delivery` values, each a `SequencedMessage` beside the signature that ordered it. Any fault ends the stream with one `ReadError`: a relay that lies or does not serve, a chain that cannot be read, a gap, or a reset ledger. `apply_stream` now drains any stream of deliveries, and the participant's store writes each signature beside its watermark. `Batch::from_leaves` builds a batch from leaves chosen by hand, which is what a colluding submitter orders.
+- The chain reader (`altcanton-chain`, `altcanton-participant`, `altcanton-view`). `reader::read` pages the ordering program's counter history at finalized and parses each transaction itself. For each order it fetches the node's own leaf and the broadcast leaf from the relay, and proves both against the ordered root. It yields `Delivery` values, each a `SequencedMessage` beside the signature that ordered it. Any fault ends the stream with one `ReadError`: a relay that lies or does not serve, a chain that cannot be read, a gap, or a reset ledger. `apply_stream` now drains any stream of deliveries, and the participant's store writes each signature beside its watermark.
 ```
 
 - [ ] **Run the compile gate and the lint gate.**
@@ -2911,7 +3362,8 @@ git -C /Users/gyorgybalazsi/alt-canton commit -m "Add the chain reader: finalize
 **Files:**
 - Modify: `crates/altcanton-validation/src/batch.rs` — `Batch::new` splits into itself and
   `Batch::from_leaves`, and one unit test
-- Test: `crates/altcanton-chain/tests/chain_reader.rs` — the `use` block replaced, eleven tests appended
+- Modify: `CHANGELOG.md` — one sentence appended to Task 3's line
+- Test: `crates/altcanton-chain/tests/chain_reader.rs` — the `use` block replaced, fourteen tests appended
 
 **Interfaces:**
 - Consumes, from Task 3: `reader::{read, ReaderConfig, Start, ReadError}` and the test helpers
@@ -2981,7 +3433,7 @@ because the relay signs its receipt.
 ```
 
 - [ ] **Run it.** `cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-validation --lib batch`
-  Expected: every `batch::tests` test passes, 29 of them.
+  Expected: every `batch::tests` test passes, 28 of them: 27 before, and this one.
 
 - [ ] **Replace the test file's `use` block.** In `crates/altcanton-chain/tests/chain_reader.rs`,
   replace every line from `use altcanton_chain::reader::{self, ReadError, ReaderConfig, Start};` to
@@ -3042,6 +3494,10 @@ enum Attack {
     Silent,
     /// Answers `NotFound` once, then never answers.
     RefuseThenSilent,
+    /// Serves the broadcast leaf and withholds this node's own.
+    WithholdOwn,
+    /// Serves this node's leaf with a salt one byte short.
+    ShortSalt,
 }
 
 /// An adversarial relay, in the way `adversarial-guests/` supplies adversarial guests. `Store`
@@ -3053,6 +3509,7 @@ struct Adversary {
     batches: Arc<Mutex<HashMap<[u8; 32], Batch>>>,
     attack: Attack,
     refused: AtomicBool,
+    fetches: Arc<AtomicUsize>,
 }
 
 #[tonic::async_trait]
@@ -3067,6 +3524,7 @@ impl Relay for Adversary {
     }
 
     async fn fetch(&self, request: tonic::Request<FetchRequest>) -> Result<tonic::Response<FetchResponse>, tonic::Status> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
         let request = request.into_inner();
         let root = relay::hash_of(&request.root).unwrap();
         match self.attack {
@@ -3094,22 +3552,45 @@ impl Relay for Adversary {
             Attack::WithholdBroadcast => None,
             _ => Some(relay::leaf_to_wire(&broadcast)),
         };
-        Ok(tonic::Response::new(FetchResponse { own: Some(relay::leaf_to_wire(&own)), broadcast }))
+        let mut own = relay::leaf_to_wire(&own);
+        if let Attack::ShortSalt = self.attack { own.salt.pop(); }
+        let own = match self.attack {
+            Attack::WithholdOwn => None,
+            _ => Some(own),
+        };
+        Ok(tonic::Response::new(FetchResponse { own, broadcast }))
     }
 }
 
-async fn adversary(net: &Net, attack: Attack) -> (String, Arc<Mutex<HashMap<[u8; 32], Batch>>>) {
-    let batches = Arc::new(Mutex::new(HashMap::new()));
+/// The adversary's address, the batches it serves from, and how many fetches it has answered.
+struct Served {
+    url: String,
+    batches: Arc<Mutex<HashMap<[u8; 32], Batch>>>,
+    fetches: Arc<AtomicUsize>,
+}
+
+async fn adversary(net: &Net, attack: Attack) -> Served {
+    let (batches, fetches) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicUsize::new(0)));
     let url = serve(Adversary { honest: RelayService::new(net.relay.clone(), net.keys.clone(), net.dir.clone()),
-        members: net.keys.members(), batches: batches.clone(), attack, refused: AtomicBool::new(false) }).await;
-    (url, batches)
+        members: net.keys.members(), batches: batches.clone(), attack, refused: AtomicBool::new(false),
+        fetches: fetches.clone() }).await;
+    Served { url, batches, fetches }
+}
+
+/// What an attack did to `p2`'s reader.
+struct Attacked {
+    err: ReadError,
+    /// From the submit's return to the reader's stop.
+    waited: Duration,
+    fetches: usize,
 }
 
 /// `p1` orders one batch through the adversary: an envelope to `p2` and a broadcast, so both of
-/// `p2`'s leaves hold something to tamper with. `p2` then reads through the adversary.
-async fn attacked(attack: Attack) -> (Net, ReadError, Duration) {
+/// `p2`'s leaves hold something to tamper with. `p2` then reads through the adversary. Every stop
+/// the relay causes names the relay, and the sequence it stopped at.
+async fn attacked(attack: Attack) -> Attacked {
     let net = net().await;
-    let (url, batches) = adversary(&net, attack).await;
+    let Served { url, batches, fetches } = adversary(&net, attack).await;
     // A batch that was stored and never ordered, for `AnotherBatch` to serve. Its envelopes have
     // the ordered batch's shape, so only the root tells them apart.
     let members = net.keys.members();
@@ -3127,14 +3608,21 @@ async fn attacked(attack: Attack) -> (Net, ReadError, Duration) {
     let err = item(&mut r2).await.unwrap_err();
     let waited = submitted.elapsed();
     assert!(r2.next().await.is_none(), "a stop ends the stream");
-    assert!(matches!(&err, ReadError::Lied { sequence: s, .. } | ReadError::Unserved { sequence: s, .. } if *s == sequence),
-        "{err}");
-    (net, err, waited)
+    assert!(matches!(&err, ReadError::Lied { sequence: s, relay, .. } | ReadError::Unserved { sequence: s, relay, .. }
+        if *s == sequence && *relay == url), "{err}");
+    Attacked { err, waited, fetches: fetches.load(Ordering::SeqCst) }
 }
 
 /// The reader starts its fetch timeout when it first asks, which can be a poll before the submit
 /// sees its own order final. A second is far more than that, and far less than the timeout.
 const FETCH_TIMEOUT_AFTER_SUBMIT: Duration = Duration::from_secs(4);
+
+/// A stop "at the fetch timeout" comes after `FETCH_TIMEOUT_AFTER_SUBMIT` and before three seconds
+/// past the timeout, which allows for a loaded machine.
+fn at_the_fetch_timeout(waited: Duration) {
+    assert!(waited >= FETCH_TIMEOUT_AFTER_SUBMIT && waited < FETCH_TIMEOUT + Duration::from_secs(3),
+        "stopped {waited:?} after the order finalized");
+}
 
 fn lied(err: &ReadError, expected: &str) {
     assert!(matches!(err, ReadError::Lied { reason, .. } if reason.contains(expected)), "{err}");
@@ -3144,7 +3632,7 @@ fn lied(err: &ReadError, expected: &str) {
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn an_honest_adversary_is_believed() {
     let net = net().await;
-    let (url, _) = adversary(&net, Attack::None).await;
+    let Served { url, batches, .. } = adversary(&net, Attack::None).await;
     let mut config = config(&net, "p2", &net.p2, &url);
     config.rpc_url = validator().await.rpc_url.clone();
     let mut r2 = reader::read(config, Start::Live).await.unwrap();
@@ -3153,42 +3641,52 @@ async fn an_honest_adversary_is_believed() {
         solana_client::nonblocking::rpc_client::RpcClient::new(validator().await.rpc_url.clone()), TIMING).unwrap();
     o1.submit("p1".into(), vec![to(&["p2"], "to p2"), all("to all")]).await.unwrap();
     assert_eq!(payloads(&delivery(&mut r2).await), vec!["to p2", "to all"]);
+    // A measurement, not an assertion: the design's decision 4 asks for one fetch timed against a
+    // validator, as the input to `--fetch-timeout-ms`, which 3.3 sets. The honest relay shares the
+    // adversary's batch directory, so it reads this batch from disk and rebuilds its tree.
+    let root = Hash(*batches.lock().unwrap().keys().next().unwrap());
+    let request = FetchRequest { root: root.0.to_vec(), member: "p2".into(),
+        signature: net.p2.sign_message(&relay::fetch_message(&root, "p2")).as_ref().to_vec() };
+    let mut honest = RelayClient::connect(net.relay_url.clone()).await.unwrap();
+    let started = std::time::Instant::now();
+    honest.fetch(request).await.unwrap();
+    eprintln!("MEASURED one Fetch from the honest relay, reading its batch from disk: {:?}", started.elapsed());
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_tampers_with_a_payload_stops_the_reader() {
-    lied(&attacked(Attack::TamperPayload).await.1, "this node's leaf: the proof does not hash to the ordered root");
+    lied(&attacked(Attack::TamperPayload).await.err, "this node's leaf: the proof does not hash to the ordered root");
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_drops_an_envelope_stops_the_reader() {
-    lied(&attacked(Attack::DropEnvelope).await.1, "this node's leaf: the proof does not hash to the ordered root");
+    lied(&attacked(Attack::DropEnvelope).await.err, "this node's leaf: the proof does not hash to the ordered root");
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_claims_nothing_was_addressed_here_stops_the_reader() {
-    lied(&attacked(Attack::EmptyLeaf).await.1, "this node's leaf: the proof does not hash to the ordered root");
+    lied(&attacked(Attack::EmptyLeaf).await.err, "this node's leaf: the proof does not hash to the ordered root");
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_serves_another_batch_stops_the_reader() {
-    lied(&attacked(Attack::AnotherBatch).await.1, "this node's leaf: the proof does not hash to the ordered root");
+    lied(&attacked(Attack::AnotherBatch).await.err, "this node's leaf: the proof does not hash to the ordered root");
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_withholds_the_broadcast_leaf_stops_the_reader() {
-    lied(&attacked(Attack::WithholdBroadcast).await.1, "the relay served no broadcast leaf");
+    lied(&attacked(Attack::WithholdBroadcast).await.err, "the relay served no broadcast leaf");
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_empties_the_broadcast_leaf_stops_the_reader() {
-    lied(&attacked(Attack::EmptyBroadcast).await.1, "the broadcast leaf: the proof does not hash to the ordered root");
+    lied(&attacked(Attack::EmptyBroadcast).await.err, "the broadcast leaf: the proof does not hash to the ordered root");
 }
 
 /// The relay signed a receipt for the root, so a batch it will not serve is its fault. The reader
@@ -3196,17 +3694,21 @@ async fn a_relay_that_empties_the_broadcast_leaf_stops_the_reader() {
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_answers_not_found_stops_the_reader_at_the_fetch_timeout() {
-    let (_net, err, waited) = attacked(Attack::NotFound).await;
+    let Attacked { err, waited, fetches } = attacked(Attack::NotFound).await;
     assert!(matches!(&err, ReadError::Unserved { last, .. } if last.contains("withheld")), "{err}");
-    assert!(waited >= FETCH_TIMEOUT_AFTER_SUBMIT, "stopped {waited:?} after the order finalized");
+    at_the_fetch_timeout(waited);
+    // One fetch per poll interval: more means no pause between retries, one means no retry.
+    let most = (FETCH_TIMEOUT.as_millis() / POLL.as_millis()) as usize + 2;
+    assert!((2..=most).contains(&fetches), "{fetches} fetches in one fetch timeout");
 }
 
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout() {
-    let (_net, err, waited) = attacked(Attack::Silent).await;
+    let Attacked { err, waited, fetches } = attacked(Attack::Silent).await;
     assert!(matches!(&err, ReadError::Unserved { last, .. } if last == "the relay did not answer"), "{err}");
-    assert!(waited >= FETCH_TIMEOUT_AFTER_SUBMIT, "stopped {waited:?} after the order finalized");
+    at_the_fetch_timeout(waited);
+    assert_eq!(fetches, 1, "the one call that never answers is the only one");
 }
 
 /// The relay's refusal is what the error names, even when the fetch timeout cuts off a later call
@@ -3214,8 +3716,41 @@ async fn a_relay_that_never_answers_stops_the_reader_at_the_fetch_timeout() {
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal() {
-    let (_net, err, _) = attacked(Attack::RefuseThenSilent).await;
+    let Attacked { err, .. } = attacked(Attack::RefuseThenSilent).await;
     assert!(matches!(&err, ReadError::Unserved { last, .. } if last.contains("withheld")), "{err}");
+}
+
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_that_withholds_this_nodes_leaf_stops_the_reader() {
+    lied(&attacked(Attack::WithholdOwn).await.err, "the relay served no leaf for this node");
+}
+
+/// A leaf that does not decode is the relay's lie too, reported before any proof runs.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_that_serves_a_malformed_leaf_stops_the_reader() {
+    lied(&attacked(Attack::ShortSalt).await.err, "a salt must be 32 bytes, and one was 31");
+}
+
+/// A relay nobody listens at does not serve either. The reader retries to the fetch timeout, then
+/// stops naming it. The order goes through the honest relay, which then goes quiet for this reader.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_nobody_listens_at_stops_the_reader_at_the_fetch_timeout() {
+    let net = net().await;
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nowhere = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let mut config = config(&net, "p2", &net.p2, &nowhere);
+    config.rpc_url = validator().await.rpc_url.clone();
+    let mut r2 = reader::read(config, Start::Live).await.unwrap();
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "x")]).await.unwrap(), 0);
+    let submitted = std::time::Instant::now();
+    let err = item(&mut r2).await.unwrap_err();
+    at_the_fetch_timeout(submitted.elapsed());
+    assert!(matches!(&err, ReadError::Unserved { relay, sequence: 0, .. } if *relay == nowhere), "{err}");
 }
 
 /// `verify` checks one leaf at a time, so only `interleave` can see an envelope counting more
@@ -3225,7 +3760,7 @@ async fn a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal() 
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_reader() {
     let net = net().await;
-    let (url, batches) = adversary(&net, Attack::None).await;
+    let Served { url, batches, .. } = adversary(&net, Attack::None).await;
     let mut config = config(&net, "p2", &net.p2, &url);
     config.rpc_url = validator().await.rpc_url.clone();
     let mut r2 = reader::read(config, Start::Live).await.unwrap();
@@ -3247,11 +3782,12 @@ async fn an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_rea
 
 - [ ] **Run them, watch them pass.** Nothing else heavy may run.
   `cargo test --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml -p altcanton-chain --test chain_reader -- --ignored --nocapture`
-  Expected: `test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, in about
-  30 s. Then `pgrep -fl solana-test-validator` prints nothing within three seconds.
+  Expected: `test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, in about
+  40 s. Read a third `MEASURED` line: one `Fetch` from the honest relay, reading its batch from disk. Then `pgrep -fl solana-test-validator` prints nothing within three seconds.
 
-- [ ] **Fail each by sabotage.** Row B1 runs the `batch` command above. Then rerun every C row in
-  Task 3 whose red line names a test this task adds, and read the same red.
+- [ ] **Fail each by sabotage.** Row B1 runs the `batch` command above. Then run rows C5, C6, C8, C9,
+  C19, C29, C30, C31 and C32 from Task 3, which Task 3 skipped, and rerun C1+C2, C17 and C33: each
+  now reads the red line Task 3 gives it.
 
 **B1, `from_leaves` does not count its leaves.** In `crates/altcanton-validation/src/batch.rs`. Red: `batch.rs` — `batch::tests::a_batch_from_leaves_checks_their_number_and_matches_new`.
 
@@ -3263,16 +3799,20 @@ Replace:
         }
 ```
 
-with:
+with nothing: delete those lines.
 
-```rust
-<nothing: delete those lines>
+
+- [ ] **Extend the CHANGELOG entry.** Task 3's line begins `- The chain reader (`. Change its crate
+  list to `(`altcanton-chain`, `altcanton-participant`, `altcanton-view`, `altcanton-validation`)`, and
+  append this sentence to the end of the line:
+
+```markdown
+`Batch::from_leaves` builds a batch from leaves chosen by hand, which is what a colluding submitter orders.
 ```
 
-
 - [ ] **Run all six groups, one at a time**, as `CLAUDE.md` gives them, with the sixth group's new
-  command. Expected counts: 643 (the workspace group, with 40 ignored), 106, 18, 33, 6, and 35 (12 in `solana_orderer`, 23 in
-  `chain_reader`), 841 in all. Check each log with
+  command. Expected counts: 644 (the workspace group, with 48 ignored), 106, 18, 33, 6, and 43 (12 in `solana_orderer`, 31 in
+  `chain_reader`), 850 in all. Check each log with
   `grep 'test result' <log> | grep -v '; 0 filtered out;'`, which must print nothing, and read
   `docker ps -q` before and after each Docker group.
 
@@ -3281,45 +3821,95 @@ with:
 - [ ] **Commit.**
 
 ```sh
-git -C /Users/gyorgybalazsi/alt-canton add /Users/gyorgybalazsi/alt-canton/crates/altcanton-validation/src/batch.rs /Users/gyorgybalazsi/alt-canton/crates/altcanton-chain/tests/chain_reader.rs
+git -C /Users/gyorgybalazsi/alt-canton add /Users/gyorgybalazsi/alt-canton/CHANGELOG.md /Users/gyorgybalazsi/alt-canton/crates/altcanton-validation/src/batch.rs /Users/gyorgybalazsi/alt-canton/crates/altcanton-chain/tests/chain_reader.rs
 git -C /Users/gyorgybalazsi/alt-canton commit -m "Attack the reader with a lying relay, and a colluding submitter" -m "<attribution lines>"
 ```
 
 ---
 ## Accepted gaps
 
-Each is the author's accept, and the pilot has not reviewed any of them. Each names the sabotage row
-that stays green, so a reader can check the claim.
+Each is the author's accept, and the pilot has not reviewed any of them. Where a sabotage row stays
+green, the accept names it, so a reader can check the claim.
 
 1. **Finality has two guards, and each alone is unpinned (C1, C2).** The reader lists the history at
    finalized and reads each transaction at finalized. Either one alone keeps a confirmed order out:
    a confirmed signature listed at confirmed fails its finalized read, and the pass retries. So
-   sabotaging one stays green, and sabotaging both reddens
-   `a_confirmed_order_is_not_delivered_before_it_is_finalized` (row C1+C2). The accept holds because
-   the failure each one masks is the safe one. Plan 3.1's `resolve` has the same shape at its
-   Finalized guard, and a cargo-mutants sweep on 2026-09-19 found it there too.
-2. **Paging stops at the first order below `next` for cost, not for correctness (C13).** Without the
-   stop, a live start pages the whole history, and every older order falls below `next` anyway.
-3. **The cursor advances after a pass for cost, not for correctness (C14).** Without it, every pass
-   lists everything after the start position again, and every order it already delivered falls
-   below `next`.
-4. **A success resets the unreadable clock, and no test injects two outages (C18).** Without the
-   reset, two short outages an hour apart would stop the reader as one long one.
+   sabotaging one stays green, and sabotaging both reddens the confirmed-order test (row C1+C2). The
+   accept holds because the failure each one masks is the safe one. Plan 3.1's `resolve` has the same
+   shape at its Finalized guard, and a cargo-mutants sweep on 2026-09-19 found it there too.
+2. **Stopping at an older slot bounds the cost, not the correctness (C21), and stopping at the entry
+   instead is not caught (C13).** Without any stop, a live start pages the whole history, and every
+   older order falls below `next` anyway. Stopping at the first entry below `next` misses an order
+   listed below it in the same slot for one pass, and the next pass lists it again through `until`,
+   which follows Agave's order. The reordering proxy changes what the reader sees and not what
+   `until` cuts, so no test here can separate the two stops; accept 6 carries the real dependence.
+3. **The cursor advances after a clean pass for cost, not for correctness (C14).** Without it, every
+   pass lists everything after the start position again, and every order it already delivered falls
+   below `next`. The guard `pass.newest.is_some()` is also cost: without it an empty pass sets the
+   cursor to `None`, and the next pass pages from the top.
+4. **A success resets the unreadable clock, and a healed gap resets the gap clock; no test injects
+   two faults (C18, C27).** Without the resets, two short faults far apart would stop the reader as
+   one long one.
 5. **A send to a consumer that is gone returns at once, and no test reaches that line (C16).** The
    `select!` on `tx.closed()` is what stops a reader whose stream was dropped, and row C20 pins it.
    The send's own check only saves the fetches left in the pass that was running.
+6. **A resume relies on Agave 4.2.2 listing a slot in counter order.** `until` cuts the listing at
+   the cursor's position within its slot. An order listed below the cursor in that slot would be cut
+   off, and the next order would then stop the reader with `Gap`: the reader never skips one. The
+   shared-slot test measures the order Agave uses, in each run, and `CLAUDE.md`'s new bullet records
+   it. Within one pass the slot-bound stop no longer depends on it, and every later pass's `until`
+   still does (decision 9, accept 2).
+7. **No test lists more than one page.** `PAGE` is 1000 and every test's history holds a handful of
+   entries, so the `before` cursor and the `page.len() < PAGE` stop are never exercised. A reader
+   more than 1000 transactions behind is 3.3's end-to-end run at the earliest.
+8. **The counter's too-short arm is unreachable.** The program's `Counter` account always holds 49
+   bytes, and the arm reports a counter that holds fewer.
+9. **`order_at`'s `failed` flag is pinned only offline** (decision 14). A failed order carries no
+   return data from the ordering program, so the validator test with a failed order passes whatever
+   flag `order_at` hands `parse_order`.
+10. **The unknown signer's one WARN is not captured by a test.** The design asks for one; the delivery
+    itself is pinned.
+11. **A wrong relay key idles instead of stopping** (decision 8). It reads as a counter not yet
+    created. 3.3's configuration is where a wrong key gets caught.
+12. **Row P3's first run met the known testcontainers flake.** It reddened
+    `a_stopped_apply_loop_aborts_the_request` with `PortNotExposed` on port 7687 inside `start_store`,
+    before that test's own code ran; the rerun reddened only the row's own test. The flake is this
+    repository's recorded container class, not this branch's. **Accepted by the pilot on 2026-09-19,
+    with no issue.**
 
 ## Left out of this branch, with a reason
 
 - **Issue #154, the expiry boundary in `resolve`.** A peer session filed it on 2026-09-19: no test
   pins `height > last_valid` against `>=`. It is the submitter's, which branch 3.1 built, and this
-  branch touches no submitter code. **The pilot decides whether it joins this branch.**
+  branch touches no submitter code. **The pilot left it out of this branch on 2026-09-19.**
 - **Issue #151, a member-list change strands every stored batch.** The reader meets it as `Fetch`
   answering `Internal` for every old root, which it retries and then reports as `Unserved`. The fix
   changes `relay.proto`, which 3.3 owns with `--member-keys`.
 - **Issue #152, a lost send costs a full expiry window.** The submitter's, unchanged here.
+- **`--fetch-timeout-ms`'s default.** One `Fetch` took 1.1 ms against this machine's honest relay
+  (the facts table). 3.3 owns the flag and chooses the value; 30 s stays the reader's constant.
 - **Two accepts the design already records** stand unchanged: a restart re-answers a transaction it
   was in the middle of, and a signed `Fetch` can be replayed by whoever can read the network.
+
+## Design sentences this branch changes, for 3.3's amendment
+
+3.3 owns the design amendment. These are the sentences this branch makes false or extends.
+
+- **The error table gains a row**: a later sequence finalized with an earlier one missing stops the
+  reader with `Gap` after the fetch timeout (decision 10).
+- **"`Relay.Fetch` answers NotFound, or the relay is unreachable"** becomes any refusal and any
+  silence (decision 12).
+- **"The RPC endpoint is unreachable | The reader retries in the same window"** holds, and the same
+  window now bounds a gap too (decision 11).
+- **"A transaction mentions the counter but fails the reader's parse | The reader ignores it"** now
+  covers a transaction the RPC cannot return at version 0 or that does not decode (decision 20).
+- **The parse's "the counter PDA among that instruction's accounts"** is pinned to the account at
+  index 1, which is where `Order`'s accounts put it.
+- **`batch::interleave`'s `BeyondBroadcasts` is a `ReadError::Lied`**, the stop plan two asked for.
+- **"`--poll-interval-ms 50` ... makes a slot 50 ms"**: a slot takes about 73 ms here, and the tests
+  keep 50 ms (decision 21).
+- **"Every test is watched failing before the code that makes it pass"**: here each is failed by
+  sabotage after its code (decision 22).
 
 ## What the sabotage run found
 
@@ -3330,30 +3920,45 @@ replaced the relay's last answer with the silence. The reader now keeps the rela
 `a_relay_that_refuses_and_then_goes_silent_is_reported_by_its_refusal` makes the race deterministic
 (row C19).
 
-**Two green rows became a code change and a test each.** The gap stop (C15) had no test, because an
-honest validator never hides an order. A proxy now hides order 0 from every listing, and
-`a_history_that_hides_an_order_stops_the_reader_with_a_gap` expects `Gap { expected: 0, found: 1 }`.
-The consumer check (C16) never fired for an idle reader, because an idle reader never sends: a
-reader whose stream was dropped paged the history for as long as the process lived. Its sleep now
-also waits on `tx.closed()`, and `a_reader_whose_stream_is_dropped_stops_paging` pins it (C20).
+**One green row became a test, and another green row's missed case became a new row.** The gap stop
+(C15) had no test, because an honest validator never hides an order; a proxy now hides order 0, and
+C15 reddens. Row C16, the send to a gone consumer, stays green (accept 5). Its missed case, an idle
+reader that never sends and so never noticed its consumer had gone, is now a code change, the
+`select!` on `tx.closed()`, and a test, row C20.
 
 **One weak test.** The NotFound and silent tests started their clocks before the network was set
 up, which took longer than the 5 s timeout, so row C8, "a fetch never retries", stayed green. Both
 now measure from the submit's return.
 
-**One flake, recorded rather than hidden.** Row P3's first run also reddened
-`a_stopped_apply_loop_aborts_the_request`, with `PortNotExposed` on port 7687 inside `start_store`,
-before the test's own code ran. Its rerun reddened only the row's own test.
+## What the review round changed
 
-## Verifying this plan
+**Four fresh-context lenses read the first revision** on 2026-09-19: spec coverage, source accuracy,
+test coverage, and a literal executor. None found a blocker. The executor replayed all four tasks
+from the text, and every compile gate exited 0 with no warning. Its final tree under `crates/` was
+byte-identical to the spike's. The source lens applied every replace step by script and found every
+anchor once.
 
-**Fresh-context lenses read this plan before anyone executes it**, as the `plan` skill requires and
-as plans 3.1 and two were read. Four are named here, so the pilot can add or drop one:
+**Three majors changed the reader:**
 
-1. **Spec coverage and undisposed silences**, against the design and the plans it amends.
-2. **Source accuracy and logical gaps**: every path, anchor and signature against the code at `main`.
-3. **Test coverage and the sabotage rows**: whether each red line can be reached, and each accept holds.
-4. **A literal executor** that replays the four tasks from this text in its own worktree and builds
-   each task's state.
+- **The paging stop depended on the order within a slot.** Three lenses found it. It now waits for
+  an older slot, and a proxy that reorders a slot pins the delivery. **Measured, the fix buys less
+  than the lenses thought**: the next pass's `until` depends on the same order, so row C13, the old
+  stop, stays green, and the dependence is accepted gap 6 (decision 9).
+- **A stranger's transaction could stop every node.** One that `getTransaction` refuses at version 0,
+  or that does not decode, was retried until the fetch timeout. Both now read as "not an order", and
+  a proxy that garbles one and refuses another pins it (decision 20, rows C22 and C23).
+- **The fetch loop checked its deadline twice.** The post-check is gone, and `timeout_at` is the one
+  guard (decision 12).
 
-Their findings, and what this plan changed for each, go in a section added when they return.
+**The rest tightened tests or added them**: a live start before `initialize` (C24), the payer
+distinguished from the submitter (R12), the URI refusal (R13), `write_projection` removing a cursor
+(V9), the gap's wait and a gap that heals (C25, C26), an RPC outage shorter than the timeout (C28),
+the fetch's upper bound and its pause between retries counted (C29, C30), the relay named in every
+stop (C31), a withheld own leaf and a malformed one (C32, C33), and a relay nobody listens at. The
+confirmed-order test now reads the finalized counter when the delivery arrives, instead of trusting
+a 500 ms window. Every other finding changed this text: the branch now starts from `origin/main`,
+Task 4 expects 28 batch tests, the CHANGELOG sentence about `from_leaves` moved to Task 4, and the
+accepts, decisions and amendment list above gained what the lenses named.
+
+**The repair's own claims got no lens.** The plan skill's second pass goes to the repair; a
+fresh lens over this revision is the next step before execution.
