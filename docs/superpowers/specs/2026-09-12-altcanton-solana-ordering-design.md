@@ -13,8 +13,9 @@ The amendment also designs one change the pilot put into branch 3.3, issue #161.
 carries a chain cursor waits for room in the apply queue rather than stopping the node. The
 amendment also turns `just` recipes into `cargo xtask` tasks, and moves measured facts from the
 open questions into the facts table. A review round then found gaps the plans had left to 3.3,
-and the pilot decided five of them on 2026-09-19. The five are #161's tests, a bound on #161's
-wait, a `--finality-timeout-ms` flag, #151 left out, and a WARN for a wrong relay key. **Every
+and the pilot decided six of them on 2026-09-19. The six are #161's two synthetic tests, an
+end-to-end resume past one page, a bound on #161's wait, a `--finality-timeout-ms` flag, #151 left
+out, and a WARN for a wrong relay key. **Every
 code reference this amendment adds was read at
 `dd943de`.** Line numbers that it did not add keep the commit that their sentence names.
 
@@ -532,11 +533,17 @@ Every participant and the mediator runs this loop.
    stops that node. A pending send frees as soon as one apply finishes. A send still waiting when
    the timeout passes therefore means one apply has taken that long. The node then stops with an
    ERROR saying that the apply worker made no progress. The pilot chose this bound on 2026-09-19.
+   **The bound does not cover a blocked stderr.** The worker writes its events to stderr
+   synchronously (`run.rs:5-11`), so a reader that stops draining that pipe stalls it. The bound's
+   own ERROR then blocks on the same pipe, so that node neither stops nor reports. Issue #62
+   carries that cause, and it predates this piece.
 
-   **Three comments become false and must change with the code**: the doc comment on
+   **Four comments become false and must change with the code**: the doc comment on
    `Delivery.cursor`, which must say that a cursor also means "this delivery may wait"; the module
-   doc at `run.rs:1-4`, "Local-queue overrun surfaces as an error"; and `run.rs:439`, "Durable
-   catch-up is deferred, so a full queue is an error".
+   doc at `run.rs:1-4`, "Local-queue overrun surfaces as an error"; `run.rs:439`, "Durable catch-up
+   is deferred, so a full queue is an error"; and `run.rs:345-348`, which says an inline submit
+   makes "the drain loop's queue" overrun. For a cursor delivery, that becomes the no-progress
+   stop.
 
 **A restart recovers the sequences it missed READING**, as long as the relay still holds the
 payloads. **It does not recover a transaction it was in the middle of.** This piece persists no
@@ -561,15 +568,19 @@ behaves as it does today.
   returns `OrderError::Unresolved`. Default 30000. It must exceed a blockhash's expiry plus
   finality, which measured about 15 s on this machine. It sets `Timing::finality_timeout`, which
   branch 3.1 left as a constructor argument with no default (its decision 13). The pilot chose the
-  flag and the default on 2026-09-19.
-- `--poll-interval-ms <n>` — how often the reader pages the signature history. Default 400.
+  flag and the default on 2026-09-19. `Timing`'s other field, `poll_interval` (`solana.rs:112`),
+  takes `--poll-interval-ms`, so the submitter polls for its order's status as often as the
+  reader pages. That is decision 10 below.
+- `--poll-interval-ms <n>` — how often the reader pages the signature history, and how often a
+  submitter polls its order's status. Default 400.
 
 The synchronizer gains two more, because it runs the relay:
 
 - `--relay-keypair <path>` — the key the receipts are signed with, and the key the counter PDA is
   derived from.
 - `--batch-dir <path>` — where the relay writes batches. The synchronizer creates the directory
-  when it is missing, or refuses to start, because `RelayService::new` needs it to exist.
+  and its parents when it is missing, because `RelayService::new` needs it to exist. It refuses to
+  start only when that creation fails.
 
 **The demo and the tests generate every keypair at start-up and fund them from the local faucet.**
 No key is committed to this repository. A deployment outside the demo funds its own keys, and a
@@ -609,8 +620,8 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
 - **The apply loop, the mediator's aggregation, the view tree and the confirmation codec keep their
   logic.** The store's schema gains one property, the reader's last signature. **The apply loop
   changes in three places and keeps its logic otherwise.** `apply_stream` takes any stream of
-  deliveries, which the call-site facts above record. Its own submissions move off the loop, per
-  the timing bullet below. A delivery with a cursor waits for queue room, per "Data flow: reading",
+  deliveries, which the call-site facts above record. Its own submissions run in a spawned task,
+  per the timing bullet below. PR #136 built that. A delivery with a cursor waits for queue room, per "Data flow: reading",
   point 7, and the gRPC path keeps its fatal overrun.
 - **Their TIMING does change, and this is a design decision rather than a note.** `submit` now waits
   for finality, and both loops call it inline. **The mediator calls it from two places, and the two
@@ -627,6 +638,10 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
   tick. Its deadlines then fire late and its bounded channel can fill, and §7 drops a subscriber
   whose channel answers `Full`. **So ordering moves off the loop.** Each loop hands the submission
   to a task and continues. The reader's own stream is what tells it the submission landed.
+  **The line numbers above were read at `842656e`, and decision 9 is now built.** At `dd943de` the
+  apply loop spawns its response submit (`run.rs:344-356`). Both of the mediator's verdict paths
+  spawn onto its `in_flight` set: `submit_addressed_verdict` (`mediator.rs:796`) and
+  `submit_verdict` (`mediator.rs:852`). Neither loop awaits a submit inline any more.
 - **`check_watermark` keeps its meaning**, because every node still sees every sequence, and a
   sequence with nothing addressed to it still advances the watermark.
 - **§19's first point stands.** Its reasoning was that a chain publishes the transaction count
@@ -702,17 +717,26 @@ own. An earlier draft said the demo rewrites the `.wasm` fixtures only "on a mac
   the parse is ignored without moving the watermark. **A verdict that fails to order stops the
   mediator** — that row is the only safety net decision 9 leaves, so it is the one test that must
   exist before decision 9 can stand.
-- **A backlog larger than the apply queue, twice** (issue #161). Both tests drive `apply_stream`
-  with a stream of `4 × run::QUEUE` deliveries, which is 4096, with no envelopes and a Neo4j store.
-  **In the first, the deliveries carry no cursor, and the node must stop with the overrun.** That
-  test is the control: it proves the load outruns the worker. A backlog of `run::QUEUE + 1` does
-  not, because the worker takes one delivery and the queue holds the rest. **In the second, every
-  delivery carries a cursor.** Every sequence must apply, and the watermark must reach the last
-  one. Neither test needs a validator, so both run in the `altcanton-participant` group. A
-  sabotage row restores `try_send` for a delivery with a cursor, and the second test must then
-  fail with the overrun. The pilot chose this shape on 2026-09-19. **A third test pins the bound.**
-  Its store stops answering while the backlog waits, and the node must stop with the no-progress
-  error once `--fetch-timeout-ms` passes. The plan chooses how the store stops answering.
+- **A backlog larger than the apply queue, three times** (issue #161). Each test drives
+  `apply_stream` with a stream of `4 × run::QUEUE` deliveries, which is 4096, with no envelopes
+  and a Neo4j store. **Each holds the worker on delivery 0 by making the store hang**, for example
+  by pausing its container. A store that refuses a connection is the wrong fault: it fails the
+  worker, which is the worker-failure path, not the bound. The hold makes each outcome
+  deterministic. Without it, the result depends on whether the drain outruns thousands of Neo4j
+  writes. That is likely, since `tokio_stream::iter` yields only through tokio's cooperative
+  budget, but nothing guarantees it.
+  1. **No cursor, the control.** The node must stop with the overrun. This is also the first test
+     of the gRPC overrun, which no test reaches today.
+  2. **Every delivery carries a cursor, and the store is released after a pause.** Every sequence
+     must apply, and the watermark must reach the last one. A sabotage row restores `try_send` for
+     a delivery with a cursor, and this test must then fail with the overrun.
+  3. **Every delivery carries a cursor, and the store is never released.** The node must stop with
+     the no-progress error once `--fetch-timeout-ms` passes.
+
+  None of them needs a validator, so all three run in the `altcanton-participant` group. The pilot
+  chose the 4096-delivery shape on 2026-09-19. The hold came from the second review round. The
+  harness `apply_items` wraps its run in a 60 s timeout (`apply_loop.rs:834`), and nobody has
+  measured how long 4096 applies take. The plan measures it and sizes that timeout.
 - **End to end**: two participants and the mediator on the validator, running the demo's
   transactions to a verdict each. **Then one participant stops, more than `PAGE` orders pass, and it
   resumes from its cursor**, applying every missed order. `PAGE` is 1000 (`reader.rs:51`). This run
@@ -786,18 +810,20 @@ section. Each is recorded with what it accepts and why.
    the topology ledger closes it. **The accept's cost changed after it was taken.** The pilot took
    it when a wrong row would misattribute a sender or skip a member's sequences as an unknown
    signer. Since branch two, the batch root commits to the member list. A missing or extra row
-   therefore changes the list, and every delivery fails its proof, so every node stops. A wrong key
+   therefore changes that node's list. Every delivery it reads fails its proof, so that node stops,
+   and the relay refuses its own `Store` calls. Nodes whose maps agree continue. A wrong key
    under a right id still misattributes or skips. A start-up cross-check catches some mismatches
    and not the ones that matter, which is the argument §19's fourteenth point already made. **Issue
    #151 is related and open**: a member-list change strands every stored batch. Its fix changes
    `relay.proto`, and the pilot left it out of branch 3.3 on 2026-09-19.
 
-**Nine decisions were mine — eight taken while writing, the ninth while repairing. The pilot has
-taken none of them.** Each names its alternative. Decision 7 is now settled by a measurement,
+**Ten decisions were mine — eight taken while writing, the ninth while repairing, and the tenth in
+the 2026-09-19 amendment. The pilot has taken none of them.** Each names its alternative. Decision 7 is now settled by a measurement,
 and the others remain proposals.
 
-**All nine are built into the Design.** The flag list gives decisions 1 and 4 as defaults, and
-gives decision 6 in the line that adds the synchronizer's two extra flags. The error table gives
+**All ten are built into the Design.** The flag list gives decisions 1 and 4 as defaults, gives
+decision 6 in the line that adds the synchronizer's two extra flags, and gives decision 10 in its
+`--poll-interval-ms` line. The error table gives
 decision 3 and the Constraints give decision 2. The PDA seeds give decision 5, the trait gives
 decision 8, and the timing bullet in "What does not change" gives the ninth. Overturning any of
 those edits the Design as well as this list. The seventh joined them when branch two measured the
@@ -816,7 +842,8 @@ alone was built in, and called the other eight proposals.
    #61's complaint, that a stopping participant exits like an orderly shutdown, applies unchanged.
 4. **`--fetch-timeout-ms` defaults to 30000.** Branch 3.2 measured one `Fetch` at 1.1 ms against
    this machine's honest relay, and left the default to 3.3. **Proposed: keep 30000**, because the
-   timeout also bounds a chain read and a gap, and neither is measured.
+   timeout also bounds a chain read, a gap and the wait for apply-queue room, and none of those
+   is measured.
 5. **The counter's address derives from the relay's key.** A new relay key therefore starts a fresh
    sequence space at 0. That is what test isolation wants and what a production network must never
    do by accident. The alternative is a fixed address with an update instruction. **Proposed: keep
@@ -837,6 +864,10 @@ alone was built in, and called the other eight proposals.
    task**, because a blocked mediator misses its own deadlines and can be dropped as a slow
    subscriber. The cost is that a submission's failure arrives out of band, which is why the error
    table now gives the mediator a stop.
+10. **The submitter polls its order's status at `--poll-interval-ms`.** Branch 3.1 left
+    `Timing::poll_interval` without a flag or a default. The alternative is a flag of its own.
+    **Proposed: share the reader's flag**, because both poll the same chain at the same slot rate,
+    and one flag fewer is one mismatch fewer.
 
 **One gap this revision opens, and the pilot accepted it on 2026-09-12.**
 
@@ -942,10 +973,12 @@ names what was read and when.
 | **`solana-client` 4.2.2 and `litesvm` 0.16.0 resolve together in the root `Cargo.lock`** | branch 3.1, building the workspace; both versions stand in `Cargo.lock` at `dd943de` | 2026-09-17 |
 | **`solana-ed25519-program` 3.0.0's `new_ed25519_instruction_with_signature` builds the receipt instruction from a signature made earlier** | branch 3.1's submitter (`solana.rs:78`), whose orders the program accepts in the validator tests | 2026-09-17 |
 
-**Three claims in this document rest on reasoning, not measurement.** One: a resumed reader can
-outrun the apply worker, which is why #161's rule exists. The rule holds either way. Two: the
-30000 ms defaults of `--fetch-timeout-ms` and `--finality-timeout-ms`, which are about twice the
-slowest measured case, or unmeasured where they bound a chain read or a gap. Three: the
+**At least three claims in this document rest on reasoning, not measurement.** One: a resumed
+reader can outrun the apply worker, which is why #161's rule exists. The rule holds either way,
+and the reasoning about when a queue send frees rests on tokio's documented channel semantics.
+Two: the 30000 ms defaults. `--finality-timeout-ms` is about twice the slowest measured case. A
+fetch measured 1.1 ms, so `--fetch-timeout-ms` is far above it, and it is unmeasured where it
+bounds a chain read, a gap or the queue wait. Three: the
 within-slot order that `getSignaturesForAddress` returns, which is Agave's behaviour, not a
 documented guarantee. The reader therefore sorts by sequence and stops on a gap rather than
 trusting it. The 1.6 s finality figure was the one inference in the first draft, and it was
