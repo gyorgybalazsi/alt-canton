@@ -20,7 +20,7 @@ Task 2's `Delivery`, and Task 4 appends to Task 3's test file.
 reading unless a line names another source.
 
 - **The spike's head is `ae044e3`.** At that commit `cargo check --workspace --all-targets` exits 0
-  with no `warning` line, and `just lint` exits 0 at the seven known locations.
+  with no `warning` line, and `cargo xtask lint` exits 0 at the seven known locations.
 - **All six groups pass, run one at a time: 644 + 106 + 18 + 33 + 6 + 43 = 850.** The groups were
   628 + 102 + 18 + 28 + 6 + 12 = 794 before. The workspace group also reports 48 ignored: the 43
   validator tests and five doc examples. `docker ps -q` printed nothing before and after each Docker
@@ -58,7 +58,7 @@ reading unless a line names another source.
 
 **Branch 3.3 owns:** every flag, `--poll-interval-ms` and `--fetch-timeout-ms` among them; both
 binaries' wiring, the mediator's included; the synchronizer calling `initialize`; the end-to-end
-test that joins the reader, `apply_stream` and a Neo4j store; `just demo-layer3-up solana`; issue
+test that joins the reader, `apply_stream` and a Neo4j store; `cargo xtask demo-layer3-up solana`; issue
 #84's verdict swap; and the design amendment.
 
 **The pilot put the composition test in 3.3 on 2026-09-19.** It needs a Neo4j container and a
@@ -246,14 +246,14 @@ Each names its alternative.
 - **The compile gate is `cargo check --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml
   --workspace --all-targets`: exit 0 and zero `warning` lines.** It runs at the end of every task.
   Test targets are not built by `cargo build --workspace`, so a green build proves nothing about them.
-- **The lint gate runs at the end of every task:** `just --justfile /Users/gyorgybalazsi/alt-canton/justfile
-  --working-directory /Users/gyorgybalazsi/alt-canton lint`. It exits 0, its workspace line prints
+- **The lint gate runs at the end of every task:** `cargo run --manifest-path /Users/gyorgybalazsi/alt-canton/Cargo.toml
+  -p xtask -- lint`, which is `cargo xtask lint` without a `cd`. It exits 0, its workspace line prints
   exactly the seven pre-existing warning locations, and each `-D warnings` line exits 0. The seven
   are `altcanton-execution/tests/conformance.rs:110`, `altcanton-view/src/pipeline.rs:61` and
   `:508`, `altcanton-view/tests/e2e_multi_participant.rs:73`, `altcanton-ledger/src/lib.rs:28`, and
   `altcanton-ledger/examples/demo.rs:5` and `:7`. **One of them moves**: Task 1 adds lines to
   `pipeline.rs` above `:508`, which the spike measured at `:522` from Task 1 on. Read the location's
-  text, not only its number. The recipe exits 0 whatever the count, so read it.
+  text, not only its number. The task exits 0 whatever the count, so read it.
 - **The validator tests need `solana-test-validator` 4.2.2 on PATH.** The harness checks the version.
 - **Never run a Docker group and a validator group at once, and never chain two Docker groups.**
   `WaitContainer(StartupTimeout)` reads exactly like a code fault. After a Docker run, `docker ps -q`
@@ -272,7 +272,7 @@ Each names its alternative.
 - **Run long commands in the foreground, with a 600000 ms timeout.** A test build took 8 to 12
   minutes on 2026-09-19, with another session's cargo-mutants run loading the machine.
 - **No command starts with `cd`.** Use absolute paths, `git -C`, `--manifest-path`, and
-  `just --justfile … --working-directory …`.
+  `cargo run --manifest-path … -p xtask -- <task>`.
 - **A rust-analyzer instance can hold the shared `target/`.** If a `cargo` command waits on the
   build directory lock for more than a minute, wait for `[ -z "$(pgrep -x rustc)" ]` and rerun.
 - **A commit subject runs to about 70 characters, with no `feat:` or `fix:` prefix.** Every commit

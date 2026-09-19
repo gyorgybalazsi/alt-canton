@@ -26,7 +26,9 @@ state and read this file for what stays true.
 ## Commands
 
 Verified, not aspirational. `cargo xtask` lists the full set, and `xtask/src/main.rs` holds it.
-The alias lives in `.cargo/config.toml`.
+The alias lives in `.cargo/config.toml`, and cargo finds it only from inside the repository. Without
+a `cd`, run `cargo run --manifest-path <repo>/Cargo.toml -p xtask -- <task>`. The task moves itself
+to the repository root.
 
 - Build: `cargo build --workspace`
 - Lint: `cargo xtask lint` — clippy over the workspace, which includes the eight guest crates, plus a
