@@ -63,7 +63,7 @@ const TASKS: &[(&str, &str)] = &[
     ("lint", "Clippy over the workspace, the guests at -D warnings, and the Anchor programs"),
     ("build-contracts", "Build the example-contract WASM components and copy them into the execution crate's test fixtures"),
     ("build-program", "Build the ordering program and its test probe with Anchor, and copy both `.so` files into the chain crate's fixtures"),
-    ("sabotage", "Re-read the sabotage table in HANDOVER.md, \"Evidence the tests can fail\""),
+    ("sabotage", "Re-read the sabotage table in docs/sabotage.md"),
 ];
 
 fn main() -> ExitCode {
@@ -276,7 +276,7 @@ fn build_program(sh: &Shell) -> Result<()> {
 
 // --- sabotage ------------------------------------------------------------------------------------
 //
-// Re-reads the sabotage table in HANDOVER.md, "Evidence the tests can fail".
+// Re-reads the sabotage table in docs/sabotage.md.
 //
 // Each sabotage breaks one promise `create_args` or `exercise_args` makes, then reports which tests
 // go red in each crate. A cell that reads 0 where the table says otherwise means a test stopped
