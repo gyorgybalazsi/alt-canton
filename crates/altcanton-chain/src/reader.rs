@@ -363,6 +363,9 @@ impl Reader {
             if tx.send(Ok(delivery)).await.is_err() { return Ok(false); }
             *next += 1;
         }
+        // A pass that delivered anything closed the gap it started at, so a gap still waiting is a
+        // new one, and it gets the whole fetch timeout.
+        if *next > from { *gap_since = None; }
         // **A later order with this one missing holds the cursor where it is**, so the next pass
         // lists the missing one again if it appears. It lists the ones delivered above again too,
         // and they fall below `next`.

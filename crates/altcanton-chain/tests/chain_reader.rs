@@ -558,6 +558,39 @@ async fn a_history_that_hides_an_order_briefly_still_delivers_it() {
     assert_eq!((second.message.sequence, payloads(&second)), (1, vec!["seen".to_string()]));
 }
 
+/// Each gap gets the whole fetch timeout from when the reader meets it. The proxy hides orders 0
+/// and 2. Order 0 appears a second before its timeout would run out, so the pass that delivers 0
+/// and 1 meets the gap at 2 with the first gap's clock nearly spent. Order 2 appears two seconds
+/// later, past the first gap's timeout and well within its own.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_second_gap_gets_its_own_fetch_timeout() {
+    let net = net().await;
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    for n in 0..4u64 {
+        assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], &format!("n{n}"))]).await.unwrap(), n);
+    }
+    // Newest first, and each order finalized before the next was sent, so they sit in this order.
+    let listed = history(&net).await;
+    assert_eq!(listed.len(), 5, "initialize and four orders: {listed:?}");
+    let (order0, order2, initialize) = (listed[3].clone(), listed[1].clone(), listed[4].parse().unwrap());
+    let tamper = Arc::new(Tamper { hidden: Mutex::new(vec![order0.clone(), order2]), ..Tamper::default() });
+    let mut config = config(&net, "p2", &net.p2, &net.relay_url);
+    config.rpc_url = rpc_proxy(validator().await.rpc_url.clone(), tamper.clone()).await;
+    let mut r2 = reader::read(config, Start::After { next: 0, signature: initialize }).await.unwrap();
+
+    tokio::time::sleep(FETCH_TIMEOUT - Duration::from_secs(1)).await;
+    tamper.hidden.lock().unwrap().retain(|s| *s != order0);
+    let (first, second) = (delivery(&mut r2).await, delivery(&mut r2).await);
+    assert_eq!((first.message.sequence, second.message.sequence), (0, 1));
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    tamper.hidden.lock().unwrap().clear();
+    let (third, fourth) = (delivery(&mut r2).await, delivery(&mut r2).await);
+    assert_eq!((third.message.sequence, payloads(&third)), (2, vec!["n2".to_string()]));
+    assert_eq!((fourth.message.sequence, payloads(&fourth)), (3, vec!["n3".to_string()]));
+}
+
 /// The RPC does not define the order within a slot, so a listing may put an order below `next`
 /// above one at `next` in the same slot. Six orders submitted at once share a slot, and a seventh
 /// lands in a later one. The proxy moves the order just below `next` to the top of its slot.
