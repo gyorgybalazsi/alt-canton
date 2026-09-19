@@ -263,6 +263,20 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   five defects the verification pass could not have.
 - **A test that cannot fail proves nothing, so prove it fails.** The timestamp read arm is the
   case worth remembering: with it disabled the leaf vanishes and *nothing errors*.
+- **Write a sabotage row only where the edit that reddens a test is not obvious, and run every
+  row you write.** A row on paper settles nothing. Plan 3.1 wrote and ran 54 rows in 68 runs, and
+  every row went red or green as the plan predicted. Three kinds need a row:
+  - **A row the plan predicts green.** It claims that a gap is untested. Plan 3.1 predicted seven
+    such rows, and they named four untested crash-consistency steps before the code existed.
+  - **A row that settles a claim.** Examples: a hash field that is load-bearing or redundant, an
+    assertion that may be a control, or two guards on one condition.
+  - **A row over a comparison boundary.** Flip `>` to `>=`. On 2026-09-19, cargo-mutants found
+    `resolve`'s expiry boundary unpinned, and no row had covered it. That is issue #154.
+- **For every other test, ask whether another check enforces the same condition.** If one does,
+  deleting either check leaves every test green. `resolve`'s Finalized guard is an example:
+  `sequence_of` also reads at finalized, so the guard can become `true` unnoticed. Issue #159
+  carries it.
+- **The PR body lists the rows and what each one reddened.**
 - **An unchanged hash has two causes**, and PR #49 hit the second one. Read the build log
   before reading the hash.
 - **A comparison needs a control.** The forced-rebuild A/B counted `Creating component` lines
