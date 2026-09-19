@@ -89,4 +89,23 @@ impl ParticipantStore {
             None => Ok(-1),
         }
     }
+
+    /// The chain signature that ordered the last sequence applied, or `None` when
+    /// the watermark was last moved off the chain or nothing is applied yet. The
+    /// Solana ordering design's reader resumes from it after a restart.
+    ///
+    /// Only ever reads, for the reason `applied_seq` gives.
+    pub async fn last_signature(&self) -> Result<Option<String>, StoreError> {
+        let mut rows = self
+            .inner
+            .graph
+            .execute(query("MATCH (c:Counter {name:'applied_seq'}) RETURN c.last_signature AS s"))
+            .await
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        let row = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        match row {
+            Some(r) => r.get::<Option<String>>("s").map_err(|e| StoreError::Backend(e.to_string())),
+            None => Ok(None),
+        }
+    }
 }

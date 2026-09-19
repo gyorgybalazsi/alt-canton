@@ -640,16 +640,16 @@ async fn recording_a_skip_cannot_jump_the_watermark_over_a_gap() {
     apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
     assert_eq!(store.applied_seq().await.unwrap(), 0);
 
-    let err = record_skipped(&store, 7).await.unwrap_err();
+    let err = record_skipped(&store, 7, None).await.unwrap_err();
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
     assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
 
     // The next one in order still works, which is what the apply loop needs.
-    record_skipped(&store, 1).await.unwrap();
+    record_skipped(&store, 1, None).await.unwrap();
     assert_eq!(store.applied_seq().await.unwrap(), 1);
 
     // And replaying one already accounted for is a no-op rather than a rewind.
-    record_skipped(&store, 0).await.unwrap();
+    record_skipped(&store, 0, None).await.unwrap();
     assert_eq!(store.applied_seq().await.unwrap(), 1, "the watermark must not go backwards");
 }
 
@@ -741,7 +741,7 @@ async fn a_rejection_names_the_gate_that_fired() {
 async fn apply_views_writes_the_root_hash_and_no_seed() {
     let (_c, store) = start().await;
     let root = Hash([7u8; 32]);
-    let out = apply_views(&store, 0, root, &[p("alice")], vec![a_create_action("c0")], 0)
+    let out = apply_views(&store, 0, root, &[p("alice")], vec![a_create_action("c0")], 0, None)
         .await
         .unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
@@ -765,7 +765,7 @@ async fn apply_views_writes_the_root_hash_and_no_seed() {
 async fn a_partly_applied_transaction_reports_how_many_views_went() {
     let (_c, store) = start().await;
     let out = apply_views(&store, 0, Hash([1u8; 32]), &[p("alice")],
-        vec![a_create_action("kept")], 2).await.unwrap();
+        vec![a_create_action("kept")], 2, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
     assert_eq!(count_label(&store, "Created").await, 1, "only the subtree that passed is written");
@@ -777,7 +777,7 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
 #[tokio::test]
 async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, 0, Hash([2u8; 32]), &[p("alice")], vec![], 3).await.unwrap();
+    let out = apply_views(&store, 0, Hash([2u8; 32]), &[p("alice")], vec![], 3, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
     assert_eq!(count_label(&store, "Created").await, 0);
     assert_eq!(count_label(&store, "Transaction").await, 0);
@@ -802,4 +802,75 @@ async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
     let row = rows.next().await.unwrap().unwrap();
     assert!(row.get::<Vec<u8>>("seed").is_ok());
     assert!(row.get::<Vec<u8>>("rh").is_err());
+}
+
+/// The Solana ordering design's reader resumes from the signature stored beside
+/// the watermark. Each path through `apply_views` that moves the watermark gets a
+/// test of its own below, because each writes it at a different line.
+async fn cursor(store: &ParticipantStore) -> Option<String> {
+    store.last_signature().await.unwrap()
+}
+
+#[tokio::test]
+async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
+    let (_c, store) = start().await;
+    assert_eq!(cursor(&store).await, None, "a fresh store holds no cursor");
+    let out = apply_views(&store, 0, Hash([3u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+        Some("sig-0")).await.unwrap();
+    assert_eq!(out, ApplyOutcome::Applied);
+    assert_eq!(store.applied_seq().await.unwrap(), 0);
+    assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
+    // The same write with no cursor removes the one before it, which ordered another sequence.
+    apply_views(&store, 1, Hash([8u8; 32]), &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1);
+    assert_eq!(cursor(&store).await, None);
+}
+
+#[tokio::test]
+async fn a_view_with_nothing_left_to_apply_writes_its_cursor() {
+    let (_c, store) = start().await;
+    apply_views(&store, 0, Hash([4u8; 32]), &[p("alice")], vec![], 2, Some("sig-0")).await.unwrap();
+    assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
+}
+
+#[tokio::test]
+async fn a_view_rejected_for_its_payload_writes_its_cursor() {
+    let (_c, store) = start().await;
+    let mut action = a_create_action("c0");
+    if let Action::Create(c) = &mut action {
+        c.arguments = fm! {"contract_id" => "stolen"};
+    }
+    let out = apply_views(&store, 0, Hash([5u8; 32]), &[p("alice")], vec![action], 0, Some("sig-0"))
+        .await.unwrap();
+    assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::Payload), "got {out:?}");
+    assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
+}
+
+/// The second sequence carries its own signature, so a write that kept the first
+/// one's would read `sig-0` here.
+#[tokio::test]
+async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
+    let (_c, store) = start().await;
+    apply_views(&store, 0, Hash([6u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"))
+        .await.unwrap();
+    let out = apply_views(&store, 1, Hash([7u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+        Some("sig-1")).await.unwrap();
+    assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::DuplicateContract),
+        "got {out:?}");
+    assert_eq!(cursor(&store).await.as_deref(), Some("sig-1"));
+}
+
+/// A skip moves the cursor with the watermark. A sequence already passed moves
+/// neither, and a skip with no cursor removes the one before it, because that
+/// signature ordered another sequence.
+#[tokio::test]
+async fn a_skip_writes_its_cursor_and_a_passed_sequence_writes_none() {
+    let (_c, store) = start().await;
+    record_skipped(&store, 0, Some("sig-0")).await.unwrap();
+    assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
+    record_skipped(&store, 0, Some("sig-late")).await.unwrap();
+    assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"), "a passed sequence writes nothing");
+    record_skipped(&store, 1, None).await.unwrap();
+    assert_eq!(store.applied_seq().await.unwrap(), 1);
+    assert_eq!(cursor(&store).await, None);
 }
