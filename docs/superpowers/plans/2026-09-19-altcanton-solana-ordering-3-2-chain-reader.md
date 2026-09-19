@@ -19,22 +19,24 @@ Task 2's `Delivery`, and Task 4 appends to Task 3's test file.
 `b523eaa`, on the local branch `spike/3-2-chain-reader`. Every count in this plan is that spike's
 reading unless a line names another source.
 
-- **The spike's head is `435a73f`.** At that commit `cargo check --workspace --all-targets` exits 0
+- **The spike's head is `ae044e3`.** At that commit `cargo check --workspace --all-targets` exits 0
   with no `warning` line, and `just lint` exits 0 at the seven known locations.
 - **All six groups pass, run one at a time: 644 + 106 + 18 + 33 + 6 + 43 = 850.** The groups were
   628 + 102 + 18 + 28 + 6 + 12 = 794 before. The workspace group also reports 48 ignored: the 43
   validator tests and five doc examples. `docker ps -q` printed nothing before and after each Docker
   group, and no validator was left after the sixth.
-- **Every sabotage row ran: 62 rows, over 137 runs.** The first revision's 46 rows ran first. Two
-  repairs to the reader, and the review round's repair, re-measured every row whose code or tests
-  they touched, and one flaky run of P3 was measured again. **54 read red and 8 read green**, and
-  each green row is a named accept below. Counted from the run log, one line per run, the last
-  reading of each row kept. The rows last ran at `2c96c91`; `435a73f` changed one test's comment.
+- **Every sabotage row ran: 62 rows, over 171 runs.** The first revision's 46 rows ran first. Two
+  repairs to the reader and two review rounds re-measured every row whose code or tests they
+  touched, and one flaky run of P3 was measured again. **55 read red and 7 read green**, and each
+  green row is a named accept below: C1, C2, C14, C16, C18, C21 and C27. Counted from the run log,
+  one line per run, the last reading of each row kept. The validator rows last ran at `ae044e3`, and
+  no row's log holds the reordered-slot test's "measured nothing" precondition failure.
 - **Each task's own intermediate state was compiled** in the first revision, and a literal executor
   then replayed all four tasks from this plan's text to a tree byte-identical to the spike's. The
   review round changed Task 3's and Task 4's code blocks since; they are spliced from the spike.
-- **Four fresh-context lenses read the first revision.** "What the review round changed", at the
-  end, records what they found and what this revision did about each.
+- **Four fresh-context lenses read the first revision, and a fifth read the repair.** "What the
+  review round changed" and "What the second review changed", at the end, record what they found
+  and what this revision did about each.
 
 ---
 
@@ -3205,7 +3207,7 @@ with:
                     return Err(Fault::Stop(ReadError::Gap
 ```
 
-**C26, a gap advances the cursor anyway.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `a_history_that_hides_an_order_stops_the_reader_with_a_gap`, `a_history_that_hides_an_order_briefly_still_delivers_it`.
+**C26, a gap advances the cursor anyway.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_history_that_hides_an_order_stops_the_reader_with_a_gap`, `a_history_that_hides_an_order_briefly_still_delivers_it`.
 
 Replace:
 
@@ -3282,7 +3284,7 @@ with:
                 "fetching an ordered batch failed; retrying");
 ```
 
-**C31, a lie names no relay.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_claims_nothing_was_addressed_here_stops_the_reader`, `a_relay_that_drops_an_envelope_stops_the_reader`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `a_relay_that_serves_another_batch_stops_the_reader`, `a_relay_that_tampers_with_a_payload_stops_the_reader`, `a_relay_that_withholds_this_nodes_leaf_stops_the_reader`, `a_relay_that_withholds_the_broadcast_leaf_stops_the_reader`.
+**C31, a lie names no relay.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_relay_that_claims_nothing_was_addressed_here_stops_the_reader`, `a_relay_that_drops_an_envelope_stops_the_reader`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `a_relay_that_serves_another_batch_stops_the_reader`, `a_relay_that_tampers_with_a_payload_stops_the_reader`, `a_relay_that_withholds_the_broadcast_leaf_stops_the_reader`, `a_relay_that_withholds_this_nodes_leaf_stops_the_reader`.
 
 Replace:
 
@@ -3310,7 +3312,7 @@ with:
 let own = response.own.unwrap_or_default();
 ```
 
-**C33, a malformed salt is replaced before the proof.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_live_reader_started_before_initialize_reads_from_zero`, `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_chain_outage_shorter_than_the_fetch_timeout_skips_nothing`, `a_failed_order_in_the_history_is_skipped`, `a_live_reader_starts_at_the_counter_and_skips_what_came_before`, `a_history_that_hides_an_order_briefly_still_delivers_it`, `a_live_reader_delivers_every_order_in_counter_order`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_reader`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `an_honest_adversary_is_believed`, `a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped`, `a_transaction_the_rpc_cannot_return_as_an_order_is_skipped`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`, `an_order_by_a_key_no_member_holds_is_delivered_empty_under_that_key`.
+**C33, a malformed salt is replaced before the proof.** In `crates/altcanton-chain/src/reader.rs`. Red: `chain_reader.rs` — `a_confirmed_order_is_not_delivered_before_it_is_finalized`, `a_live_reader_started_before_initialize_reads_from_zero`, `a_chain_outage_shorter_than_the_fetch_timeout_skips_nothing`, `a_failed_order_in_the_history_is_skipped`, `a_live_reader_starts_at_the_counter_and_skips_what_came_before`, `a_history_that_hides_an_order_briefly_still_delivers_it`, `a_live_reader_delivers_every_order_in_counter_order`, `a_relay_that_empties_the_broadcast_leaf_stops_the_reader`, `a_relay_that_serves_a_malformed_leaf_stops_the_reader`, `an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_reader`, `a_slot_listed_out_of_counter_order_still_delivers_every_order`, `an_honest_adversary_is_believed`, `a_resumed_reader_replays_from_its_cursor_without_a_gap`, `a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped`, `a_transaction_the_rpc_cannot_return_as_an_order_is_skipped`, `orders_that_share_a_slot_arrive_in_counter_order_and_resume_from_any_of_them`, `an_order_by_a_key_no_member_holds_is_delivered_empty_under_that_key`.
 
 Replace:
 
