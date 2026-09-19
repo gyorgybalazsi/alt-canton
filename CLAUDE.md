@@ -19,9 +19,10 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 that runs two participant processes against a real gRPC synchronizer. The payload encoding
 went typed in PRs #48 and #49. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
-`HANDOVER.md` at the repo root carries what the last session did, and the sabotage table
-that says which tests can fail. It is rewritten per piece of work, so read it for *current*
-state and read this file for what stays true.
+This file holds what stays true. No file in the repo holds the open work or what the last
+session did. The history of a piece of work lives in its pull request's body and in
+`CHANGELOG.md`. The sabotage table, which says which tests can fail, lives in
+`docs/sabotage.md`.
 
 ## Commands
 
@@ -39,7 +40,8 @@ to the repository root.
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
 - Layer 3 demo: `cargo xtask demo-layer3-up`, then `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`.
-- Sabotage table: `cargo xtask sabotage` — regenerates the table in `HANDOVER.md`. Never edit a cell.
+- Sabotage table: `cargo xtask sabotage` — prints the rows of the table in `docs/sabotage.md`. Paste them over
+  the old rows, and never edit a cell.
 
 **Run the suite in six groups, never one command.** Four need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
@@ -90,6 +92,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Working in this repo
 
+- **Every `§N` in this repo names the 3d design spec**,
+  `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
+  `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 - **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
   on a local run whose output you paste.
 - **The build is reproducible at one path.** A forced rebuild of all six fixtures, with six
@@ -295,6 +300,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   a dropped `uint32` decodes back to zero. **Ask what a fixture's every value is, not only which
   types it names.** A field whose fixture value is the type's default proves nothing, whatever
   the type.
+- **`pgrep -c` does not exist on macOS.** A wait loop built on it printed a usage message every
+  iteration and never ended. `[ -z "$(pgrep -x rustc)" ]` is the working form.
+- **A `python3` driver piped into `tail` shows no progress.** `tail` buffers the whole stream, so
+  a sabotage run's output stayed invisible for ten minutes. Redirect to a file and read the file,
+  or pipe through `grep --line-buffered`.
 
 ## Architecture Notes
 

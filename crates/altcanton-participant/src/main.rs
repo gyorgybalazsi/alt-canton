@@ -146,8 +146,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     //
     // Every event below is INFO, and so is the default filter. This path's whole
     // output is one event per delivered message, and it printing nothing on an
-    // unconfigured run is what settled the default level — see HANDOVER.md, "The
-    // pilot's decision on the default level".
+    // unconfigured run is what settled the default level — see CLAUDE.md, "Logging
+    // is `tracing`".
     let mut stream = c
         .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: cfg.parties.clone() })
         .await?
