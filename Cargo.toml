@@ -10,6 +10,7 @@ members = [
     "example-contracts/token",
     "example-contracts/market",
     "adversarial-guests/probes",
+    "xtask",
 ]
 
 [workspace.package]

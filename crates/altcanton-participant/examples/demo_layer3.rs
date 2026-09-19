@@ -1,9 +1,9 @@
 //! Layer 3 (3b) demo: two participants build different views of one ordered
 //! stream, each in its own Neo4j database.
 //!
-//! 1. Start the two databases: `just neo4j-layer3`
+//! 1. Start the two databases: `cargo xtask neo4j-layer3`
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_layer3`
-//!    (or `just demo-layer3-up` for both steps at once)
+//!    (or `cargo xtask demo-layer3-up` for both steps at once)
 //! 3. Browse alice's store at http://localhost:7474 and bob's at
 //!    http://localhost:7475 (user `neo4j`, password `password`). In bob's browser
 //!    set the connect URL to `neo4j://localhost:7688`, because the browser
@@ -31,8 +31,8 @@
 //! The demo submits every command to alice's own 3c submission service, which runs the
 //! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
 //! sets, the consuming flags and the content-addressed ids are all the contracts' own
-//! work rather than this file's. Run `just build-contracts` first, or use
-//! `just demo-layer3-up`, which does it for you.
+//! work rather than this file's. Run `cargo xtask build-contracts` first, or use
+//! `cargo xtask demo-layer3-up`, which does it for you.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
 //! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
@@ -578,7 +578,7 @@ async fn describe(
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The demo's own narration stays on stdout as `println!`. This stream is
-    // separate and goes to stderr, so `just demo-layer3-up 2>/dev/null` reads as a
+    // separate and goes to stderr, so `cargo xtask demo-layer3-up 2>/dev/null` reads as a
     // story on its own. Left together in a terminal the two interleave, which is
     // the price of the INFO default.
     //
@@ -735,7 +735,7 @@ async fn main() -> Result<(), BoxError> {
     println!("(neo4j/password; in bob's browser connect to neo4j://localhost:7688).");
     println!("Each browser plays its own guide on connect, with the queries ready to click.");
     println!("The guides are served from http://localhost:{guide_port}, so leave this running.");
-    println!("Press Ctrl-C to stop. The databases outlive it; `just neo4j-layer3-stop` clears them.");
+    println!("Press Ctrl-C to stop. The databases outlive it; `cargo xtask neo4j-layer3-stop` clears them.");
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }

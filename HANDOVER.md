@@ -61,7 +61,7 @@ rerun at the head and green at 20.
 - **The child-binary check is clean in every group.** `grep 'test result' | grep -v '; 0 filtered
   out;'` prints nothing for all six logs.
 - **`cargo check --workspace --all-targets` exits 0 with zero `warning` lines.**
-- **`just lint` exits 0 at the seven known warning locations**, unchanged.
+- **`cargo xtask lint` exits 0 at the seven known warning locations**, unchanged.
 - **The `.wasm` and `.so` fixtures are untouched.** `git diff --stat main -- <both fixture
   directories>` prints nothing.
 - **No commit message carries an issue reference**, so no closing keyword can bind. The Task 4
@@ -180,7 +180,7 @@ wrote 2.39 to 2.60 s and 11.1 to 12.3 s, which its own facts table already contr
   lives in the scratchpad so the branch's tree stays clean, as the 2026-09-16 wrap-up did.
 - **3.2 and 3.3 own what the plan hands them**, unchanged: the reader, `apply_stream`'s `Stream`
   bound, `last_signature`, `--poll-interval-ms`, `interleave`'s stop, the adversarial relay; then
-  every flag, both binaries' wiring, `just demo-layer3-up solana`, issue #84 and the design
+  every flag, both binaries' wiring, `cargo xtask demo-layer3-up solana`, issue #84 and the design
   amendment.
 - **Five design sentences are false**, and 3.3 amends them: the 50 ms slot, the 1.6 s finality,
   `Store`'s unauthenticated shape, the two-call `Fetch`, and the idempotent retry.
@@ -209,17 +209,9 @@ iteration and never terminated. `[ -z "$(pgrep -x rustc)" ]` is the working form
 invisible for ten minutes because `tail` buffers the whole stream. Redirect to a file and read it,
 or pipe through `grep --line-buffered`.
 
-**Another session shares this checkout, and it is dirty.** The session `justfile-to-nushell` is
-porting the justfile, and while this branch was being merged it held `Cargo.toml`, `Cargo.lock`,
-`.cargo/`, `xtask/` and `just.nu` uncommitted. Earlier it had a live sabotage on
-`crates/altcanton-contract/src/lib.rs`. None of it reached any commit here — every `git add` named
-its paths explicitly, and this branch never touches that crate. **It is why local `main` is not
-fast-forwarded and why this file came from a worktree.** A stranded sabotage there would also make
-`just sabotage` refuse to run, so check that file before the next measurement.
-
 ## The sabotage table
 
-**`just sabotage` produces the table below. Re-run it whenever you add a test. Never edit a cell.**
+**`cargo xtask sabotage` produces the table below. Re-run it whenever you add a test. Never edit a cell.**
 Regenerated 2026-09-08. It is byte-identical to the table this work inherited.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` | `altcanton-model` | `altcanton-participant` | `altcanton-proto` |
@@ -233,5 +225,5 @@ Regenerated 2026-09-08. It is byte-identical to the table this work inherited.
 **Four crates reach this table by a doc mention rather than a helper call.** `altcanton-model`'s
 `fieldmap.rs` names `create_args` in rustdoc. `altcanton-participant`'s `tests/submission.rs` and
 `altcanton-proto`'s `tests/participant_wire.rs` name `exercise_args` in comments. Their zeros are
-honest, because the recipe measured them. The recipe's grep cannot tell a mention from a call.
+honest, because the task measured them. The task's search cannot tell a mention from a call.
 `demo_layer3.rs` is the one real caller, and it is an example, so it never reaches this table.

@@ -1,7 +1,7 @@
 # Cypher queries for the Layer 2 demo
 
-Handy queries for exploring the graph the demo produces. Run `just demo-layer2-up` (or `just neo4j` +
-`just build-contracts` + `cargo run -p altcanton-execution --example demo`), then open the Neo4j browser at
+Handy queries for exploring the graph the demo produces. Run `cargo xtask demo-layer2-up` (or `cargo xtask neo4j` +
+`cargo xtask build-contracts` + `cargo run -p altcanton-execution --example demo`), then open the Neo4j browser at
 **http://localhost:7474** (user `neo4j`, password `password`) and paste these.
 
 > **Keep this current.** These queries target the event-graph schema written by
@@ -219,7 +219,7 @@ that serves them. The submitter runs them in WASM through the Layer 2 interprete
 and the content-addressed ids are the contracts' own work — and it builds its commands from those
 same Rust types, so no package, template or choice name is written by hand anywhere in the demo.
 
-Run `just demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
+Run `cargo xtask demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
 <http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
 `neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
 
@@ -240,7 +240,7 @@ Reapply the styling by hand with `:style http://localhost:8474/demo.grass`, and 
 `:style reset`. GraSS selects on labels and properties only, so an archived contract cannot be
 coloured differently from an active one: archival is an incoming `CONSUMES` edge here, not a
 property. Neo4j Bloom would style on more, but it needs the Enterprise image and a license, which
-`just demo-layer3-up` deliberately does not require.
+`cargo xtask demo-layer3-up` deliberately does not require.
 
 > **Keep this current.** These queries target the projection written by
 > `crates/altcanton-view/src/pipeline.rs`. Six of them are also the demo's guide slides, and those
@@ -370,7 +370,7 @@ Each participant has its own database, so clear **both**:
 MATCH (n) DETACH DELETE n
 ```
 
-Or drop the containers with `just neo4j-layer3-stop`.
+Or drop the containers with `cargo xtask neo4j-layer3-stop`.
 
 ## Who sees what
 

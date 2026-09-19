@@ -1,0 +1,11 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The dev tasks, run as `cargo xtask <task>` through the alias in `.cargo/config.toml`.
+# See https://github.com/matklad/cargo-xtask for the convention.
+[dependencies]
+xshell = "0.2"

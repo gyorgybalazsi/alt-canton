@@ -33,7 +33,6 @@
       "Bash(ps:*)",
       "Bash(pgrep:*)",
       "Bash(timeout:*)",
-      "Bash(just:*)",
       "Bash(cargo:*)",
       "Bash(rustup:*)",
       "Bash(rustc:*)",

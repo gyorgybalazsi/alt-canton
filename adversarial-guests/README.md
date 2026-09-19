@@ -41,5 +41,5 @@ existing `Ok(vec![])` fall-through into an `Err`.
 
 ## Rebuilding
 
-`just build-contracts` builds every guest and copies each artifact into
+`cargo xtask build-contracts` builds every guest and copies each artifact into
 `crates/altcanton-execution/tests/fixtures/`.
