@@ -12,7 +12,10 @@ per-recipient tree, its absence proofs and its global positions with a salted pe
 The amendment also designs one change the pilot put into branch 3.3, issue #161. A delivery that
 carries a chain cursor waits for room in the apply queue rather than stopping the node. The
 amendment also turns `just` recipes into `cargo xtask` tasks, and moves measured facts from the
-open questions into the facts table. **Every code reference this amendment adds was read at
+open questions into the facts table. A review round then found gaps the plans had left to 3.3,
+and the pilot decided five of them on 2026-09-19. The five are #161's tests, a bound on #161's
+wait, a `--finality-timeout-ms` flag, #151 left out, and a WARN for a wrong relay key. **Every
+code reference this amendment adds was read at
 `dd943de`.** Line numbers that it did not add keep the commit that their sentence names.
 
 **"The chain" means a Solana cluster**, and in this piece a `solana-test-validator` running on the
@@ -216,8 +219,11 @@ key. That map is a stopgap of the same shape as `--party-map`, and piece 3 repla
   a confirmed block can roll back, and nothing here undoes a lock, a response or a store write.
   Test speed comes from `--ticks-per-slot` on the local validator instead, which changes the chain
   and not the safety rule.
-- **A flat list of leaf hashes instead of a Merkle tree.** Rejected: it needs no proof code, and it
-  tells every member exactly how many recipients each batch has.
+- **A flat list of leaf hashes instead of a Merkle tree.** Rejected: it needs no proof code, but
+  every delivery would then carry every member's leaf hash, which grows with the membership. A
+  tree's proof grows with its logarithm. The first draft's reason, that a flat list reveals how
+  many recipients a batch has, no longer applies. Every member now has a leaf, so the leaf count
+  is the member count, which every node already knows.
 - **The ordering trait and Solana client inside `altcanton-proto`.** Rejected: that crate holds the
   wire and its codec, and every crate that depends on it would then build an RPC client.
 - **Building the program with `cargo-build-sbf` directly.** Rejected: Solana's own installation
@@ -277,10 +283,12 @@ same file, which is why it is the form specified.
   `tonic::Streaming<SequencedMessage>`, driven by the inherent `.message()`. Branch 3.2 widened
   it. At `dd943de` it takes `S: Stream<Item = Result<M, E>> + Unpin` with `M: Into<Delivery>`
   (`run.rs:87`). `Delivery` is `altcanton_chain::Delivery`, a `SequencedMessage` and an optional
-  cursor. Every existing caller passes its gRPC stream unchanged, because a `SequencedMessage`
-  converts into a delivery with no cursor.
+  cursor. Every production caller passes its gRPC stream unchanged, because a `SequencedMessage`
+  converts into a delivery with no cursor. One test harness, `apply_items` in
+  `altcanton-participant/tests/apply_loop.rs:827`, already passes deliveries that carry a cursor.
 - **Widening `submit` to a `Result` changes call sites, and an earlier draft had the shape of that
-  change backwards.** `SequencerHandle::submit` returns a bare `u64` today (`sequencer.rs:82`).
+  change backwards.** `SequencerHandle::submit` returned a bare `u64` when this was written (`sequencer.rs:82`). Branch
+  one widened it, and at `dd943de` it returns `Result<u64, OrderError>` (`sequencer.rs:89`).
   Measured at `842656e` with `rg -n '\.submit\(' crates/*/tests crates/*/src`: **44 sites, 40 in
   tests and four in `src/`**. Five of the 44 name `SubmitRequest` on the same line and belong to
   the gRPC client, which leaves **39 `SequencerHandle::submit` sites**.
@@ -371,7 +379,10 @@ sequence sees a gap it can never fill, and `check_watermark` then stops the node
 
 **The synchronizer calls `initialize` at start-up when the counter does not exist**, paying with
 its relay keypair. It is the one process that holds that key, so no other node can create the
-account. A second call fails, because the address already holds an account.
+account. A second call fails, because the address already holds an account. **The synchronizer
+must read that failure as "already created".** A start-up whose confirmation was lost can leave the
+counter created, and the next start's call then fails with `AccountAlreadyInUse` (branch 3.1's
+accepts). `a_second_initialize_fails` pins the error.
 
 **The PDA's seeds include the relay key**, so a new relay key gives a fresh counter starting at 0.
 That is what lets each test run and each demo run start from a clean sequence on a validator whose
@@ -383,7 +394,7 @@ ledger persists. There is no instruction that changes `counter.relay`.
 `""` holds the batch's broadcast envelopes and always takes position 0. The members follow,
 sorted by id. The member list comes from `--member-keys`, so every node derives every leaf's
 position and the tree's shape from its own configuration. This is branch two's decision 1, which
-the pilot took on 2026-09-15 and 2026-09-16. It replaced one leaf per recipient, the global
+the pilot took on 2026-09-15. It replaced one leaf per recipient, the global
 envelope positions and the absence proof of an earlier draft. Each of those told a member
 something about envelopes addressed to others.
 
@@ -398,11 +409,12 @@ guards. **So `ParticipantConfig::parse` gains an emptiness check on `--id` and `
 test per flag. An earlier draft said both parsers guard "those two flags", which is true of neither
 binary.
 
-- **A leaf's body** holds the member's key, the leaf's salt, and then each envelope addressed to
+- **A leaf's body** holds the member's id, the leaf's salt, and then each envelope addressed to
   that member in batch order. Each envelope carries its broadcasts-before count, its full
   recipient list, and its payload. A member with nothing addressed to it gets an empty leaf.
 - **Each leaf hashes a 32-byte salt.** The submitter draws one per leaf, per batch, from the
-  operating system's RNG, and only that leaf's member receives it. A sibling hash in a proof then
+  operating system's RNG. Of the members, only that leaf's member receives it. The relay holds every
+  salt, because `Store` carries them all. A sibling hash in a proof then
   says nothing about the leaf behind it, even for an empty leaf whose key is public. Every member
   receives the broadcast leaf's salt, because every member checks that leaf.
 - **An envelope records how many broadcasts precede it, not its place in the batch.** A global
@@ -462,7 +474,7 @@ Every participant and the mediator runs this loop.
    `check_watermark`. Branch 3.2 pinned "among that instruction's accounts" to one place. The
    counter must be the instruction's account at index 1, where `Order`'s accounts put it, and the
    account at index 0 must have signed. The parse also refuses a failed transaction, and data
-   that is not 40 bytes (`parse_order`, `reader.rs:108`).
+   that is not 40 bytes (`parse_order`, `reader.rs:109`).
 3. It reads the sequence from the return data, the batch root from the instruction data, and the
    submitter from the instruction's account at index 0. **It orders the results by that sequence, never
    by their position in the list**, because the RPC documentation does not define the order within
@@ -483,19 +495,25 @@ Every participant and the mediator runs this loop.
    salt, its envelopes and its path. An empty leaf stands where an earlier draft had a proof of
    absence. An earlier draft checked only the node's own leaf. That let a relay serve a
    valid-looking delivery while it silently omitted a verdict. Every verdict is a broadcast, so
-   that is the one envelope class every node depends on.
+   that is the one envelope class every node depends on. **A reply that lacks either leaf, or
+   carries one that fails its proof, is a lie** (`ReadError::Lied`), and the node stops at once. A
+   refusal or a silence is retried until the fetch timeout, which reports `ReadError::Unserved`.
 6. **Where the reader starts.** A participant with a persisted store resumes at its watermark, using
    the signature stored beside it. A participant with a fresh store, and the mediator, start at the
-   counter's current value, which reproduces today's live-only behaviour.
+   counter's current value, which reproduces today's live-only behaviour. **A counter that does not
+   exist yet reads as 0** (branch 3.2's decision 8), because a participant may start before the
+   synchronizer calls `initialize`. The cost is that a wrong relay key also reads as a counter not
+   yet created, and the reader idles. The open questions record the accept.
 7. **A delivery that carries a cursor waits for room in the apply queue** (issue #161, added
    2026-09-19). `run::apply_stream` moves each delivery onto its worker's queue, which holds
-   `QUEUE = 1024` deliveries (`run.rs:30`). Today it uses `try_send`, and a full queue stops the
+   `run::QUEUE = 1024` deliveries (`run.rs:30`). Today it uses `try_send`, and a full queue stops the
    node with "apply queue overrun" (`run.rs:437-446`). That rule suits the synchronizer's live
    gRPC stream, which must drain promptly, because §7 drops a subscriber whose channel is full. A
    resumed chain reader breaks the rule. It pages its whole backlog out of finalized history as
    fast as the RPC answers, while the worker applies each delivery through Neo4j. A participant
-   that restarts after about 1,100 missed orders would fill the queue and exit. That is the case
-   the cursor exists for.
+   that restarts more than `run::QUEUE` orders behind can fill the queue and exit. That is the case
+   the cursor exists for. **Whether a real reader outruns the worker is not measured.** Each
+   delivery also costs a relay `Fetch`. The rule holds whichever side is faster.
 
    **The rule is decided per delivery, by its cursor.** A `Delivery` whose `cursor` is `Some` goes
    onto the queue with `tx.send(..).await`, and so waits for room. A delivery with no cursor keeps
@@ -507,8 +525,18 @@ Every participant and the mediator runs this loop.
 
    **A worker that fails while the loop waits still stops the node.** The failed worker drops the
    queue's receiver, so the pending `send` returns `Err`. The loop then reaches the worker's own
-   error, as the `Closed` arm does today. The doc comment on `Delivery.cursor` must say that a
-   cursor also means "this delivery may wait".
+   error, as the `Closed` arm does today.
+
+   **The wait is bounded by `--fetch-timeout-ms`.** Without a bound, a worker that hangs without
+   failing would stall a node fed by the chain, and nothing would report it. Today the overrun
+   stops that node. A pending send frees as soon as one apply finishes. A send still waiting when
+   the timeout passes therefore means one apply has taken that long. The node then stops with an
+   ERROR saying that the apply worker made no progress. The pilot chose this bound on 2026-09-19.
+
+   **Three comments become false and must change with the code**: the doc comment on
+   `Delivery.cursor`, which must say that a cursor also means "this delivery may wait"; the module
+   doc at `run.rs:1-4`, "Local-queue overrun surfaces as an error"; and `run.rs:439`, "Durable
+   catch-up is deferred, so a full queue is an error".
 
 **A restart recovers the sequences it missed READING**, as long as the relay still holds the
 payloads. **It does not recover a transaction it was in the middle of.** This piece persists no
@@ -526,14 +554,22 @@ behaves as it does today.
 - `--relay <uri>` — the relay's gRPC endpoint.
 - `--keypair <path>` — this node's Solana keypair.
 - `--member-keys <id=pubkey,...>` — the node-id-to-key map every reader uses.
-- `--fetch-timeout-ms <n>` — how long a reader retries a fetch before it stops. Default 30000.
+- `--fetch-timeout-ms <n>` — how long a reader retries a fetch, a chain read, or a gap before it
+  stops (branch 3.2's decision 11), and how long a delivery with a cursor waits for room in the
+  apply queue. Default 30000.
+- `--finality-timeout-ms <n>` — how long a submitter waits for its order to be resolved before it
+  returns `OrderError::Unresolved`. Default 30000. It must exceed a blockhash's expiry plus
+  finality, which measured about 15 s on this machine. It sets `Timing::finality_timeout`, which
+  branch 3.1 left as a constructor argument with no default (its decision 13). The pilot chose the
+  flag and the default on 2026-09-19.
 - `--poll-interval-ms <n>` — how often the reader pages the signature history. Default 400.
 
 The synchronizer gains two more, because it runs the relay:
 
 - `--relay-keypair <path>` — the key the receipts are signed with, and the key the counter PDA is
   derived from.
-- `--batch-dir <path>` — where the relay writes batches.
+- `--batch-dir <path>` — where the relay writes batches. The synchronizer creates the directory
+  when it is missing, or refuses to start, because `RelayService::new` needs it to exist.
 
 **The demo and the tests generate every keypair at start-up and fund them from the local faucet.**
 No key is committed to this repository. A deployment outside the demo funds its own keys, and a
@@ -554,9 +590,9 @@ rule drops that clock only when several mediators exist, and this piece still ha
 | A later sequence is finalized and an earlier one is missing from the history | The reader holds its cursor and lists again. If the gap lasts past `--fetch-timeout-ms`, it stops the node with `ReadError::Gap` (branch 3.2's decision 10). The counter assigns sequences one at a time, so the chain holds the missing order and the history hides it. |
 | `getSignaturesForAddress` rejects the remembered signature with error -32020 | The node stops. The ledger it remembers is gone, which a validator reset causes. |
 | The `order` transaction's blockhash expires before it lands | No sequence is assigned, `submit` returns an error, and `SubmitCommands` reports it. The relay keeps a batch no sequence will ever name, which issue #128's retention rule must cover. |
-| The submitter loses the RPC connection while waiting for finality | **This is not expiry, and an earlier draft conflated the two.** The transaction may still land. The submitter resolves it by signature before reporting failure, because otherwise it reports an error for a transaction every other node applies. If the finality timeout passes first, `submit` returns `OrderError::Unresolved`, which says the order may still land. **An earlier draft called a retry idempotent, and it is not.** Every submit draws fresh salts, so a resubmitted batch has a different root and takes a second sequence. A caller must not resubmit after an error as if nothing was ordered. Issue #152 carries a re-send of the one signed transaction, which the cluster would deduplicate by its signature. |
+| The submitter loses the RPC connection while waiting for finality | **This is not expiry, and an earlier draft conflated the two.** The transaction may still land. The submitter resolves it by signature before reporting failure, because otherwise it reports an error for a transaction every other node applies. If the finality timeout passes first, `submit` returns `OrderError::Unresolved`. With a signature, it says the order may still land. With none, the timeout passed before any transaction was built, and nothing was sent (branch 3.1's decision 18). **An earlier draft called a retry idempotent, and it is not.** Every submit draws fresh salts, so a resubmitted batch has a different root and takes a second sequence. A caller must not resubmit after an error as if nothing was ordered. Issue #152 carries a re-send of the one signed transaction, which the cluster would deduplicate by its signature. |
 | A transaction mentions the counter but fails the reader's parse | The reader ignores it and does not advance its watermark. It is a stranger's transaction, not a gap. The same holds for a transaction that `getTransaction` cannot return at version 0, and for one that does not decode (branch 3.2's decision 20). Retrying those would let one stranger's transaction stop every node. |
-| The apply queue is full | A delivery with a cursor waits for room ("Data flow: reading", point 7). A delivery without one, from the synchronizer's gRPC stream, stops the node with "apply queue overrun", as it does today. |
+| The apply queue is full | A delivery with a cursor waits for room ("Data flow: reading", point 7), for at most `--fetch-timeout-ms`, and the node then stops because the apply worker made no progress. A delivery without one, from the synchronizer's gRPC stream, stops the node with "apply queue overrun", as it does today. |
 | The mediator's verdict fails to order | The mediator stops with an ERROR naming the root. A verdict that never reaches the chain strands every recipient's locks, and continuing would hide that behind ordinary traffic. |
 | A signer the configuration does not name | A delivery with no envelopes, and one WARN. The mediator's deadline counts the sequence, as it counts every sequence today. |
 | The program rejects an `order` | The transaction fails, no sequence is assigned, and the counter does not move. Failed transactions appear in the signature history, and the reader ignores them. |
@@ -572,8 +608,10 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
   reader builds the message locally rather than extending the wire.
 - **The apply loop, the mediator's aggregation, the view tree and the confirmation codec keep their
   logic.** The store's schema gains one property, the reader's last signature. **The apply loop
-  has one exception**, the queue rule in "Data flow: reading", point 7. A delivery with a cursor
-  waits for room, and the gRPC path keeps its fatal overrun.
+  changes in three places and keeps its logic otherwise.** `apply_stream` takes any stream of
+  deliveries, which the call-site facts above record. Its own submissions move off the loop, per
+  the timing bullet below. A delivery with a cursor waits for queue room, per "Data flow: reading",
+  point 7, and the gRPC path keeps its fatal overrun.
 - **Their TIMING does change, and this is a design decision rather than a note.** `submit` now waits
   for finality, and both loops call it inline. **The mediator calls it from two places, and the two
   sit at different depths.** `submit_verdict` (`:775`) is called at `mediator.rs:652`, inside
@@ -599,15 +637,17 @@ that sequence for good. **Nothing prunes that directory in this piece**, which t
 ## Testing
 
 **The gate for the existing suite is that it does not change.** `cargo check --workspace
---all-targets` exits 0, and the groups that existed before this piece keep their counts. **That command is the gate,
+--all-targets` exits 0, and no test that existed before this piece is lost. An earlier draft
+said the groups keep their counts, which new tests in those groups make false. **That command is the gate,
 not a call-site count**: test targets are not built by `cargo build --workspace`, so a count can
 look right while the suite does not compile.
 
-**A sixth group runs against a local Solana validator, and it runs alone.** An earlier draft
-counted six existing groups and called this one the seventh. Five existed, and `CLAUDE.md` now
-lists this one as the sixth. `solana-test-validator` starts with `--reset`,
+**A validator group runs against a local Solana validator, and it runs alone.** An earlier draft
+called it the seventh group, which was right when written. Six groups existed then, and the
+sixth was `just test-contracts`. That group has since joined the workspace group, and `CLAUDE.md`
+now lists the validator group as the sixth. `solana-test-validator` starts with `--reset`,
 `--bpf-program <address> <so>` and `--ticks-per-slot 8`. The group's tests poll at 50 ms,
-for the reason the Constraints give. Two Docker groups already fail when run together, and a
+except the one that counts pages, for the reason the Constraints give. Two Docker groups already fail when run together, and a
 validator is one more heavy process.
 
 **`cargo xtask build-program` builds the program and its test probe, and copies both `.so` files
@@ -647,25 +687,38 @@ own. An earlier draft said the demo rewrites the `.wasm` fixtures only "on a mac
   attack that hides a verdict. It also serves an own leaf whose count runs past the broadcasts.
   Each must stop the node with the error the error-handling table names. An earlier draft had it
   claim a false absence, an attack the per-member tree removed.
-- **The paths the error table promises, each with a test.** The relay restarts and still serves a
-  batch whose root is already ordered; a fetch that never answers stops the node at
-  `--fetch-timeout-ms`; a second `initialize` fails; a pruned ledger answering `-32020` stops the
-  node; and a relay returning a root that differs from the submitter's own is refused at submit
-  time.
+- **The paths the error table and the prose promise, each with a test.** From the table: a fetch
+  that never answers stops the node at `--fetch-timeout-ms`; a pruned ledger answering `-32020`
+  stops the node; an unreachable chain stops the reader at the same timeout; a hidden order stops
+  it with `Gap`; a transaction the RPC cannot return as an order is skipped; an order not resolved
+  in time is `Unresolved`; and a gRPC delivery that finds the queue full stops the node with the
+  overrun. From the prose: the relay restarts and still serves a batch whose root is already
+  ordered; a second `initialize` fails; and a relay returning a root that differs from the
+  submitter's own is refused at submit time. Branches 3.1 and 3.2 built all of these except the
+  gRPC overrun, which the #161 tests below cover.
 - **The three rows the repair added, which an earlier draft left untested.** A submitter that loses
   its RPC connection resolves the transaction by signature before reporting failure, and does not
   report an error for a transaction that landed. A transaction mentioning the counter but failing
   the parse is ignored without moving the watermark. **A verdict that fails to order stops the
   mediator** — that row is the only safety net decision 9 leaves, so it is the one test that must
   exist before decision 9 can stand.
-- **A resumed reader's backlog larger than the apply queue** (issue #161). The test drives
-  `apply_stream` with a stream of `QUEUE + 1` deliveries, which is 1025. Each carries a cursor and
-  no envelopes, and the store is Neo4j. Every sequence must apply, and the watermark must reach the
-  last one. The test needs no validator, so it runs in the `altcanton-participant` group. A
-  sabotage row restores `try_send` for a delivery with a cursor, and the test must then fail with
-  the overrun.
+- **A backlog larger than the apply queue, twice** (issue #161). Both tests drive `apply_stream`
+  with a stream of `4 × run::QUEUE` deliveries, which is 4096, with no envelopes and a Neo4j store.
+  **In the first, the deliveries carry no cursor, and the node must stop with the overrun.** That
+  test is the control: it proves the load outruns the worker. A backlog of `run::QUEUE + 1` does
+  not, because the worker takes one delivery and the queue holds the rest. **In the second, every
+  delivery carries a cursor.** Every sequence must apply, and the watermark must reach the last
+  one. Neither test needs a validator, so both run in the `altcanton-participant` group. A
+  sabotage row restores `try_send` for a delivery with a cursor, and the second test must then
+  fail with the overrun. The pilot chose this shape on 2026-09-19. **A third test pins the bound.**
+  Its store stops answering while the backlog waits, and the node must stop with the no-progress
+  error once `--fetch-timeout-ms` passes. The plan chooses how the store stops answering.
 - **End to end**: two participants and the mediator on the validator, running the demo's
-  transactions to a verdict each.
+  transactions to a verdict each. **Then one participant stops, more than `PAGE` orders pass, and it
+  resumes from its cursor**, applying every missed order. `PAGE` is 1000 (`reader.rs:51`). This run
+  joins the reader, `apply_stream` and a Neo4j store, which branch 3.2 left to 3.3. It also covers
+  paging past one page, which no test reaches today (branch 3.2's accept 7). The pilot chose this
+  on 2026-09-19.
 
 **Every test is watched failing, either before its code or by sabotage after it.** A test for one
 of the program's four rules is worth nothing until that rule's absence turns it red. An earlier
@@ -679,7 +732,7 @@ its own task introduces cannot fail before that code exists, except by not compi
    draws a verdict. The task takes the ordering as a parameter, defaulting to `grpc`, and passes
    it to the example as `--ordering`.
 2. Each participant's applied sequences match the counter's own order.
-3. The five groups that existed before this piece keep their test counts, and `cargo check --workspace --all-targets`
+3. No test that existed before this piece is lost, and `cargo check --workspace --all-targets`
    exits 0.
 4. An adversarial relay cannot make a node apply anything, and it always stops the node.
 5. `cargo xtask lint` exits 0, and its workspace line warns at the seven pre-existing locations
@@ -730,12 +783,18 @@ section. Each is recorded with what it accepts and why.
 3. **The `--member-keys` map is a second static map beside `--party-map`.** Two processes configure
    both, and nothing compares them, which is the same weakness §20 already records for the party
    map and the mediator's identifier. **Accepted by the pilot, 2026-09-12**, on the ground that only
-   the topology ledger closes it. A wrong row either misattributes a sender or makes a node skip a
-   member's sequences as an unknown signer. A start-up cross-check catches some mismatches and not
-   the ones that matter, which is the argument §19's fourteenth point already made.
+   the topology ledger closes it. **The accept's cost changed after it was taken.** The pilot took
+   it when a wrong row would misattribute a sender or skip a member's sequences as an unknown
+   signer. Since branch two, the batch root commits to the member list. A missing or extra row
+   therefore changes the list, and every delivery fails its proof, so every node stops. A wrong key
+   under a right id still misattributes or skips. A start-up cross-check catches some mismatches
+   and not the ones that matter, which is the argument §19's fourteenth point already made. **Issue
+   #151 is related and open**: a member-list change strands every stored batch. Its fix changes
+   `relay.proto`, and the pilot left it out of branch 3.3 on 2026-09-19.
 
 **Nine decisions were mine — eight taken while writing, the ninth while repairing. The pilot has
-taken none of them.** Each names its alternative, so none reads as settled.
+taken none of them.** Each names its alternative. Decision 7 is now settled by a measurement,
+and the others remain proposals.
 
 **All nine are built into the Design.** The flag list gives decisions 1 and 4 as defaults, and
 gives decision 6 in the line that adds the synchronizer's two extra flags. The error table gives
@@ -747,7 +806,7 @@ alone was built in, and called the other eight proposals.
 
 1. **The project keeps two ordering paths.** `--ordering grpc` stays the default, and the in-memory
    sequencer stays beside the chain. The alternative is to replace it, leaving one path.
-   **Proposed: keep both**, because the five groups that existed before this piece then run without a validator. Piece 2
+   **Proposed: keep both**, because every group except the validator group then runs without a validator. Piece 2
    revisits it.
 2. **The reader polls, and never subscribes.** The alternative is `logsSubscribe` for latency, with
    paging as the repair path after a disconnect. **Proposed: poll in this piece.** A subscription
@@ -755,8 +814,9 @@ alone was built in, and called the other eight proposals.
 3. **Every fault stops the node.** The alternative is to retry without limit and stay up.
    **Proposed: stop.** A node that continues past a lie applies what the chain never ordered. Issue
    #61's complaint, that a stopping participant exits like an orderly shutdown, applies unchanged.
-4. **`--fetch-timeout-ms` defaults to 30000.** Nothing measured that number. **Proposed: keep it as
-   a starting value**, and let the plan measure a real fetch against the validator.
+4. **`--fetch-timeout-ms` defaults to 30000.** Branch 3.2 measured one `Fetch` at 1.1 ms against
+   this machine's honest relay, and left the default to 3.3. **Proposed: keep 30000**, because the
+   timeout also bounds a chain read and a gap, and neither is measured.
 5. **The counter's address derives from the relay's key.** A new relay key therefore starts a fresh
    sequence space at 0. That is what test isolation wants and what a production network must never
    do by accident. The alternative is a fixed address with an update instruction. **Proposed: keep
@@ -789,13 +849,24 @@ alone was built in, and called the other eight proposals.
   missed those sequences — but a chain that replays order makes it reachable where it was not.
   Persisted pending state is what closes it, and §17 puts that outside this piece.
 
+**Two gaps the 2026-09-19 amendment found.**
+
+- **A wrong relay key reads as a counter not yet created.** A missing counter reads as 0, so a
+  participant may start before the synchronizer initializes, and a key that derives the wrong
+  address looks the same. **Accepted by the pilot, 2026-09-19, with a WARN.** A participant that
+  finds no counter logs one WARN naming the address it derived, and keeps waiting. A check that
+  refuses a wrong key would need the relay to report its key, which changes `relay.proto`.
+- **A worker that hangs without failing would stall a node fed by the chain.** #161's rule opened
+  this gap. **The pilot closed it on 2026-09-19** with a bound on the wait, given in "Data flow:
+  reading", point 7.
+
 **One limit is inherited, and one is introduced.**
 
 - **Inherited: the transport has no TLS and no authentication (§17).** The relay is also trusted for
   availability, which is the premise of the guarantee this approach buys.
 - **Introduced: a signed `Fetch` can be replayed by whoever can read the network.** The signature
   stops a stranger from asking for another node's envelopes, and it does not stop a replay of a
-  request already seen. No signed `Fetch` exists today, so this piece opens that window rather than
+  request already seen. No signed `Fetch` existed before this piece, so this piece opens that window rather than
   inheriting it. **Accepted by the pilot, 2026-09-12.** Closing it needs a nonce or a challenge,
   which costs a round trip on every fetch. The accept holds because the transport is plaintext
   localhost with no TLS at all, so an attacker who can replay a request can already read the reply
@@ -864,15 +935,21 @@ names what was read and when.
 | `get_instruction_relative` returns an error when the relative index is out of bounds, and a different one when the account is not the sysvar | docs.rs/solana-instructions-sysvar | 2026-09-12 |
 | `anchor build` writes its TypeScript IDL through a pure-Rust `idl_ts`, so it needs no Node | `cli/src/lib.rs:3704` at v1.2.0 | 2026-09-12 |
 | `TRANSACTION_LEVEL_STACK_HEIGHT` is 1 and sits at the crate root; `get_stack_height` sits behind the `syscalls` feature | docs.rs/solana-instruction/3.0.0 | 2026-09-12 |
-| **At `--ticks-per-slot 8` a slot takes about 73 ms, and one submit takes 2.39 s to 2.73 s from call to finalized sequence** | branch 3.1's validator tests, over five runs on this machine | 2026-09-17 and 2026-09-18 |
-| **A send that never reaches the cluster expires after 11.1 s to 12.4 s** | `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`, over the same runs | 2026-09-17 and 2026-09-18 |
+| **At `--ticks-per-slot 8` a slot takes about 73 ms, and one submit takes 2.39 s to 2.73 s from call to finalized sequence** | branch 3.1's validator tests on this machine. Plan 3.1 gives 2.39 s to 2.60 s from its own runs; `CLAUDE.md` gives the range over five runs, quoted here | 2026-09-17 and 2026-09-18 |
+| **A send that never reaches the cluster expires after 11.1 s to 12.4 s** | `a_send_that_never_reaches_the_cluster_expires_with_no_sequence`, over the five runs `CLAUDE.md` records. Plan 3.1 gives 11.0 s to 12.3 s from its own runs | 2026-09-17 and 2026-09-18 |
 | **`getSignaturesForAddress` with `until` keeps the counter's order within a slot on Agave 4.2.2**: six orders landed in one slot, and a reader resumed after any one of them received exactly the rest | branch 3.2's validator tests | 2026-09-19 |
 | **The two `.so` fixtures build byte for byte alike** across three checkout paths and `cargo-build-sbf` 4.1.0 and 4.3.0 | branch two, rebuilding under one `CARGO_HOME` | 2026-09-15 |
+| **`solana-client` 4.2.2 and `litesvm` 0.16.0 resolve together in the root `Cargo.lock`** | branch 3.1, building the workspace; both versions stand in `Cargo.lock` at `dd943de` | 2026-09-17 |
+| **`solana-ed25519-program` 3.0.0's `new_ed25519_instruction_with_signature` builds the receipt instruction from a signature made earlier** | branch 3.1's submitter (`solana.rs:78`), whose orders the program accepts in the validator tests | 2026-09-17 |
 
-**No claim in this document now rests on inference alone.** The one that did, the 1.6 s finality
-figure, was measured false, and the open questions give the measured numbers. The within-slot
-order that `getSignaturesForAddress` returns is Agave's behaviour, not a documented guarantee, so
-the reader sorts by sequence and stops on a gap rather than trusting it.
+**Three claims in this document rest on reasoning, not measurement.** One: a resumed reader can
+outrun the apply worker, which is why #161's rule exists. The rule holds either way. Two: the
+30000 ms defaults of `--fetch-timeout-ms` and `--finality-timeout-ms`, which are about twice the
+slowest measured case, or unmeasured where they bound a chain read or a gap. Three: the
+within-slot order that `getSignaturesForAddress` returns, which is Agave's behaviour, not a
+documented guarantee. The reader therefore sorts by sequence and stops on a gap rather than
+trusting it. The 1.6 s finality figure was the one inference in the first draft, and it was
+measured false.
 
 **An earlier draft disclaimed a second inference that the body no longer makes** — that the whole
 transitive dependency tree adds no second major of hyper, http, rustls or prost. The Constraints
@@ -880,14 +957,17 @@ now name `solana-client` as the umbrella that owns its own component set, so tha
 target left. A correction pointing at nothing is worse than none, because the next reader spends
 the time looking for what it corrects.
 
-**How this document's claims were established, counted.** Thirty rows stand above. **Ten were
-established by building or running something and watching what happened** — the forged receipt
-accepted and then rejected, the replay, LiteSVM's missing precompile, the split crate majors,
-Anchor's absent re-exports, the non-`Send` future, and the four rows the 2026-09-19 amendment
-added. One comes from a release listing. The other nineteen come from reading a primary source.
+**How this document's claims were established, counted.** Thirty-two rows stand above. **Twelve
+were established by building or running something and watching what happened** — the forged
+receipt accepted and then rejected, the replay, LiteSVM's missing precompile, the split crate
+majors, Anchor's absent re-exports, the non-`Send` future, and the six rows the 2026-09-19
+amendment added. One comes from a release listing. The other nineteen come from reading a primary
+source.
 
-**Every defect worth the name came from that group of six**, the rows established before any
-branch was built. Four verification lenses read the prose first and reached the receipt's weakness
-by argument; only building it proved the argument right. An earlier draft of this paragraph said
+**Before any branch was built, every defect worth the name came from the first six of those
+rows.** Four verification lenses read the prose first and reached the receipt's weakness by
+argument; only building it proved the argument right. Building the branches then found more: the
+73 ms slot, the retry that is not idempotent, the open `Store`, and the third copy of the program
+address. An earlier draft of this paragraph said
 fourteen and seven, which accounted for twenty-one of twenty-six rows — a miscount in the very
 sentence claiming to count.
