@@ -1,0 +1,457 @@
+//! The chain reader: every sequence the ordering program assigned, in order, each carrying the
+//! envelopes the relay delivers for it, proven against the root the chain ordered.
+//!
+//! **A node believes the chain about order, and nobody else.** The reader pages the counter's
+//! signature history at finalized, parses each transaction itself, and asks the relay only for
+//! payloads, which it checks against the ordered root. A relay can delay or withhold a batch, and
+//! the reader then stops with an error naming the relay. It cannot reorder one or forge one.
+//!
+//! **Every fault stops the reader** (the Solana ordering design's decision 3). A delivery the root
+//! does not prove, a batch the relay does not serve within the fetch timeout, a chain that cannot
+//! be read within it, a gap in the sequences, and a ledger that no longer holds the signature this
+//! node stopped at each end the stream with one `Err`.
+
+use crate::relay::{self, MemberKeys};
+use crate::solana::{counter_address, discriminator, program_id, sequence_from_return_data};
+use crate::Delivery;
+use altcanton_proto::relay_proto::relay_client::RelayClient;
+use altcanton_proto::relay_proto::{FetchRequest, FetchResponse};
+use altcanton_proto::{Envelope, SequencedMessage};
+use altcanton_validation::batch::{self, Members, BROADCAST};
+use altcanton_validation::Hash;
+use solana_address::Address;
+use solana_client::client_error::{ClientError, ClientErrorKind};
+use solana_client::nonblocking::rpc_client::RpcClient;
+use solana_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
+use solana_client::rpc_config::RpcTransactionConfig;
+use solana_client::rpc_custom_error::{JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND,
+    JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION};
+use solana_client::rpc_request::RpcError;
+use solana_commitment_config::CommitmentConfig;
+use solana_keypair::Keypair;
+use solana_signature::Signature;
+use solana_signer::Signer;
+use solana_transaction::versioned::VersionedTransaction;
+use solana_transaction_status_client_types::{option_serializer::OptionSerializer, UiTransactionEncoding,
+    UiTransactionReturnData};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::{Channel, Endpoint};
+
+/// How often the reader pages the signature history, when `--poll-interval-ms` is not given: one
+/// slot at the default tick rate.
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(400);
+/// How long the reader retries a fetch, a chain read or a gap before it stops, when
+/// `--fetch-timeout-ms` is not given.
+pub const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_millis(30_000);
+
+/// The most signatures one `getSignaturesForAddress` call returns.
+const PAGE: usize = 1000;
+
+/// How many deliveries wait for the consumer before the reader waits for it.
+const QUEUE: usize = 64;
+
+/// Why the reader stopped. Each is final: the stream yields it once and then ends.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    /// The configuration cannot read as this node.
+    #[error("{0}")]
+    Config(String),
+    /// The relay served a delivery that the ordered root does not prove. Applying anything further
+    /// would apply what the chain never ordered.
+    #[error("the relay at {relay} served sequence {sequence}, root {root}, a delivery the root does not prove: {reason}")]
+    Lied { relay: String, sequence: u64, root: Hash, reason: String },
+    /// The relay signed a receipt for this root and did not serve it within the fetch timeout.
+    #[error("the relay at {relay} did not serve sequence {sequence}, root {root}, within the fetch timeout: {last}")]
+    Unserved { relay: String, sequence: u64, root: Hash, last: String },
+    /// `getSignaturesForAddress` no longer knows the signature this node stopped at. A validator
+    /// whose ledger was reset answers this way.
+    #[error("the chain no longer holds transaction {signature}, where this node stopped reading; a validator reset causes this")]
+    LedgerGone { signature: String },
+    /// The chain could not be read within the fetch timeout.
+    #[error("the chain could not be read within the fetch timeout: {last}")]
+    Unreadable { last: String },
+    /// A later sequence is finalized and `expected` is not, for longer than the fetch timeout. The
+    /// counter assigns sequences one at a time, so the chain holds it and the history hides it.
+    #[error("the chain history holds sequence {found} and not {expected}, the next this node expects")]
+    Gap { expected: u64, found: u64 },
+}
+
+/// Where the reader starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// At the counter's current value, which reproduces the synchronizer's live-only delivery. A
+    /// fresh store and the mediator start here.
+    Live,
+    /// After `signature`, the transaction that ordered `next - 1`. A participant with a persisted
+    /// store resumes here, from its watermark and the signature stored beside it.
+    After { next: u64, signature: Signature },
+}
+
+/// One order the chain finalized, as the reader parses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ordered {
+    pub sequence: u64,
+    pub root: Hash,
+    pub submitter: Address,
+}
+
+/// Parse one of the counter's transactions. `None` unless it is a successful `order` against
+/// `counter`, which is what keeps a stranger's transaction from forging a sequence.
+///
+/// **Five checks, and each has a test.** The transaction succeeded; a top-level instruction runs
+/// the ordering program; its data is `order`'s discriminator and a 32-byte root; its second
+/// account is this counter and its first signed the transaction; and the return data is the
+/// ordering program's eight bytes. The program's rule 3 bans CPI, so a successful order is always
+/// top level, and its rule 4 keeps its return data last.
+pub fn parse_order(tx: &VersionedTransaction, failed: bool, return_data: Option<&UiTransactionReturnData>,
+    counter: &Address) -> Option<Ordered>
+{
+    if failed { return None; }
+    let keys = tx.message.static_account_keys();
+    let program = program_id();
+    let order = tx.message.instructions().iter().find(|ix| {
+        keys.get(ix.program_id_index as usize) == Some(&program)
+            && ix.data.len() == 40
+            && ix.data[..8] == discriminator("order")
+    })?;
+    let submitter_index = *order.accounts.first()? as usize;
+    let counter_index = *order.accounts.get(1)? as usize;
+    if keys.get(counter_index) != Some(counter) || !tx.message.is_signer(submitter_index) {
+        return None;
+    }
+    let sequence = sequence_from_return_data(return_data?)?;
+    Some(Ordered {
+        sequence,
+        root: Hash(order.data[8..40].try_into().expect("the length was checked")),
+        submitter: *keys.get(submitter_index)?,
+    })
+}
+
+/// What a reader needs, all of it the node's own configuration.
+pub struct ReaderConfig {
+    /// This node's id in `members`.
+    pub id: String,
+    /// This node's key, which signs every `Fetch`.
+    pub keypair: Keypair,
+    /// The relay's key, from which the counter's address derives.
+    pub relay_key: Address,
+    pub members: MemberKeys,
+    /// The relay's gRPC endpoint. The reader names it in every error it blames on the relay.
+    pub relay_uri: String,
+    pub rpc_url: String,
+    pub poll_interval: Duration,
+    pub fetch_timeout: Duration,
+}
+
+/// Start reading. It returns once the start position is fixed, so an order submitted after it
+/// returns is delivered, which is the rule `run::subscribe` states for the synchronizer.
+pub async fn read(config: ReaderConfig, start: Start)
+    -> Result<ReceiverStream<Result<Delivery, ReadError>>, ReadError>
+{
+    match config.members.key_of(&config.id) {
+        Some(key) if *key == config.keypair.pubkey() => {}
+        Some(key) => return Err(ReadError::Config(format!(
+            "--member-keys gives {} the key {key}, not this keypair's", config.id))),
+        None => return Err(ReadError::Config(format!("--member-keys does not name {}", config.id))),
+    }
+    let channel = Endpoint::from_shared(config.relay_uri.clone())
+        .map_err(|e| ReadError::Config(format!("--relay {}: {e}", config.relay_uri)))?
+        .connect_lazy();
+    let reader = Reader {
+        members: config.members.members(),
+        counter: counter_address(&config.relay_key),
+        relay: RelayClient::new(channel),
+        rpc: RpcClient::new_with_commitment(config.rpc_url.clone(), CommitmentConfig::finalized()),
+        config,
+    };
+    let next = match &start {
+        Start::Live => reader.counter_now().await?,
+        Start::After { next, .. } => *next,
+    };
+    let cursor = match start {
+        Start::Live => None,
+        Start::After { signature, .. } => Some(signature),
+    };
+    let (tx, rx) = mpsc::channel(QUEUE);
+    tokio::spawn(reader.run(next, cursor, tx));
+    Ok(ReceiverStream::new(rx))
+}
+
+struct Reader {
+    config: ReaderConfig,
+    members: Members,
+    counter: Address,
+    relay: RelayClient<Channel>,
+    rpc: RpcClient,
+}
+
+/// Why one pass over the history ended early.
+enum Fault {
+    /// Transient: the pass is retried after the poll interval, and the fetch timeout bounds it.
+    Retry(String),
+    Stop(ReadError),
+}
+
+/// What one pass over the history found.
+struct Pass {
+    /// Orders at or after `next`, sorted by sequence, each with the signature that carries it.
+    orders: Vec<(Ordered, Signature)>,
+    /// The newest signature the pass listed, which becomes the cursor once every order is delivered.
+    newest: Option<Signature>,
+}
+
+impl Reader {
+    /// The counter's next sequence at finalized, retried within the fetch timeout. An account that
+    /// does not exist yet reads as 0, which is what `initialize` will write.
+    async fn counter_now(&self) -> Result<u64, ReadError> {
+        let deadline = Instant::now() + self.config.fetch_timeout;
+        loop {
+            let last = match self.rpc.get_account_with_commitment(&self.counter, CommitmentConfig::finalized()).await {
+                // The account is Anchor's eight-byte discriminator, the relay's key, then `next`.
+                Ok(response) => match response.value {
+                    None => return Ok(0),
+                    Some(account) => match account.data.get(40..48) {
+                        Some(bytes) => return Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
+                        None => format!("the counter holds {} bytes, too few for its sequence", account.data.len()),
+                    },
+                },
+                Err(e) => e.to_string(),
+            };
+            if Instant::now() + self.config.poll_interval >= deadline {
+                return Err(ReadError::Unreadable { last });
+            }
+            tracing::warn!(node = %self.config.id, error = %last, "reading the counter failed; retrying");
+            tokio::time::sleep(self.config.poll_interval).await;
+        }
+    }
+
+    async fn run(self, mut next: u64, mut cursor: Option<Signature>, tx: mpsc::Sender<Result<Delivery, ReadError>>) {
+        let id = self.config.id.clone();
+        let mut unreadable_since: Option<Instant> = None;
+        let mut gap_since: Option<Instant> = None;
+        loop {
+            let outcome = match self.pass(cursor, next).await {
+                Ok(pass) => self.deliver(pass, &mut next, &mut cursor, &mut gap_since, &tx).await,
+                Err(fault) => Err(fault),
+            };
+            let stop = match outcome {
+                Ok(true) => { unreadable_since = None; None }
+                // The consumer is gone, so nobody reads what follows.
+                Ok(false) => return,
+                Err(Fault::Stop(e)) => Some(e),
+                Err(Fault::Retry(last)) => {
+                    let since = *unreadable_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.config.fetch_timeout {
+                        Some(ReadError::Unreadable { last })
+                    } else {
+                        tracing::warn!(node = %id, error = %last, "reading the chain failed; retrying");
+                        None
+                    }
+                }
+            };
+            if let Some(e) = stop {
+                tracing::error!(node = %id, next, error = %e, "the chain reader stopped");
+                let _ = tx.send(Err(e)).await;
+                return;
+            }
+            // **An idle reader never sends, so the send cannot be what notices a consumer that is
+            // gone.** Without this arm it would page the history for as long as the process lives.
+            tokio::select! {
+                _ = tokio::time::sleep(self.config.poll_interval) => {}
+                _ = tx.closed() => return,
+            }
+        }
+    }
+
+    /// Every order newer than `cursor`, newest first from the RPC, returned sorted by sequence.
+    ///
+    /// **Paging stops at the cursor, or at the first slot older than an order below `next`.** A
+    /// fresh start has no cursor, and every older slot was ordered before that order. **The stop
+    /// waits for an older slot, not for the next entry**, because the RPC does not define the order
+    /// within a slot: an order above `next` can be listed below one under it.
+    async fn pass(&self, cursor: Option<Signature>, next: u64) -> Result<Pass, Fault> {
+        let mut orders = Vec::new();
+        let mut newest = None;
+        let mut before = None;
+        let mut stop_below: Option<u64> = None;
+        'pages: loop {
+            let page = self.rpc.get_signatures_for_address_with_config(&self.counter,
+                GetConfirmedSignaturesForAddress2Config {
+                    before,
+                    until: cursor,
+                    limit: Some(PAGE),
+                    commitment: Some(CommitmentConfig::finalized()),
+                }).await.map_err(|e| match (cursor, rpc_code(&e) == Some(JSON_RPC_SERVER_ERROR_FILTER_TRANSACTION_NOT_FOUND)) {
+                    (Some(signature), true) => Fault::Stop(ReadError::LedgerGone { signature: signature.to_string() }),
+                    _ => Fault::Retry(e.to_string()),
+                })?;
+            let Some(last) = page.last() else { break };
+            before = Some(last.signature.parse::<Signature>().map_err(|e| Fault::Retry(e.to_string()))?);
+            for entry in &page {
+                // The listing is newest slot first, which the RPC does define.
+                if stop_below.is_some_and(|slot| entry.slot < slot) { break 'pages; }
+                let signature = entry.signature.parse::<Signature>().map_err(|e| Fault::Retry(e.to_string()))?;
+                newest.get_or_insert(signature);
+                // **A failed transaction is in the history too, and `parse_order` refuses it.** The
+                // listing's own `err` would save a read, and a second guard on one condition leaves
+                // each unpinned: sabotaging either one alone changes no test.
+                if let Some(order) = self.order_at(&signature).await? {
+                    if order.sequence < next {
+                        stop_below.get_or_insert(entry.slot);
+                        continue;
+                    }
+                    orders.push((order, signature));
+                }
+            }
+            if page.len() < PAGE { break; }
+        }
+        // The RPC does not define the order within a slot. The counter does.
+        orders.sort_by_key(|(o, _)| o.sequence);
+        Ok(Pass { orders, newest })
+    }
+
+    async fn order_at(&self, signature: &Signature) -> Result<Option<Ordered>, Fault> {
+        let config = RpcTransactionConfig {
+            encoding: Some(UiTransactionEncoding::Base64),
+            commitment: Some(CommitmentConfig::finalized()),
+            max_supported_transaction_version: Some(0),
+        };
+        // **Two answers are final, and both mean "not an order".** A transaction of a version this
+        // read does not ask for, and one that does not decode, stay so on every retry. Retrying
+        // them would let a stranger's transaction stop every node at the fetch timeout. Our own
+        // orders are legacy transactions, so only a faulty RPC skips one here; the next order then
+        // reads as a gap and stops the reader, and until one is ordered the reader waits.
+        let found = match self.rpc.get_transaction_with_config(signature, config).await {
+            Ok(found) => found,
+            Err(e) if rpc_code(&e) == Some(JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) => {
+                tracing::warn!(node = %self.config.id, %signature, error = %e,
+                    "a transaction naming the counter has a version this reader does not read; skipping it");
+                return Ok(None);
+            }
+            Err(e) => return Err(Fault::Retry(format!("reading transaction {signature}: {e}"))),
+        };
+        let Some(decoded) = found.transaction.transaction.decode() else {
+            tracing::warn!(node = %self.config.id, %signature,
+                "a transaction naming the counter does not decode; skipping it");
+            return Ok(None);
+        };
+        let meta = found.transaction.meta
+            .ok_or_else(|| Fault::Retry(format!("transaction {signature} carries no status")))?;
+        let return_data = match &meta.return_data {
+            OptionSerializer::Some(data) => Some(data),
+            _ => None,
+        };
+        let ordered = parse_order(&decoded, meta.err.is_some(), return_data, &self.counter);
+        if ordered.is_none() {
+            tracing::debug!(node = %self.config.id, %signature, "a transaction naming the counter is not an order");
+        }
+        Ok(ordered)
+    }
+
+    /// Deliver the pass's orders from `next` on, while they are consecutive. `Ok(false)` when the
+    /// consumer has gone.
+    async fn deliver(&self, pass: Pass, next: &mut u64, cursor: &mut Option<Signature>,
+        gap_since: &mut Option<Instant>, tx: &mpsc::Sender<Result<Delivery, ReadError>>) -> Result<bool, Fault>
+    {
+        let from = *next;
+        let mut orders = pass.orders.into_iter().skip_while(move |(o, _)| o.sequence < from).peekable();
+        while let Some((order, signature)) = orders.next_if(|(o, _)| o.sequence == *next) {
+            let delivery = self.delivery(&order, &signature).await?;
+            if tx.send(Ok(delivery)).await.is_err() { return Ok(false); }
+            *next += 1;
+        }
+        // A pass that delivered anything closed the gap it started at, so a gap still waiting is a
+        // new one, and it gets the whole fetch timeout.
+        if *next > from { *gap_since = None; }
+        // **A later order with this one missing holds the cursor where it is**, so the next pass
+        // lists the missing one again if it appears. It lists the ones delivered above again too,
+        // and they fall below `next`.
+        match orders.peek() {
+            Some((later, _)) => {
+                let since = *gap_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= self.config.fetch_timeout {
+                    return Err(Fault::Stop(ReadError::Gap { expected: *next, found: later.sequence }));
+                }
+            }
+            None => {
+                *gap_since = None;
+                if pass.newest.is_some() { *cursor = pass.newest; }
+            }
+        }
+        Ok(true)
+    }
+
+    async fn delivery(&self, order: &Ordered, signature: &Signature) -> Result<Delivery, Fault> {
+        let (sender, envelopes) = match self.config.members.id_of(&order.submitter) {
+            Some(id) => (id.to_string(), self.fetch(order).await?),
+            // §5A's ninth rule keeps a sender opaque, and nothing parses this one. The mediator's
+            // deadline counts the sequence as it counts every sequence.
+            None => {
+                tracing::warn!(node = %self.config.id, seq = order.sequence, submitter = %order.submitter,
+                    "an order signed by a key no member holds; delivering it empty");
+                (order.submitter.to_string(), vec![])
+            }
+        };
+        Ok(Delivery {
+            message: SequencedMessage { sequence: order.sequence, sender, envelopes },
+            cursor: Some(signature.to_string()),
+        })
+    }
+
+    /// This node's leaf and the broadcast leaf, proven against the ordered root and merged into
+    /// batch order. Retried until the fetch timeout, because the relay signed a receipt for the
+    /// root and so must serve it. A delivery the root does not prove stops at once.
+    async fn fetch(&self, order: &Ordered) -> Result<Vec<Envelope>, Fault> {
+        let request = FetchRequest {
+            root: order.root.0.to_vec(),
+            member: self.config.id.clone(),
+            signature: self.config.keypair.sign_message(&relay::fetch_message(&order.root, &self.config.id))
+                .as_ref().to_vec(),
+        };
+        let deadline = Instant::now() + self.config.fetch_timeout;
+        let unserved = |last: String| Fault::Stop(ReadError::Unserved { relay: self.config.relay_uri.clone(),
+            sequence: order.sequence, root: order.root, last });
+        // **The relay's own last answer, not the deadline's.** A call still in flight when the
+        // deadline passes would otherwise replace every refusal before it with a silence.
+        let mut last = "the relay did not answer".to_string();
+        loop {
+            match tokio::time::timeout_at(deadline, self.relay.clone().fetch(request.clone())).await {
+                Ok(Ok(response)) => {
+                    return self.proven(order, response.into_inner()).map_err(|reason| Fault::Stop(ReadError::Lied {
+                        relay: self.config.relay_uri.clone(), sequence: order.sequence, root: order.root, reason }));
+                }
+                Ok(Err(status)) => last = status.to_string(),
+                // The one place the deadline ends a fetch. A deadline that passes during the sleep
+                // below ends the next call here, as soon as that call waits.
+                Err(_) => return Err(unserved(last)),
+            }
+            tracing::warn!(node = %self.config.id, seq = order.sequence, root = %order.root, error = %last,
+                "fetching an ordered batch failed; retrying");
+            tokio::time::sleep(self.config.poll_interval).await;
+        }
+    }
+
+    fn proven(&self, order: &Ordered, response: FetchResponse) -> Result<Vec<Envelope>, String> {
+        let own = response.own.ok_or("the relay served no leaf for this node")?;
+        let broadcast = response.broadcast.ok_or("the relay served no broadcast leaf")?;
+        let own = relay::leaf_from_wire(own).map_err(|e| e.to_string())?;
+        let broadcast = relay::leaf_from_wire(broadcast).map_err(|e| e.to_string())?;
+        let own = batch::verify(&order.root, &self.members, &self.config.id, &own)
+            .map_err(|e| format!("this node's leaf: {e}"))?;
+        let broadcasts = batch::verify(&order.root, &self.members, BROADCAST, &broadcast)
+            .map_err(|e| format!("the broadcast leaf: {e}"))?;
+        let merged = batch::interleave(&own, &broadcasts).map_err(|e| e.to_string())?;
+        Ok(merged.into_iter().map(|d| Envelope { recipients: d.recipients, payload: d.payload }).collect())
+    }
+}
+
+/// The JSON-RPC error code a server answered with, if the failure was one.
+fn rpc_code(e: &ClientError) -> Option<i64> {
+    match e.kind() {
+        ClientErrorKind::RpcError(RpcError::RpcResponseError { code, .. }) => Some(*code),
+        _ => None,
+    }
+}

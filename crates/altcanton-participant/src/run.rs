@@ -11,7 +11,7 @@
 //! and covers the sequencer and the submission service for the same reason.
 
 use crate::apply::ApplyState;
-use altcanton_chain::Orderer;
+use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::PartyId;
 use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
@@ -21,6 +21,7 @@ use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio_stream::{Stream, StreamExt};
 use tonic::transport::Channel;
 use tracing::Instrument;
 
@@ -56,8 +57,8 @@ pub async fn subscribe(
 /// as a hole and `apply_sequenced` stops the node for a delivery that was never
 /// missed. Three arms reach here: an empty delivery, a delivery this node cannot
 /// read, and an undecodable payload.
-async fn skip(store: &ParticipantStore, id: &str, seq: u64) -> Result<(), String> {
-    match record_skipped(store, seq).await {
+async fn skip(store: &ParticipantStore, id: &str, seq: u64, cursor: Option<&str>) -> Result<(), String> {
+    match record_skipped(store, seq, cursor).await {
         Ok(()) => Ok(()),
         Err(e) => {
             tracing::error!(node = %id, seq, error = ?e, "store error");
@@ -75,11 +76,16 @@ async fn skip(store: &ParticipantStore, id: &str, seq: u64) -> Result<(), String
 /// 4, because a recipient that cannot re-interpret rejects every view it
 /// receives. **`orderer` is where this node's own submits go**, because a
 /// confirmation response is a submit like any other.
+///
+/// **`stream` is any stream of deliveries.** The synchronizer's subscription
+/// yields `SequencedMessage`s, which convert into deliveries with no cursor, and
+/// the Solana ordering design's reader yields deliveries carrying one. An `Err`
+/// item stops the loop with that error, whichever source raised it.
 // Args are the loop's own inputs, one per collaborator; grouping them into a
 // struct isn't worth it. `builder.rs::record_exercise` draws the same line.
 #[allow(clippy::too_many_arguments)]
-pub async fn apply_stream<O>(
-    mut stream: tonic::Streaming<altcanton_proto::SequencedMessage>,
+pub async fn apply_stream<S, M, E, O>(
+    mut stream: S,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
@@ -89,9 +95,12 @@ pub async fn apply_stream<O>(
     outcomes: tokio::sync::broadcast::Sender<(Hash, u64, ApplyOutcome)>,
 ) -> Result<(), BoxError>
 where
+    S: Stream<Item = Result<M, E>> + Unpin,
+    M: Into<Delivery>,
+    E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<altcanton_proto::SequencedMessage>(QUEUE);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Delivery>(QUEUE);
 
     // A spawned task does not inherit the current span, so the worker is
     // instrumented explicitly. The Layer 3 demo runs both participants and the
@@ -129,7 +138,9 @@ where
             // task, which is what makes check-then-lock free of races.
             let mut state = ApplyState::new();
             let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
-            while let Some(msg) = rx.recv().await {
+            while let Some(Delivery { message: msg, cursor }) = rx.recv().await {
+                // Every write of the watermark below writes the cursor beside it.
+                let cursor = cursor.as_deref();
                 // §7.1 delivers every sequence to every subscriber, carrying
                 // only that subscriber's envelopes. A subscriber addressed
                 // nothing receives an empty list, and the watermark still has
@@ -137,7 +148,7 @@ where
                 // can never recover, which an empty delivery is not.
                 if msg.envelopes.is_empty() {
                     tracing::debug!(node = %id, seq = msg.sequence, "nothing addressed here");
-                    skip(&store, &id, msg.sequence).await?;
+                    skip(&store, &id, msg.sequence, cursor).await?;
                     continue;
                 }
                 // **The sender is the discriminator, and decoding order is
@@ -249,6 +260,7 @@ where
                                             // on the outcome rather than on the
                                             // warning above.
                                             settled.discarded.len() + settled.dropped_views,
+                                            cursor,
                                         )
                                         .await
                                         .map_err(|e| {
@@ -392,7 +404,7 @@ where
                 // node. A verdict moves it through `apply_views` instead, and
                 // `record_skipped` answers `AlreadyPassed` for that sequence,
                 // so this line is idempotent behind it.
-                skip(&store, &id, msg.sequence).await?;
+                skip(&store, &id, msg.sequence, cursor).await?;
             }
             // Annotated: every `?` above yields `String`, and nothing else now
             // pins the worker's error type. The broadcast arm that used to
@@ -416,10 +428,13 @@ where
             // Neither may be silent. The participant binary surfaces an `Err` through
             // `main`, but the demo drops these join handles and never awaits them, so
             // a node would die showing only a lower witnessed count.
-            incoming = stream.message() => match incoming.inspect_err(|e| {
+            //
+            // `transpose` turns the stream's `Option<Result>` into the `Result<Option>`
+            // these arms were written against when this was tonic's `.message()`.
+            incoming = stream.next() => match incoming.transpose().map_err(Into::<BoxError>::into).inspect_err(|e| {
                 tracing::error!(parent: &node, node = %node_id, error = %e, "subscription failed");
             })? {
-                Some(msg) => match tx.try_send(msg) {
+                Some(msg) => match tx.try_send(msg.into()) {
                     Ok(()) => {}
                     // Durable catch-up is deferred, so a full queue is an error
                     // rather than silent loss. `parent: &node` attaches the event to

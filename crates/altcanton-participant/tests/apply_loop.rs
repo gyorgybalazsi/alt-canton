@@ -1,6 +1,7 @@
 //! The subscribe loop's failure behaviour, against a real sequencer and a real
 //! Neo4j store. Needs Docker, so run with `-- --test-threads=1`.
 
+use altcanton_chain::Delivery;
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
@@ -8,7 +9,7 @@ use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
     decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
-use altcanton_proto::{codec, Envelope, SequencerServer, SubmitRequest};
+use altcanton_proto::{codec, Envelope, SequencedMessage, SequencerServer, SubmitRequest};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{mediator, SequencerHandle, SequencerService};
 use altcanton_validation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict};
@@ -17,6 +18,7 @@ use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
 use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::StreamExt;
 use tonic::transport::Server;
 
 const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
@@ -235,18 +237,23 @@ async fn start_participant(
     tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
 ) {
     let responder = client::connect(seq_addr.to_string()).await.unwrap();
-    start_participant_responding_through(seq_addr, store, components, responder).await
+    start_participant_responding_through(seq_addr, store, components, responder, false).await
 }
 
 /// The same participant, with its confirmation responses ordered through
 /// `responder` rather than through the synchronizer. Its client requests still go
 /// to the synchronizer, so a request is sequenced whatever `responder` does.
 /// One body, so the two harnesses cannot drift.
+///
+/// `cursors` gives each delivery the cursor `sig-<sequence>`, as the Solana
+/// ordering design's reader gives each its signature. Without it every delivery
+/// carries none, which is what the synchronizer's subscription converts into.
 async fn start_participant_responding_through<O>(
     seq_addr: &str,
     store: ParticipantStore,
     components: Vec<(String, std::path::PathBuf)>,
     responder: O,
+    cursors: bool,
 ) -> (
     altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
     tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
@@ -263,7 +270,11 @@ where
     // `main.rs` avoids.
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap()
+        .map(move |item| item.map(|message| {
+            let cursor = cursors.then(|| format!("sig-{}", message.sequence));
+            Delivery { message, cursor }
+        }));
     let apply = tokio::spawn(run::apply_stream(
         stream, store, "p1".to_string(), vec![PartyId("alice".into())],
         "mediator".to_string(), components.clone(), responder, outcomes,
@@ -757,7 +768,7 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
     let mut inbox = handle.subscribe("mediator".to_string()).await;
     let (handed, mut batches) = tokio::sync::mpsc::unbounded_channel();
     let (mut client, _apply) =
-        start_participant_responding_through(&addr, store, components, NeverFinal { handed })
+        start_participant_responding_through(&addr, store, components, NeverFinal { handed }, false)
             .await;
 
     let mut submitted = tokio::spawn(async move {
@@ -809,4 +820,87 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
         "a notice with no verdict settles the request as skipped: {}",
         resp.reason
     );
+}
+
+/// Drive `apply_stream` over `items` to the end of the stream, and return what it
+/// returned. No sequencer: the stream is the whole input.
+async fn apply_items<E>(store: ParticipantStore, items: Vec<Result<Delivery, E>>)
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    E: Into<Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
+{
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let responder = client::connect(start_sequencer().await).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(60), run::apply_stream(
+        tokio_stream::iter(items), store, "p1".to_string(), vec![PartyId("alice".into())],
+        "mediator".to_string(), vec![("counter".to_string(), COUNTER_WASM.into())], responder, outcomes,
+    )).await.expect("the loop must return once its stream ends")
+}
+
+fn delivered(sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery {
+    Delivery { message: SequencedMessage { sequence, sender: "p2".into(), envelopes },
+        cursor: Some(cursor.to_string()) }
+}
+
+/// The Solana ordering design's reader hands the loop its signatures, and the loop
+/// writes each beside the watermark. Each arm of the worker that moves the
+/// watermark gets a test of its own, because each passes the cursor at a different
+/// line. This one is the empty delivery's arm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_with_nothing_addressed_here_writes_its_cursor() {
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![], "sig-0")), Ok(delivered(1, vec![], "sig-1"))])
+        .await.unwrap();
+    assert_eq!(reader.applied_seq().await.unwrap(), 1);
+    assert_eq!(reader.last_signature().await.unwrap().as_deref(), Some("sig-1"));
+}
+
+/// The arm after the envelopes: a delivery addressed here that decodes as nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_that_decodes_as_nothing_writes_its_cursor() {
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![Envelope::to(vec!["p1".into()], vec![0xff])], "sig-0"))])
+        .await.unwrap();
+    assert_eq!(reader.applied_seq().await.unwrap(), 0);
+    assert_eq!(reader.last_signature().await.unwrap().as_deref(), Some("sig-0"));
+}
+
+/// The verdict's arm, through `apply_views`. The verdict is the last sequence, so
+/// the store's cursor is the verdict's own, and the skip after it writes nothing
+/// because the watermark has already passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_applied_verdict_writes_its_cursor() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let (mut client, _apply) = start_participant_responding_through(&addr, store, components, responder, true).await;
+    let resp = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![11u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32, "{}", resp.reason);
+    assert_eq!(reader.applied_seq().await.unwrap(), resp.verdict_sequence as i64);
+    assert_eq!(reader.last_signature().await.unwrap(), Some(format!("sig-{}", resp.verdict_sequence)));
+}
+
+/// An error from any stream stops the loop with that error: the reader's own error
+/// type is not tonic's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_from_the_stream_stops_the_loop_with_it() {
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let err = apply_items(store, vec![Ok(delivered(0, vec![], "sig-0")),
+        Err(std::io::Error::other("the relay lied")), Ok(delivered(1, vec![], "sig-1"))])
+        .await.unwrap_err();
+    assert_eq!(err.to_string(), "the relay lied");
+    assert!(reader.applied_seq().await.unwrap() <= 0, "nothing after the error may apply");
 }

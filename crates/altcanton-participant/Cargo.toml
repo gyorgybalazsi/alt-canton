@@ -19,6 +19,9 @@ altcanton-validation = { path = "../altcanton-validation" }
 altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
 tokio = { workspace = true }
+# `apply_stream` drains any stream of deliveries: the synchronizer's subscription, and from the
+# Solana ordering design the chain reader.
+tokio-stream = { workspace = true }
 tonic = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -35,7 +38,6 @@ altcanton-testkit = { path = "../altcanton-testkit" }
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
 altcanton-sync = { path = "../altcanton-sync" }
-tokio-stream = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 neo4rs = { workspace = true }

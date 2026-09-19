@@ -5,13 +5,30 @@
 //! `altcanton-sync` and `altcanton-participant` because both need the trait, and neither may
 //! depend on the other.
 
-use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
+use altcanton_proto::{Envelope, SequencedMessage, SequencerClient, SubmitRequest};
 use altcanton_validation::batch::BatchError;
 use altcanton_validation::Hash;
 use tonic::transport::Channel;
 
+pub mod reader;
 pub mod relay;
 pub mod solana;
+
+/// One sequenced message, and where the chain ordered it.
+///
+/// **`cursor` is the signature of the transaction that ordered the message**, and a participant
+/// stores it beside its watermark, so a restart resumes reading after it. Off the chain there is
+/// none, and every `SequencedMessage` converts into a delivery without one. `SequencedMessage`
+/// itself keeps its three fields, as §7.1 and the Solana ordering design both require.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delivery {
+    pub message: SequencedMessage,
+    pub cursor: Option<String>,
+}
+
+impl From<SequencedMessage> for Delivery {
+    fn from(message: SequencedMessage) -> Delivery { Delivery { message, cursor: None } }
+}
 
 /// The ordering program's address, in base58. **It has exactly three copies**: this constant, the
 /// program's `declare_id!`, and its `Anchor.toml` entry. `tests/program.rs` checks that they

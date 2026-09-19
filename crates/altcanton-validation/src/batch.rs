@@ -144,6 +144,20 @@ impl Batch {
                 }
             }
         }
+        Batch::from_leaves(members, leaves)
+    }
+
+    /// A batch from its leaves, one per leaf in `members`' order, each a salt and the envelopes it
+    /// delivers. [`Batch::new`] builds the leaves from a batch's envelopes and calls this.
+    ///
+    /// **It is public so a test can build what no honest submitter can**: a leaf whose
+    /// broadcasts-before count exceeds the broadcast leaf's length, which only a submitter colluding
+    /// with the relay can order. It checks nothing about the leaves but their number; `verify` and
+    /// `interleave` are what refuse a bad one.
+    pub fn from_leaves(members: &Members, leaves: Vec<(Salt, Vec<Delivered>)>) -> Result<Batch, BatchError> {
+        if leaves.len() != members.leaf_count() {
+            return Err(BatchError::SaltCount { leaves: members.leaf_count(), salts: leaves.len() });
+        }
         let mut levels = vec![leaves.iter().zip(&members.leaves)
             .map(|((salt, env), key)| leaf_hash(key, salt, env)).collect::<Vec<_>>()];
         while levels.last().unwrap().len() > 1 {
@@ -375,6 +389,20 @@ mod tests {
         let m = members();
         let err = Batch::new(&m, &salts(4), std::iter::empty()).err();
         assert_eq!(err, Some(BatchError::SaltCount { leaves: 5, salts: 4 }));
+    }
+
+    /// `from_leaves` counts the leaves itself, because `new` is not its only caller: `new` checks
+    /// the salts before it builds a leaf, so its own test cannot reach this check. The whole leaf list
+    /// gives `new`'s root.
+    #[test]
+    fn a_batch_from_leaves_checks_their_number_and_matches_new() {
+        let m = members();
+        let b = batch_of(&m, &fixture());
+        let leaves: Vec<(Salt, Vec<Delivered>)> = [BROADCAST, "p1", "p2", "p3", "p4"].iter()
+            .map(|key| { let p = proof(&b, key); (p.salt, p.envelopes) }).collect();
+        assert_eq!(Batch::from_leaves(&m, leaves.clone()).unwrap().root(), b.root());
+        assert_eq!(Batch::from_leaves(&m, leaves[..4].to_vec()).err(),
+            Some(BatchError::SaltCount { leaves: 5, salts: 4 }));
     }
 
     /// Its own shape: the fixture names no empty recipient, so this batch adds one.

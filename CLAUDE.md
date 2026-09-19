@@ -53,8 +53,11 @@ cargo test -p altcanton-participant -- --test-threads=1
 cargo test -p altcanton-store -- --test-threads=3
 cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
-cargo test -p altcanton-chain --test solana_orderer -- --ignored
+cargo test -p altcanton-chain --test solana_orderer --test chain_reader -- --ignored
 ```
+
+**The sixth group runs two binaries, each with its own validator, one after the other.**
+`solana_orderer.rs` tests the submitter and `chain_reader.rs` the reader.
 
 **The validator group's tests are `#[ignore]`d**, so the workspace group compiles them and runs
 none. It reports them as ignored. `--ignored` runs exactly those. The group needs
@@ -250,6 +253,12 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   submit took 2.39 to 2.73 s from call to finalized sequence, and a send that never reached the
   cluster expired after 11.1 to 12.4 s. Measured 2026-09-17 and 2026-09-18 on this machine, over
   five runs. A loaded machine reads at the top of both ranges.
+- **`getSignaturesForAddress` with `until` keeps the counter's order within a slot.** Six orders
+  submitted at once landed in one slot. A reader resumed after any one of them received exactly the
+  rest. The RPC documentation defines no order within a slot, so this is Agave 4.2.2's behaviour,
+  measured 2026-09-19. The reader still sorts each pass by sequence, and a hidden order stops it with
+  `ReadError::Gap` rather than letting it skip one. An `until` signature the ledger does not hold
+  answers error -32020, which the reader reports as `ReadError::LedgerGone`.
 
 ## The measurement discipline that keeps paying
 
