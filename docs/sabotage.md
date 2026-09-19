@@ -4,9 +4,23 @@ Each row breaks one promise that `create_args` or `exercise_args` makes. Each ce
 tests in that crate go red. A 0 where this table says otherwise means that a test stopped guarding
 what it was written to guard.
 
-**`cargo xtask sabotage` prints the rows below. Re-run it whenever you add a test, and paste its
-rows over these. Never edit a cell.**
-Regenerated 2026-09-08.
+**No task regenerates this table any more, so treat it as a dated record. Never edit a cell.**
+Regenerated 2026-09-08. A partial rerun on 2026-09-19 reproduced the first three rows byte for byte.
+
+**The `cargo xtask sabotage` task was deleted on 2026-09-19.** One run took about an hour, at
+11.5 minutes per row. Each row edits `altcanton-contract`, which every guest depends on, so each row
+rebuilt most of the workspace. The run on 2026-09-19 was killed for low memory in row 4, and the
+kill left `lib.rs` sabotaged. The table had not changed since 2026-09-08.
+
+**To restore the task**, find the commit that deleted it and revert that commit:
+
+```sh
+git log --oneline -S 'fn sabotage' -- xtask/src/main.rs
+git revert <the newest commit it lists>
+```
+
+Before a restored run, commit your work and stop rust-analyzer. The task edits `lib.rs` in place,
+and rust-analyzer re-checks the workspace after every edit.
 
 | Sabotage | `altcanton-contract` | `altcanton-execution` | `altcanton-model` | `altcanton-participant` | `altcanton-proto` |
 |---|---|---|---|---|---|
