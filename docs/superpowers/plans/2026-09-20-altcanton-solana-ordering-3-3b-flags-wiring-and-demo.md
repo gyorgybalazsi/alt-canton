@@ -44,7 +44,7 @@ numbers are in the facts table. **Step 1's mediator and verdicts were not built*
 so where it matters.
 
 **Nine parse tests ran and passed**, in a throwaway `tests/spike_config.rs` that was deleted, not
-in `tests/config.rs`. **Task 2 now specifies eleven for that file**, because repairs added a
+in `tests/config.rs`. **Task 2 specifies twelve for that file**, because repairs added a
 defaults test and a `--finality-timeout-ms` test, and three of the nine were renamed. The nine are
 the subset the spike proved, not the set Task 2 asks for.
 
@@ -57,8 +57,11 @@ the subset the spike proved, not the set Task 2 asks for.
   it with Task 5's rewritten `main.rs` already in the tree. A number measured in one tree state
   does not hold in another, and a lens caught it. Task 2 therefore adapts the two `main.rs` lines
   as well, so that every commit on this branch compiles.
-- **The workspace group passes 648, with and without the spike.** `main` at `f1c145c` passes 648,
-  and the spike passes 648. Tasks 2 to 6 therefore add no test to that group and lose none.
+- **The workspace group passes 648 at `f1c145c`, and 652 from Task 2 on.** The spike also passed
+  648, which is why an earlier draft of this line said Tasks 2 to 6 add no test to that group.
+  **That was true of the spike and false of the plan**: the spike never wrote Task 2's four
+  `altcanton-sync/tests/config.rs` tests, and `altcanton-sync` is in the workspace group. Measured
+  by Task 2's own run. **648 is the baseline for Task 1 only.**
   **Plan 3.3a recorded 647 for this group**, measured in its own worktree before the merge. The
   number on `main` is 648, and that is the baseline a later task compares against.
 - **1001 orders took 19.62 s**, in waves of 200 concurrent submits, with zero failures. A wave of
@@ -180,7 +183,7 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
 | `solana_keypair::read_keypair_file` needs no feature | `solana-keypair-3.1.2/src/lib.rs:204`, and the crate's `[features]` names only `seed-derivable` |
 | `apply_stream`'s `M` and `E` need `+ Send + 'static` at a generic call site | E0310 from the spike's `serve`, fixed by adding both bounds |
 | `solana-test-validator` on this machine is 4.2.2 | `solana-test-validator --version` |
-| The workspace group passes 648 on `main` at `f1c145c`, and 648 with the spike applied | two runs of the group's own command, summed with `grep -oE '^test result: ok\. [0-9]+ passed'` |
+| The workspace group passes 648 on `main` at `f1c145c`, and **652 from Task 2 on** | three runs of the group's own command, summed with `grep -oE '^test result: ok\. [0-9]+ passed'`. Task 2's four `altcanton-sync` tests are the difference |
 | **Task 8's two tests pass together in 80.4 s**, against one validator and two Neo4j containers | the second spike, `cargo test -p altcanton-participant --test chain_resume -- --ignored --test-threads=1` |
 | **1001 orders take 22.7 s with two apply loops running**, and bob applies them in 4.1 s | the same run's `SPIKE MEASURED` lines |
 | **Sabotage F2 reddens in 88 s with `ReadError::Gap`** when the loop's error is surfaced, and takes 674 s saying "watermark stuck" when it is not | two runs of the same test, with `pass`'s page break sabotaged |
@@ -969,7 +972,7 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
   fn the_timing_flags_default_to_the_values_the_design_names() {
       let dir = tempdir("participant-config");
       let key = write_keypair(&dir, "p1.json");
-      let cfg = ParticipantConfig::parse(solana_args(&dir, &key, &[])).unwrap();
+      let cfg = ParticipantConfig::parse(solana_args(&key, &[])).unwrap();
       let chain = cfg.chain.expect("--ordering solana resolves a chain config");
       assert_eq!(chain.fetch_timeout, Duration::from_millis(30_000));
       assert_eq!(chain.finality_timeout, Duration::from_millis(30_000));
@@ -977,9 +980,11 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
   }
   ```
 
-  `solana_args(&dir, &key, extra)` is a helper this file writes: the minimum `--ordering solana`
-  command line — `--id`, `--ordering solana`, `--rpc-url`, `--relay`, `--relay-key`, `--keypair`,
+  `solana_args(&key, extra)` is a helper this file writes: the minimum `--ordering solana` command
+  line — `--id`, `--ordering solana`, `--rpc-url`, `--relay`, `--relay-key`, `--keypair`,
   `--member-keys` — plus whatever `extra` adds. Every `--ordering solana` test below uses it.
+  **It takes no directory**: the keypair path is already absolute, so a `dir` parameter would go
+  unused and `unused_variables` would make it an eighth warning location.
   **`tempdir` and `write_keypair` go in this file too**, in the same shape as the synchronizer's
   copy above. Two small copies beat a new workspace dependency for two tests, and `CLAUDE.md`
   records the same call for the three tracing blocks.
@@ -992,9 +997,10 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
   | Row | Edit | Red | Green |
   |---|---|---|---|
   | A1 | `resolve()` moves back above the `--synchronizer` check | `ordering_solana_refuses_a_synchronizer` | the other config tests |
+  | A5 | `--finality-timeout-ms`'s arm passes the literal `"--fetch-timeout-ms"` to `millis` | `the_finality_timeout_names_its_own_flag_when_it_is_not_a_number`. **It settles that `millis` reads each flag's own name**, which matters because those two flags share a default and a swapped pair would pass every other test. Task 2's implementer wrote this row; the plan had none for that test. | the rest |
   | A2 | `ChainOptions::default` gives `fetch_timeout` a literal `Duration::from_millis(0)` | `the_timing_flags_default_to_the_values_the_design_names`. **An earlier draft predicted this green**, correctly, because no test read a default. The test above is what changes that, and writing it was the right answer rather than accepting the gap. | the rest |
-  | A3 | `parse_arg`'s `_ => return Ok(false)` becomes `_ => return Ok(true)` | `the_synchronizers_own_flags_are_unknown_to_the_participant` | the rest |
-  | A4 | the sync parser's two required-flag checks move below `resolve()` | `ordering_solana_requires_a_relay_keypair_before_the_shared_flags` | the rest |
+  | A3 | `parse_arg`'s `_ => return Ok(false)` becomes `_ => return Ok(true)` | `the_synchronizers_own_flags_are_unknown_to_the_participant`, **and `altcanton-sync`'s pre-existing `unknown_arg_errors`**. Measured by Task 2: an unknown flag stops being an error in both binaries, so the older test reddens too. An earlier draft said "the rest" stay green. | the rest |
+  | A4 | the sync parser's two required-flag checks move below `resolve()` | `ordering_solana_requires_a_relay_keypair_before_the_shared_flags` **and `ordering_solana_requires_a_batch_dir`**. Measured by Task 2: both tests assert on an error that `resolve` now pre-empts, so both redden. An earlier draft named only the first. | the rest |
 
 - [ ] **Commit** — `git add Cargo.lock crates/altcanton-chain/src/config.rs
       crates/altcanton-chain/src/lib.rs crates/altcanton-participant/Cargo.toml
