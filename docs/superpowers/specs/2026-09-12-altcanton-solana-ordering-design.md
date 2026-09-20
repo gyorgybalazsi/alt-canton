@@ -507,7 +507,7 @@ Every participant and the mediator runs this loop.
    yet created, and the reader idles. The open questions record the accept.
 7. **A delivery that carries a cursor waits for room in the apply queue** (issue #161, added
    2026-09-19). `run::apply_stream` moves each delivery onto its worker's queue, which holds
-   `run::QUEUE = 1024` deliveries (`run.rs:30`). Today it uses `try_send`, and a full queue stops the
+   `run::QUEUE = 1024` deliveries (`run.rs:30`). At `dd943de` it used `try_send`, and a full queue stopped the
    node with "apply queue overrun" (`run.rs:437-446`). That rule suits the synchronizer's live
    gRPC stream, which must drain promptly, because §7 drops a subscriber whose channel is full. A
    resumed chain reader breaks the rule. It pages its whole backlog out of finalized history as
@@ -520,7 +520,8 @@ Every participant and the mediator runs this loop.
    onto the queue with `tx.send(..).await`, and so waits for room. A delivery with no cursor keeps
    `try_send` and the fatal overrun. Every delivery the chain reader builds carries a cursor
    (`reader.rs:400`), and every `SequencedMessage` converts into a delivery without one. So the
-   gRPC path does not change, and no caller of `apply_stream` changes. The reader has nothing
+   gRPC path does not change. **Every caller of `apply_stream` passes the bound below**, as a new
+   last argument, and plan 3.3a corrects an earlier sentence that said no caller changes. The reader has nothing
    upstream that drops it, and its own channel already waits on its consumer (`reader.rs:363`).
    The wait therefore reaches the RPC paging, which is where it belongs.
 
@@ -818,8 +819,9 @@ section. Each is recorded with what it accepts and why.
    `relay.proto`, and the pilot left it out of branch 3.3 on 2026-09-19.
 
 **Ten decisions were mine — eight taken while writing, the ninth while repairing, and the tenth in
-the 2026-09-19 amendment. The pilot has taken none of them.** Each names its alternative. Decision 7 is now settled by a measurement,
-and the others remain proposals.
+the 2026-09-19 amendment. The pilot took the tenth on 2026-09-19, and none of the others.** Each
+names its alternative. Decision 7 is now settled by a measurement, and the others remain
+proposals.
 
 **All ten are built into the Design.** The flag list gives decisions 1 and 4 as defaults, gives
 decision 6 in the line that adds the synchronizer's two extra flags, and gives decision 10 in its
@@ -866,8 +868,8 @@ alone was built in, and called the other eight proposals.
    table now gives the mediator a stop.
 10. **The submitter polls its order's status at `--poll-interval-ms`.** Branch 3.1 left
     `Timing::poll_interval` without a flag or a default. The alternative is a flag of its own.
-    **Proposed: share the reader's flag**, because both poll the same chain at the same slot rate,
-    and one flag fewer is one mismatch fewer.
+    **The pilot took it on 2026-09-19: share the reader's flag**, because both poll the same chain
+    at the same slot rate, and one flag fewer is one mismatch fewer.
 
 **One gap this revision opens, and the pilot accepted it on 2026-09-12.**
 
@@ -927,8 +929,10 @@ four, and the facts table records them. One stays open.
 trait and proves the existing suite unchanged. The second takes the program and `batch.rs`, which
 need no relay. The third takes the relay, the reader and the demo. Each is independently
 reviewable, and only the third needs a validator. The third ran as three plans. Plan 3.1 took the
-relay and the submitter, and plan 3.2 took the reader and its cursor. Plan 3.3 takes the flags,
-both binaries' wiring, the demo, issue #161 and issue #84's verdict swap.
+relay and the submitter, and plan 3.2 took the reader and its cursor. **The pilot split 3.3 in two
+on 2026-09-19.** Plan 3.3a takes issue #161 and issue #84's verdict swap, which need no validator.
+The 3d design's §10 records how #84 closes. Plan 3.3b takes the flags, both binaries' wiring,
+`initialize`, the wrong-key WARN, the demo and the end-to-end resume.
 
 ---
 

@@ -17,8 +17,10 @@ pub mod solana;
 /// One sequenced message, and where the chain ordered it.
 ///
 /// **`cursor` is the signature of the transaction that ordered the message**, and a participant
-/// stores it beside its watermark, so a restart resumes reading after it. Off the chain there is
-/// none, and every `SequencedMessage` converts into a delivery without one. `SequencedMessage`
+/// stores it beside its watermark, so a restart resumes reading after it. **A cursor also means
+/// this delivery may wait**: `apply_stream` waits for room in its queue for a delivery that carries
+/// one, and stops the node on a full queue for one that does not (issue #161). Off the chain there
+/// is none, and every `SequencedMessage` converts into a delivery without one. `SequencedMessage`
 /// itself keeps its three fields, as §7.1 and the Solana ordering design both require.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {

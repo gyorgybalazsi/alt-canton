@@ -182,6 +182,152 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
     assert_eq!(verdict.root_hash, tree.root_hash);
 }
 
+/// **A malformed tree that arrives first settles the root, and a valid tree after
+/// it draws the same verdict again** (issue #84). The forged tree is the one
+/// `a_malformed_tree_naming_a_live_root_does_not_settle_it` sends, here arriving
+/// before alice's instead of after.
+///
+/// **The response is what makes this a test.** Without the settled check alice's
+/// tree aggregates, the response settles it, and the second verdict approves. The
+/// last read says no third verdict follows, so the reject is the root's only
+/// outcome.
+#[tokio::test]
+async fn a_valid_tree_after_a_malformed_one_for_its_root_draws_the_same_verdict() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let mut forged = informee_tree(&[one_party_view()], &[p("alice")]);
+    forged.views.clear();
+    forged.root_view_hashes.clear();
+    forged.root_hash = tree.root_hash;
+    handle.submit("mallory".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&forged))]).await.unwrap();
+    let first = read_verdict(&mut alice).await;
+    assert!(!first.approve, "{first:?}");
+    assert_eq!(first.reason.as_ref().unwrap().code, ReasonCode::MalformedTree);
+
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
+    let response = ConfirmationResponse {
+        sender: "p1".into(),
+        root_hash: tree.root_hash,
+        views: vec![ViewResponse {
+            view_hash: tree.views[0].view_hash,
+            parties: vec![p("alice")],
+            approve: true,
+            reason: None,
+        }],
+    };
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_confirmation_response_bytes(&response))]).await.unwrap();
+
+    let second = read_verdict(&mut alice).await;
+    assert_eq!(second, first, "the root drew a second, different verdict");
+    let third = tokio::time::timeout(Duration::from_millis(300), read_verdict(&mut alice)).await;
+    assert!(third.is_err(), "the root drew a third verdict: {third:?}");
+}
+
+/// The next batch the mediator sends, whole, as this subscriber receives it.
+async fn next_from_mediator(rx: &mut mpsc::Receiver<SequencedMessage>) -> SequencedMessage {
+    let read = async {
+        while let Some(msg) = rx.recv().await {
+            if msg.sender == "mediator" { return msg; }
+        }
+        panic!("the sequencer closed before the mediator sent anything");
+    };
+    tokio::time::timeout(Duration::from_secs(5), read).await.expect("a batch within 5s")
+}
+
+/// One response for `tree`'s single view, from p1 answering for alice. `reject`
+/// makes it a rejection under `Conflict`, a code only a participant sends.
+fn answer(tree: &altcanton_validation::informee::InformeeTree, reject: bool) -> Vec<Envelope> {
+    let response = ConfirmationResponse {
+        sender: "p1".into(),
+        root_hash: tree.root_hash,
+        views: vec![ViewResponse {
+            view_hash: tree.views[0].view_hash,
+            parties: vec![p("alice")],
+            approve: !reject,
+            reason: reject.then(|| ViewRejection::new(ReasonCode::Conflict, "an input is locked")),
+        }],
+    };
+    vec![Envelope::to(vec!["mediator".into()], encode_confirmation_response_bytes(&response))]
+}
+
+/// **A tree replayed after an aggregation rejected its root orders the same batch
+/// again** (issue #84). Its view envelopes reach their recipients again, and each
+/// one records a request and locks its inputs until a verdict arrives. The first
+/// batch, ordered again, settles them with the root's one outcome.
+///
+/// **The whole batch is compared, not the verdict alone.** A settled root's batch
+/// carries the addressed verdict and the settlement notice, so a mediator that
+/// re-sent a verdict it rebuilt, or dropped the notice, fails here. The sequences
+/// differ, which says the second batch was ordered again rather than read twice.
+/// This reject leaves through `submit_addressed_verdict`, which
+/// `a_valid_tree_after_a_malformed_one_for_its_root_draws_the_same_verdict` never
+/// reaches.
+#[tokio::test]
+async fn a_tree_replayed_after_its_root_was_rejected_orders_the_same_batch_again() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree_batch = vec![Envelope::to(vec!["mediator".into()], encode_informee_tree_bytes(&tree))];
+    handle.submit("p1".into(), tree_batch.clone()).await.unwrap();
+    handle.submit("p1".into(), answer(&tree, true)).await.unwrap();
+    let first = next_from_mediator(&mut alice).await;
+    assert_eq!(first.envelopes.len(), 2, "an addressed verdict and its notice: {first:?}");
+    let verdict = decode_verdict_bytes(&first.envelopes[0].payload).unwrap();
+    assert_eq!(verdict.reason.as_ref().map(|r| r.code), Some(ReasonCode::Conflict), "{verdict:?}");
+
+    handle.submit("p1".into(), tree_batch).await.unwrap();
+    let again = next_from_mediator(&mut alice).await;
+    assert_eq!(again.envelopes, first.envelopes);
+    assert!(again.sequence > first.sequence, "{} after {}", again.sequence, first.sequence);
+}
+
+/// **A tree replayed after its root was approved draws that root's settlement
+/// notice, and no verdict** (issue #84). A replayed request re-validates against a
+/// store that already holds its effects, so a recipient answers reject. §11's check
+/// 3 would then read a re-sent approve as a verdict without that answer. The notice
+/// carries no answer to audit, and it is what releases the replay's pending request
+/// and its locks.
+///
+/// **The batch is checked field by field.** One broadcast envelope, which decodes
+/// as a notice of an approved root. A mediator that re-sent the whole batch would
+/// carry the addressed verdict too, and one that dropped the tree would send
+/// nothing.
+#[tokio::test]
+async fn a_tree_replayed_after_its_root_was_approved_orders_its_notice_again() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree_batch = vec![Envelope::to(vec!["mediator".into()], encode_informee_tree_bytes(&tree))];
+    handle.submit("p1".into(), tree_batch.clone()).await.unwrap();
+    handle.submit("p1".into(), answer(&tree, false)).await.unwrap();
+    let first = next_from_mediator(&mut alice).await;
+    assert!(decode_verdict_bytes(&first.envelopes[0].payload).unwrap().approve, "{first:?}");
+
+    handle.submit("p1".into(), tree_batch).await.unwrap();
+    let again = next_from_mediator(&mut alice).await;
+    assert_eq!(again.envelopes.len(), 1, "the notice alone: {again:?}");
+    assert!(again.envelopes[0].recipients.is_empty(), "a notice broadcasts: {again:?}");
+    let notice = decode_settlement_notice_bytes(&again.envelopes[0].payload).unwrap();
+    assert_eq!(notice.root_hash, tree.root_hash);
+    assert_eq!(notice.rejected, None, "the root was approved");
+}
+
 /// **The mediator acts on an envelope addressed to it, and ignores a
 /// broadcast.** §7.1 delivers an empty recipient list to every subscriber, and
 /// B1's submission path broadcasts every transaction, so a mediator reading

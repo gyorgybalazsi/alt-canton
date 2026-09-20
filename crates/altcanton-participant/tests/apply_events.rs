@@ -113,6 +113,7 @@ async fn start_participant(
         components.clone(),
         c.clone(),
         outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),

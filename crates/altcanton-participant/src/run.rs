@@ -1,7 +1,10 @@
 //! Subscribe -> decode -> apply loop. The gRPC stream is drained promptly into a
 //! bounded channel; a single serial task applies each transaction in sequence
 //! order so the participant is never dropped by the sequencer mid-stream (3a's
-//! slow-subscriber isolation). Local-queue overrun surfaces as an error.
+//! slow-subscriber isolation). **A full queue is decided per delivery.** One with
+//! no cursor, from the synchronizer's live stream, stops the node with an overrun.
+//! One with a cursor, from the chain reader, waits for room, and stops the node
+//! only when the worker makes no progress within the wait bound (issue #161).
 //!
 //! **The worker writes an event per sequence, and that write can block it.** The
 //! subscriber writes to stderr synchronously, and every event below is INFO or
@@ -81,6 +84,13 @@ async fn skip(store: &ParticipantStore, id: &str, seq: u64, cursor: Option<&str>
 /// yields `SequencedMessage`s, which convert into deliveries with no cursor, and
 /// the Solana ordering design's reader yields deliveries carrying one. An `Err`
 /// item stops the loop with that error, whichever source raised it.
+///
+/// **`queue_wait` bounds how long a delivery with a cursor waits for room in the
+/// apply queue** (issue #161). A resumed chain reader pages its backlog faster
+/// than the worker applies it, so such a delivery waits rather than overrunning.
+/// A pending send frees as soon as one apply finishes, so a wait that outlasts
+/// the bound means one apply took that long, and the node stops. A delivery with
+/// no cursor never waits and never reads this bound.
 // Args are the loop's own inputs, one per collaborator; grouping them into a
 // struct isn't worth it. `builder.rs::record_exercise` draws the same line.
 #[allow(clippy::too_many_arguments)]
@@ -93,6 +103,7 @@ pub async fn apply_stream<S, M, E, O>(
     components: Vec<(String, std::path::PathBuf)>,
     orderer: O,
     outcomes: tokio::sync::broadcast::Sender<(Hash, u64, ApplyOutcome)>,
+    queue_wait: std::time::Duration,
 ) -> Result<(), BoxError>
 where
     S: Stream<Item = Result<M, E>> + Unpin,
@@ -345,8 +356,10 @@ where
                         // **Handed to a task, never awaited here.** An orderer may
                         // wait for finality before it answers, and this worker is
                         // the node's only applier: awaited inline, one response holds
-                        // every later sequence, and the drain loop's queue overruns.
-                        // The Solana ordering design, decision 9.
+                        // every later sequence. The drain loop's queue then overruns
+                        // for a delivery with no cursor, and a delivery with one
+                        // stops the node once the wait bound passes with no
+                        // progress. The Solana ordering design, decision 9.
                         let orderer = orderer.clone();
                         let (id, seq) = (id.clone(), msg.sequence);
                         let envelopes = vec![Envelope::to(
@@ -434,19 +447,43 @@ where
             incoming = stream.next() => match incoming.transpose().map_err(Into::<BoxError>::into).inspect_err(|e| {
                 tracing::error!(parent: &node, node = %node_id, error = %e, "subscription failed");
             })? {
-                Some(msg) => match tx.try_send(msg.into()) {
-                    Ok(()) => {}
-                    // Durable catch-up is deferred, so a full queue is an error
-                    // rather than silent loss. `parent: &node` attaches the event to
-                    // the span explicitly: only the worker's future was instrumented,
-                    // and this drain loop is not inside it.
-                    Err(TrySendError::Full(_)) => {
-                        tracing::error!(parent: &node, node = %node_id, "apply queue overrun");
-                        return Err("participant apply queue overrun".into());
+                Some(msg) => {
+                    let delivery: Delivery = msg.into();
+                    // **A cursor means this delivery can wait** (issue #161). The
+                    // chain reader resumes from finalized history, and nothing
+                    // upstream of it drops a slow consumer, so the wait reaches its
+                    // RPC paging, which is where it belongs.
+                    if delivery.cursor.is_some() {
+                        match tokio::time::timeout(queue_wait, tx.send(delivery)).await {
+                            Ok(Ok(())) => {}
+                            // The worker is gone; await it below for the real cause.
+                            Ok(Err(_)) => break,
+                            Err(_) => {
+                                tracing::error!(parent: &node, node = %node_id,
+                                    wait_ms = queue_wait.as_millis() as u64,
+                                    "the apply worker made no progress");
+                                return Err(format!(
+                                    "participant apply worker made no progress within {queue_wait:?}").into());
+                            }
+                        }
+                        continue;
                     }
-                    // The worker is gone; await it below for the real cause.
-                    Err(TrySendError::Closed(_)) => break,
-                },
+                    match tx.try_send(delivery) {
+                        Ok(()) => {}
+                        // The synchronizer's live stream must drain promptly,
+                        // because §7 drops a subscriber whose channel is full, so a
+                        // full queue is an error rather than silent loss. `parent:
+                        // &node` attaches the event to the span explicitly: only the
+                        // worker's future was instrumented, and this drain loop is
+                        // not inside it.
+                        Err(TrySendError::Full(_)) => {
+                            tracing::error!(parent: &node, node = %node_id, "apply queue overrun");
+                            return Err("participant apply queue overrun".into());
+                        }
+                        // The worker is gone; await it below for the real cause.
+                        Err(TrySendError::Closed(_)) => break,
+                    }
+                }
                 // Delivery is live-only, so this node now applies nothing more,
                 // whatever the sequencer keeps ordering. WARN rather than ERROR
                 // because an orderly sequencer shutdown ends here too, and this

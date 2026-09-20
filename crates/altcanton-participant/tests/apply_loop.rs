@@ -129,6 +129,7 @@ async fn a_store_failure_stops_the_loop() {
         vec![("counter".to_string(), COUNTER_WASM.into())],
         subscriber.clone(),
         outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
 
     // Take the database away, then feed the node a transaction to apply.
@@ -278,6 +279,7 @@ where
     let apply = tokio::spawn(run::apply_stream(
         stream, store, "p1".to_string(), vec![PartyId("alice".into())],
         "mediator".to_string(), components.clone(), responder, outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
@@ -834,6 +836,7 @@ where
     tokio::time::timeout(std::time::Duration::from_secs(60), run::apply_stream(
         tokio_stream::iter(items), store, "p1".to_string(), vec![PartyId("alice".into())],
         "mediator".to_string(), vec![("counter".to_string(), COUNTER_WASM.into())], responder, outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     )).await.expect("the loop must return once its stream ends")
 }
 
@@ -903,4 +906,131 @@ async fn an_error_from_the_stream_stops_the_loop_with_it() {
         .await.unwrap_err();
     assert_eq!(err.to_string(), "the relay lied");
     assert!(reader.applied_seq().await.unwrap() <= 0, "nothing after the error may apply");
+}
+
+/// A backlog four times the apply queue, as a resumed chain reader pages it (issue #161).
+/// Every delivery holds nothing addressed here, so each one costs the worker only a
+/// watermark write. `cursor` says whether each carries the signature that ordered it.
+fn backlog(cursor: bool) -> Vec<Result<Delivery, tonic::Status>> {
+    (0..4 * run::QUEUE as u64).map(|sequence| Ok(Delivery {
+        message: SequencedMessage { sequence, sender: "p2".into(), envelopes: vec![] },
+        cursor: cursor.then(|| format!("sig-{sequence}")),
+    })).collect()
+}
+
+/// A paused Neo4j container, unpaused on drop. **Pausing makes the store hang rather
+/// than refuse**: the container's processes freeze, its kernel keeps the connection
+/// open, and a query waits. A store that refused would fail the worker, which is the
+/// worker-failure path, not the wait. Unpaused on drop so a failing test still hands
+/// testcontainers a container it can remove.
+struct Paused(String);
+
+impl Paused {
+    fn new(container: &ContainerAsync<Neo4jImage>) -> Paused {
+        let status = std::process::Command::new("docker").args(["pause", container.id()])
+            .stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(status.success(), "docker pause failed");
+        Paused(container.id().to_string())
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker").args(["unpause", &self.0])
+            .stdout(std::process::Stdio::null()).status();
+    }
+}
+
+/// Drive `apply_stream` over a backlog with `queue_wait` as its bound, and return
+/// what it returned and how long it took. `within` bounds the whole run.
+async fn apply_backlog(store: ParticipantStore, items: Vec<Result<Delivery, tonic::Status>>,
+    queue_wait: std::time::Duration, within: std::time::Duration)
+    -> (Result<(), Box<dyn std::error::Error + Send + Sync>>, std::time::Duration)
+{
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let responder = client::connect(start_sequencer().await).await.unwrap();
+    let started = std::time::Instant::now();
+    let returned = tokio::time::timeout(within, run::apply_stream(
+        tokio_stream::iter(items), store, "p1".to_string(), vec![PartyId("alice".into())],
+        "mediator".to_string(), vec![("counter".to_string(), COUNTER_WASM.into())], responder, outcomes,
+        queue_wait,
+    )).await.expect("the loop must return within the test's bound");
+    (returned, started.elapsed())
+}
+
+/// **The control: a delivery with no cursor still overruns** (issue #161). The
+/// synchronizer's live stream must drain promptly, so a full queue stops the node.
+/// The worker hangs on delivery 0, so the queue fills whatever the machine's speed.
+/// This is also the first test of the gRPC overrun, which nothing reached before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_without_cursors_overruns_the_queue() {
+    let (container, store) = start_store().await;
+    let _paused = Paused::new(&container);
+    let (returned, _) = apply_backlog(store, backlog(false), std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(30)).await;
+    assert_eq!(returned.unwrap_err().to_string(), "participant apply queue overrun");
+}
+
+/// **A delivery with a cursor waits for room, and every one applies** (issue #161).
+/// The store hangs until the queue has certainly filled, then resumes. The queue
+/// would have overrun at delivery 1025, so a watermark at the last sequence says
+/// every delivery past it waited rather than stopping the node.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_with_cursors_waits_for_the_queue_and_applies_every_sequence() {
+    let (container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let paused = Paused::new(&container);
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        drop(paused);
+    });
+    let (returned, took) = apply_backlog(store, backlog(true), std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(600)).await;
+    release.await.unwrap();
+    returned.unwrap();
+    eprintln!("4096 deliveries applied in {took:?}");
+    let last = 4 * run::QUEUE as i64 - 1;
+    assert_eq!(reader.applied_seq().await.unwrap(), last);
+    assert_eq!(reader.last_signature().await.unwrap(), Some(format!("sig-{last}")));
+}
+
+/// **The wait is bounded** (issue #161). A worker that hangs without failing would
+/// otherwise stall a node fed by the chain, and nothing would report it. The store
+/// never resumes, so the first delivery that finds the queue full waits out the
+/// bound, and the node stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_with_cursors_stops_when_the_worker_makes_no_progress() {
+    let (container, store) = start_store().await;
+    let _paused = Paused::new(&container);
+    let wait = std::time::Duration::from_secs(2);
+    let (returned, took) = apply_backlog(store, backlog(true), wait, std::time::Duration::from_secs(30)).await;
+    assert_eq!(returned.unwrap_err().to_string(),
+        format!("participant apply worker made no progress within {wait:?}"));
+    assert!(took >= wait, "the node stopped after {took:?}, before the bound of {wait:?}");
+}
+
+/// **A worker that fails while a delivery waits still stops the node with its own
+/// error** (issue #161). Sequence 1 is missing, so the worker stops on the gap at
+/// sequence 2. The failed worker drops the queue's receiver, the pending send
+/// fails, and the loop reports the worker's error rather than a clean end.
+///
+/// **The hold is what makes the send pending.** The store hangs on delivery 0
+/// until the queue has certainly filled, so a send is waiting when the worker
+/// fails. Without it the worker could fail while the loop is back at its
+/// `select!`, and the worker's own arm would report the error instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_that_fails_while_a_cursor_delivery_waits_stops_the_node_with_its_error() {
+    let (container, store) = start_store().await;
+    let mut items = backlog(true);
+    let _missing = items.remove(1);
+    let paused = Paused::new(&container);
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        drop(paused);
+    });
+    let (returned, _) = apply_backlog(store, items, std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(30)).await;
+    release.await.unwrap();
+    let err = returned.expect_err("a failed worker must stop the node");
+    assert!(err.to_string().contains("sequence gap"), "unexpected error: {err}");
 }

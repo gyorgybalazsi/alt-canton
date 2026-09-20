@@ -942,27 +942,45 @@ checks.** The order is the guard. Reject first, and any sender ends a live trans
 negatively for everyone by naming its root in a tree that fails a shape check; an empty view
 list is enough.
 
-**A verdict is advisory until a mediator signs one, and issue #84 carries the reason.** A
-malformed tree naming a root that is *not* yet live still draws a reject verdict for that root.
-A valid tree for the same root could then aggregate and produce a second, contradictory verdict.
+**A root draws one verdict, and the mediator remembers it (issue #84).** A malformed tree naming
+a root that is *not* yet live draws a reject verdict for that root. A valid tree for the same
+root could then aggregate and produce a second, contradictory verdict. So the mediator keeps
+every root it has sent a verdict for. A later tree naming a rejected root draws the same reject
+batch again, at a new sequence. A later tree naming an approved root draws that root's settlement
+notice again. The pilot chose this on 2026-09-19. **The rule holds within one mediator process,
+and within a bound.** The record keeps the most recent 10,000 roots and evicts the oldest, because
+any sender can add one with a malformed tree. A root evicted, or settled before a restart,
+aggregates afresh and can draw a second verdict. Issue #165 carries the durable rule.
 
-**Total sequencer order is what makes that unreachable today, and it is the whole argument.**
-The mediator reads one ordered inbox, so a tree naming root R can only precede the honest tree
-for R if its sender knew R first. R is a hash over the root view hashes and the submitters
-hash, so knowing it means holding the honest tree already — and that tree is then sequenced
-first, which the live check catches. An attacker cannot get ahead of a hash of the thing it is
-trying to forge.
+**A reject is sent again, and an approve is not.** The later tree's view envelopes still reach
+their recipients. Each recipient records a request and locks the contracts it consumes, and only a
+verdict releases them. A reject sent again settles those requests with the root's one outcome, and
+a recipient that has already settled the root ignores it. §11's checks 2 and 3 apply only to an
+approve, so a reject sent again cannot fail them. An approve sent again would fail check 3. A
+replayed request re-validates against a store that already holds its effects, so a recipient
+answers reject. Check 3 then finds the approve without that answer, and reports
+`verdict_evidence` on honest traffic. **So an approved root's batch is remembered by its broadcast
+alone**, which is its settlement notice. The notice carries no answer to audit. It is also what
+releases a replay's pending request and its locks, because `on_settlement_notice` is the other
+caller of `LockRegistry::release`. A mediator that dropped the replay instead would strand both
+for the recipient's life.
 
-**One honest path would reach it, and no code takes that path yet.** A submitter whose tree is
-corrupted in transit draws the reject, then retries the same transaction. The retry carries the
-same R, because R commits to the views and the submitters rather than to the attempt. **So a
-retry path must not reuse a root the mediator has already rejected.** §17 lists retry among the
-non-goals and issue #54 holds it, so the constraint is recorded here for whoever builds it.
+**Total order no longer makes the reverse order unreachable.** Under the synchronizer's
+sequencer, a tree naming root R can precede the honest tree only if its sender knew R first. R
+is a hash over the root view hashes and the submitters hash, so knowing it means holding the
+honest tree already. Under the Solana ordering design, the relay holds a batch before the chain
+orders it. A relay that colludes with a member can then order a malformed tree for R first. Each
+verdict also orders in a task of its own, under either orderer, so two verdicts for one root can
+land in either order. The record closes both cases, and a replay at two sequences that straddle a hosting
+change also draws one answer. **The record does not stop the censorship itself.** A relay that
+orders the forged tree first turns an honest transaction into a final `MalformedTree` reject. That
+reason names the forged tree, not the relay that ordered it.
 
-**Closing #84 outright needs the mediator to remember settled roots**, which is state with no
-eviction rule today. It buys nothing against the ordering argument above, and it becomes
-necessary the day `Topology::hosts` reads its sequence argument: the same tree replayed at two
-sequences straddling a hosting change would then answer differently for one R.
+**A retry path must still not reuse a rejected root.** A submitter whose tree is corrupted in
+transit draws the reject, then retries the same transaction. The retry carries the same R,
+because R commits to the views and the submitters rather than to the attempt. It then draws the
+first reject again. §17 lists retry among the non-goals and issue #54 holds it, so the
+constraint is recorded here for whoever builds it.
 
 **It then checks that every view can be answered.** The mediator rejects a view with no
 confirming party. It also rejects a view whose threshold is not the count of its confirming
