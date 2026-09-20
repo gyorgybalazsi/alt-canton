@@ -61,8 +61,10 @@ the subset the spike proved, not the set Task 2 asks for.
   648, which is why an earlier draft of this line said Tasks 2 to 6 add no test to that group.
   **That was true of the spike and false of the plan**: the spike never wrote Task 2's four
   `altcanton-sync/tests/config.rs` tests, and `altcanton-sync` is in the workspace group. Measured
-  by Task 2's own run. **Task 4 then takes it to 655**, adding its three tests that carry no
-  `#[ignore]`. **Recount at each task rather than quoting this line.**
+  by Task 2's own run. It then runs 655 after Task 4, and **662 after Task 6**: Task 4 adds three
+  non-`#[ignore]`d tests, Task 5 three, and Task 6 four. **Recount at each task rather than
+  quoting this line** — every task so far has moved it, and every brief that quoted a stale
+  figure was wrong by the time it was read.
   **Plan 3.3a recorded 647 for this group**, measured in its own worktree before the merge. The
   number on `main` is 648, and that is the baseline a later task compares against.
 - **1001 orders took 19.62 s**, in waves of 200 concurrent submits, with zero failures. A wave of
@@ -1970,8 +1972,10 @@ sequencer.** `--listen` binds the relay. The mediator reads the chain instead of
   use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SyncConfig, SYNCHRONIZER};
   use std::sync::Arc;
   use tokio::sync::mpsc;
-  use tokio_stream::StreamExt;
   use tonic::transport::Server;
+  // **No `tokio_stream::StreamExt` here.** The pump owns the `next()` loop now and lives in
+  // `lib.rs`, so importing it in `main.rs` would fire `unused_imports` and make an eighth
+  // warning location. An earlier draft of this listing carried the line.
   use tracing_subscriber::filter::LevelFilter;
   use tracing_subscriber::EnvFilter;
 
@@ -2211,8 +2215,11 @@ sequencer.** `--listen` binds the relay. The mediator reads the chain instead of
   ```
 
   **Watch the first test fail before `pump` waits.** Change `tx.send(..).await` to `let _ =
-  tx.try_send(..)` and it drops three deliveries: `seen` never reaches five and `recv` hangs.
-  That is row D2, which this task turns from permanently green into a real row.
+  tx.try_send(..)`: the pump then drops three deliveries and runs to the end of the stream.
+  **It fails at the `is_finished` assertion, not at `recv`** — measured by Task 6. The pump
+  finishes and drops its sender, so `recv` would return `None` rather than hang, but the test
+  never reaches it. That is row D2, which this task turns from permanently green into a real
+  row.
 
 - [ ] **Cover the paths, not just the outcome.** `on_chain` has **seven** early exits before
       its `select!`: `--listen` does not parse; the keypair file does not read; `--relay-key`
@@ -2270,7 +2277,7 @@ sequencer.** `--listen` binds the relay. The mediator reads the chain instead of
   | Row | Edit | Red | Green |
   |---|---|---|---|
   | D1 | `check_relay_key`'s `==` becomes `!=` | both of its tests |  |
-  | D2 | `pump`'s `tx.send(..).await` becomes `let _ = tx.try_send(..)` | `a_full_inbox_holds_the_pump_rather_than_losing_a_sequence`, which then loses three of five deliveries and hangs on `recv`. **The pilot chose on 2026-09-20 to extract `pump` so this row could exist**; an earlier draft left it inline and the row was permanently green. | `a_read_error_ends_the_pump_and_is_returned` |
+  | D2 | `pump`'s `tx.send(..).await` becomes `let _ = tx.try_send(..)` | `a_full_inbox_holds_the_pump_rather_than_losing_a_sequence`, which loses three of five deliveries and fails at its `is_finished` assertion — **not at `recv`**, measured by Task 6. **The pilot chose on 2026-09-20 to extract `pump` so this row could exist**; an earlier draft left it inline and the row was permanently green. | `a_read_error_ends_the_pump_and_is_returned` |
 
 - [ ] **Commit** — `git add crates/altcanton-chain/src/config.rs
       crates/altcanton-chain/tests/reader_offline.rs crates/altcanton-sync/src/lib.rs
@@ -2975,6 +2982,12 @@ not searching" covers exactly this. Recount both numbers against the row tables 
 this paragraph.
 
 The executor runs every live row and records what each one reddened in the PR body.
+
+**Four rows have now reddened for a mechanism other than the one written beside them** — B3, C1's
+predecessor, F2 and D2. Each was right that the row goes red and wrong about how. **A row's Red
+column is a prediction about a failure path, not just a colour**, and predicting the path from
+reading is what keeps failing. Where a row's mechanism matters, run it and write down what
+actually happened.
 
 ---
 
