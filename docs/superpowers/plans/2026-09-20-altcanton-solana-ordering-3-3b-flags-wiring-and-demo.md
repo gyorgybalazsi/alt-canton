@@ -209,8 +209,10 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
 
 - **No new runtime dependency**, with one exception: Task 7 gives `xtask` a dependency on
   `altcanton-chain`, for `ORDERING_PROGRAM_ID`. Task 2 adds one `solana-*` dev-dependency to
-  `altcanton-participant` and Task 3 adds two more, all at the versions `altcanton-chain` already
-  names. **The workspace gains no crate it did not already build.**
+  `altcanton-participant` (`solana-keypair`) and Task 3 adds two more (`solana-address`,
+  `solana-signer`), all at the versions `altcanton-chain` already names. Task 4 adds
+  `tracing-subscriber` to `altcanton-chain`. **The workspace gains no crate it did not already
+  build.**
 - **No `.wasm` or `.so` fixture changes.** If `git status` shows one modified, restore it with
   `git checkout -- crates/altcanton-execution/tests/fixtures/` and never commit it.
 - **Never reformat an existing line.** `cargo fmt --all --check` is not a gate.
@@ -1155,10 +1157,14 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
       crates/altcanton-chain/tests/chain_reader.rs crates/altcanton-chain/tests/solana_orderer.rs
       crates/altcanton-participant/Cargo.toml`
 
-  **`Cargo.lock` moves, and the repository commits it.** This task adds three `solana-*`
-  dev-dependencies to `altcanton-participant`, and cargo records each as a new dependency edge.
-  Check with `git diff --stat Cargo.lock` before staging; if it has not moved, nothing was added
-  and a manifest edit was missed. Tasks 2, 4 and 7 each move it too, for the same reason.
+  **`Cargo.lock` moves, and the repository commits it. Three entries, measured:**
+  `altcanton-chain` into its own dependency list (the self dev-dependency), and
+  `solana-address 2.6.1` and `solana-signer` into `altcanton-participant`'s. **This task adds two
+  `solana-*` dev-dependencies**, not three: Task 2 already put `solana-keypair` there, and
+  `altcanton-participant` already lists `altcanton-chain` as a normal dependency, so the
+  feature-bearing dev-dependency line adds no lock entry of its own. Check with
+  `git diff --stat Cargo.lock` before staging; if it has not moved, a manifest edit was missed.
+  Tasks 2, 4 and 7 each move it too, for the same reason.
 
   ```
   Share the validator harness through altcanton-chain's testing feature
