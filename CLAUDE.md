@@ -71,8 +71,9 @@ through two Neo4j containers, one per participant.
 none. It reports them as ignored. `--ignored` runs exactly those. The group needs
 `solana-test-validator` 4.2.2 on PATH, and the harness refuses any other version.
 
-**One validator runs per test binary, and a shell watchdog stops it.** `tests/common/mod.rs`
-starts it once and shares it, and a failed start fails every test with the same cause rather than
+**One validator runs per test binary, and a shell watchdog stops it.**
+`crates/altcanton-chain/src/testing.rs`, behind that crate's `testing` feature, starts it once and
+shares it, and a failed start fails every test with the same cause rather than
 starting another. Each test isolates itself with a fresh relay key, because the counter's address
 derives from that key. A static is never dropped, so a watchdog shell polls the test binary's pid,
 and kills the validator and deletes its ledger after the binary exits. It ignores SIGINT, so a

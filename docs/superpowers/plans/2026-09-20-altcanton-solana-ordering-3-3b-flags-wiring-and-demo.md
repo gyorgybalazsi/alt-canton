@@ -2641,11 +2641,18 @@ broadcast envelopes with no mediator, no components and no real transactions. Th
 lower risk — `apply_loop.rs` and the Layer 3 demo both do it already — but it is unproven here,
 and the executor should expect to find work there that this plan does not describe.
 
-**It runs the design's whole end-to-end sentence, not half of it** (spec:741-746). Two
-participants and the mediator settle real transactions first; only then does one participant stop
-and resume past `PAGE`. **An earlier draft tested a lone participant**, which would have left the
-resume unproven inside a network — a lens caught it. Task 7's demo runs the same network shape by
-hand, and is the control for step 1.
+**It does NOT run the design's whole end-to-end sentence, and this plan overclaimed that it
+does.** Spec:741-746 asks for two participants and the mediator settling real transactions to a
+verdict each, *and then* a stop and a resume past `PAGE`. **This task covers the second half
+only.** Its step 1 orders one broadcast envelope and waits for both participants to apply it:
+`parties` is `vec![]`, `components` is `vec![]`, there is no mediator and no transaction. **Task
+7's demo covers the first half** — five transactions, five verdicts, both stores matching the
+gRPC control.
+
+**So the design's sentence is met by two artefacts rather than one run**, and nothing proves a
+resume inside a network that is settling transactions. Accepted gap 11 records it. An earlier
+draft of this paragraph claimed otherwise, and Task 8's implementer caught the contradiction
+against the task's own code blocks.
 
 - [ ] **Write the smoke test first** — `crates/altcanton-participant/tests/chain_resume.rs`:
 
@@ -3057,7 +3064,15 @@ actually happened.
    `tokio_stream::iter` and a channel of depth 2. Row D2 went from permanently green to a real
    row. **The lesson generalises**: where a binary-only invariant can be lifted into a function
    for a few lines, lift it rather than accept it.
-10. **The open issues this branch does not close**: #62 (a blocked stderr defeats #161's bound),
+10. **The design's end-to-end sentence is met by two artefacts, not one run.** Spec:741-746 asks
+    for two participants and the mediator settling real transactions, then a stop and a resume
+    past `PAGE`. **Task 7's demo does the first half and Task 8's test does the second**, and
+    neither does both. What goes unproven is a resume inside a network that is concurrently
+    settling transactions — the queue interactions between a resuming reader's backlog and a
+    mediator's live traffic. **Joining them means giving Task 8's `Net` components, party maps and
+    a mediator**, which is most of the demo's 744 lines again. Author's accept, for the pilot to
+    confirm, and a follow-up issue should carry it.
+11. **The open issues this branch does not close**: #62 (a blocked stderr defeats #161's bound),
    #128 (the batch directory is never pruned), #151 (a member-list change strands stored batches,
    which the pilot left out on 2026-09-19), #165 (the settled-root record is bounded at 10,000 and
    a restart forgets it), #166 (a colluding relay can force a final `MalformedTree` reject), #167
