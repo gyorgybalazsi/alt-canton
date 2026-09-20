@@ -244,6 +244,7 @@ fn neo4j_layer3_stop(sh: &Shell) {
 #[allow(clippy::zombie_processes)]
 fn validator(_sh: &Shell) -> Result<()> {
     let ledger = std::env::temp_dir().join(VALIDATOR_LEDGER);
+    let log = ledger.with_extension("log");
     let so = "crates/altcanton-chain/tests/fixtures/altcanton_ordering.so";
     std::process::Command::new("solana-test-validator")
         .args(["--reset", "--quiet", "--ledger"])
@@ -251,9 +252,14 @@ fn validator(_sh: &Shell) -> Result<()> {
         .args(["--bind-address", "127.0.0.1", "--rpc-port", VALIDATOR_RPC_PORT,
                "--ticks-per-slot", "8", "--bpf-program",
                ORDERING_PROGRAM_ID, so])
+                // **Not `/dev/null`.** This task does not wait, so a start that fails at once — the RPC
+        // port already bound by a validator nothing stopped — would otherwise leave no trace, and
+        // the demo would report a 60 s timeout minutes later with no cause. The log sits beside
+        // the ledger, and `validator-stop` removes both. `testing.rs::tail` does the same for the
+        // test harness. Found by a code review, 2026-09-20.
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&log)?)
+        .stderr(std::fs::File::create(&log)?)
         .spawn()?;
     println!("solana-test-validator starting on http://127.0.0.1:{VALIDATOR_RPC_PORT}");
     println!("Its ledger is {}; `cargo xtask validator-stop` removes both.", ledger.display());
@@ -264,7 +270,9 @@ fn validator(_sh: &Shell) -> Result<()> {
 // ledger path, which is what makes it this demo's validator rather than any other.
 fn validator_stop(sh: &Shell) {
     let _ = cmd!(sh, "pkill -f {VALIDATOR_LEDGER}").run();
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(VALIDATOR_LEDGER));
+    let ledger = std::env::temp_dir().join(VALIDATOR_LEDGER);
+    let _ = std::fs::remove_file(ledger.with_extension("log"));
+    let _ = std::fs::remove_dir_all(ledger);
 }
 
 fn guest_flags() -> Vec<&'static str> {

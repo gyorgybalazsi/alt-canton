@@ -91,8 +91,12 @@ async fn start() -> Result<Validator, String> {
     }
 
     let rpc = free_port(&[])?;
-    let faucet = free_port(&[rpc, rpc + 1])?;
-    let gossip = free_port(&[rpc, rpc + 1, faucet])?;
+    // `saturating_add`, not `+`: an ephemeral port reaches 65535 on this machine, and an
+    // overflow panic here would escape the cell's initialiser — which is exactly what
+    // `free_port`'s `Result` exists to prevent, because the next waiting test would then start a
+    // second validator over this one's ledger. Found by a code review, 2026-09-20.
+    let faucet = free_port(&[rpc, rpc.saturating_add(1)])?;
+    let gossip = free_port(&[rpc, rpc.saturating_add(1), faucet])?;
     // The dynamic range must not overlap the ports above, which the OS hands out from 49152 on
     // this machine. A start between 20000 and 48900 that derives from this process id keeps two
     // test binaries run back to back apart.
