@@ -3,7 +3,7 @@
 //! **One parse test per check.** A stranger's transaction that names the counter is in the
 //! history like any other, and each check is what keeps one shape of it from forging a sequence.
 
-use altcanton_chain::reader::{self, parse_order, Ordered, ReadError, ReaderConfig, Start};
+use altcanton_chain::reader::{self, parse_order, start_from, Ordered, ReadError, ReaderConfig, Start};
 use altcanton_chain::relay::MemberKeys;
 use altcanton_chain::solana::{self, counter_address};
 use altcanton_chain::Delivery;
@@ -311,4 +311,26 @@ async fn a_missing_counter_warns_once_and_names_the_address_it_derived() {
     assert_eq!(warns.len(), 1, "{events:#?}");
     assert_eq!(warns[0]["fields"]["counter"], counter.to_string());
     assert_eq!(warns[0]["fields"]["node"], "p1");
+}
+
+/// **Where a store's watermark says the reader begins.** `on_chain` in the participant binary
+/// reads it, and no test runs a binary, so the decision lives here where one can.
+#[test]
+fn a_fresh_store_starts_live() {
+    assert_eq!(start_from(-1, None).unwrap(), Start::Live);
+}
+
+#[test]
+fn a_store_with_a_signature_resumes_after_it() {
+    let signature = Signature::from([9; 64]).to_string();
+    let start = start_from(41, Some(&signature)).unwrap();
+    assert_eq!(start, Start::After { next: 42, signature: signature.parse().unwrap() });
+}
+
+/// A store applied under `--ordering grpc` has a watermark and no signature.
+#[test]
+fn a_watermark_with_no_signature_is_refused_and_says_why() {
+    let e = start_from(41, None).unwrap_err();
+    assert!(e.contains("written under --ordering grpc"), "{e}");
+    assert!(e.contains("41"), "{e}");
 }

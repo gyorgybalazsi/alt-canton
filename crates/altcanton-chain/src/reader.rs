@@ -90,6 +90,25 @@ pub enum Start {
     After { next: u64, signature: Signature },
 }
 
+/// Where a store's own watermark says this reader should begin.
+///
+/// **A watermark with no signature beside it moved off the chain**, under `--ordering grpc`.
+/// The reader pages by signature, so it has nothing to resume from, and starting at `Live`
+/// would skip every sequence between and stop the node with a gap that names the wrong cause.
+pub fn start_from(applied: i64, signature: Option<&str>) -> Result<Start, String> {
+    match (applied, signature) {
+        (applied, Some(s)) if applied >= 0 => Ok(Start::After {
+            next: applied as u64 + 1,
+            signature: s.parse().map_err(|e| format!("the stored signature {s}: {e}"))?,
+        }),
+        (applied, None) if applied >= 0 => Err(format!(
+            "this store's watermark is at {applied} with no chain signature beside it, so it \
+             was written under --ordering grpc; the chain reader has nothing to resume from"
+        )),
+        _ => Ok(Start::Live),
+    }
+}
+
 /// One order the chain finalized, as the reader parses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ordered {
