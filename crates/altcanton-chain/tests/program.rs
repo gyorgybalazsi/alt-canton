@@ -242,13 +242,20 @@ fn the_submitters_instructions_are_the_bytes_these_tests_send() {
 /// which the other tests would report, but not as this. `Anchor.toml` is the third copy, and only
 /// this test reads it.
 #[test]
-fn the_three_copies_of_the_program_address_agree() {
+fn the_four_copies_of_the_program_address_agree() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../solana-programs/ordering");
     let source = std::fs::read_to_string(format!("{root}/programs/altcanton-ordering/src/lib.rs")).unwrap();
     let anchor = std::fs::read_to_string(format!("{root}/Anchor.toml")).unwrap();
+    // **The fourth copy.** `xtask` repeats the constant rather than depending on this crate for
+    // it: that edge takes xtask's tree from 3 crates to 692, and `cargo xtask` builds itself
+    // before every dev task. Repeating it is only safe because this assertion exists.
+    let xtask = std::fs::read_to_string(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../xtask/src/main.rs")).unwrap();
     let id = altcanton_chain::ORDERING_PROGRAM_ID;
     assert_eq!(source.matches(&format!("declare_id!(\"{id}\")")).count(), 1, "declare_id! differs");
     assert_eq!(anchor.matches(&format!("altcanton_ordering = \"{id}\"")).count(), 1, "Anchor.toml differs");
+    assert_eq!(xtask.matches(&format!("ORDERING_PROGRAM_ID: &str = \"{id}\"")).count(), 1,
+        "xtask/src/main.rs differs");
 }
 
 // Task 3: the receipt.

@@ -126,10 +126,14 @@ vague line in every task.
   calls on a local validator, and it keeps every latency assertion on the chain rather than on the
   poll timer. One test sets 200 ms, because it counts pages.
 - **The program's address is one constant, generated once by branch two's plan.** It has exactly
-  three copies: `ORDERING_PROGRAM_ID` in `crates/altcanton-chain/src/lib.rs`, the program's
-  `declare_id!`, and its entry in `Anchor.toml`. An earlier draft said two copies and "nowhere
+  four copies: `ORDERING_PROGRAM_ID` in `crates/altcanton-chain/src/lib.rs`, the program's
+  `declare_id!`, its entry in `Anchor.toml`, and `ORDERING_PROGRAM_ID` in `xtask/src/main.rs`.
+  **Branch 3.3b added the fourth**, because `cargo xtask validator` preloads the program and
+  depending on `altcanton-chain` for one `&str` took xtask's dependency tree from 3 crates to 692
+  — and `cargo xtask` builds itself before every dev task. `the_four_copies_of_the_program_address_agree`
+  reads all four, so the count is enforced rather than asserted in prose. An earlier draft said two copies and "nowhere
   else". `anchor build` rewrites a `declare_id!` that `Anchor.toml` does not name, so the third
-  copy cannot be dropped. `the_three_copies_of_the_program_address_agree` checks that they match.
+  copy cannot be dropped. `the_four_copies_of_the_program_address_agree` checks that they match.
   A test and the demo preload the program at that address with `--bpf-program`, so no deploy
   keypair exists and none is committed.
 - **The built `.so` files are committed fixtures** in `crates/altcanton-chain/tests/fixtures/`:

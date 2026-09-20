@@ -29,6 +29,15 @@ const GUIDE_PORT: &str = "8474";
 const VALIDATOR_LEDGER: &str = "altcanton-demo-ledger";
 const VALIDATOR_RPC_PORT: &str = "8899";
 
+// The ordering program's address, which `validator` preloads the program at.
+//
+// **A fourth copy, deliberately, and one test now covers all four.** Depending on
+// `altcanton-chain` for this single `&str` takes xtask's dependency tree from 3 crates to 692,
+// and `cargo xtask` builds itself before it runs — so every dev task would wait for
+// `solana-client` and `tonic` to relink after any edit below them.
+// `the_four_copies_of_the_program_address_agree` reads this file, so the copy cannot drift.
+const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";
+
 // The guest crates, in the order `test-contracts` and `lint` name them. A new guest needs an entry
 // here, a `members` entry in the root `Cargo.toml`, and, for a component, a row in `COMPONENTS`.
 const GUESTS: &[&str] = &[
@@ -241,7 +250,7 @@ fn validator(_sh: &Shell) -> Result<()> {
         .arg(&ledger)
         .args(["--bind-address", "127.0.0.1", "--rpc-port", VALIDATOR_RPC_PORT,
                "--ticks-per-slot", "8", "--bpf-program",
-               altcanton_chain::ORDERING_PROGRAM_ID, so])
+               ORDERING_PROGRAM_ID, so])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -9,9 +9,3 @@ publish = false
 # See https://github.com/matklad/cargo-xtask for the convention.
 [dependencies]
 xshell = "0.2"
-# For `ORDERING_PROGRAM_ID`, which `validator` preloads the program at. The design's rule is
-# that the address has exactly three copies. **No test enforces it outside two files**:
-# `the_three_copies_of_the_program_address_agree` (`crates/altcanton-chain/tests/program.rs`)
-# reads only the program's `lib.rs` and `Anchor.toml`, so a fourth copy here would stay green.
-# The rule is the reason, not the test.
-altcanton-chain = { path = "../crates/altcanton-chain" }
