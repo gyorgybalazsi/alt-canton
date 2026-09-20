@@ -554,12 +554,17 @@ settled. Nothing deduplicates that today. The open questions carry it.
 
 ### Configuration
 
-Both binaries gain the same flags. `--ordering grpc` is the default, so every existing command line
+Both binaries gain the same nine flags. `--ordering grpc` is the default, so every existing command line
 behaves as it does today.
 
 - `--ordering grpc|solana`
 - `--rpc-url <url>` — the chain's JSON-RPC endpoint.
 - `--relay <uri>` — the relay's gRPC endpoint.
+- `--relay-key <pubkey>` — the relay's public key. **The counter's address derives from it**
+  (`reader.rs:165`), the submitter verifies each receipt under it (`solana.rs:202`), and the
+  order instruction names it (`solana.rs:210`). An earlier draft of this document left it out,
+  and a participant then had no way to learn that key: it takes no `--relay-keypair`, and
+  `--member-keys` names members rather than the relay. Branch 3.3b found the gap by compiling.
 - `--keypair <path>` — this node's Solana keypair.
 - `--member-keys <id=pubkey,...>` — the node-id-to-key map every reader uses.
 - `--fetch-timeout-ms <n>` — how long a reader retries a fetch, a chain read, or a gap before it
@@ -582,6 +587,12 @@ The synchronizer gains two more, because it runs the relay:
 - `--batch-dir <path>` — where the relay writes batches. The synchronizer creates the directory
   and its parents when it is missing, because `RelayService::new` needs it to exist. It refuses to
   start only when that creation fails.
+
+**The synchronizer takes `--relay` too, pointing it at its own `--listen`** (the pilot,
+2026-09-20). The alternative derived the address from `--listen`. The flag breaks under
+`--listen 0.0.0.0:port`, and piece 2 moves the relay into its own process without a flag change.
+The cost is a redundant flag two operators can make disagree, and no parse-time check can
+compare a URI to a bare `host:port`.
 
 **The demo and the tests generate every keypair at start-up and fund them from the local faucet.**
 No key is committed to this repository. A deployment outside the demo funds its own keys, and a
@@ -920,10 +931,11 @@ four, and the facts table records them. One stays open.
   (`solana.rs:78`).
 - **Whether an Anchor build is byte-reproducible on this machine: measured, and it is.** The
   Constraints give the measurement, and both `.so` files are committed.
-- **Open: the release trains, rechecked on the day a plan starts.** On 2026-09-12 the stable client
-  was 4.2.2 and 4.3.0-rc.1 was in flight. This amendment did not recheck them. Agave's manifest
-  decides, as the Constraints say, and this repository bumps a pinned version deliberately rather
-  than as a side effect.
+- **The release trains, rechecked 2026-09-20: Agave v4.3.0 is released.** The design recorded
+  4.3.0-rc.1 in flight on 2026-09-12; it shipped on 2026-09-18
+  (`gh release list --repo anza-xyz/agave`). **This project stays on 4.2.2 deliberately** — it
+  is the validator this machine runs and the version both `.so` fixtures were built against.
+  Moving to 4.3.0 is a pin change and gets a commit of its own.
 
 **The plan should run this in three branches, as 3d ran in four.** The first takes the `Orderer`
 trait and proves the existing suite unchanged. The second takes the program and `batch.rs`, which
@@ -932,7 +944,9 @@ reviewable, and only the third needs a validator. The third ran as three plans. 
 relay and the submitter, and plan 3.2 took the reader and its cursor. **The pilot split 3.3 in two
 on 2026-09-19.** Plan 3.3a takes issue #161 and issue #84's verdict swap, which need no validator.
 The 3d design's §10 records how #84 closes. Plan 3.3b takes the flags, both binaries' wiring,
-`initialize`, the wrong-key WARN, the demo and the end-to-end resume.
+`initialize`, the wrong-key WARN, the demo and the end-to-end resume. It also moves the
+validator harness into `altcanton-chain`, so that `altcanton-participant`'s resume test shares
+one copy.
 
 ---
 
@@ -976,6 +990,7 @@ names what was read and when.
 | **The two `.so` fixtures build byte for byte alike** across three checkout paths and `cargo-build-sbf` 4.1.0 and 4.3.0 | branch two, rebuilding under one `CARGO_HOME` | 2026-09-15 |
 | **`solana-client` 4.2.2 and `litesvm` 0.16.0 resolve together in the root `Cargo.lock`** | branch 3.1, building the workspace; both versions stand in `Cargo.lock` at `dd943de` | 2026-09-17 |
 | **`solana-ed25519-program` 3.0.0's `new_ed25519_instruction_with_signature` builds the receipt instruction from a signature made earlier** | branch 3.1's submitter (`solana.rs:78`), whose orders the program accepts in the validator tests | 2026-09-17 |
+| **1001 orders take 19.62 s on this machine**, in waves of 200 concurrent submits, with zero failures | branch 3.3b's throwaway throughput probe, deleted after it ran | 2026-09-20 |
 
 **At least three claims in this document rest on reasoning, not measurement.** One: a resumed
 reader can outrun the apply worker, which is why #161's rule exists. The rule holds either way,
