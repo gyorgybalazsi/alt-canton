@@ -6,7 +6,7 @@
 //! **Faults are injected, not waited for.** A proxy sits between the submitter and the RPC endpoint,
 //! and can hang up on a chosen method after forwarding it, or before.
 
-mod common;
+use altcanton_chain::testing as common;
 
 use altcanton_chain::relay::{self, MemberKeys};
 use altcanton_chain::solana::{self, SolanaOrderer, Timing};

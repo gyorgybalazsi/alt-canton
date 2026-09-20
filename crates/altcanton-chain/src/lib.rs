@@ -15,6 +15,10 @@ pub mod reader;
 pub mod relay;
 pub mod solana;
 
+/// The `solana-test-validator` harness, behind the `testing` feature.
+#[cfg(feature = "testing")]
+pub mod testing;
+
 /// One sequenced message, and where the chain ordered it.
 ///
 /// **`cursor` is the signature of the transaction that ordered the message**, and a participant

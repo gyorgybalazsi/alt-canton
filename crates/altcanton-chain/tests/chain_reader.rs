@@ -4,7 +4,7 @@
 //! `solana_orderer.rs`'s are. Each test isolates itself with a fresh relay key, so each reads a
 //! counter that starts at 0.
 
-mod common;
+use altcanton_chain::testing as common;
 
 use altcanton_chain::reader::{self, ReadError, ReaderConfig, Start};
 use altcanton_chain::relay::{self, MemberKeys};

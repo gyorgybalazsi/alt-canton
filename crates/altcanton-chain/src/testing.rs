@@ -112,7 +112,7 @@ kill "$v"; wait "$v"; rm -rf "$1" "$2""#;
     #[allow(clippy::zombie_processes)]
     std::process::Command::new("sh").arg("-c").arg(script).arg("sh")
         .arg(&ledger).arg(&log).arg(rpc.to_string()).arg(faucet.to_string()).arg(gossip.to_string())
-        .arg(format!("{base}-{}", base + 99)).arg(TICKS_PER_SLOT).arg(altcanton_chain::ORDERING_PROGRAM_ID)
+        .arg(format!("{base}-{}", base + 99)).arg(TICKS_PER_SLOT).arg(crate::ORDERING_PROGRAM_ID)
         .arg(fixture("altcanton_ordering.so")).arg(std::process::id().to_string())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -142,8 +142,11 @@ pub fn rpc(v: &Validator) -> RpcClient {
 
 /// Airdrop to `key` and wait until the balance is visible at finalized, where every preflight
 /// here simulates.
-pub async fn fund(v: &Validator, key: &Address) {
-    let client = rpc(v);
+pub async fn fund(v: &Validator, key: &Address) { fund_at(&rpc(v), key).await }
+
+/// The same, against any client. **The Layer 3 demo calls this one**: it takes its RPC endpoint
+/// from `--rpc-url` and never starts a validator of its own.
+pub async fn fund_at(client: &RpcClient, key: &Address) {
     client.request_airdrop(key, 10_000_000_000).await.unwrap();
     let started = Instant::now();
     while client.get_balance_with_commitment(key, CommitmentConfig::finalized()).await.unwrap().value == 0 {
