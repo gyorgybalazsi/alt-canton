@@ -4,10 +4,11 @@
 //! 1. Start the two databases: `cargo xtask neo4j-layer3`
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_layer3`
 //!    (or `cargo xtask demo-layer3-up` for both steps at once)
-//! 3. Browse alice's store at http://localhost:7474 and bob's at
-//!    http://localhost:7475 (user `neo4j`, password `password`). In bob's browser
-//!    set the connect URL to `neo4j://localhost:7688`, because the browser
-//!    defaults to port 7687, which is alice's database.
+//! 3. Browse alice's store at http://localhost:7574 and bob's at
+//!    http://localhost:7575 (user `neo4j`, password `password`). Set the connect
+//!    URL in both browsers — alice is `neo4j://localhost:7787` and bob is
+//!    `neo4j://localhost:7788`, because the browser defaults to 7687, which this
+//!    demo deliberately leaves to any Neo4j you already run.
 //!
 //! Each browser applies this demo's stylesheet and plays its own guide as soon
 //! as it connects, so nodes carry readable captions instead of being grey
@@ -793,8 +794,8 @@ async fn main() -> Result<(), BoxError> {
         .with_env_filter(filter)
         .init();
 
-    let alice_uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7687".into());
-    let bob_uri = std::env::var("BOB_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7688".into());
+    let alice_uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7787".into());
+    let bob_uri = std::env::var("BOB_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7788".into());
     let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
     let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
 
@@ -1017,8 +1018,8 @@ where
 
     println!();
     println!("The two stores hold different graphs, and neither holds the whole ledger.");
-    println!("Browse alice at http://localhost:7474 and bob at http://localhost:7475");
-    println!("(neo4j/password; in bob's browser connect to neo4j://localhost:7688).");
+    println!("Browse alice at http://localhost:7574 and bob at http://localhost:7575");
+    println!("(neo4j/password; connect alice to neo4j://localhost:7787 and bob to :7788).");
     println!("Each browser plays its own guide on connect, with the queries ready to click.");
     println!("The guides are served from http://localhost:{guide_port}, so leave this running.");
     println!("Press Ctrl-C to stop. The databases outlive it; `cargo xtask neo4j-layer3-stop` clears them.");
