@@ -46,9 +46,9 @@ to the repository root.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
-**Run the suite in six groups, never one command.** Four need Docker, and running two
+**Run the suite in seven groups, never one command.** Five need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
-faults. The sixth needs a Solana validator:
+faults. The sixth needs a Solana validator, and the seventh needs both:
 
 ```sh
 cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant
@@ -57,10 +57,15 @@ cargo test -p altcanton-store -- --test-threads=3
 cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
 cargo test -p altcanton-chain --test solana_orderer --test chain_reader -- --ignored
+cargo test -p altcanton-participant --test chain_resume -- --ignored --test-threads=1
 ```
 
 **The sixth group runs two binaries, each with its own validator, one after the other.**
 `solana_orderer.rs` tests the submitter and `chain_reader.rs` the reader.
+
+**The seventh group needs a validator and Docker at once**, which is why no other group holds
+it. It orders 1001 sequences, which took 22.6 s when measured on 2026-09-20, and applies them
+through two Neo4j containers, one per participant.
 
 **The validator group's tests are `#[ignore]`d**, so the workspace group compiles them and runs
 none. It reports them as ignored. `--ignored` runs exactly those. The group needs
