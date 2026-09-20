@@ -61,7 +61,8 @@ the subset the spike proved, not the set Task 2 asks for.
   648, which is why an earlier draft of this line said Tasks 2 to 6 add no test to that group.
   **That was true of the spike and false of the plan**: the spike never wrote Task 2's four
   `altcanton-sync/tests/config.rs` tests, and `altcanton-sync` is in the workspace group. Measured
-  by Task 2's own run. **648 is the baseline for Task 1 only.**
+  by Task 2's own run. **Task 4 then takes it to 655**, adding its three tests that carry no
+  `#[ignore]`. **Recount at each task rather than quoting this line.**
   **Plan 3.3a recorded 647 for this group**, measured in its own worktree before the merge. The
   number on `main` is 648, and that is the baseline a later task compares against.
 - **1001 orders took 19.62 s**, in waves of 200 concurrent submits, with zero failures. A wave of
@@ -1324,8 +1325,20 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
     `crates/altcanton-sync/tests/mediator_events.rs:20-42` verbatim: the tuple struct, its
     `Clone`, its `std::io::Write` impl, and the two free functions. **Take all three from that one
     file.** `altcanton-view/tests/pipeline.rs` has a different shape — `with_message` is a method
-    there and there is no `events` — and mixing the two is how the test above first failed to
-    compile. Neither `Buffer` has a `Default`.
+    there and there is no `events` — and mixing the two is how this test first failed to compile.
+    Neither `Buffer` has a `Default`.
+
+    **One line cannot be copied verbatim, and Task 4 measured why.** `reader_offline.rs` imports
+    `tokio::io::AsyncWriteExt` for its RPC stub, and that trait also gives `Vec<u8>` a `write`, so
+    `mediator_events.rs`'s `self.0.lock().unwrap().write(bytes)` is an E0034 ambiguity here.
+    Qualify it:
+
+    ```rust
+    std::io::Write::write(&mut *self.0.lock().unwrap(), bytes)
+    ```
+
+    `CLAUDE.md` records the same class for `T::from_leaves` under `#[derive(Payload)]`: two traits
+    in scope declaring one method name.
   - **No new config helper.** `reader_offline.rs:135` already defines
     `fn config(id: &str, keypair: Keypair, keys: MemberKeys, relay_uri: &str) -> ReaderConfig`,
     and `NOWHERE` beside it at `:133`. The test calls that function and assigns the two fields it
@@ -1483,8 +1496,10 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
       let relay = Keypair::new();
       let err = solana::initialize_if_absent(&rpc(v), &relay).await.unwrap_err();
       // **Read the error.** An `unwrap_err` that never looks passes for any reason at all.
-      // Record the variant the first run prints and assert it here; the run decides whether the
-      // RPC rejects this at preflight as `Chain` or the cluster returns `Failed`.
+      // Measured 2026-09-20: the RPC rejects this at preflight and the client maps it to
+      // `Failed`, not `Chain`, because the payer's account does not exist.
+      assert!(matches!(&err, OrderError::Failed { error: TransactionError::AccountNotFound, .. }),
+          "{err:?}");
       assert!(!solana::already_created(&err), "{err}");
   }
   ```
@@ -1494,7 +1509,7 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
   | Row | Edit | Red | Green |
   |---|---|---|---|
   | B1 | the `found.value.is_some()` early return is deleted | **predicted green** — and that is the finding. The call then falls through to `initialize`, which fails with `InstructionError(0, Custom(0))` (pinned by `solana_orderer.rs:180-187`), which the next arm maps to `Ok(false)`. **The read guard and the error tolerance are two guards on one condition**, so deleting either leaves every test green. This is issue #159's shape, and `CLAUDE.md` records it. The read guard's real job is to save a transaction fee on every restart, which no test can see. Record it as an accept rather than adding a test that cannot distinguish them. |  |
-  | B2 | `already_created`'s body becomes `matches!(e, OrderError::Failed { .. })`, dropping the error comparison | `already_created_refuses_every_other_failure`, on all three of its `InstructionError` cases | `already_created_recognises_...`, and the two chain tests |
+  | B2 | `already_created`'s body becomes `matches!(e, OrderError::Failed { .. })`, dropping the error comparison | `already_created_refuses_every_other_failure`, on the loop's first case, **and `initialize_if_absent_passes_a_failure_that_is_not_already_in_use_through`**. Measured by Task 4. An earlier draft named only the unit test, because the fifth chain test was added to this task after the row was written. | `already_created_recognises_...`, and the two `initialize_if_absent_*counter*` tests |
   | B3 | the `None` arm's `return Ok(0)` becomes a fallthrough that sets `last` and retries | `a_missing_counter_warns_once_and_names_the_address_it_derived`. **Read how it fails.** The mock answers `null` every time, so `counter_now` never returns `Ok` and stops at `fetch_timeout`, which `config` sets to 300 ms. `read(..).await.unwrap()` then panics on `ReadError::Unreadable` **before the count assertion runs**. The row still settles that the `return` bounds the WARN, but it reddens by panic, not by the count. An earlier draft claimed the count reddens, and an earlier one still moved the WARN above the `match`, which cannot redden at all. | the rest |
   | B4 | the WARN's `counter` field becomes `self.config.relay_key` | the same test's address assertion | the count assertion |
   | B5 | `ALREADY_IN_USE`'s instruction index changes from 0 to 1 | `already_created_recognises_the_system_programs_account_already_in_use`, and the first case of `already_created_refuses_every_other_failure`. **It settles that the index is load-bearing**, which matters because the receipt is instruction 0 in an `order` transaction and Anchor's `init` is instruction 0 here. | the chain tests |
