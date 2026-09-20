@@ -6,7 +6,9 @@
 //! `http://host:port` URI (a tonic client endpoint).
 
 use crate::sequencer::SYNCHRONIZER;
+use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
 use altcanton_model::Topology;
+use std::path::PathBuf;
 
 /// §13's four settings, beside 3a's `--listen`.
 ///
@@ -21,6 +23,16 @@ pub struct SyncConfig {
     pub deadline_offset: u64,
     pub deadline_backstop_ms: u64,
     pub mediator: String,
+    /// Which ordering path this synchronizer runs. `grpc` is the default.
+    pub ordering: Ordering,
+    /// Everything `--ordering solana` needs, and `None` under `--ordering grpc`. The mediator
+    /// submits its verdicts through it, and reads the chain for the trees it settles.
+    pub chain: Option<ChainConfig>,
+    /// The key the receipts are signed with, and the key the counter PDA derives from. Required
+    /// with `--ordering solana`, because this process runs the relay.
+    pub relay_keypair: Option<PathBuf>,
+    /// Where the relay writes batches. Required with `--ordering solana`.
+    pub batch_dir: Option<PathBuf>,
 }
 
 /// The subset of `SyncConfig` the mediator's loop needs. It deliberately does
@@ -42,6 +54,9 @@ impl SyncConfig {
         let mut deadline_offset = 20;
         let mut deadline_backstop_ms = 30_000;
         let mut mediator = "mediator".to_string();
+        let mut relay_keypair: Option<PathBuf> = None;
+        let mut batch_dir: Option<PathBuf> = None;
+        let mut chain = ChainOptions::default();
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -56,7 +71,20 @@ impl SyncConfig {
                     deadline_backstop_ms = v.parse().map_err(|_| format!("--deadline-backstop-ms: not a number: {v}"))?;
                 }
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
-                other => return Err(format!("unexpected arg: {other}")),
+                "--relay-keypair" => {
+                    relay_keypair =
+                        Some(PathBuf::from(it.next().ok_or("--relay-keypair needs a value")?));
+                }
+                "--batch-dir" => {
+                    batch_dir = Some(PathBuf::from(it.next().ok_or("--batch-dir needs a value")?));
+                }
+                // The Solana ordering design's nine shared flags. `altcanton-participant` hands
+                // its own unrecognised flags to the same parser, so the two binaries cannot drift.
+                other => {
+                    if !chain.parse_arg(other, &mut it)? {
+                        return Err(format!("unexpected arg: {other}"));
+                    }
+                }
             }
         }
         let listen = listen.ok_or("--listen is required")?;
@@ -75,7 +103,24 @@ impl SyncConfig {
         if mediator == SYNCHRONIZER {
             return Err(format!("--mediator {mediator} is reserved for the sequencer's own events"));
         }
-        Ok(SyncConfig { listen, parties, deadline_offset, deadline_backstop_ms, mediator })
+        let ordering = chain.ordering;
+        // **Before `resolve`**, so that this binary's own two flags are reported before the nine
+        // it shares with the participant. `ParticipantConfig::parse` orders its own check the
+        // same way.
+        //
+        // This process runs the relay under `--ordering solana`, and the relay cannot sign a
+        // receipt without its key or store a batch without a directory.
+        if ordering == Ordering::Solana {
+            if relay_keypair.is_none() {
+                return Err("--ordering solana requires --relay-keypair: this process runs the relay".into());
+            }
+            if batch_dir.is_none() {
+                return Err("--ordering solana requires --batch-dir: the relay writes every batch before it signs a receipt".into());
+            }
+        }
+        let chain = chain.resolve()?;
+        Ok(SyncConfig { listen, parties, deadline_offset, deadline_backstop_ms, mediator, ordering,
+            chain, relay_keypair, batch_dir })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.

@@ -93,3 +93,86 @@ fn an_empty_mediator_identifier_is_refused() {
         "--mediator", ""].map(String::from)).unwrap_err();
     assert!(err.contains("--mediator") && err.contains("empty"), "{err}");
 }
+
+use altcanton_chain::config::Ordering;
+use std::time::Duration;
+
+// **Two helpers, written here, because the workspace has no `tempfile` crate.**
+// `rg tempfile */Cargo.toml` returns nothing, and this branch adds no dependency for two
+// tests. The process id keeps two test binaries run back to back apart, the way
+// `altcanton-chain/src/testing.rs` names its ledger.
+fn tempdir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("altcanton-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A throwaway keypair on disk, which is all `ChainOptions::resolve` reads.
+fn write_keypair(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    solana_keypair::write_keypair_file(&solana_keypair::Keypair::new(), &path).unwrap();
+    path
+}
+
+fn sync_args(extra: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> =
+        ["--listen", "127.0.0.1:50051", "--party-map", "alice=p1"].iter().map(|s| s.to_string()).collect();
+    v.extend(extra.iter().map(|s| s.to_string()));
+    v
+}
+
+#[test]
+fn the_synchronizers_default_ordering_is_grpc() {
+    let cfg = SyncConfig::parse(sync_args(&[])).unwrap();
+    assert_eq!(cfg.ordering, Ordering::Grpc);
+    assert!(cfg.chain.is_none());
+    assert!(cfg.relay_keypair.is_none());
+    assert!(cfg.batch_dir.is_none());
+}
+
+/// **This binary's own two flags come first.** It runs the relay, and the relay cannot sign a
+/// receipt without its key.
+#[test]
+fn ordering_solana_requires_a_relay_keypair_before_the_shared_flags() {
+    let e = SyncConfig::parse(sync_args(&["--ordering", "solana"])).unwrap_err();
+    assert!(e.starts_with("--ordering solana requires --relay-keypair"), "{e}");
+}
+
+#[test]
+fn ordering_solana_requires_a_batch_dir() {
+    let e = SyncConfig::parse(sync_args(&["--ordering", "solana", "--relay-keypair", "r.json"]))
+        .unwrap_err();
+    assert!(e.starts_with("--ordering solana requires --batch-dir"), "{e}");
+}
+
+/// The shared parser is the same one the participant calls, so one flag's spelling cannot drift.
+///
+/// **It asserts the parsed value, not a default.** An earlier draft asserted only
+/// `cfg.ordering == Grpc`, which is true whether or not `--poll-interval-ms` was read at all.
+/// A test whose assertion holds for the unparsed case proves nothing, which is the fixture
+/// lesson `CLAUDE.md` records.
+#[test]
+fn the_synchronizer_takes_the_shared_flags_too() {
+    let dir = tempdir("sync-config");
+    let key = write_keypair(&dir, "mediator.json");
+    let cfg = SyncConfig::parse(sync_args(&[
+        "--ordering", "solana",
+        "--relay-keypair", key.to_str().unwrap(),
+        "--batch-dir", dir.to_str().unwrap(),
+        "--rpc-url", "http://127.0.0.1:8899",
+        "--relay", "http://127.0.0.1:50051",
+        "--relay-key", "11111111111111111111111111111114",
+        "--keypair", key.to_str().unwrap(),
+        "--member-keys", "mediator=11111111111111111111111111111113",
+        // The three this test is about. Each differs from its default, so a flag that went
+        // unread would fail the assertion below.
+        "--poll-interval-ms", "50",
+        "--fetch-timeout-ms", "1234",
+        "--finality-timeout-ms", "5678",
+    ]))
+    .unwrap();
+    let chain = cfg.chain.expect("--ordering solana resolves a chain config");
+    assert_eq!(chain.poll_interval, Duration::from_millis(50));
+    assert_eq!(chain.fetch_timeout, Duration::from_millis(1234));
+    assert_eq!(chain.finality_timeout, Duration::from_millis(5678));
+}

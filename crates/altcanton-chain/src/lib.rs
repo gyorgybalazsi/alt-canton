@@ -10,6 +10,7 @@ use altcanton_validation::batch::BatchError;
 use altcanton_validation::Hash;
 use tonic::transport::Channel;
 
+pub mod config;
 pub mod reader;
 pub mod relay;
 pub mod solana;

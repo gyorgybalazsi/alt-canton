@@ -1,0 +1,202 @@
+//! The Solana ordering design's flags, in one place because both binaries take them.
+//!
+//! **One parser, two callers.** `altcanton-participant` and `altcanton-sync` each keep their own
+//! argument loop and their own error strings, and hand an unrecognised flag to
+//! [`ChainOptions::parse_arg`]. A second copy of these nine flags would let the two binaries
+//! disagree about a default, and a node whose poll interval differs from its synchronizer's is a
+//! configuration fault nothing reports.
+
+use crate::relay::MemberKeys;
+use solana_address::Address;
+use solana_keypair::Keypair;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Which ordering path a node runs. `grpc` is the default, so every command line that worked
+/// before the Solana ordering design still works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ordering {
+    #[default]
+    Grpc,
+    Solana,
+}
+
+/// The nine flags both binaries take, as parsed. Every one except `--ordering` is unused under
+/// `--ordering grpc`, and [`ChainOptions::resolve`] is what refuses a missing one under `solana`.
+#[derive(Debug)]
+pub struct ChainOptions {
+    pub ordering: Ordering,
+    pub rpc_url: Option<String>,
+    pub relay: Option<String>,
+    /// The relay's public key. **The counter's address derives from it**, so a node with the
+    /// wrong one reads another counter, or none. The design's flag list missed it: a participant
+    /// takes no `--relay-keypair`, and `--member-keys` names members rather than the relay.
+    pub relay_key: Option<Address>,
+    pub keypair: Option<PathBuf>,
+    pub member_keys: Option<MemberKeys>,
+    pub fetch_timeout: Duration,
+    pub finality_timeout: Duration,
+    pub poll_interval: Duration,
+}
+
+impl Default for ChainOptions {
+    fn default() -> ChainOptions {
+        ChainOptions {
+            ordering: Ordering::Grpc,
+            rpc_url: None,
+            relay: None,
+            relay_key: None,
+            keypair: None,
+            member_keys: None,
+            fetch_timeout: crate::reader::DEFAULT_FETCH_TIMEOUT,
+            finality_timeout: DEFAULT_FINALITY_TIMEOUT,
+            poll_interval: crate::reader::DEFAULT_POLL_INTERVAL,
+        }
+    }
+}
+
+/// How long a submitter waits for its order to resolve, when `--finality-timeout-ms` is not given.
+/// One submit measured 2.39 s to 2.73 s from call to finalized sequence, and a send that never
+/// reached the cluster expired after 11.1 s to 12.4 s, so this is about twice the slowest case.
+pub const DEFAULT_FINALITY_TIMEOUT: Duration = Duration::from_millis(30_000);
+
+impl ChainOptions {
+    /// Read one flag. `Ok(false)` means the flag is not one of these, and the caller reports it.
+    pub fn parse_arg(
+        &mut self,
+        flag: &str,
+        it: &mut impl Iterator<Item = String>,
+    ) -> Result<bool, String> {
+        let mut value = |flag: &str| it.next().ok_or(format!("{flag} needs a value"));
+        match flag {
+            "--ordering" => {
+                self.ordering = match value(flag)?.as_str() {
+                    "grpc" => Ordering::Grpc,
+                    "solana" => Ordering::Solana,
+                    other => return Err(format!("--ordering: not grpc or solana: {other}")),
+                }
+            }
+            "--rpc-url" => self.rpc_url = Some(value(flag)?),
+            "--relay" => self.relay = Some(value(flag)?),
+            "--relay-key" => {
+                let raw = value(flag)?;
+                self.relay_key =
+                    Some(raw.parse().map_err(|e| format!("--relay-key: not an address: {e}"))?);
+            }
+            "--keypair" => self.keypair = Some(PathBuf::from(value(flag)?)),
+            "--member-keys" => {
+                let spec = value(flag)?;
+                self.member_keys =
+                    Some(parse_member_keys(&spec).map_err(|e| format!("--member-keys: {e}"))?);
+            }
+            "--fetch-timeout-ms" => self.fetch_timeout = millis(flag, &value(flag)?)?,
+            "--finality-timeout-ms" => self.finality_timeout = millis(flag, &value(flag)?)?,
+            "--poll-interval-ms" => self.poll_interval = millis(flag, &value(flag)?)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Everything `--ordering solana` needs, or `None` under `--ordering grpc`.
+    ///
+    /// **It reads the keypair file here**, so a node with an unreadable key fails at start-up
+    /// rather than at its first submit, where the failure would read as a chain fault.
+    pub fn resolve(self) -> Result<Option<ChainConfig>, String> {
+        if self.ordering == Ordering::Grpc {
+            return Ok(None);
+        }
+        let path = self.keypair.ok_or("--ordering solana requires --keypair")?;
+        let keypair = solana_keypair::read_keypair_file(&path)
+            .map_err(|e| format!("--keypair {}: {e}", path.display()))?;
+        Ok(Some(ChainConfig {
+            rpc_url: self.rpc_url.ok_or("--ordering solana requires --rpc-url")?,
+            relay: self.relay.ok_or("--ordering solana requires --relay")?,
+            relay_key: self.relay_key.ok_or("--ordering solana requires --relay-key")?,
+            keypair,
+            members: self.member_keys.ok_or("--ordering solana requires --member-keys")?,
+            fetch_timeout: self.fetch_timeout,
+            finality_timeout: self.finality_timeout,
+            poll_interval: self.poll_interval,
+        }))
+    }
+}
+
+/// A node's chain configuration, with every flag `--ordering solana` needs present.
+///
+/// **Nothing here checks that `members` gives `keypair`'s key to this node.**
+/// [`crate::solana::SolanaOrderer::new`] and [`crate::reader::read`] both do, and a third copy of
+/// one condition leaves each of the three unpinned by any test.
+#[derive(Debug)]
+pub struct ChainConfig {
+    pub rpc_url: String,
+    pub relay: String,
+    pub relay_key: Address,
+    pub keypair: Keypair,
+    pub members: MemberKeys,
+    pub fetch_timeout: Duration,
+    pub finality_timeout: Duration,
+    pub poll_interval: Duration,
+}
+
+impl ChainConfig {
+    /// This node's submitter: a lazy relay channel and an RPC client at finalized.
+    ///
+    /// **Built here, not in each binary.** Both would otherwise name `solana-client`,
+    /// `solana-commitment-config` and `tonic::Endpoint` directly, and the two copies could
+    /// disagree about the commitment level, which is the one setting this design does not make
+    /// configurable.
+    pub fn orderer(&self, id: &str) -> Result<crate::solana::SolanaOrderer, String> {
+        let channel = tonic::transport::Endpoint::from_shared(self.relay.clone())
+            .map_err(|e| format!("--relay {}: {e}", self.relay))?
+            .connect_lazy();
+        crate::solana::SolanaOrderer::new(
+            id.to_string(),
+            self.keypair.insecure_clone(),
+            self.relay_key,
+            self.members.clone(),
+            altcanton_proto::relay_proto::relay_client::RelayClient::new(channel),
+            self.rpc(),
+            crate::solana::Timing {
+                finality_timeout: self.finality_timeout,
+                poll_interval: self.poll_interval,
+            },
+        )
+    }
+
+    /// An RPC client at finalized, the only commitment this design uses.
+    pub fn rpc(&self) -> solana_client::nonblocking::rpc_client::RpcClient {
+        solana_client::nonblocking::rpc_client::RpcClient::new_with_commitment(
+            self.rpc_url.clone(),
+            solana_commitment_config::CommitmentConfig::finalized(),
+        )
+    }
+
+    /// This node's reader configuration.
+    pub fn reader(&self, id: &str) -> crate::reader::ReaderConfig {
+        crate::reader::ReaderConfig {
+            id: id.to_string(),
+            keypair: self.keypair.insecure_clone(),
+            relay_key: self.relay_key,
+            members: self.members.clone(),
+            relay_uri: self.relay.clone(),
+            rpc_url: self.rpc_url.clone(),
+            poll_interval: self.poll_interval,
+            fetch_timeout: self.fetch_timeout,
+        }
+    }
+}
+
+fn millis(flag: &str, raw: &str) -> Result<Duration, String> {
+    raw.parse().map(Duration::from_millis).map_err(|_| format!("{flag}: not a number: {raw}"))
+}
+
+/// `id=pubkey,id=pubkey,...`, the map every reader uses to name a chain signer.
+pub fn parse_member_keys(spec: &str) -> Result<MemberKeys, String> {
+    let mut pairs = Vec::new();
+    for entry in spec.split(',').filter(|s| !s.is_empty()) {
+        let (id, key) = entry.split_once('=').ok_or(format!("not <id>=<pubkey>: {entry}"))?;
+        let key = key.parse().map_err(|e| format!("{id}'s key is not an address: {e}"))?;
+        pairs.push((id.to_string(), key));
+    }
+    MemberKeys::new(pairs).map_err(|e| e.to_string())
+}

@@ -47,10 +47,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         node = %cfg.id,
         parties = %cfg.parties.join(","),
-        synchronizer = %cfg.synchronizer,
+        synchronizer = %cfg.synchronizer.clone().unwrap_or_default(),
         "participant starting"
     );
-    let mut c = client::connect(cfg.synchronizer.clone()).await?;
+    let mut c = client::connect(
+        cfg.synchronizer.clone().ok_or("--ordering grpc requires --synchronizer")?,
+    )
+    .await?;
 
     // With a store the node runs the 3b view path: subscribe, decode, project,
     // validate and apply. This block owns the subscription (`run::subscribe`

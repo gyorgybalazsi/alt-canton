@@ -357,6 +357,7 @@ dependencies = [
  "disclosure-lib",
  "neo4rs",
  "serde_json",
+ "solana-keypair",
  "testcontainers",
  "testcontainers-modules",
  "tokio",

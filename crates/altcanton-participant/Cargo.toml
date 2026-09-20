@@ -46,6 +46,9 @@ neo4rs = { workspace = true }
 # altcanton-execution, and tracing-subscriber's `json` feature pulls it in to emit
 # the very stream these tests read.
 serde_json = { workspace = true }
+# `ChainOptions::resolve` reads a keypair file, so a test of its success arm writes one.
+# The version is the one `altcanton-chain` names.
+solana-keypair = "3.1.2"
 
 [[bin]]
 name = "altcanton-participant"
