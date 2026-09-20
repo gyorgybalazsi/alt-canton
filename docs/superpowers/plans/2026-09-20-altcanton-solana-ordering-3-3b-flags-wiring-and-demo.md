@@ -269,11 +269,14 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
       "Five facts were to be measured" with:
 
   ```markdown
-  - **The release trains, rechecked 2026-09-20: Agave v4.3.0 is released.** The design recorded
-    4.3.0-rc.1 in flight on 2026-09-12; it shipped on 2026-09-18
-    (`gh release list --repo anza-xyz/agave`). **This project stays on 4.2.2 deliberately** — it
-    is the validator this machine runs and the version both `.so` fixtures were built against.
-    Moving to 4.3.0 is a pin change and gets a commit of its own.
+  - **The release trains, rechecked 2026-09-20: the stable release is still Agave v4.2.2.**
+    `gh release list --repo anza-xyz/agave` marks v4.2.2 `Latest` and v4.3.0 `Pre-release`. The
+    4.3.0 tag was cut on 2026-09-18, where this document recorded 4.3.0-rc.1 in flight on
+    2026-09-12, so that train advanced without being promoted. **Read the status column, not the
+    date**: a first reading of this recheck saw 2026-09-18 and called 4.3.0 released. **This
+    project stays on 4.2.2**, which is both the validator this machine runs and the version the
+    two `.so` fixtures were built against. Moving to 4.3.0 is a pin change and gets a commit of
+    its own.
   ```
 
 - [ ] **Add a row to "The facts this design rests on".** That section is a table and holds no
@@ -285,6 +288,12 @@ Every row was measured on 2026-09-20, in a worktree of `main` at `f1c145c`, on D
       binaries' wiring, `initialize`, the wrong-key WARN, the demo and the end-to-end resume".
       Append: "It also moves the validator harness into `altcanton-chain`, so that
       `altcanton-participant`'s resume test shares one copy."
+
+- [ ] **Fix the two counts the new facts row makes stale.** The paragraph below that table opens
+      "Thirty-two rows stand above" and says "Twelve were established by building or running
+      something". Adding a row makes those thirty-three and thirteen, and 13 + 1 + 19 = 33 must
+      still hold. **The design's own history records a miscount in that very sentence**, so
+      recount rather than trusting either number.
 
 - [ ] **No CHANGELOG entry.** `CLAUDE.md` records that a docs-only change skips it, because the
       CHANGELOG records behaviour.
@@ -2954,12 +2963,19 @@ The executor runs every live row and records what each one reddened in the PR bo
 7. **The mediator persists nothing across a restart**, so it reads at `Live` and settles only what
    the chain orders after it. §17 puts persisted pending state outside this piece.
 8. **The design's open fact is now closed: the release trains were rechecked on 2026-09-20, and
-   they moved.** Spec:923-926 asks for exactly that on the day a plan starts. **Agave v4.3.0 was
-   released on 2026-09-18**, where the design recorded `4.3.0-rc.1` still in flight on 2026-09-12.
-   `gh release list --repo anza-xyz/agave` is the command. **This branch stays on 4.2.2
-   deliberately**, because that is the validator this machine runs and the version the `.so`
-   fixtures were built against; moving to 4.3.0 is a pin change and belongs in a commit of its
-   own, per `CLAUDE.md`. Task 1 records the row.
+   the stable release has not moved.** Spec:923-926 asks for exactly that on the day a plan
+   starts. `gh release list --repo anza-xyz/agave` marks **v4.2.2 `Latest` and v4.3.0
+   `Pre-release`**. The 4.3.0 tag was cut on 2026-09-18, where the design recorded `4.3.0-rc.1`
+   in flight on 2026-09-12, so the train advanced without being promoted.
+
+   **A first reading of this recheck got it wrong**, and Task 1's implementer caught it: the
+   command's output carries a status column beside the date, and reading the date alone turned
+   "tagged" into "released". `CLAUDE.md`'s "counting is not searching" is the same fault in
+   another costume — read what the output actually says, not the field you went looking for.
+
+   **This branch stays on 4.2.2** regardless: it is the validator this machine runs and the
+   version the `.so` fixtures were built against. Moving to 4.3.0 is a pin change and belongs in
+   a commit of its own, per `CLAUDE.md`. Task 1 records the row.
 
    **This branch pins no new version and bumps none**: every `solana-*` dependency it adds copies
    the version `altcanton-chain` already names, and every one resolves to a package `Cargo.lock`

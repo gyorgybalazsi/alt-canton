@@ -931,11 +931,13 @@ four, and the facts table records them. One stays open.
   (`solana.rs:78`).
 - **Whether an Anchor build is byte-reproducible on this machine: measured, and it is.** The
   Constraints give the measurement, and both `.so` files are committed.
-- **The release trains, rechecked 2026-09-20: Agave v4.3.0 is released.** The design recorded
-  4.3.0-rc.1 in flight on 2026-09-12; it shipped on 2026-09-18
-  (`gh release list --repo anza-xyz/agave`). **This project stays on 4.2.2 deliberately** — it
-  is the validator this machine runs and the version both `.so` fixtures were built against.
-  Moving to 4.3.0 is a pin change and gets a commit of its own.
+- **The release trains, rechecked 2026-09-20: the stable release is still Agave v4.2.2.**
+  `gh release list --repo anza-xyz/agave` marks v4.2.2 `Latest` and v4.3.0 `Pre-release`. The
+  4.3.0 tag was cut on 2026-09-18, where this document recorded 4.3.0-rc.1 in flight on
+  2026-09-12, so that train advanced without being promoted. **Read the status column, not the
+  date**: a first reading of this recheck saw 2026-09-18 and called 4.3.0 released. **This
+  project stays on 4.2.2**, which is both the validator this machine runs and the version the two
+  `.so` fixtures were built against. Moving to 4.3.0 is a pin change and gets a commit of its own.
 
 **The plan should run this in three branches, as 3d ran in four.** The first takes the `Orderer`
 trait and proves the existing suite unchanged. The second takes the program and `batch.rs`, which
@@ -1009,11 +1011,12 @@ now name `solana-client` as the umbrella that owns its own component set, so tha
 target left. A correction pointing at nothing is worse than none, because the next reader spends
 the time looking for what it corrects.
 
-**How this document's claims were established, counted.** Thirty-two rows stand above. **Twelve
+**How this document's claims were established, counted.** Thirty-three rows stand above. **Thirteen
 were established by building or running something and watching what happened** — the forged
 receipt accepted and then rejected, the replay, LiteSVM's missing precompile, the split crate
-majors, Anchor's absent re-exports, the non-`Send` future, and the six rows the 2026-09-19
-amendment added. One comes from a release listing. The other nineteen come from reading a primary
+majors, Anchor's absent re-exports, the non-`Send` future, the six rows the 2026-09-19
+amendment added, and branch 3.3b's throughput measurement. One comes from a release listing. The
+other nineteen come from reading a primary
 source.
 
 **Before any branch was built, every defect worth the name came from the first six of those
