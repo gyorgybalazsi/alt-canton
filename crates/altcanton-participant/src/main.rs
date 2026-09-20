@@ -142,11 +142,6 @@ where
     E: Into<Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    // The view path owns the subscription and never returns, so it cannot
-    // also submit. Say so rather than accepting the flag and ignoring it.
-    if cfg.submit.is_some() {
-        return Err("--submit is not supported with --store-uri: a node applying the stream cannot also submit".into());
-    }
     let parties: Vec<altcanton_model::PartyId> =
         cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
 
