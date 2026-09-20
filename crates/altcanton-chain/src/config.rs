@@ -200,3 +200,15 @@ pub fn parse_member_keys(spec: &str) -> Result<MemberKeys, String> {
     }
     MemberKeys::new(pairs).map_err(|e| e.to_string())
 }
+
+/// The relay's key must be the one every reader derives its counter from. A synchronizer whose
+/// `--relay-key` names another key would point every reader at a counter it never writes.
+///
+/// **It lives here rather than in `altcanton-sync`**, because this module already names
+/// [`Address`], and because a free function can be tested without running a binary.
+pub fn check_relay_key(configured: &Address, held: &Address) -> Result<(), String> {
+    if configured == held {
+        return Ok(());
+    }
+    Err(format!("--relay-key names {configured}, and --relay-keypair holds {held}"))
+}

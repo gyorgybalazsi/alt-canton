@@ -334,3 +334,19 @@ fn a_watermark_with_no_signature_is_refused_and_says_why() {
     assert!(e.contains("written under --ordering grpc"), "{e}");
     assert!(e.contains("41"), "{e}");
 }
+
+/// The synchronizer's `--relay-key` names the key its own `--relay-keypair` holds, and
+/// `altcanton-sync/src/main.rs::on_chain` refuses the start-up when it does not. The comparison
+/// lives here because this crate already names `Address`, and no test runs a binary.
+#[test]
+fn a_relay_key_that_matches_the_keypair_passes() {
+    let key = Address::new_unique();
+    assert!(altcanton_chain::config::check_relay_key(&key, &key).is_ok());
+}
+
+#[test]
+fn a_relay_key_that_disagrees_with_the_keypair_names_both() {
+    let (configured, held) = (Address::new_unique(), Address::new_unique());
+    let e = altcanton_chain::config::check_relay_key(&configured, &held).unwrap_err();
+    assert_eq!(e, format!("--relay-key names {configured}, and --relay-keypair holds {held}"));
+}

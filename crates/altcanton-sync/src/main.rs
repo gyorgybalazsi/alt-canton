@@ -1,11 +1,23 @@
-use altcanton_proto::SequencerServer;
-use altcanton_sync::{SequencerHandle, SequencerService, SyncConfig, SYNCHRONIZER};
+use altcanton_chain::config::{ChainConfig, Ordering};
+use altcanton_chain::reader::{self, Start};
+use altcanton_chain::solana;
+use altcanton_proto::relay_proto::relay_server::RelayServer;
+use altcanton_proto::{SequencedMessage, SequencerServer};
+use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SyncConfig, SYNCHRONIZER};
+use std::sync::Arc;
+use tokio::sync::mpsc;
 use tonic::transport::Server;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
+type BoxError = Box<dyn std::error::Error>;
+
+/// How many deliveries wait for the mediator before the chain reader waits for it. It matches the
+/// depth `SequencerHandle::spawn` gives the mediator's subscription on the gRPC path.
+const INBOX: usize = 1024;
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), BoxError> {
     // Newline-delimited JSON on stderr, filtered by RUST_LOG. The default is INFO,
     // so an unconfigured run reports what each node did as well as what went wrong.
     // A node that says nothing is then a node that did nothing, which is what the
@@ -46,9 +58,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(filter)
         .init();
 
-    let cfg = SyncConfig::parse(std::env::args().skip(1))?;
+    let mut cfg = SyncConfig::parse(std::env::args().skip(1))?;
+    match cfg.ordering {
+        Ordering::Grpc => on_grpc(cfg).await,
+        Ordering::Solana => {
+            let chain = cfg.chain.take().expect("--ordering solana resolves a chain config");
+            on_chain(cfg, chain).await
+        }
+    }
+}
+
+/// `--ordering grpc`: the in-memory sequencer serves `--listen`, and the mediator subscribes to it.
+async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let addr = cfg.listen.parse()?;
-    let handle = SequencerHandle::spawn(1024);
+    let handle = SequencerHandle::spawn(INBOX);
     // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
     // inside its own spawned future could miss a tree submitted meanwhile: the
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
@@ -74,6 +97,62 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stopped = &mut mediator => {
             stopped??;
             return Err("the mediator's inbox closed".into());
+        }
+    }
+    Ok(())
+}
+
+/// `--ordering solana`: `--listen` serves the relay, the chain assigns every sequence, and the
+/// mediator reads the chain rather than an in-process subscription. **No sequencer runs here.**
+async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
+    let addr = cfg.listen.parse()?;
+    let relay_keypair = cfg.relay_keypair.as_ref().expect("--ordering solana requires it");
+    let relay_keypair = Arc::new(
+        solana_keypair::read_keypair_file(relay_keypair)
+            .map_err(|e| format!("--relay-keypair {}: {e}", relay_keypair.display()))?,
+    );
+    // **The relay's key derives the counter**, so a `--relay-key` naming another one would point
+    // every reader at a counter this process never writes. Refused here, where the message can
+    // name both keys, rather than leaving every participant idling on an empty history.
+    //
+    // The comparison lives in `altcanton_chain::config` because that module already imports
+    // `solana_address::Address`, and because a free function can be tested without a binary.
+    let relay_key = solana_signer::Signer::pubkey(relay_keypair.as_ref());
+    altcanton_chain::config::check_relay_key(&chain.relay_key, &relay_key)?;
+    let batch_dir = cfg.batch_dir.clone().expect("--ordering solana requires it");
+    // `RelayService::new` needs the directory to exist. Created here, with its parents, because
+    // refusing to start over a missing directory helps nobody.
+    std::fs::create_dir_all(&batch_dir)
+        .map_err(|e| format!("--batch-dir {}: {e}", batch_dir.display()))?;
+
+    let created = solana::initialize_if_absent(&chain.rpc(), &relay_keypair).await?;
+    tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
+        "the ordering counter is ready");
+
+    // The mediator's own submitter and its own view of the chain. It reads at `Live`: this piece
+    // persists no mediator state, so a restart settles only what the chain orders after it.
+    let orderer = chain.orderer(&cfg.mediator)?;
+    let stream = reader::read(chain.reader(&cfg.mediator), Start::Live).await?;
+    let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
+    // The pump is `altcanton_sync::pump`, a function rather than a block, so that a test can
+    // drive it. Nothing in this repository runs a binary.
+    let mut reading = tokio::spawn(altcanton_sync::pump(stream, tx));
+    tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator reading the chain");
+    let mut mediator =
+        tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(), inbox));
+
+    let svc = RelayService::new(relay_keypair, chain.members.clone(), batch_dir);
+    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, "relay listening");
+    let serving = Server::builder().add_service(RelayServer::new(svc)).serve(addr);
+    tokio::select! {
+        served = serving => served?,
+        stopped = &mut mediator => {
+            stopped??;
+            return Err("the mediator's inbox closed".into());
+        }
+        read = &mut reading => {
+            read??;
+            return Err("the chain reader ended".into());
         }
     }
     Ok(())
