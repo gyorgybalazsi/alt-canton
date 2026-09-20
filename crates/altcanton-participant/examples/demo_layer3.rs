@@ -16,6 +16,13 @@
 //! Override the connections with env vars: ALICE_STORE_URI, BOB_STORE_URI,
 //! STORE_USER, STORE_PASSWORD.
 //!
+//! `--ordering solana` runs the same scenario on a local Solana validator instead
+//! of the in-process sequencer: `cargo xtask validator` starts the chain and
+//! `cargo xtask demo-layer3-up solana` does both steps at once. The demo then
+//! generates every key it needs, funds each from the validator's faucet, creates
+//! the ordering counter, and runs the relay in this process. `--rpc-url` points it
+//! at another endpoint than http://127.0.0.1:8899. No key is committed.
+//!
 //! The sequencer, both participants' submission services and both apply loops
 //! run as tasks in this one process, but they talk over real gRPC on
 //! localhost and run the real interpreter and the real apply loop, so only
@@ -39,6 +46,10 @@
 //! package name or a choice name as a string — including the interpreter registration, which reads
 //! `Shared::MODULE`. That is what those helpers are for.
 
+use altcanton_chain::config::{ChainConfig, Ordering};
+use altcanton_chain::reader::{self, Start};
+use altcanton_chain::relay::MemberKeys;
+use altcanton_chain::{solana, Delivery, Orderer};
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_model::{ContractId, Topology};
 use altcanton_participant::client;
@@ -50,19 +61,25 @@ use altcanton_proto::participant::{
     command::Kind, Arguments, Command, CreateCommand, ExerciseCommand, Outcome,
     SubmitCommandsRequest, SubmitCommandsResponse,
 };
+use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::transaction as tx;
 use altcanton_proto::{codec, SequencerServer};
 use altcanton_store::Neo4jStore;
 use altcanton_sync::config::MediatorConfig;
-use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_sync::{RelayService, SequencerHandle, SequencerService};
 use altcanton_view::{ApplyOutcome, ParticipantStore};
 use altcanton_contract::Template as _;
 use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
+use solana_keypair::Keypair;
+use solana_signer::Signer as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::Stream;
 use tonic::transport::{Channel, Server};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
@@ -75,6 +92,35 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// addresses every tree to nobody, and every transaction then times out.
 const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
 const MEDIATOR: &str = "mediator";
+
+/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent. It is the port
+/// `cargo xtask validator` binds.
+const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
+
+/// The demo's two flags. **It takes neither `--keypair` nor `--member-keys`**, the seven other
+/// flags `altcanton_chain::config::ChainOptions` parses for the two binaries: this demo generates
+/// every key and every address itself, so there is nothing for an operator to name. `Ordering` is
+/// that parser's own type, so `grpc` and `solana` are spelled in one place.
+fn args() -> Result<(Ordering, String), BoxError> {
+    let mut ordering = Ordering::Grpc;
+    let mut rpc_url = DEFAULT_RPC_URL.to_string();
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--ordering" => {
+                ordering = match it.next().as_deref() {
+                    Some("grpc") => Ordering::Grpc,
+                    Some("solana") => Ordering::Solana,
+                    Some(other) => return Err(format!("--ordering: not grpc or solana: {other}").into()),
+                    None => return Err("--ordering needs a value".into()),
+                }
+            }
+            "--rpc-url" => rpc_url = it.next().ok_or("--rpc-url needs a value")?,
+            other => return Err(format!("this demo takes --ordering and --rpc-url, not {other}").into()),
+        }
+    }
+    Ok((ordering, rpc_url))
+}
 
 
 /// The contract ids the scenario produced, for `describe` to look up in each
@@ -488,25 +534,161 @@ async fn start_sequencer() -> Result<String, BoxError> {
     Ok(format!("http://{addr}"))
 }
 
+/// The two participants' chain configurations. The mediator's stays inside `start_chain`, which
+/// is the only thing that uses it.
+struct Chain {
+    alice: ChainConfig,
+    bob: ChainConfig,
+}
+
+/// The chain path's start-up: `start_sequencer`'s counterpart under `--ordering solana`.
+///
+/// **It generates the four keys it needs and funds each from the faucet**, so the demo commits
+/// none and a run leaves nothing behind but its ledger. The relay's key is the one the counter's
+/// address derives from, so a fresh key starts a fresh sequence at 0 even on a ledger that holds
+/// an older run's.
+///
+/// The relay and the mediator run in this process, as the sequencer and the mediator do on the
+/// gRPC path. Only the process boundary is simulated; the chain is real.
+async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
+    let relay_keypair = Arc::new(Keypair::new());
+    let relay_key = relay_keypair.pubkey();
+    let alice_key = Keypair::new();
+    let bob_key = Keypair::new();
+    let mediator_key = Keypair::new();
+    // The three members the envelopes name. A request addresses its informee tree to the
+    // mediator and each view envelope to a participant, and a batch carries a leaf per member,
+    // so a recipient this map misses is a batch that cannot be built at all.
+    let members = MemberKeys::new(vec![
+        ("alice-node", alice_key.pubkey()),
+        ("bob-node", bob_key.pubkey()),
+        (MEDIATOR, mediator_key.pubkey()),
+    ])?;
+    let funded = [relay_key, alice_key.pubkey(), bob_key.pubkey(), mediator_key.pubkey()];
+
+    // The relay, on an ephemeral port, following `start_sequencer`'s bind-then-serve pattern
+    // above. It talks to no chain, so it can start before the validator has finalized anything.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let relay_uri = format!("http://{}", listener.local_addr()?);
+    // One directory per run, so two demos never read each other's batches. The relay writes one
+    // file per root into it and needs it to exist.
+    let batch_dir =
+        std::env::temp_dir().join(format!("altcanton-demo-batches-{}", std::process::id()));
+    std::fs::create_dir_all(&batch_dir)?;
+    let relay = RelayService::new(relay_keypair.clone(), members.clone(), batch_dir.clone());
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(RelayServer::new(relay))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+
+    // One configuration per node, differing only in the keypair. `ChainConfig` builds both the
+    // submitter and the reader, so neither this demo nor either binary names `solana-client` or
+    // decides a commitment level for itself.
+    let config = |keypair: Keypair| ChainConfig {
+        rpc_url: rpc_url.to_string(),
+        relay: relay_uri.clone(),
+        relay_key,
+        keypair,
+        members: members.clone(),
+        fetch_timeout: reader::DEFAULT_FETCH_TIMEOUT,
+        finality_timeout: altcanton_chain::config::DEFAULT_FINALITY_TIMEOUT,
+        poll_interval: reader::DEFAULT_POLL_INTERVAL,
+    };
+    let alice = config(alice_key);
+    let bob = config(bob_key);
+    let mediator = config(mediator_key);
+
+    println!("chain:         {rpc_url}");
+    // **Before anything else touches the RPC endpoint.** `cargo xtask validator` returns as soon
+    // as it has spawned the validator, and neither the airdrop below nor `initialize_if_absent`
+    // retries a chain that is not there yet.
+    wait_for_chain(&alice).await?;
+    let rpc = alice.rpc();
+    // `altcanton_chain::testing` sits behind the `testing` feature, which this crate's
+    // dev-dependency on `altcanton-chain` turns on. Cargo links dev-dependencies into an example
+    // whatever the command, so this is the one place outside a test that reaches the harness.
+    for key in &funded {
+        altcanton_chain::testing::fund_at(&rpc, key).await;
+    }
+    let created = solana::initialize_if_absent(&rpc, &relay_keypair).await?;
+    println!("relay:         {relay_uri}");
+    println!("batches:       {}", batch_dir.display());
+    println!(
+        "counter:       {} ({})",
+        solana::counter_address(&relay_key),
+        if created { "created by this run" } else { "already on the chain" }
+    );
+
+    // The mediator's own submitter and its own view of the chain, exactly as
+    // `altcanton-sync`'s `on_chain` builds them. It reads at `Live`: nothing here persists
+    // mediator state, so a restart would settle only what the chain orders after it. Started
+    // before this returns, so that it is already reading when the first request is ordered.
+    let orderer = mediator.orderer(MEDIATOR)?;
+    let stream = reader::read(mediator.reader(MEDIATOR), Start::Live).await?;
+    // The depth `altcanton-sync`'s binary gives the same inbox. The pump waits on a full inbox
+    // rather than dropping, which holds the reader rather than losing a sequence.
+    let (tx, inbox) = mpsc::channel(1024);
+    tokio::spawn(altcanton_sync::pump(stream, tx));
+    let cfg = MediatorConfig {
+        mediator: MEDIATOR.to_string(),
+        parties: map.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    tokio::spawn(altcanton_sync::mediator::run(orderer, cfg, inbox));
+    Ok(Chain { alice, bob })
+}
+
+/// Wait until the chain has finalized a slot. A preflight at finalized needs a finalized bank
+/// that holds the ordering program, so "healthy" is not enough. The loop is
+/// `altcanton_chain::testing::start`'s, bounded at 60 s.
+///
+/// **It takes the `ChainConfig` rather than an `RpcClient`.** Naming that type here would make
+/// `solana-client` a dependency of this crate, and `ChainConfig::rpc` already builds the client
+/// at the one commitment this design uses; `get_slot` reads at the client's own commitment,
+/// which is that one.
+async fn wait_for_chain(chain: &ChainConfig) -> Result<(), BoxError> {
+    let rpc = chain.rpc();
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok(slot) = rpc.get_slot().await
+            && slot > 0
+        {
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err("the validator did not finalize a slot within 60 s; is `cargo xtask validator` running?".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Bind and serve one participant's 3c submission service on an ephemeral port,
 /// following `start_sequencer`'s bind-then-serve pattern above: binding before
 /// serving means the port is already listening when this returns.
 // Args are `SubmissionService::new`'s own, plus the address to bind.
+//
+// **Generic over the orderer**, because the two orderings hand it different ones: the gRPC path a
+// `SequencerClient`, and the chain path a `SolanaOrderer`. The argument goes straight into
+// `SubmissionService::new`, which is generic already, so the signature is the whole change.
 #[allow(clippy::too_many_arguments)]
-async fn start_submission(
+async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     id: String,
     parties: Vec<String>,
     party_map: altcanton_model::Topology,
     mediator: String,
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
-    sequencer: altcanton_proto::SequencerClient<Channel>,
+    orderer: O,
     outcomes: tokio::sync::broadcast::Receiver<(altcanton_validation::Hash, u64, ApplyOutcome)>,
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let svc =
-        SubmissionService::new(id, parties, party_map, mediator, store, components, sequencer, outcomes);
+        SubmissionService::new(id, parties, party_map, mediator, store, components, orderer, outcomes);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SubmissionServer::new(svc))
@@ -616,6 +798,8 @@ async fn main() -> Result<(), BoxError> {
     let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
     let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
 
+    let (ordering, rpc_url) = args()?;
+
     let guide_port: u16 = std::env::var("GUIDE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8474);
     serve_guides(guide_port).await?;
 
@@ -628,16 +812,6 @@ async fn main() -> Result<(), BoxError> {
     alice_store.bootstrap().await?;
     bob_store.bootstrap().await?;
 
-    let addr = start_sequencer().await?;
-    println!("sequencer: {addr}\n");
-
-    // Each participant runs the same loop the binary runs. Subscribe here rather
-    // than inside the spawned task: the sequencer registers before it answers,
-    // so once these return every submission below is delivered. Delivery is
-    // live-only, so a message missed while a subscription was still registering
-    // would be gone, and sleeping and hoping is a race.
-    let mut alice_client = client::connect(addr.clone()).await?;
-    let mut bob_client = client::connect(addr.clone()).await?;
     // §13: the map is one source of truth. Each node's hosted set is derived
     // from `PARTY_MAP` rather than written a second time, so a change to the map
     // cannot leave a node declaring parties it no longer hosts — which the
@@ -647,8 +821,118 @@ async fn main() -> Result<(), BoxError> {
         map.parties_of("alice-node", 0).into_iter().map(|p| p.0).collect();
     let bob_parties: Vec<String> =
         map.parties_of("bob-node", 0).into_iter().map(|p| p.0).collect();
-    let alice_stream = run::subscribe(&mut alice_client, "alice-node", &alice_parties).await?;
-    let bob_stream = run::subscribe(&mut bob_client, "bob-node", &bob_parties).await?;
+    let demo = Demo {
+        alice_uri,
+        bob_uri,
+        user,
+        pass,
+        guide_port,
+        map,
+        alice_parties,
+        bob_parties,
+        alice_store,
+        bob_store,
+    };
+
+    // **The two orderings differ in exactly two things**: where a participant's deliveries come
+    // from, and what it orders through. `run_demo` below takes both as parameters, so the rest of
+    // the demo is written once.
+    match ordering {
+        Ordering::Grpc => {
+            let addr = start_sequencer().await?;
+            println!("sequencer:     {addr}\n");
+
+            // Each participant runs the same loop the binary runs. Subscribe here rather
+            // than inside the spawned task: the sequencer registers before it answers,
+            // so once these return every submission below is delivered. Delivery is
+            // live-only, so a message missed while a subscription was still registering
+            // would be gone, and sleeping and hoping is a race.
+            let mut alice_client = client::connect(addr.clone()).await?;
+            let mut bob_client = client::connect(addr).await?;
+            let alice_stream =
+                run::subscribe(&mut alice_client, "alice-node", &demo.alice_parties).await?;
+            let bob_stream = run::subscribe(&mut bob_client, "bob-node", &demo.bob_parties).await?;
+            // The gRPC stream carries no cursor, so no delivery ever reads this bound; the
+            // binary passes the same default for the same reason.
+            run_demo(
+                demo,
+                alice_stream,
+                bob_stream,
+                alice_client,
+                bob_client,
+                reader::DEFAULT_FETCH_TIMEOUT,
+            )
+            .await
+        }
+        Ordering::Solana => {
+            let chain = start_chain(&rpc_url, &demo.map).await?;
+            // The same order as the gRPC arm: fix each reader's start position before the
+            // scenario submits anything. `reader::read` returns once it is fixed, so an order
+            // placed afterwards is delivered.
+            let alice_orderer = chain.alice.orderer("alice-node")?;
+            let bob_orderer = chain.bob.orderer("bob-node")?;
+            let fetch_timeout = chain.alice.fetch_timeout;
+            // Both stores are fresh every run — `cargo xtask neo4j-layer3` recreates the two
+            // containers — so both readers start at the counter's current value rather than
+            // resuming from a watermark. The binary is what resumes; `reader::start_from` holds
+            // that decision.
+            let alice_stream = reader::read(chain.alice.reader("alice-node"), Start::Live).await?;
+            let bob_stream = reader::read(chain.bob.reader("bob-node"), Start::Live).await?;
+            println!();
+            run_demo(demo, alice_stream, bob_stream, alice_orderer, bob_orderer, fetch_timeout)
+                .await
+        }
+    }
+}
+
+/// Everything the demo's tail needs that neither ordering changes.
+struct Demo {
+    alice_uri: String,
+    bob_uri: String,
+    user: String,
+    pass: String,
+    guide_port: u16,
+    map: Topology,
+    alice_parties: Vec<String>,
+    bob_parties: Vec<String>,
+    alice_store: ParticipantStore,
+    bob_store: ParticipantStore,
+}
+
+/// Both apply loops, both submission services, the scenario and the printout: everything that is
+/// the same on either ordering.
+///
+/// **Written once, generic over the stream and the orderer**, the way the participant binary's
+/// `serve` is. The alternative duplicates the whole two-participant block per ordering, and the
+/// two copies then drift.
+async fn run_demo<S, M, E, O>(
+    demo: Demo,
+    alice_stream: S,
+    bob_stream: S,
+    alice_orderer: O,
+    bob_orderer: O,
+    fetch_timeout: Duration,
+) -> Result<(), BoxError>
+where
+    // `Send + 'static` on `M` and `E` as well as on `S`: `apply_stream` needs neither, and
+    // `tokio::spawn` needs all three, because the spawned future holds them.
+    S: Stream<Item = Result<M, E>> + Unpin + Send + 'static,
+    M: Into<Delivery> + Send + 'static,
+    E: Into<BoxError> + Send + 'static,
+    O: Orderer + Clone + Send + Sync + 'static,
+{
+    let Demo {
+        alice_uri,
+        bob_uri,
+        user,
+        pass,
+        guide_port,
+        map,
+        alice_parties,
+        bob_parties,
+        alice_store,
+        bob_store,
+    } = demo;
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
 
@@ -678,9 +962,9 @@ async fn main() -> Result<(), BoxError> {
         map.parties_of("alice-node", 0).into_iter().collect(),
         MEDIATOR.to_string(),
         components.clone(),
-        alice_client.clone(),
+        alice_orderer.clone(),
         alice_outcomes,
-        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
+        fetch_timeout,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
         bob_stream,
@@ -689,9 +973,9 @@ async fn main() -> Result<(), BoxError> {
         map.parties_of("bob-node", 0).into_iter().collect(),
         MEDIATOR.to_string(),
         components.clone(),
-        bob_client.clone(),
+        bob_orderer.clone(),
         bob_outcomes,
-        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
+        fetch_timeout,
     ));
 
     let alice_submission_addr = start_submission(
@@ -701,7 +985,7 @@ async fn main() -> Result<(), BoxError> {
         MEDIATOR.to_string(),
         alice_submission_store,
         components.clone(),
-        alice_client.clone(),
+        alice_orderer,
         alice_submission_outcomes,
     )
     .await?;
@@ -712,7 +996,7 @@ async fn main() -> Result<(), BoxError> {
         MEDIATOR.to_string(),
         bob_submission_store,
         components,
-        bob_client.clone(),
+        bob_orderer,
         bob_submission_outcomes,
     )
     .await?;

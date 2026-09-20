@@ -39,7 +39,10 @@ to the repository root.
 - Program fixtures: `cargo xtask build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
-- Layer 3 demo: `cargo xtask demo-layer3-up`, then `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`.
+- Layer 3 demo: `cargo xtask demo-layer3-up` for the gRPC ordering, or
+  `cargo xtask demo-layer3-up solana` for the Solana one. Stop it with
+  `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`, and add
+  `&& cargo xtask validator-stop` after a solana run.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
