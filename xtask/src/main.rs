@@ -23,6 +23,14 @@ const NEO4J_BOB: &str = "altcanton-neo4j-bob";
 // The demo serves each browser its own guide from this port.
 const GUIDE_PORT: &str = "8474";
 
+// The Layer 3 demo's four published ports. **They deliberately avoid Neo4j's defaults**, 7474 and
+// 7687, which the `neo4j` task above and any local Neo4j — a Desktop instance, say — already use.
+// `refuse_shadowed_ports` explains why sharing them fails silently rather than loudly.
+const BROWSER_ALICE: u16 = 7574;
+const BROWSER_BOB: u16 = 7575;
+const BOLT_ALICE: u16 = 7787;
+const BOLT_BOB: u16 = 7788;
+
 // The demo's chain. It mirrors `neo4j-layer3`: one task starts it, one stops it, and
 // `demo-layer3-up solana` calls the first. The ledger goes under the system temporary
 // directory, so `validator-stop` can delete it by name.
@@ -68,7 +76,7 @@ const TASKS: &[(&str, &str)] = &[
     ("demo-up", "One-shot: start Neo4j, wait until it accepts connections, then run the demo"),
     ("demo-layer2", "Run the Layer 2 (WASM execution) demo against an already-running Neo4j with fixtures already built"),
     ("demo-layer2-up", "One-shot: start Neo4j, wait until it accepts connections, build the guest fixtures, then run the Layer 2 demo"),
-    ("neo4j-layer3", "Start the two per-participant Neo4j databases for the Layer 3 demo"),
+    ("neo4j-layer3", "Start the Layer 3 demo's two databases (browsers: 7574 alice, 7575 bob)"),
     ("neo4j-layer3-stop", "Stop the two databases started by `neo4j-layer3`"),
     ("demo-layer3", "Run the Layer 3 demo against already-running databases, with the guest fixtures already built"),
     ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
@@ -164,7 +172,83 @@ fn list() {
     }
 }
 
+// Names every process that listens on loopback alone, given one `lsof` listing.
+//
+// **A loopback-only bind is the whole fault.** Docker publishes on the wildcard address and a
+// local app such as Neo4j Desktop binds `127.0.0.1`. The two are different addresses, so both
+// binds succeed and neither call errors. A client then dials `127.0.0.1`, the kernel prefers the
+// more specific bind, and the connection reaches the app rather than the container. Measured
+// 2026-09-20: `com.docke` held `*:7787` while `java` held `127.0.0.1:7687`.
+//
+// A wildcard listener is left alone. Docker cannot bind over it, so `docker run` refuses and
+// names the port itself.
+//
+// **This matches on the address, never on the process name.** `lsof` truncates COMMAND to nine
+// characters, so Docker reads as `com.docke`, and any name test would be guessing at that width.
+//
+// **It is split out from the command so a test can drive it**, because no test can arrange for a
+// real listener. `lsof` prints one header line and then one line per socket, so a process on
+// both stacks appears twice; the pid deduplicates it.
+fn loopback_listeners(listing: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in listing.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        let (Some(command), Some(pid)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        // `fields` has already yielded COMMAND and PID, so this scans the columns after them.
+        if !fields.any(binds_loopback) {
+            continue;
+        }
+        let who = format!("{command}, pid {pid}");
+        if !found.contains(&who) {
+            found.push(who);
+        }
+    }
+    found
+}
+
+// True for an `lsof` address field bound to loopback: `127.0.0.1:7687`, `[::1]:7687` or
+// `localhost:7687`. A wildcard bind reads `*:7687`, and every other column either holds no colon
+// or no digits after one.
+fn binds_loopback(field: &str) -> bool {
+    let Some((host, port)) = field.rsplit_once(':') else {
+        return false;
+    };
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    host.starts_with("127.") || host == "[::1]" || host == "localhost"
+}
+
+// Stops before `docker run` when a loopback-only listener already holds one of these ports.
+fn refuse_shadowed_ports(sh: &Shell, ports: &[u16]) -> Result<()> {
+    let mut held = Vec::new();
+    for port in ports {
+        let spec = format!("-iTCP:{port}");
+        let Ok(out) = cmd!(sh, "lsof -nP {spec} -sTCP:LISTEN").quiet().ignore_status().output()
+        else {
+            return Ok(());
+        };
+        for who in loopback_listeners(&String::from_utf8_lossy(&out.stdout)) {
+            held.push(format!("    port {port} is held by {who}"));
+        }
+    }
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "another process already listens on a port this task publishes:\n{}\n\
+         Docker would bind it too, on the wildcard address, and neither bind would fail. A client\n\
+         dialling 127.0.0.1 then reaches that process rather than the container, and the demo dies\n\
+         with its password. Stop it and run this again.",
+        held.join("\n")
+    )
+    .into())
+}
+
 fn neo4j(sh: &Shell) -> Result<()> {
+    refuse_shadowed_ports(sh, &[7474, 7687])?;
     let auth = format!("NEO4J_AUTH={NEO4J_AUTH}");
     cmd!(sh, "docker run -d --rm --name {NEO4J_NAME} -p 7474:7474 -p 7687:7687 -e {auth} {NEO4J_IMAGE}")
         .run()?;
@@ -212,12 +296,13 @@ fn start_participant_db(sh: &Shell, name: &str, party: &str, browser_port: u16, 
 
 // Restart these for a clean run: bootstrap() never clears data, and a Created node written before
 // the template_module/template_name split fails to read.
-// alice: browser http://localhost:7474, bolt neo4j://localhost:7687
-// bob:   browser http://localhost:7475, bolt neo4j://localhost:7688
-// Stop `neo4j` first — alice reuses its ports.
+// alice: browser http://localhost:7574, bolt neo4j://localhost:7787
+// bob:   browser http://localhost:7575, bolt neo4j://localhost:7788
+// These no longer collide with `neo4j`, so the two tasks can run at once.
 fn neo4j_layer3(sh: &Shell) -> Result<()> {
-    start_participant_db(sh, NEO4J_ALICE, "alice", 7474, 7687)?;
-    start_participant_db(sh, NEO4J_BOB, "bob", 7475, 7688)
+    refuse_shadowed_ports(sh, &[BROWSER_ALICE, BROWSER_BOB, BOLT_ALICE, BOLT_BOB])?;
+    start_participant_db(sh, NEO4J_ALICE, "alice", BROWSER_ALICE, BOLT_ALICE)?;
+    start_participant_db(sh, NEO4J_BOB, "bob", BROWSER_BOB, BOLT_BOB)
 }
 
 fn neo4j_layer3_stop(sh: &Shell) {
@@ -349,4 +434,52 @@ fn build_program(sh: &Shell) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loopback_listeners;
+
+    // Captured from `lsof -nP -iTCP:7687 -sTCP:LISTEN` on 2026-09-20, with a Neo4j Desktop
+    // instance running. It is the listener that breaks the demo.
+    const DESKTOP: &str = "\
+COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
+java       9356 gyorgybalazsi  783u  IPv6 0xdff7570450618055      0t0  TCP 127.0.0.1:7687 (LISTEN)";
+
+    // Captured the same day from `lsof -nP -iTCP:7787 -sTCP:LISTEN`, with `docker run -p
+    // 7787:7687 neo4j:5` publishing. **`lsof` truncates COMMAND to nine characters**, so the
+    // name reads `com.docke`, which is why nothing here matches on the process name.
+    const DOCKER: &str = "\
+COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
+com.docke 83849 gyorgybalazsi  285u  IPv6 0xb409e91e76661a36      0t0  TCP *:7787 (LISTEN)";
+
+    #[test]
+    fn a_loopback_listener_is_named_with_its_pid() {
+        assert_eq!(loopback_listeners(DESKTOP), ["java, pid 9356"]);
+    }
+
+    #[test]
+    fn a_wildcard_listener_is_ignored() {
+        assert!(loopback_listeners(DOCKER).is_empty());
+    }
+
+    #[test]
+    fn a_free_port_names_nobody() {
+        assert!(loopback_listeners("").is_empty());
+    }
+
+    // A dual-stack process gets one `lsof` line per stack. Reporting it twice would read as two
+    // programs fighting over one port.
+    #[test]
+    fn one_process_on_two_stacks_is_named_once() {
+        let both = format!("{DESKTOP}\njava       9356 gyorgybalazsi  784u  IPv4 0x18540ff00fd14e33      0t0  TCP 127.0.0.1:7687 (LISTEN)");
+        assert_eq!(loopback_listeners(&both), ["java, pid 9356"]);
+    }
+
+    // The IPv6 loopback renders as `[::1]`, not `127.0.0.1`.
+    #[test]
+    fn the_ipv6_loopback_counts_too() {
+        let six = "COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nnode       4242 gyorgybalazsi   23u  IPv6 0x0000000000000001      0t0  TCP [::1]:7574 (LISTEN)";
+        assert_eq!(loopback_listeners(six), ["node, pid 4242"]);
+    }
 }

@@ -219,9 +219,10 @@ that serves them. The submitter runs them in WASM through the Layer 2 interprete
 and the content-addressed ids are the contracts' own work — and it builds its commands from those
 same Rust types, so no package, template or choice name is written by hand anywhere in the demo.
 
-Run `cargo xtask demo-layer3-up`, then browse **alice** at <http://localhost:7474> and **bob** at
-<http://localhost:7475> (both `neo4j`/`password`). In bob's browser set the connect URL to
-`neo4j://localhost:7688` — the browser defaults to 7687, which is alice's database.
+Run `cargo xtask demo-layer3-up`, then browse **alice** at <http://localhost:7574> and **bob** at
+<http://localhost:7575> (both `neo4j`/`password`). Set the connect URL in each browser — alice is
+`neo4j://localhost:7787` and bob is `neo4j://localhost:7788`. The browser defaults to 7687, which
+this demo leaves free on purpose, so that a Neo4j you already run cannot shadow it.
 
 **You do not have to paste these.** Each browser applies this demo's stylesheet and plays its own
 guide as soon as it connects. Nodes get readable captions — a contract shows its id, an exercise its
@@ -233,7 +234,7 @@ not running, the browser reports that it could not fetch the guide, and the quer
 work by hand.
 
 Favourites themselves live in the browser's localStorage, which no server can write, and
-`localhost:7474` and `localhost:7475` are separate origins with separate Favourites. The guide is
+`localhost:7574` and `localhost:7575` are separate origins with separate Favourites. The guide is
 how the queries get to you; starring is how they stay.
 
 Reapply the styling by hand with `:style http://localhost:8474/demo.grass`, and drop it with
