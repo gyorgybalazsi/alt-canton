@@ -100,6 +100,49 @@ pub async fn initialize(rpc: &RpcClient, relay: &Keypair) -> Result<Signature, O
         })
 }
 
+/// Create the relay's counter unless the chain already holds it. `true` when this call created it.
+///
+/// **Two guards, and they answer different questions.** The read is the ordinary path: a
+/// synchronizer restarting against a live chain finds its counter and sends nothing. The error
+/// tolerance covers the start whose confirmation was lost, and the second synchronizer racing the
+/// first. `AccountAlreadyInUse` is the system program's error 0, raised by Anchor's `init` in
+/// instruction 0, which `a_second_initialize_fails` pins.
+pub async fn initialize_if_absent(rpc: &RpcClient, relay: &Keypair) -> Result<bool, OrderError> {
+    let counter = counter_address(&relay.pubkey());
+    let found = rpc
+        .get_account_with_commitment(&counter, CommitmentConfig::finalized())
+        .await
+        .map_err(chain)?;
+    if found.value.is_some() {
+        return Ok(false);
+    }
+    match initialize(rpc, relay).await {
+        Ok(_) => Ok(true),
+        Err(e) if already_created(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Does this failed `initialize` mean another process created the counter first?
+///
+/// **A function of its own, because the race that produces it cannot be staged.** Two
+/// `initialize_if_absent` calls at once build byte-identical transactions — `initialize` draws
+/// no nonce and no salt — so they share one signature and the cluster deduplicates them. Both can
+/// then answer `Ok`. A test that raced two calls and asserted that exactly one created would be
+/// flaky. Classifying here instead makes the decision testable with no chain at all, while
+/// `a_second_initialize_fails` keeps pinning that the chain really produces this error.
+pub fn already_created(e: &OrderError) -> bool {
+    matches!(e, OrderError::Failed { error, .. } if *error == ALREADY_IN_USE)
+}
+
+/// The system program's `AccountAlreadyInUse`, from Anchor's `init` in instruction 0.
+/// `a_second_initialize_fails` pins the value.
+const ALREADY_IN_USE: solana_transaction_error::TransactionError =
+    solana_transaction_error::TransactionError::InstructionError(
+        0,
+        solana_instruction::error::InstructionError::Custom(0),
+    );
+
 fn chain(e: impl std::fmt::Display) -> OrderError { OrderError::Chain(e.to_string()) }
 
 /// How long a submit may wait, and how often it asks.

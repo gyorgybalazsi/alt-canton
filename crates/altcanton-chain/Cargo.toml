@@ -49,6 +49,9 @@ altcanton-model = { path = "../altcanton-model" }
 # off the JSON body.
 reqwest = { version = "0.12", default-features = false }
 serde_json = { workspace = true }
+# The WARN test reads this crate's own event stream, the way `altcanton-view/tests/pipeline.rs`
+# and `altcanton-sync/tests/mediator_events.rs` read theirs.
+tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
 # The program tests. `litesvm` registers no ed25519 precompile without `precompiles`, and every
 # receipt then fails before the program runs. The rest are the majors `litesvm` 0.16.0 itself uses.

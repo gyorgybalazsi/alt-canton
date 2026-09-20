@@ -212,7 +212,20 @@ impl Reader {
             let last = match self.rpc.get_account_with_commitment(&self.counter, CommitmentConfig::finalized()).await {
                 // The account is Anchor's eight-byte discriminator, the relay's key, then `next`.
                 Ok(response) => match response.value {
-                    None => return Ok(0),
+                    None => {
+                        // **The design's accepted gap, made visible** (the pilot, 2026-09-19). A
+                        // participant may start before the synchronizer calls `initialize`, and a
+                        // `--relay-key` naming another relay derives an address no counter will
+                        // ever hold. The two read the same, and the address is the only thing
+                        // that tells an operator them apart. Refusing the second would need the
+                        // relay to report its key, which changes `relay.proto`.
+                        //
+                        // **Once, not once per poll.** This arm returns, so the loop runs at most
+                        // one iteration past it.
+                        tracing::warn!(node = %self.config.id, counter = %self.counter,
+                            "no ordering counter at this address yet");
+                        return Ok(0);
+                    }
                     Some(account) => match account.data.get(40..48) {
                         Some(bytes) => return Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
                         None => format!("the counter holds {} bytes, too few for its sequence", account.data.len()),
