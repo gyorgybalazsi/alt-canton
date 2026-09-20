@@ -97,6 +97,24 @@ impl ChainOptions {
         Ok(true)
     }
 
+    /// The first of these flags that was given, or `None` if none was.
+    ///
+    /// **`--ordering grpc` ignores every one of them**, so a command line carrying the whole
+    /// chain configuration and no `--ordering solana` would start an in-memory sequencer and
+    /// drop the rest in silence. Each binary asks this and refuses. `--relay-key` is checked
+    /// before `--keypair` only so that the message is stable.
+    pub fn given(&self) -> Option<&'static str> {
+        [
+            ("--rpc-url", self.rpc_url.is_some()),
+            ("--relay", self.relay.is_some()),
+            ("--relay-key", self.relay_key.is_some()),
+            ("--keypair", self.keypair.is_some()),
+            ("--member-keys", self.member_keys.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(flag, given)| given.then_some(flag))
+    }
+
     /// Everything `--ordering solana` needs, or `None` under `--ordering grpc`.
     ///
     /// **It reads the keypair file here**, so a node with an unreadable key fails at start-up

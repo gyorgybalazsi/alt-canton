@@ -120,6 +120,14 @@ impl ParticipantConfig {
             }
         }
         let parties = parties.unwrap_or_default();
+        // **A config error must not write to the store.** The view path owns the subscription and
+        // never returns, so it cannot also submit. This lived in `main.rs` until a code review on
+        // 2026-09-20 found that Task 5's rewrite had moved it after `bootstrap()` — a write — and
+        // after the node had registered a subscription. It belongs here, where nothing has
+        // happened yet.
+        if submit.is_some() && store_uri.is_some() {
+            return Err("--submit is not supported with --store-uri: a node applying the stream cannot also submit".into());
+        }
         // The view projects to the hosted parties. With none, the participant
         // witnesses nothing, stores nothing, and still looks healthy.
         if store_uri.is_some() && parties.is_empty() {
@@ -195,6 +203,14 @@ impl ParticipantConfig {
                 None
             }
         };
+        // The same silent drop as `SyncConfig::parse` refuses. `--synchronizer is required`
+        // catches the usual mistake here; a node given both that and the chain flags would not
+        // trip it.
+        if ordering == Ordering::Grpc
+            && let Some(flag) = chain.given()
+        {
+            return Err(format!("{flag} needs --ordering solana; under grpc it is ignored"));
+        }
         let chain = chain.resolve()?;
         Ok(ParticipantConfig {
             id,

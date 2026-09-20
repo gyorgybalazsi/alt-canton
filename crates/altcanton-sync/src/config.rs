@@ -118,6 +118,22 @@ impl SyncConfig {
                 return Err("--ordering solana requires --batch-dir: the relay writes every batch before it signs a receipt".into());
             }
         }
+        // **A chain flag under `--ordering grpc` is dropped in silence otherwise.** This binary
+        // needs `--listen` in both modes, so nothing else catches a command line that carries the
+        // whole chain configuration and forgets `--ordering solana`: it would start the in-memory
+        // sequencer, run no relay and create no counter, and every participant on the chain would
+        // idle for ever on a counter that never appears.
+        if ordering == Ordering::Grpc {
+            if let Some(flag) = chain.given() {
+                return Err(format!("{flag} needs --ordering solana; under grpc it is ignored"));
+            }
+            if relay_keypair.is_some() {
+                return Err("--relay-keypair needs --ordering solana; under grpc no relay runs".into());
+            }
+            if batch_dir.is_some() {
+                return Err("--batch-dir needs --ordering solana; under grpc no relay runs".into());
+            }
+        }
         let chain = chain.resolve()?;
         Ok(SyncConfig { listen, parties, deadline_offset, deadline_backstop_ms, mediator, ordering,
             chain, relay_keypair, batch_dir })

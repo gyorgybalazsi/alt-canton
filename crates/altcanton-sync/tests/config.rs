@@ -176,3 +176,25 @@ fn the_synchronizer_takes_the_shared_flags_too() {
     assert_eq!(chain.fetch_timeout, Duration::from_millis(1234));
     assert_eq!(chain.finality_timeout, Duration::from_millis(5678));
 }
+
+/// **A chain flag under `--ordering grpc` is refused, not ignored.** This binary needs `--listen`
+/// in both modes, so nothing else catches a command line that carries the whole chain
+/// configuration and forgets `--ordering solana`. It would start the in-memory sequencer, run no
+/// relay and create no counter, and every participant on the chain would idle for ever.
+#[test]
+fn a_shared_chain_flag_without_ordering_solana_is_refused() {
+    let e = SyncConfig::parse(sync_args(&["--rpc-url", "http://127.0.0.1:8899"])).unwrap_err();
+    assert_eq!(e, "--rpc-url needs --ordering solana; under grpc it is ignored");
+}
+
+#[test]
+fn a_relay_keypair_without_ordering_solana_is_refused() {
+    let e = SyncConfig::parse(sync_args(&["--relay-keypair", "r.json"])).unwrap_err();
+    assert_eq!(e, "--relay-keypair needs --ordering solana; under grpc no relay runs");
+}
+
+#[test]
+fn a_batch_dir_without_ordering_solana_is_refused() {
+    let e = SyncConfig::parse(sync_args(&["--batch-dir", "/tmp/batches"])).unwrap_err();
+    assert_eq!(e, "--batch-dir needs --ordering solana; under grpc no relay runs");
+}

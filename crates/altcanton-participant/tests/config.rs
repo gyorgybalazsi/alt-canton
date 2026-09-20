@@ -300,14 +300,18 @@ fn a_timeout_that_is_not_a_number_names_its_flag() {
     assert_eq!(e, "--fetch-timeout-ms: not a number: soon");
 }
 
-/// The map parses under `grpc` too. `resolve` drops it, and a bad map must still be refused
-/// where the message can name the flag.
+/// **A chain flag under `--ordering grpc` is refused, not ignored.** A code review on 2026-09-20
+/// found that `resolve` drops every one of them under grpc, so a command line carrying the whole
+/// chain configuration and no `--ordering solana` would start a gRPC node in silence.
+///
+/// A malformed map still reports its own error, because `parse_arg` parses it as it reads it and
+/// fails there, before this guard runs. `a_member_key_that_is_not_an_address_names_the_member`
+/// pins that, and it passes no `--ordering`.
 #[test]
-fn member_keys_parse_under_grpc_as_well() {
-    let cfg =
-        ParticipantConfig::parse(chain_args(&["--synchronizer", "http://x", "--member-keys", KEYS]))
-            .unwrap();
-    assert_eq!(cfg.ordering, Ordering::Grpc);
+fn a_chain_flag_without_ordering_solana_is_refused() {
+    let e = ParticipantConfig::parse(chain_args(&["--synchronizer", "http://x", "--member-keys", KEYS]))
+        .unwrap_err();
+    assert_eq!(e, "--member-keys needs --ordering solana; under grpc it is ignored");
 }
 
 #[test]
@@ -400,4 +404,20 @@ fn the_timing_flags_default_to_the_values_the_design_names() {
     assert_eq!(chain.fetch_timeout, std::time::Duration::from_millis(30_000));
     assert_eq!(chain.finality_timeout, std::time::Duration::from_millis(30_000));
     assert_eq!(chain.poll_interval, std::time::Duration::from_millis(400));
+}
+
+/// **`--submit` with `--store-uri` is refused at parse time, before anything is written.** It
+/// lived in `main.rs` until a code review on 2026-09-20 found it running after `bootstrap()` — a
+/// store write — and after the node had registered a subscription.
+#[test]
+fn submit_with_a_store_is_refused_before_the_store_is_touched() {
+    let e = ParticipantConfig::parse(chain_args(&[
+        "--synchronizer", "http://x",
+        "--parties", "alice",
+        "--store-uri", "neo4j://127.0.0.1:7687",
+        "--component", "pkg=/tmp/pkg.wasm",
+        "--submit", "hello",
+    ]))
+    .unwrap_err();
+    assert!(e.starts_with("--submit is not supported with --store-uri"), "{e}");
 }
