@@ -90,6 +90,25 @@ pub enum Start {
     After { next: u64, signature: Signature },
 }
 
+/// Where a store's own watermark says this reader should begin.
+///
+/// **A watermark with no signature beside it moved off the chain**, under `--ordering grpc`.
+/// The reader pages by signature, so it has nothing to resume from, and starting at `Live`
+/// would skip every sequence between and stop the node with a gap that names the wrong cause.
+pub fn start_from(applied: i64, signature: Option<&str>) -> Result<Start, String> {
+    match (applied, signature) {
+        (applied, Some(s)) if applied >= 0 => Ok(Start::After {
+            next: applied as u64 + 1,
+            signature: s.parse().map_err(|e| format!("the stored signature {s}: {e}"))?,
+        }),
+        (applied, None) if applied >= 0 => Err(format!(
+            "this store's watermark is at {applied} with no chain signature beside it, so it \
+             was written under --ordering grpc; the chain reader has nothing to resume from"
+        )),
+        _ => Ok(Start::Live),
+    }
+}
+
 /// One order the chain finalized, as the reader parses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ordered {
@@ -212,7 +231,20 @@ impl Reader {
             let last = match self.rpc.get_account_with_commitment(&self.counter, CommitmentConfig::finalized()).await {
                 // The account is Anchor's eight-byte discriminator, the relay's key, then `next`.
                 Ok(response) => match response.value {
-                    None => return Ok(0),
+                    None => {
+                        // **The design's accepted gap, made visible** (the pilot, 2026-09-19). A
+                        // participant may start before the synchronizer calls `initialize`, and a
+                        // `--relay-key` naming another relay derives an address no counter will
+                        // ever hold. The two read the same, and the address is the only thing
+                        // that tells an operator them apart. Refusing the second would need the
+                        // relay to report its key, which changes `relay.proto`.
+                        //
+                        // **Once, not once per poll.** This arm returns, so the loop runs at most
+                        // one iteration past it.
+                        tracing::warn!(node = %self.config.id, counter = %self.counter,
+                            "no ordering counter at this address yet");
+                        return Ok(0);
+                    }
                     Some(account) => match account.data.get(40..48) {
                         Some(bytes) => return Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
                         None => format!("the counter holds {} bytes, too few for its sequence", account.data.len()),

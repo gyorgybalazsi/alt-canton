@@ -4,6 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# The validator harness, which `altcanton-participant`'s resume test shares.
+testing = []
+
 [dependencies]
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
@@ -45,8 +49,16 @@ altcanton-model = { path = "../altcanton-model" }
 # off the JSON body.
 reqwest = { version = "0.12", default-features = false }
 serde_json = { workspace = true }
+# The WARN test reads this crate's own event stream, the way `altcanton-view/tests/pipeline.rs`
+# and `altcanton-sync/tests/mediator_events.rs` read theirs.
+tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
 # The program tests. `litesvm` registers no ed25519 precompile without `precompiles`, and every
 # receipt then fails before the program runs. The rest are the majors `litesvm` 0.16.0 itself uses.
 litesvm = { version = "=0.16.0", features = ["precompiles"] }
 solana-account = "4.3.0"
+# The validator harness lives behind the `testing` feature, so that a normal build of this
+# crate carries no test-only code. A package may dev-depend on itself, which is how the feature
+# reaches this crate's own integration tests without a flag on every command line. Measured
+# 2026-09-20: `cargo tree --duplicates` lists no second copy, and all seven test targets link.
+altcanton-chain = { path = ".", features = ["testing"] }

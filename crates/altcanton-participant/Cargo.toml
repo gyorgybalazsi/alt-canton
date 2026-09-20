@@ -46,6 +46,18 @@ neo4rs = { workspace = true }
 # altcanton-execution, and tracing-subscriber's `json` feature pulls it in to emit
 # the very stream these tests read.
 serde_json = { workspace = true }
+# `ChainOptions::resolve` reads a keypair file, so a test of its success arm writes one.
+# The version is the one `altcanton-chain` names.
+solana-keypair = "3.1.2"
+# The resume test runs against a `solana-test-validator`, and this feature carries the one
+# harness that starts it. `altcanton-chain` is a normal dependency above; this line only adds
+# the feature, and cargo builds one copy of the crate with it on for the test profile.
+altcanton-chain = { path = "../altcanton-chain", features = ["testing"] }
+# The resume test reads each node's address and signs with its key. Task 2 already added
+# `solana-keypair` to this table, so these are the two that are missing. The versions are the
+# ones `altcanton-chain` names.
+solana-address = { version = "2.6.1", features = ["curve25519"] }
+solana-signer = "3.0.1"
 
 [[bin]]
 name = "altcanton-participant"

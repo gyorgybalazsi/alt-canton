@@ -6,7 +6,7 @@
 //! **Faults are injected, not waited for.** A proxy sits between the submitter and the RPC endpoint,
 //! and can hang up on a chosen method after forwarding it, or before.
 
-mod common;
+use altcanton_chain::testing as common;
 
 use altcanton_chain::relay::{self, MemberKeys};
 use altcanton_chain::solana::{self, SolanaOrderer, Timing};
@@ -346,4 +346,77 @@ async fn a_relay_that_answers_with_a_malformed_root_is_refused() {
     let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
     let err = p1.submit("p1".into(), batch()).await.unwrap_err();
     assert!(matches!(&err, OrderError::BadReceipt(why) if why.contains("root is unusable")), "{err}");
+}
+
+/// The ordinary path: the counter is missing, so this call creates it.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn initialize_if_absent_creates_a_counter_that_does_not_exist() {
+    let v = validator().await;
+    let relay = Keypair::new();
+    fund(v, &relay.pubkey()).await;
+    assert!(solana::initialize_if_absent(&rpc(v), &relay).await.unwrap());
+}
+
+/// The restart path: the counter is already there, so this call sends nothing.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn initialize_if_absent_leaves_a_counter_that_exists() {
+    let v = validator().await;
+    let relay = Keypair::new();
+    fund(v, &relay.pubkey()).await;
+    solana::initialize(&rpc(v), &relay).await.unwrap();
+    assert!(!solana::initialize_if_absent(&rpc(v), &relay).await.unwrap());
+}
+
+/// **The classification, tested without a chain.** `already_created` is what decides whether a
+/// failed `initialize` means "another process got there first". The race that produces it
+/// cannot be staged deterministically, so this test stages the error instead.
+#[test]
+fn already_created_recognises_the_system_programs_account_already_in_use() {
+    use solana_instruction::error::InstructionError;
+    use solana_transaction_error::TransactionError;
+    let signature = "s".to_string();
+    let already = OrderError::Failed {
+        signature: signature.clone(),
+        error: TransactionError::InstructionError(0, InstructionError::Custom(0)),
+    };
+    assert!(solana::already_created(&already));
+}
+
+/// **Every other failure is a failure.** A second instruction's error 0, a different error
+/// code, and a non-instruction error must each escape rather than read as "already created".
+#[test]
+fn already_created_refuses_every_other_failure() {
+    use solana_instruction::error::InstructionError;
+    use solana_transaction_error::TransactionError;
+    let s = || "s".to_string();
+    for error in [
+        // The receipt's own instruction, not Anchor's `init`.
+        TransactionError::InstructionError(1, InstructionError::Custom(0)),
+        // Anchor's own error space starts at 6000; error 0 there is not the system program's.
+        TransactionError::InstructionError(0, InstructionError::Custom(6000)),
+        TransactionError::InstructionError(0, InstructionError::InvalidAccountData),
+    ] {
+        let e = OrderError::Failed { signature: s(), error };
+        assert!(!solana::already_created(&e), "{e}");
+    }
+    assert!(!solana::already_created(&OrderError::Chain("no rpc".into())));
+}
+
+/// **A failure that is not `AccountAlreadyInUse` escapes.** Reading every failure as "already
+/// created" would let a synchronizer start against a counter that does not exist, and every
+/// participant would then idle on an empty history at sequence 0.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn initialize_if_absent_passes_a_failure_that_is_not_already_in_use_through() {
+    let v = validator().await;
+    // Never funded, so the payer cannot pay the counter's rent.
+    let relay = Keypair::new();
+    let err = solana::initialize_if_absent(&rpc(v), &relay).await.unwrap_err();
+    // **Read the error.** An `unwrap_err` that never looks passes for any reason at all. The
+    // variant is the one the run printed on 2026-09-20: the cluster rejects the payer at
+    // preflight, so this arrives as `Failed`, not `Chain`.
+    assert!(matches!(&err, OrderError::Failed { error: TransactionError::AccountNotFound, .. }), "{err:?}");
+    assert!(!solana::already_created(&err), "{err}");
 }

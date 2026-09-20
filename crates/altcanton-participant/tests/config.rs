@@ -11,7 +11,7 @@ fn parses_full_participant_args() {
     .unwrap();
     assert_eq!(cfg.id, "p1");
     assert_eq!(cfg.parties, vec!["alice".to_string(), "bob".to_string()]);
-    assert_eq!(cfg.synchronizer, "http://127.0.0.1:50051");
+    assert_eq!(cfg.synchronizer.as_deref(), Some("http://127.0.0.1:50051"));
 }
 
 #[test]
@@ -250,4 +250,174 @@ fn an_empty_node_id_is_refused() {
 fn an_empty_mediator_identifier_is_refused() {
     let err = parse_err(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--mediator", ""]);
     assert!(err.contains("--mediator") && err.contains("empty"), "{err}");
+}
+
+use altcanton_chain::config::Ordering;
+
+const KEYS: &str =
+    "p1=11111111111111111111111111111112,mediator=11111111111111111111111111111113";
+
+fn chain_args(extra: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = ["--id", "p1"].iter().map(|s| s.to_string()).collect();
+    v.extend(extra.iter().map(|s| s.to_string()));
+    v
+}
+
+#[test]
+fn the_default_ordering_is_grpc_and_no_chain_config_is_built() {
+    let cfg =
+        ParticipantConfig::parse(chain_args(&["--synchronizer", "http://127.0.0.1:50051"]))
+            .unwrap();
+    assert_eq!(cfg.ordering, Ordering::Grpc);
+    assert!(cfg.chain.is_none());
+}
+
+/// **The conflict is reported before any missing flag.** An error about a flag the operator
+/// typed beats one about a flag they left out, and `resolve` only knows the second kind.
+#[test]
+fn ordering_solana_refuses_a_synchronizer() {
+    let e =
+        ParticipantConfig::parse(chain_args(&["--ordering", "solana", "--synchronizer", "http://x"]))
+            .unwrap_err();
+    assert!(e.contains("--synchronizer is not supported with --ordering solana"), "{e}");
+}
+
+#[test]
+fn ordering_solana_requires_a_keypair() {
+    let e = ParticipantConfig::parse(chain_args(&["--ordering", "solana"])).unwrap_err();
+    assert_eq!(e, "--ordering solana requires --keypair");
+}
+
+#[test]
+fn ordering_is_neither_grpc_nor_solana() {
+    let e = ParticipantConfig::parse(chain_args(&["--ordering", "raft"])).unwrap_err();
+    assert_eq!(e, "--ordering: not grpc or solana: raft");
+}
+
+#[test]
+fn a_timeout_that_is_not_a_number_names_its_flag() {
+    let e = ParticipantConfig::parse(chain_args(&["--fetch-timeout-ms", "soon"])).unwrap_err();
+    assert_eq!(e, "--fetch-timeout-ms: not a number: soon");
+}
+
+/// **A chain flag under `--ordering grpc` is refused, not ignored.** A code review on 2026-09-20
+/// found that `resolve` drops every one of them under grpc, so a command line carrying the whole
+/// chain configuration and no `--ordering solana` would start a gRPC node in silence.
+///
+/// A malformed map still reports its own error, because `parse_arg` parses it as it reads it and
+/// fails there, before this guard runs. `a_member_key_that_is_not_an_address_names_the_member`
+/// pins that, and it passes no `--ordering`.
+#[test]
+fn a_chain_flag_without_ordering_solana_is_refused() {
+    let e = ParticipantConfig::parse(chain_args(&["--synchronizer", "http://x", "--member-keys", KEYS]))
+        .unwrap_err();
+    assert_eq!(e, "--member-keys needs --ordering solana; under grpc it is ignored");
+}
+
+#[test]
+fn a_member_key_that_is_not_an_address_names_the_member() {
+    let e = ParticipantConfig::parse(chain_args(&["--member-keys", "p1=nonsense"])).unwrap_err();
+    assert!(e.starts_with("--member-keys: p1's key is not an address"), "{e}");
+}
+
+#[test]
+fn a_member_entry_without_an_equals_sign_is_refused() {
+    let e = ParticipantConfig::parse(chain_args(&["--member-keys", "p1"])).unwrap_err();
+    assert_eq!(e, "--member-keys: not <id>=<pubkey>: p1");
+}
+
+/// The participant does not run the relay, so the synchronizer's two flags stay unknown here.
+#[test]
+fn the_synchronizers_own_flags_are_unknown_to_the_participant() {
+    let e = ParticipantConfig::parse(chain_args(&["--relay-keypair", "k.json"])).unwrap_err();
+    assert_eq!(e, "unexpected arg: --relay-keypair");
+}
+
+#[test]
+fn a_relay_key_that_is_not_an_address_is_refused() {
+    let e = ParticipantConfig::parse(chain_args(&["--relay-key", "nonsense"])).unwrap_err();
+    assert!(e.starts_with("--relay-key: not an address"), "{e}");
+}
+
+/// `millis` is one function serving three flags, so one bad value per flag is over-testing. The
+/// arm worth its own test is the one that proves `millis` reads the right flag name into its
+/// message: `--fetch-timeout-ms` and `--finality-timeout-ms` share a default, so a swapped pair
+/// would pass every other test here.
+#[test]
+fn the_finality_timeout_names_its_own_flag_when_it_is_not_a_number() {
+    let e = ParticipantConfig::parse(chain_args(&["--finality-timeout-ms", "soon"])).unwrap_err();
+    assert_eq!(e, "--finality-timeout-ms: not a number: soon");
+}
+
+// **Two helpers, written here, because the workspace has no `tempfile` crate.** The
+// synchronizer's own `tests/config.rs` carries the same two. Two small copies beat a new
+// workspace dependency for two tests. The process id keeps two test binaries run back to back
+// apart, the way `altcanton-chain`'s validator harness names its ledger.
+fn tempdir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("altcanton-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A throwaway keypair on disk, which is all `ChainOptions::resolve` reads.
+fn write_keypair(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    solana_keypair::write_keypair_file(&solana_keypair::Keypair::new(), &path).unwrap();
+    path
+}
+
+/// The minimum `--ordering solana` command line, plus whatever `extra` adds.
+///
+/// **`--member-keys` names this node's own id with this keypair's own key.** Without that,
+/// `resolve` still succeeds and `SolanaOrderer::new` fails later instead, so a test of `resolve`
+/// would be reading a command line no node could run.
+fn solana_args(key: &std::path::Path, extra: &[&str]) -> Vec<String> {
+    use solana_keypair::Signer;
+    let mine = solana_keypair::read_keypair_file(key).unwrap().pubkey().to_string();
+    let mut v: Vec<String> = [
+        "--id", "p1",
+        "--ordering", "solana",
+        "--rpc-url", "http://127.0.0.1:8899",
+        "--relay", "http://127.0.0.1:50051",
+        "--relay-key", "11111111111111111111111111111114",
+        "--keypair", key.to_str().unwrap(),
+        "--member-keys", &format!("p1={mine}"),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    v.extend(extra.iter().map(|s| s.to_string()));
+    v
+}
+
+/// **Every default, read back.** `--ordering solana` with no timing flag must give the three
+/// values the design's "Configuration" section names. A default that drifted from the design
+/// would otherwise reach a node with nothing to catch it.
+///
+/// It is also the participant's one test of `resolve`'s success arm.
+#[test]
+fn the_timing_flags_default_to_the_values_the_design_names() {
+    let dir = tempdir("participant-config");
+    let key = write_keypair(&dir, "p1.json");
+    let cfg = ParticipantConfig::parse(solana_args(&key, &[])).unwrap();
+    let chain = cfg.chain.expect("--ordering solana resolves a chain config");
+    assert_eq!(chain.fetch_timeout, std::time::Duration::from_millis(30_000));
+    assert_eq!(chain.finality_timeout, std::time::Duration::from_millis(30_000));
+    assert_eq!(chain.poll_interval, std::time::Duration::from_millis(400));
+}
+
+/// **`--submit` with `--store-uri` is refused at parse time, before anything is written.** It
+/// lived in `main.rs` until a code review on 2026-09-20 found it running after `bootstrap()` — a
+/// store write — and after the node had registered a subscription.
+#[test]
+fn submit_with_a_store_is_refused_before_the_store_is_touched() {
+    let e = ParticipantConfig::parse(chain_args(&[
+        "--synchronizer", "http://x",
+        "--parties", "alice",
+        "--store-uri", "neo4j://127.0.0.1:7687",
+        "--component", "pkg=/tmp/pkg.wasm",
+        "--submit", "hello",
+    ]))
+    .unwrap_err();
+    assert!(e.starts_with("--submit is not supported with --store-uri"), "{e}");
 }

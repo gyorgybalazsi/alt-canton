@@ -10,9 +10,14 @@ use altcanton_validation::batch::BatchError;
 use altcanton_validation::Hash;
 use tonic::transport::Channel;
 
+pub mod config;
 pub mod reader;
 pub mod relay;
 pub mod solana;
+
+/// The `solana-test-validator` harness, behind the `testing` feature.
+#[cfg(feature = "testing")]
+pub mod testing;
 
 /// One sequenced message, and where the chain ordered it.
 ///
@@ -32,10 +37,13 @@ impl From<SequencedMessage> for Delivery {
     fn from(message: SequencedMessage) -> Delivery { Delivery { message, cursor: None } }
 }
 
-/// The ordering program's address, in base58. **It has exactly three copies**: this constant, the
-/// program's `declare_id!`, and its `Anchor.toml` entry. `tests/program.rs` checks that they
-/// agree. `anchor build` rewrites a `declare_id!` that disagrees with `Anchor.toml`, so the
-/// `Anchor.toml` copy cannot be dropped.
+/// The ordering program's address, in base58. **It has exactly four copies**: this constant, the
+/// program's `declare_id!`, its `Anchor.toml` entry, and `xtask/src/main.rs`, where
+/// `cargo xtask validator` preloads the program. `tests/program.rs` checks that all four agree.
+/// `anchor build` rewrites a `declare_id!` that disagrees with `Anchor.toml`, so the
+/// `Anchor.toml` copy cannot be dropped. **xtask repeats it rather than depending on this
+/// crate**, because that edge takes xtask's tree from 3 crates to 692 and `cargo xtask` builds
+/// itself before every dev task.
 pub const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";
 
 /// Why the caller got no sequence for a batch.

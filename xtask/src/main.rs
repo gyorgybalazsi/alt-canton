@@ -23,6 +23,21 @@ const NEO4J_BOB: &str = "altcanton-neo4j-bob";
 // The demo serves each browser its own guide from this port.
 const GUIDE_PORT: &str = "8474";
 
+// The demo's chain. It mirrors `neo4j-layer3`: one task starts it, one stops it, and
+// `demo-layer3-up solana` calls the first. The ledger goes under the system temporary
+// directory, so `validator-stop` can delete it by name.
+const VALIDATOR_LEDGER: &str = "altcanton-demo-ledger";
+const VALIDATOR_RPC_PORT: &str = "8899";
+
+// The ordering program's address, which `validator` preloads the program at.
+//
+// **A fourth copy, deliberately, and one test now covers all four.** Depending on
+// `altcanton-chain` for this single `&str` takes xtask's dependency tree from 3 crates to 692,
+// and `cargo xtask` builds itself before it runs — so every dev task would wait for
+// `solana-client` and `tonic` to relink after any edit below them.
+// `the_four_copies_of_the_program_address_agree` reads this file, so the copy cannot drift.
+const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";
+
 // The guest crates, in the order `test-contracts` and `lint` name them. A new guest needs an entry
 // here, a `members` entry in the root `Cargo.toml`, and, for a component, a row in `COMPONENTS`.
 const GUESTS: &[&str] = &[
@@ -56,7 +71,9 @@ const TASKS: &[(&str, &str)] = &[
     ("neo4j-layer3", "Start the two per-participant Neo4j databases for the Layer 3 demo"),
     ("neo4j-layer3-stop", "Stop the two databases started by `neo4j-layer3`"),
     ("demo-layer3", "Run the Layer 3 demo against already-running databases, with the guest fixtures already built"),
-    ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo"),
+    ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
+    ("validator", "Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)"),
+    ("validator-stop", "Stop the validator started by `validator` and delete its ledger"),
     ("test", "Run the full workspace test suite (needs Docker for the integration tests)"),
     ("test-contracts", "Run the guest crates' own tests on the host target, alone"),
     ("lint", "Clippy over the workspace, the guests at -D warnings, and the Anchor programs"),
@@ -108,12 +125,25 @@ fn run() -> Result<()> {
             cmd!(sh, "cargo run -p altcanton-participant --example demo_layer3").run()?
         }
         Some("demo-layer3-up") => {
+            // `cargo xtask demo-layer3-up` runs the gRPC demo, and `... solana` runs it on the
+            // chain. The argument defaults to `grpc`, so the command that worked before this
+            // branch still works.
+            let ordering = std::env::args().nth(2).unwrap_or_else(|| "grpc".to_string());
+            if ordering != "grpc" && ordering != "solana" {
+                return Err(format!("demo-layer3-up takes grpc or solana, not {ordering}").into());
+            }
             neo4j_layer3(&sh)?;
             println!("Waiting for both Neo4j databases to accept connections...");
             wait_for_neo4j(&sh, &[NEO4J_ALICE, NEO4J_BOB])?;
+            if ordering == "solana" {
+                validator(&sh)?;
+            }
             build_contracts(&sh)?;
-            cmd!(sh, "cargo run -p altcanton-participant --example demo_layer3").run()?;
+            cmd!(sh, "cargo run -p altcanton-participant --example demo_layer3 -- --ordering {ordering}")
+                .run()?;
         }
+        Some("validator") => validator(&sh)?,
+        Some("validator-stop") => validator_stop(&sh),
         Some("test") => cmd!(sh, "cargo test --workspace").run()?,
         Some("test-contracts") => test_contracts(&sh)?,
         Some("lint") => lint(&sh)?,
@@ -193,6 +223,56 @@ fn neo4j_layer3(sh: &Shell) -> Result<()> {
 fn neo4j_layer3_stop(sh: &Shell) {
     let _ = cmd!(sh, "docker rm -f {NEO4J_ALICE}").run();
     let _ = cmd!(sh, "docker rm -f {NEO4J_BOB}").run();
+}
+
+// **`--reset` and a named ledger.** The demo starts from sequence 0 every run, and the relay
+// key it generates is fresh anyway, so a stale ledger would only cost disk. The program is
+// preloaded at its constant address, exactly as the validator group does it, so nothing deploys
+// and no deploy keypair exists.
+//
+// It runs in the background and this task does not wait for it. **The demo waits instead**, in
+// `wait_for_chain`. `xtask` depends on `xshell` and nothing else: it has no tokio and no HTTP
+// client, and `RpcClient` is async, so a poll here would cost this task a runtime. The demo
+// already has both, and it is the consumer that must not race. **The cost is that this task
+// returns before the chain is up**, so the two `println!`s below say so.
+//
+// **`std::process::Command`, not xshell.** `xshell` 0.2.7's `Cmd` offers `run`, `output`,
+// `ignore_status` and `quiet`, and every one of them waits for the child. This task must not
+// wait, so it spawns the process itself. It needs no watchdog either, because `validator-stop`
+// is what stops it; `altcanton_chain::testing::start` spawns a watchdog only because a test
+// binary cannot kill a process it never drops.
+#[allow(clippy::zombie_processes)]
+fn validator(_sh: &Shell) -> Result<()> {
+    let ledger = std::env::temp_dir().join(VALIDATOR_LEDGER);
+    let log = ledger.with_extension("log");
+    let so = "crates/altcanton-chain/tests/fixtures/altcanton_ordering.so";
+    std::process::Command::new("solana-test-validator")
+        .args(["--reset", "--quiet", "--ledger"])
+        .arg(&ledger)
+        .args(["--bind-address", "127.0.0.1", "--rpc-port", VALIDATOR_RPC_PORT,
+               "--ticks-per-slot", "8", "--bpf-program",
+               ORDERING_PROGRAM_ID, so])
+                // **Not `/dev/null`.** This task does not wait, so a start that fails at once — the RPC
+        // port already bound by a validator nothing stopped — would otherwise leave no trace, and
+        // the demo would report a 60 s timeout minutes later with no cause. The log sits beside
+        // the ledger, and `validator-stop` removes both. `testing.rs::tail` does the same for the
+        // test harness. Found by a code review, 2026-09-20.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&log)?)
+        .stderr(std::fs::File::create(&log)?)
+        .spawn()?;
+    println!("solana-test-validator starting on http://127.0.0.1:{VALIDATOR_RPC_PORT}");
+    println!("Its ledger is {}; `cargo xtask validator-stop` removes both.", ledger.display());
+    Ok(())
+}
+
+// A failed stop is ignored: no validator to kill is not an error here. The pattern matches the
+// ledger path, which is what makes it this demo's validator rather than any other.
+fn validator_stop(sh: &Shell) {
+    let _ = cmd!(sh, "pkill -f {VALIDATOR_LEDGER}").run();
+    let ledger = std::env::temp_dir().join(VALIDATOR_LEDGER);
+    let _ = std::fs::remove_file(ledger.with_extension("log"));
+    let _ = std::fs::remove_dir_all(ledger);
 }
 
 fn guest_flags() -> Vec<&'static str> {

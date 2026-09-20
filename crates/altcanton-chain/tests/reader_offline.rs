@@ -3,7 +3,7 @@
 //! **One parse test per check.** A stranger's transaction that names the counter is in the
 //! history like any other, and each check is what keeps one shape of it from forging a sequence.
 
-use altcanton_chain::reader::{self, parse_order, Ordered, ReadError, ReaderConfig, Start};
+use altcanton_chain::reader::{self, parse_order, start_from, Ordered, ReadError, ReaderConfig, Start};
 use altcanton_chain::relay::MemberKeys;
 use altcanton_chain::solana::{self, counter_address};
 use altcanton_chain::Delivery;
@@ -17,7 +17,10 @@ use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction::Transaction;
 use solana_transaction_status_client_types::{UiReturnDataEncoding, UiTransactionReturnData};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ROOT: Hash = Hash([7; 32]);
 
@@ -188,4 +191,162 @@ async fn a_resumed_start_on_an_unreachable_chain_ends_its_stream_at_the_fetch_ti
     assert!(matches!(first, Err(ReadError::Unreadable { .. })), "{first:?}");
     assert!(started.elapsed() >= Duration::from_millis(250), "it retried for {:?}", started.elapsed());
     assert!(stream.next().await.is_none(), "a stop ends the stream");
+}
+
+/// A writer the test can read back. `tracing_subscriber` accepts any
+/// `Fn() -> impl Write` as its writer factory, so a clone per event is enough.
+#[derive(Clone)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // Qualified, unlike `mediator_events.rs`'s copy: `serve_absent_account` below needs
+        // `AsyncWriteExt`, and that trait also gives `Vec<u8>` a `write`.
+        std::io::Write::write(&mut *self.0.lock().unwrap(), bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn events(buffer: &Buffer) -> Vec<serde_json::Value> {
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    captured
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
+        .collect()
+}
+
+fn with_message<'a>(events: &'a [serde_json::Value], message: &str) -> Vec<&'a serde_json::Value> {
+    events.iter().filter(|e| e["fields"]["message"] == message).collect()
+}
+
+/// An RPC endpoint that answers every call with "no such account", which is what a
+/// `getAccountInfo` on a counter nobody has created reads as.
+///
+/// **It accepts in a loop, and it writes the HTTP framing.** `RpcClient` opens more than one
+/// connection, so a task that serves one and exits leaves the next call hanging; and without a
+/// `Content-Length` the client waits for a body that never ends. Either omission makes the test
+/// below fail on its fetch timeout rather than on its assertion.
+async fn serve_absent_account() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let body = r#"{"jsonrpc":"2.0","result":{"context":{"apiVersion":"4.2.2","slot":1},"value":null},"id":1}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut buf = Vec::new();
+                // Read each request whole and discard it: a client that cannot write its body may
+                // never read the response.
+                while let Some(end) = read_request(&mut socket, &mut buf).await {
+                    buf.drain(..end);
+                    if socket.write_all(response.as_bytes()).await.is_err() { return; }
+                }
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// The length of the first whole request in `buf`, reading more as needed. `None` at end of stream.
+async fn read_request(socket: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) -> Option<usize> {
+    loop {
+        if let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..split]).to_ascii_lowercase();
+            let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:"))
+                .map(|v| v.trim().parse().unwrap()).unwrap_or(0);
+            if buf.len() >= split + 4 + len { return Some(split + 4 + len); }
+        }
+        let mut chunk = [0u8; 8192];
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+/// **A counter that does not exist reads as 0, and says so once.** A participant may start
+/// before the synchronizer calls `initialize`, and a `--relay-key` naming the wrong relay looks
+/// exactly the same. The WARN names the address this node derived, which is the only thing that
+/// tells an operator the two apart.
+#[tokio::test]
+async fn a_missing_counter_warns_once_and_names_the_address_it_derived() {
+    // **`with_writer` takes a `MakeWriter`, not a writer.** Every event test here passes a
+    // closure that clones the buffer, and `Buffer` itself implements only `std::io::Write`.
+    // `with_writer(buffer.clone())` does not compile.
+    let buffer = Buffer(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    // `set_default`, not `set_global_default`, so this test can share its file with the
+    // others. CLAUDE.md records why a `set_global_default` test needs a file to itself.
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // An RPC endpoint that answers "no such account" for every getAccountInfo.
+    let url = serve_absent_account().await;
+    let relay = Address::new_unique();
+    // **`config` already exists** above. It hard-codes `relay_key` and `rpc_url`, so this test
+    // overrides both rather than adding a second helper.
+    let keypair = Keypair::new();
+    let keys = MemberKeys::new([("p1", keypair.pubkey())]).unwrap();
+    let mut config = config("p1", keypair.insecure_clone(), keys, NOWHERE);
+    config.relay_key = relay;
+    config.rpc_url = url;
+    let counter = altcanton_chain::solana::counter_address(&relay);
+
+    // `read` at `Live` reads the counter, so it is what reaches the WARN.
+    let _stream = altcanton_chain::reader::read(config, Start::Live).await.unwrap();
+
+    // `events` and `with_message` are free functions in this idiom, not methods.
+    let events = events(&buffer);
+    let warns = with_message(&events, "no ordering counter at this address yet");
+    assert_eq!(warns.len(), 1, "{events:#?}");
+    assert_eq!(warns[0]["fields"]["counter"], counter.to_string());
+    assert_eq!(warns[0]["fields"]["node"], "p1");
+}
+
+/// **Where a store's watermark says the reader begins.** `on_chain` in the participant binary
+/// reads it, and no test runs a binary, so the decision lives here where one can.
+#[test]
+fn a_fresh_store_starts_live() {
+    assert_eq!(start_from(-1, None).unwrap(), Start::Live);
+}
+
+#[test]
+fn a_store_with_a_signature_resumes_after_it() {
+    let signature = Signature::from([9; 64]).to_string();
+    let start = start_from(41, Some(&signature)).unwrap();
+    assert_eq!(start, Start::After { next: 42, signature: signature.parse().unwrap() });
+}
+
+/// A store applied under `--ordering grpc` has a watermark and no signature.
+#[test]
+fn a_watermark_with_no_signature_is_refused_and_says_why() {
+    let e = start_from(41, None).unwrap_err();
+    assert!(e.contains("written under --ordering grpc"), "{e}");
+    assert!(e.contains("41"), "{e}");
+}
+
+/// The synchronizer's `--relay-key` names the key its own `--relay-keypair` holds, and
+/// `altcanton-sync/src/main.rs::on_chain` refuses the start-up when it does not. The comparison
+/// lives here because this crate already names `Address`, and no test runs a binary.
+#[test]
+fn a_relay_key_that_matches_the_keypair_passes() {
+    let key = Address::new_unique();
+    assert!(altcanton_chain::config::check_relay_key(&key, &key).is_ok());
+}
+
+#[test]
+fn a_relay_key_that_disagrees_with_the_keypair_names_both() {
+    let (configured, held) = (Address::new_unique(), Address::new_unique());
+    let e = altcanton_chain::config::check_relay_key(&configured, &held).unwrap_err();
+    assert_eq!(e, format!("--relay-key names {configured}, and --relay-keypair holds {held}"));
 }

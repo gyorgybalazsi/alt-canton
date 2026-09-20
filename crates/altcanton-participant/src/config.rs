@@ -21,11 +21,19 @@
 //! a submitter.
 //! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
 
+use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
+
 #[derive(Debug)]
 pub struct ParticipantConfig {
     pub id: String,
     pub parties: Vec<String>,
-    pub synchronizer: String,
+    /// The synchronizer's gRPC endpoint. **`None` under `--ordering solana`**, where this node
+    /// talks to the relay and the chain instead and the synchronizer runs no sequencer.
+    pub synchronizer: Option<String>,
+    /// Which ordering path this node runs. `grpc` is the default.
+    pub ordering: Ordering,
+    /// Everything `--ordering solana` needs, and `None` under `--ordering grpc`.
+    pub chain: Option<ChainConfig>,
     pub submit: Option<String>,
     pub store_uri: Option<String>,
     pub store_user: Option<String>,
@@ -67,6 +75,7 @@ impl ParticipantConfig {
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut party_map: Option<String> = None;
         let mut mediator = "mediator".to_string();
+        let mut chain = ChainOptions::default();
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -101,10 +110,24 @@ impl ParticipantConfig {
                 }
                 "--party-map" => party_map = Some(it.next().ok_or("--party-map needs a value")?),
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
-                other => return Err(format!("unexpected arg: {other}")),
+                // The Solana ordering design's nine shared flags. `altcanton-sync` hands its own
+                // unrecognised flags to the same parser, so the two binaries cannot drift.
+                other => {
+                    if !chain.parse_arg(other, &mut it)? {
+                        return Err(format!("unexpected arg: {other}"));
+                    }
+                }
             }
         }
         let parties = parties.unwrap_or_default();
+        // **A config error must not write to the store.** The view path owns the subscription and
+        // never returns, so it cannot also submit. This lived in `main.rs` until a code review on
+        // 2026-09-20 found that Task 5's rewrite had moved it after `bootstrap()` — a write — and
+        // after the node had registered a subscription. It belongs here, where nothing has
+        // happened yet.
+        if submit.is_some() && store_uri.is_some() {
+            return Err("--submit is not supported with --store-uri: a node applying the stream cannot also submit".into());
+        }
         // The view projects to the hosted parties. With none, the participant
         // witnesses nothing, stores nothing, and still looks healthy.
         if store_uri.is_some() && parties.is_empty() {
@@ -165,10 +188,36 @@ impl ParticipantConfig {
         if mediator == id {
             return Err(format!("--mediator {mediator} collides with this node's own --id"));
         }
+        let ordering = chain.ordering;
+        // **Before `resolve`**, which reports a flag that is missing. An error about a flag the
+        // operator did type beats one about a flag they left out.
+        // Under `--ordering solana` the synchronizer starts no sequencer, so there is nothing to
+        // dial. Refused rather than ignored: a node given both would look connected to a process
+        // it never talks to.
+        let synchronizer = match ordering {
+            Ordering::Grpc => Some(synchronizer.ok_or("--synchronizer is required")?),
+            Ordering::Solana => {
+                if synchronizer.is_some() {
+                    return Err("--synchronizer is not supported with --ordering solana: this node reads the chain and fetches from the relay".into());
+                }
+                None
+            }
+        };
+        // The same silent drop as `SyncConfig::parse` refuses. `--synchronizer is required`
+        // catches the usual mistake here; a node given both that and the chain flags would not
+        // trip it.
+        if ordering == Ordering::Grpc
+            && let Some(flag) = chain.given()
+        {
+            return Err(format!("{flag} needs --ordering solana; under grpc it is ignored"));
+        }
+        let chain = chain.resolve()?;
         Ok(ParticipantConfig {
             id,
             parties,
-            synchronizer: synchronizer.ok_or("--synchronizer is required")?,
+            synchronizer,
+            ordering,
+            chain,
             submit,
             store_uri,
             store_user,
