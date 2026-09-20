@@ -2445,7 +2445,9 @@ sequencer.** `--listen` binds the relay. The mediator reads the chain instead of
       branch. Under `solana` the demo:
 
   1. reads `--rpc-url`, defaulting to `http://127.0.0.1:8899`, **and waits for the chain to
-     finalize a slot before it does anything else**. `cargo xtask validator` returns as soon as it
+     finalize a slot before it does anything else**. **`wait_for_chain` takes `&ChainConfig`, not
+     `&RpcClient`** — measured by Task 7: the `RpcClient` form would make `solana-client` a new
+     dev-dependency of `altcanton-participant`, and `ChainConfig::rpc()` already builds one. `cargo xtask validator` returns as soon as it
      has spawned the process, so without this wait the demo's `initialize_if_absent` races the
      validator's start. Copy the loop from `crates/altcanton-chain/src/testing.rs::start`, which
      polls `get_slot_with_commitment(finalized)` until it exceeds 0, bounded at 60 s:
@@ -2536,6 +2538,20 @@ sequencer.** `--listen` binds the relay. The mediator reads the chain instead of
 - [ ] **Prove the gRPC demo still runs** — `cargo xtask demo-layer3-up`, with no argument. **This
       is the control.** Without it, a green solana run proves only that one path works.
 
+- [ ] **Quit Neo4j Desktop first, or the demo cannot reach its own containers.** Measured
+      2026-09-20: a Desktop instance binds `127.0.0.1:7687` and `7688`, exactly where
+      `neo4j-layer3` publishes alice and bob. The demo dials Desktop and dies with
+      `Backend("The client is unauthorized due to authentication failure.")` — an error naming
+      authentication, not the port. **It hits both orderings equally**, so a demo failing this way
+      on `solana` and on `grpc` is this, not the branch. Check with
+      `lsof -nP -iTCP:7687 -sTCP:LISTEN`: a `com.docker` line is the container, a `java` line is
+      Desktop.
+
+- [ ] **Remove the batch directory by hand.** The demo writes
+      `$TMPDIR/altcanton-demo-batches-<pid>` and never removes it, because it parks forever and
+      has no exit path. `validator-stop` does not know about it. Issue #128 carries the relay's
+      unpruned directory, and this is the demo's version of it.
+
 - [ ] **Check the fixtures did not move** — `git status --short crates/altcanton-execution/tests/fixtures/`
       must print nothing. The demo rebuilds them, and `CLAUDE.md` records why six modified `.wasm`
       files mean the path or the pin differs.
@@ -2578,7 +2594,7 @@ sequencer.** `--listen` binds the relay. The mediator reads the chain instead of
 
   | Row | Edit | Red | Green |
   |---|---|---|---|
-  | E1 | `demo-layer3-up`'s argument check accepts any string and passes it through | **predicted green** — no test runs xtask. It claims the argument guard is untested, and the executor runs `cargo xtask demo-layer3-up raft` by hand and records what it printed. |  |
+  | E1 | `demo-layer3-up`'s argument check accepts any string and passes it through | **green, measured by Task 7, and running it by hand found more than the row asked.** Nothing reddened, because no test runs xtask. `cargo xtask demo-layer3-up raft` then **started both Neo4j containers, waited for them, rebuilt the six WASM fixtures, and only then** let the demo's own `args()` refuse it — leaving the containers up. **The demo is a second guard on one condition, and it fires minutes too late.** Keep the xtask guard; know that nothing tests it. |  |
 
 - [ ] **Commit** — `git add Cargo.lock CHANGELOG.md CLAUDE.md xtask/Cargo.toml
       xtask/src/main.rs crates/altcanton-participant/examples/demo_layer3.rs`
@@ -2965,7 +2981,7 @@ green until the pilot chose on 2026-09-20 to extract `pump` so a test could reac
 |---|---|
 | B1 | the read guard and the error tolerance are two guards on one condition (issue #159's shape) |
 | C1 | `--fetch-timeout-ms` reaching the apply queue's bound is unproven; no test runs the binary |
-| E1 | `cargo xtask demo-layer3-up`'s argument guard is unreachable from any test |
+| E1 | `cargo xtask demo-layer3-up`'s argument guard is unreachable from any test, and the demo's own guard fires minutes too late |
 
 **Two of the three name the same hole**: nothing in this repository runs a binary. C1 and E1 are
 that hole seen from two places, and accepted gap 4 carries it. **D2 used to be the third**, and
