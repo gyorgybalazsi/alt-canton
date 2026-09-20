@@ -573,10 +573,10 @@ where
     let mut in_flight: InFlight = JoinSet::new();
     // **Every root this mediator has sent a verdict for** (issue #84). A later tree
     // naming a rejected root orders the same reject again, and one naming an
-    // approved root is dropped. So within this process one root never draws two
-    // different verdicts. Nothing prunes the record, a restart forgets it, and any
-    // sender can add a root with a malformed tree: issue #165 carries all three.
-    let mut settled: Settled = BTreeMap::new();
+    // approved root orders that root's settlement notice again. So within this
+    // process one root never draws two different verdicts. `SETTLED_ROOTS` bounds
+    // the record and a restart forgets it: issue #165 carries the durable rule.
+    let mut settled = Settled::default();
     // §13 names four settings and no tick, so the tick derives from the backstop
     // rather than becoming a fifth one a deployment can mis-set. The floor keeps
     // a small backstop from spinning the loop.
@@ -641,27 +641,71 @@ where
 /// The verdicts still ordering. Each task answers for one root.
 type InFlight = JoinSet<Result<(), VerdictNotOrdered>>;
 
-/// Each root the mediator has sent a verdict for.
-type Settled = BTreeMap<Hash, Remembered>;
+/// How many settled roots the mediator remembers. **Any sender can add one**, by
+/// addressing it a tree with a root of its choosing, so the record needs a bound:
+/// without one, a loop of malformed trees exhausts the synchronizer's memory. At
+/// this size the record holds a few megabytes. A root evicted here is one the
+/// mediator settled `SETTLED_ROOTS` roots ago, and a tree naming it aggregates
+/// afresh, exactly as it did before issue #84's fix. Issue #165 carries the
+/// durable rule.
+const SETTLED_ROOTS: usize = 10_000;
 
 /// What the mediator keeps of one root's verdict.
 enum Remembered {
     /// The batch a reject went out in, ordered again for a later tree.
     Rejected(Vec<Envelope>),
-    /// An approve, whose batch is not kept: a later tree naming the root is dropped.
-    Approved,
+    /// The broadcast envelopes an approved root's batch carried, which is its
+    /// settlement notice. **The verdict itself is not kept.** An approve ordered
+    /// again fails §11's check 3 at every honest recipient of a replay, because
+    /// the replay's own answer is a reject. The notice carries no counted answer,
+    /// so no check reads it, and it releases a replay's pending request.
+    Approved(Vec<Envelope>),
+}
+
+/// Every root the mediator has sent a verdict for, newest last, bounded by
+/// [`SETTLED_ROOTS`].
+#[derive(Default)]
+struct Settled {
+    by_root: BTreeMap<Hash, Remembered>,
+    /// Insertion order, so the oldest root is the one evicted.
+    order: std::collections::VecDeque<Hash>,
+}
+
+impl Settled {
+    fn get(&self, root_hash: &Hash) -> Option<&Remembered> { self.by_root.get(root_hash) }
+
+    /// Remember one root's verdict, evicting the oldest while the record is full.
+    /// A root already remembered keeps its place in the order: it is the same
+    /// transaction, and a sender must not refresh its own entry by replaying it.
+    fn insert(&mut self, root_hash: Hash, remembered: Remembered) {
+        if self.by_root.insert(root_hash, remembered).is_none() {
+            self.order.push_back(root_hash);
+        }
+        while self.order.len() > SETTLED_ROOTS {
+            if let Some(oldest) = self.order.pop_front() { self.by_root.remove(&oldest); }
+        }
+    }
 }
 
 /// Hand one verdict batch to the orderer, and remember it under its root. The one
 /// place a verdict leaves the mediator, so no path can order a verdict it does not
 /// remember.
+///
+/// **An approve is remembered by its broadcasts alone.** Those are the settlement
+/// notice, which `submit_addressed_verdict` puts in every batch it settles. The
+/// addressed verdict bodies are dropped, so a replay draws the notice and nothing
+/// a recipient audits.
 fn send_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
     settled: &mut Settled, root_hash: Hash, approve: bool, envelopes: Vec<Envelope>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    settled.insert(root_hash,
-        if approve { Remembered::Approved } else { Remembered::Rejected(envelopes.clone()) });
+    settled.insert(root_hash, if approve {
+        Remembered::Approved(
+            envelopes.iter().filter(|e| e.recipients.is_empty()).cloned().collect())
+    } else {
+        Remembered::Rejected(envelopes.clone())
+    });
     in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), root_hash, envelopes));
 }
 
@@ -753,12 +797,14 @@ where
         // only a verdict releases them. The same reject settles them with the
         // root's one outcome, and a recipient already settled ignores it.
         //
-        // **An approve is not.** A replayed request re-validates against a store
-        // that already holds its effects, so a recipient answers reject. §11's
-        // check 3 would then read the old approve as a verdict without that answer,
-        // which is `verdict_evidence` on honest traffic. The replay's request stays
-        // pending instead. That is §20's accept for a tree that never reaches the
-        // mediator.
+        // **An approve is not: its settlement notice goes instead.** A replayed
+        // request re-validates against a store that already holds its effects, so a
+        // recipient answers reject. §11's check 3 would then read the old approve as
+        // a verdict without that answer, which is `verdict_evidence` on honest
+        // traffic. The notice carries no answer to audit, and it is what releases
+        // the replay's pending request and its locks: `on_settlement_notice` is the
+        // other caller of `LockRegistry::release`. Without it every replay would
+        // strand both for the recipient's life.
         match settled.get(&tree.root_hash) {
             Some(Remembered::Rejected(envelopes)) => {
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
@@ -767,9 +813,12 @@ where
                 send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, false, envelopes);
                 return;
             }
-            Some(Remembered::Approved) => {
+            Some(Remembered::Approved(envelopes)) => {
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
-                    root_hash = %tree.root_hash, "tree repeats an approved root; dropping it");
+                    root_hash = %tree.root_hash,
+                    "tree repeats an approved root; ordering its settlement notice again");
+                let envelopes = envelopes.clone();
+                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, true, envelopes);
                 return;
             }
             None => {}
@@ -938,6 +987,36 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn root(n: usize) -> Hash {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        Hash(bytes)
+    }
+
+    /// **The record of settled roots is bounded, and the oldest root goes first.**
+    /// Any sender can add one by addressing the mediator a tree, so an unbounded
+    /// record is a way to exhaust the synchronizer's memory.
+    ///
+    /// **A repeat does not refresh its own entry.** Root 0 is settled again after
+    /// the record fills, and the eviction below still takes it, so a sender cannot
+    /// keep a root alive by replaying it.
+    #[test]
+    fn the_record_of_settled_roots_evicts_its_oldest() {
+        let mut settled = Settled::default();
+        for n in 0..SETTLED_ROOTS {
+            settled.insert(root(n), Remembered::Rejected(Vec::new()));
+        }
+        settled.insert(root(0), Remembered::Rejected(Vec::new()));
+        assert_eq!(settled.by_root.len(), SETTLED_ROOTS);
+
+        settled.insert(root(SETTLED_ROOTS), Remembered::Rejected(Vec::new()));
+
+        assert_eq!(settled.by_root.len(), SETTLED_ROOTS);
+        assert!(settled.get(&root(0)).is_none(), "the oldest root survived");
+        assert!(settled.get(&root(1)).is_some(), "the second-oldest was evicted too");
+        assert!(settled.get(&root(SETTLED_ROOTS)).is_some(), "the newest root is missing");
+    }
 
     /// **A cancelled ordering task is not a panic.** A multi-thread runtime
     /// cancels every task while another worker may still be polling the

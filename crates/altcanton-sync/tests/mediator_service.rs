@@ -293,17 +293,19 @@ async fn a_tree_replayed_after_its_root_was_rejected_orders_the_same_batch_again
     assert!(again.sequence > first.sequence, "{} after {}", again.sequence, first.sequence);
 }
 
-/// **A tree replayed after its root was approved draws nothing** (issue #84). A
-/// replayed request re-validates against a store that already holds its effects,
-/// so a recipient answers reject. §11's check 3 would then read a re-sent approve
-/// as a verdict without that answer. So the mediator drops the tree.
+/// **A tree replayed after its root was approved draws that root's settlement
+/// notice, and no verdict** (issue #84). A replayed request re-validates against a
+/// store that already holds its effects, so a recipient answers reject. §11's check
+/// 3 would then read a re-sent approve as a verdict without that answer. The notice
+/// carries no answer to audit, and it is what releases the replay's pending request
+/// and its locks.
 ///
-/// **The silence is measured against a control.** The replay is answered again,
-/// and an unrelated malformed tree follows it, whose reject must be the mediator's
-/// next batch. A mediator that re-sent the approve, or aggregated the replay afresh
-/// and settled it on that answer, sends a batch first. One that stopped sends none.
+/// **The batch is checked field by field.** One broadcast envelope, which decodes
+/// as a notice of an approved root. A mediator that re-sent the whole batch would
+/// carry the addressed verdict too, and one that dropped the tree would send
+/// nothing.
 #[tokio::test]
-async fn a_tree_replayed_after_its_root_was_approved_draws_nothing() {
+async fn a_tree_replayed_after_its_root_was_approved_orders_its_notice_again() {
     let handle = SequencerHandle::spawn(1024);
     let mut alice = handle.subscribe("p1".into()).await;
     let cfg = test_config();
@@ -318,13 +320,12 @@ async fn a_tree_replayed_after_its_root_was_approved_draws_nothing() {
     assert!(decode_verdict_bytes(&first.envelopes[0].payload).unwrap().approve, "{first:?}");
 
     handle.submit("p1".into(), tree_batch).await.unwrap();
-    handle.submit("p1".into(), answer(&tree, false)).await.unwrap();
-    let control = malformed_tree(9);
-    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
-        encode_informee_tree_bytes(&control))]).await.unwrap();
-    let next = next_from_mediator(&mut alice).await;
-    let verdict = decode_verdict_bytes(&next.envelopes[0].payload).unwrap();
-    assert_eq!(verdict.root_hash, control.root_hash, "the replay drew a batch: {verdict:?}");
+    let again = next_from_mediator(&mut alice).await;
+    assert_eq!(again.envelopes.len(), 1, "the notice alone: {again:?}");
+    assert!(again.envelopes[0].recipients.is_empty(), "a notice broadcasts: {again:?}");
+    let notice = decode_settlement_notice_bytes(&again.envelopes[0].payload).unwrap();
+    assert_eq!(notice.root_hash, tree.root_hash);
+    assert_eq!(notice.rejected, None, "the root was approved");
 }
 
 /// **The mediator acts on an envelope addressed to it, and ignores a

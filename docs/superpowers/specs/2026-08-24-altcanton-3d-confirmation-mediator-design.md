@@ -946,11 +946,11 @@ list is enough.
 a root that is *not* yet live draws a reject verdict for that root. A valid tree for the same
 root could then aggregate and produce a second, contradictory verdict. So the mediator keeps
 every root it has sent a verdict for. A later tree naming a rejected root draws the same reject
-batch again, at a new sequence. A later tree naming an approved root is dropped with a warning.
-The pilot chose this on 2026-09-19. **The rule holds within one mediator process.** A restart
-forgets the record, so a replay after it aggregates afresh and can draw a second verdict. Nothing
-prunes the record either, and any sender can add a root to it with a malformed tree. The pilot
-accepted that growth, and issue #165 carries both the retention rule and the restart.
+batch again, at a new sequence. A later tree naming an approved root draws that root's settlement
+notice again. The pilot chose this on 2026-09-19. **The rule holds within one mediator process,
+and within a bound.** The record keeps the most recent 10,000 roots and evicts the oldest, because
+any sender can add one with a malformed tree. A root evicted, or settled before a restart,
+aggregates afresh and can draw a second verdict. Issue #165 carries the durable rule.
 
 **A reject is sent again, and an approve is not.** The later tree's view envelopes still reach
 their recipients. Each recipient records a request and locks the contracts it consumes, and only a
@@ -959,9 +959,11 @@ a recipient that has already settled the root ignores it. §11's checks 2 and 3 
 approve, so a reject sent again cannot fail them. An approve sent again would fail check 3. A
 replayed request re-validates against a store that already holds its effects, so a recipient
 answers reject. Check 3 then finds the approve without that answer, and reports
-`verdict_evidence` on honest traffic. **So a replay of an approved root leaves its recipients'
-requests pending instead.** That is §20's accept for a tree that never reaches the mediator,
-reached by another route.
+`verdict_evidence` on honest traffic. **So an approved root's batch is remembered by its broadcast
+alone**, which is its settlement notice. The notice carries no answer to audit. It is also what
+releases a replay's pending request and its locks, because `on_settlement_notice` is the other
+caller of `LockRegistry::release`. A mediator that dropped the replay instead would strand both
+for the recipient's life.
 
 **Total order no longer makes the reverse order unreachable.** Under the synchronizer's
 sequencer, a tree naming root R can precede the honest tree only if its sender knew R first. R

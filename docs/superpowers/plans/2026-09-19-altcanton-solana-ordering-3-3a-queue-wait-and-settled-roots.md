@@ -1278,3 +1278,39 @@ executor's choosing, as the Global Constraints say.
 `Paused`, `apply_backlog`, `answer` and `next_from_mediator` are each spelled one way throughout.
 
 **Execution shape.** No task's Consumes names another task's output, so inline order is safe.
+
+---
+
+## What the code review changed
+
+`/code-review high` ran over the branch after Task 3, and the pilot decided both medium findings on
+2026-09-20. **Task 3's code above is the state before those two changes**, and the branch carries
+them as a fourth commit.
+
+1. **A replayed approved root now draws that root's settlement notice, rather than nothing.** The
+   review traced what a dropped tree leaves behind. `on_envelope` records a `Pending` for every
+   request it reads, and `locks.take` records the root even when it locks nothing
+   (`apply.rs:154-163`). Only `on_verdict` or `on_settlement_notice` clears them. So a dropped
+   replay stranded a `Pending` on every recipient, and real contract locks wherever one top still
+   re-validated clean. `Remembered::Approved` therefore keeps the batch's broadcast envelopes,
+   which are its notice, and the replay orders those. The notice carries no counted answer, so
+   §11's checks never read it.
+2. **The record is bounded at `SETTLED_ROOTS = 10_000`, evicting the oldest.** Any sender can add
+   an entry with a malformed tree naming a random root, so an unbounded record let one sender
+   exhaust the synchronizer's memory. A root evicted here aggregates afresh, which is the
+   behaviour before #84's fix. Issue #165 keeps the durable rule.
+
+**Two more rows ran, and each went red as predicted.**
+
+| Row | Edit | Red | Green |
+|---|---|---|---|
+| S7 | an approve keeps its whole batch, so the addressed verdict travels | the approved-replay test | the other 26 |
+| S8 | the eviction loop's bound becomes `usize::MAX` | `the_record_of_settled_roots_evicts_its_oldest` | the other unit test |
+
+**The review cleared the rest**, including the queue wait's semantics, all nine call sites, and
+the narrowing of a re-ordered reject: `narrow` already built each recipient's body, so a replay
+hands each recipient what it got the first time.
+
+**Two of its low findings are not acted on.** A killed test run leaves the store's container
+paused as well as orphaned, which `CLAUDE.md`'s testcontainers note should mention. The
+4096-delivery backlog could be 2048 and prove the same claim, at half the run time.
