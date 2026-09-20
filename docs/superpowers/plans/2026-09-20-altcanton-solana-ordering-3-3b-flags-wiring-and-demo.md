@@ -1856,7 +1856,9 @@ over both.
 
   #[test]
   fn a_store_with_a_signature_resumes_after_it() {
-      let signature = Signature::new_unique().to_string();
+      // **Not `Signature::new_unique()`**: it sits behind solana-signature's `rand` feature,
+      // which this workspace does not enable. `reader_offline.rs` already uses the byte form.
+      let signature = Signature::from([9; 64]).to_string();
       let start = start_from(41, Some(&signature)).unwrap();
       assert_eq!(start, Start::After { next: 42, signature: signature.parse().unwrap() });
   }
@@ -1905,7 +1907,12 @@ over both.
   outcome the code's shape fixes in advance measures nothing. Plan 3.3a's row S3 already pinned
   the real claim there.
 
-- [ ] **Commit** — `git add crates/altcanton-participant/src/main.rs`
+- [ ] **Commit** — `git add crates/altcanton-chain/src/reader.rs
+      crates/altcanton-chain/tests/reader_offline.rs crates/altcanton-participant/src/main.rs`
+
+  **All three, not just `main.rs`.** This task adds `start_from` to the reader and its three
+  tests, and a commit holding a `main.rs` that calls a `start_from` it does not contain would not
+  build. `Cargo.lock` does not move here.
 
   ```
   Run the participant on either ordering
@@ -1915,10 +1922,15 @@ over both.
   generic function serves both, so the view path, the submission service
   and the 3a transport path each have one copy.
 
-  A store that holds a chain signature resumes after it. A fresh store,
-  and one whose watermark moved off the chain, start at the counter's
-  current value. The chain path passes --fetch-timeout-ms as the apply
-  queue's wait bound, which plan 3.3a left to this branch.
+  reader::start_from decides where a store resumes. One holding a chain
+  signature resumes after it. A fresh store starts at the counter's
+  current value. One whose watermark moved off the chain under --ordering
+  grpc is refused, because the reader pages by signature and has none;
+  starting live would stop the node later with a gap that names the wrong
+  cause. The pilot chose that on 2026-09-20.
+
+  The chain path passes --fetch-timeout-ms as the apply queue's wait
+  bound, which plan 3.3a left to this branch.
 
   No test covers a binary. Task 8's resume test drives this wiring.
   ```
