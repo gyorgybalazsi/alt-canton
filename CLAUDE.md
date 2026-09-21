@@ -269,8 +269,6 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 - **A conceded gap needs a disposition**: a fix, a test proving it acceptable, or a named accept.
   A gap that changes the design goes to the pilot.
-- **Review after the code, as well as verifying the plan before it.** Verification reads a
-  document, and review executes the thing. The two find different classes of defect.
 - **A test that cannot fail proves nothing, so prove it fails.** A disabled read arm can drop a
   leaf with no error at all.
 - **Write a sabotage row only where the edit that reddens a test is not obvious, and run every
@@ -283,15 +281,6 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **For every other test, ask whether another check enforces the same condition.** If one does,
   deleting either check leaves every test green. Issue #159 is an example.
 - **The PR body lists the rows and what each one reddened.**
-- **Never append a command after the one being measured.**
-- **Name a claim before you argue it.** A proof can succeed and still show that the check
-  consuming it quantifies over the wrong set. "The lemma holds and its caller does not" is only
-  sayable about a claim with a name.
-- **A gap-finding pass converges when the finds change character, not when they stop.** The
-  finds run from contradictions to gaps to refinements. Past that point a reader cannot tell a
-  real finding from a plausible one, and the next real defect comes from a compiler.
-- **Stage new files by name.** `git status --short | grep -v '^??'` drops untracked files, so a
-  new test file goes missing while every edited file is staged.
 - **A round-trip test proves nothing about a field whose fixture value equals what a
   dropped-field bug would produce.** A boolean fixed at one value, a `None`, an empty vec, a zero,
   an enum arm no fixture reaches, and a message the fixture never builds all hide a dropped field.
