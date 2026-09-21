@@ -89,7 +89,7 @@ alone, and it is not a suite group.
 container per test, and six tests now do. Left in the workspace group they run in parallel,
 which is the startup-timeout failure above.
 
-**Sum the counts with a whole-line pattern.** `grep -oE '^test result: ok\. [0-9]+ passed'`.
+**Sum the counts with a whole-line pattern.** `rg -o '^test result: ok\. [0-9]+ passed'`.
 An `awk` field split undercounts, because a crate runs several targets, and a quietly low
 count looks exactly like tests that were lost.
 
@@ -99,7 +99,7 @@ stdio that line joins the log the recipe above reads.
 `compile_cache.rs`'s two-process cache test hit this and read 325 where the truth was 323.
 Pipe a child's streams rather than inheriting them, and keep the output for the failure
 message with `wait_with_output()`. To check a run for the fault, look for a result line whose
-filtered count is not zero: `grep 'test result' <log> | grep -v '; 0 filtered out;'` must come
+filtered count is not zero: `rg 'test result' <log> | rg -v '; 0 filtered out;'` must come
 back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filtered out`.
 
 ## Working in this repo
@@ -109,6 +109,20 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 - **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
   on a local run whose output you paste.
+- **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
+  rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
+  hook in `~/.config/git/hooks-personal/`. It refuses a direct push to `main`, and
+  `ALLOW_MAIN_PUSH=1` overrides it. No approvals, CI or signed commits exist.
+- **A public interface is not gated here.** The global rule to ask before changing one does not
+  apply, because nothing outside this repo consumes the code. Change the signature and fix every
+  in-repo caller. Ask the pilot about scope, such as whether a sub-project is in or out. Revisit
+  this rule when the code gains an outside consumer. The pilot decided this on 2026-08-22.
+- **A docs-only PR merges with no `CHANGELOG.md` entry.** The CHANGELOG records what the software
+  does differently, and a design amendment changes no behaviour. A PR that touches any crate
+  gets an entry that names the crates, the defect, and the measurement behind the fix.
+- **A squash merge builds its body from the branch's commit messages, not the PR body.** Each
+  subject arrives `*`-prefixed. Every commit message therefore reaches `main`, closing keywords
+  included, so write each one with care.
 - **The build is reproducible at one path.** A forced rebuild of all six fixtures, with six
   `Creating component` lines proving it ran, produced identical bytes. **An unchanged hash has
   two causes** — a second `cargo xtask build-contracts` with no source change printed *zero* of those
@@ -138,11 +152,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `xtask/src/main.rs`, which `lint` and `test-contracts` read. A component guest also needs a row
   in `COMPONENTS`, which `build-contracts` reads. Without
   the `members` entry, cargo refuses to build the guest.
-- **`findReferences` does not return calls that macro output makes.** It searches neither a
-  `macro_rules!` body such as `guest!` nor a proc macro's output such as `#[derive(Payload)]`.
-  For such a symbol, search the macro's source for its name. Then list the invocation sites with
-  an anchored pattern: `rg -n '^altcanton_contract::guest!' --glob '*.rs'` or
-  `rg -n 'derive\(.*Payload' --glob '*.rs'`.
+- **`findReferences` misses calls that `guest!` and `#[derive(Payload)]` make.** The global
+  `CLAUDE.md` gives the rule. Here, the anchored patterns are
+  `rg -n '^altcanton_contract::guest!' --glob '*.rs'` and `rg -n 'derive\(.*Payload' --glob '*.rs'`.
 - **`guest!`'s rejections are tested.** `crates/altcanton-contract/tests/ui/` holds one case per
   rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
   altcanton-contract --test compile_fail`, and **read the diff**. In PR #49 every change was
@@ -271,11 +283,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## The measurement discipline that keeps paying
 
-- **Verify a plan against the code before executing it.** The payload-encoding plan had six
-  verification passes behind it and still carried eleven defects, three of them blockers that
-  would have stopped the build outright.
 - **A conceded gap needs a disposition** — a fix, a test proving it acceptable, or a named
-  accept. Each of those eleven got one, and the three that changed the design went to the pilot.
+  accept. The payload-encoding plan's eleven defects each got one, and the three that changed
+  the design went to the pilot.
 - **Review after the code, as well as verifying the plan before it.** Verification reads a
   document; review executes the thing. On PR #49 they found different classes, and review found
   five defects the verification pass could not have.
@@ -297,8 +307,6 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The PR body lists the rows and what each one reddened.**
 - **An unchanged hash has two causes**, and PR #49 hit the second one. Read the build log
   before reading the hash.
-- **A comparison needs a control.** The forced-rebuild A/B counted `Creating component` lines
-  precisely so "identical" could mean something.
 - **Never append a command after the one being measured.**
 - **Proving a claim can show that its consumer is wrong.** On 3d, obligation 3 proved that a
   view's confirming parties equal the authorization scope increment. The proof succeeded and
@@ -309,7 +317,6 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   rounds on the 3d design ran contradictions, then gaps, then refinements. Past that point a
   reader cannot tell a real finding from a plausible one, and the next real defect comes from a
   compiler.
-- **State a measured number with the commit it was measured at.**
 - **Stage new files by name.** `git status --short | grep -v '^??'` drops untracked files, so a
   new test file goes missing while every edited file is staged. It happened on PR #49: a commit
   described a test file it did not contain.
@@ -332,11 +339,6 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   a dropped `uint32` decodes back to zero. **Ask what a fixture's every value is, not only which
   types it names.** A field whose fixture value is the type's default proves nothing, whatever
   the type.
-- **`pgrep -c` does not exist on macOS.** A wait loop built on it printed a usage message every
-  iteration and never ended. `[ -z "$(pgrep -x rustc)" ]` is the working form.
-- **A `python3` driver piped into `tail` shows no progress.** `tail` buffers the whole stream, so
-  a sabotage run's output stayed invisible for ten minutes. Redirect to a file and read the file,
-  or pipe through `grep --line-buffered`.
 
 ## Architecture Notes
 
