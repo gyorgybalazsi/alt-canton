@@ -55,8 +55,5 @@
       "Bash(git remote:*)",
       "Bash(git config --get:*)"
     ]
-  },
-  "enabledPlugins": {
-    "bitsafe@bitsafe": false
   }
 }
