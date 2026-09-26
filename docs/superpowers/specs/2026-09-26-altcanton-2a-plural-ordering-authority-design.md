@@ -113,12 +113,25 @@ races across domains without a lock of its own (review section 7). `LockRegistry
 
 ## 6. What branch 2a-2 adds
 
-Plural configuration (`--domain` blocks with their own synchronizer or chain flags, mediator and
-party map), the refusals that go with it (a repeated domain, two domains sharing a mediator name,
-two chain domains sharing a relay key), submission routing by the inputs' domain with a domain on
-the client wire, `SequencedMessage.domain` with a delivery check on the gRPC path, and a
-two-domain demo. Until then both binaries run one domain, `default`, and every command line
-behaves as before.
+- **`--domain` blocks.** A participant's per-domain flags are `--synchronizer` or the chain flags,
+  `--mediator` and `--party-map`; every other flag is the node's own. A command line with no
+  `--domain` is one domain, `default`. A per-domain flag before the first `--domain` is refused,
+  because it would name no block.
+- **Refusals at parse time:** a repeated domain; two domains sharing a mediator name; two chain
+  domains sharing a relay key; a block's map hosting a party on this node that `--parties` omits.
+  The last applies to named blocks only, so a command line written before 2a keeps its meaning.
+  Two domains without `--store-uri` are refused too: only the apply loop merges streams.
+- **Routing.** A request routes to the one domain its inputs sit on. A named domain must agree
+  with it; a request with no inputs takes the named domain, or the only configured one. Anything
+  else is `INVALID_ARGUMENT` before ordering. The response names the domain.
+- **`SequencedMessage.domain`.** The synchronizer's `--domain` stamps it, and so does the chain
+  reader's configuration. A participant stream delivering another domain's stamp stops the node.
+  **The check has teeth on the gRPC path only**: the chain reader stamps its own configuration,
+  and there the counter's derivation from the relay key is the guard. **The mediator makes no
+  such check**: on the gRPC path its inbox is its own process's sequencer, and on the chain path
+  the stamp is again its own configuration, so a comparison could not fail.
+- **A demo**, `cargo xtask demo-multidomain-up`: one participant, two gRPC synchronizers. The chain
+  variant, two counters on one validator, and its end-to-end test are not built.
 
 ## 7. Accepted gaps
 
