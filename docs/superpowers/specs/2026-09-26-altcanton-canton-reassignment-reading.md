@@ -303,15 +303,27 @@ not adopted without the pilot weighing it**, per §2 of the 3d design.
 
 ---
 
-## 8. Questions for the pilot
+## 8. The pilot's decisions, 2026-09-26
 
-1. **Does 2c adopt the reassigning-participant rule, and is 2b then still needed?** Section 6.
-2. **Is a reassignment its own request kind, as in Canton?** The alternative, a fourth action
-   kind, is the review's 59-file estimate. The recommendation is Canton's shape.
-3. **Does 2c keep the reassignment counter?** Canton gives no reason for it. The recommendation
-   is yes, as a per-contract order across domains, and 2c should state that reason as its own.
+**2b is dropped.** No vector clocks and no causal summary. 2c follows Canton's voting rule instead:
+only a participant hosting a stakeholder on both domains votes on a reassignment, and every other
+participant abstains. Section 6 gives the reason: Canton's vector clocks ordered a party's event
+stream and never refused a transaction, and current Canton has none.
 
----
+**Six decisions for 2c**, each the recommendation this reading made:
+
+1. **A reassignment is its own request kind**, beside the confirmation request. No fourth `Action`
+   or `CoreKind` variant.
+2. **The reassignment counter is kept.** Plus one per unassignment, and the prior state must be
+   `Active(n − 1)`. Its reason is this project's own, since Canton states none: it orders one
+   contract's moves across domains.
+3. **One contract per reassignment.** No batches.
+4. **3d's verdict gains an abstain.** A participant that is not reassigning abstains, as in Canton.
+5. **No exclusivity window and no automatic assignment.** Canton states no reason for either.
+6. **Confirmers are the signatories, unanimous.** No submitting-participant confirmation; the root
+   hash already binds the submitters.
+
+**Theory §2 still needs its correction**, now with the decision beside it.
 
 ## 9. What this reading did not cover
 
