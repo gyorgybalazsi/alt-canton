@@ -29,8 +29,8 @@ Layer 1's commit path writes.
 
 The pilot answered the review's open questions on 2026-09-26: "go with your recommendations".
 That settles D2, D3 and D5, which follow the review's recommendations. The pilot's coordinator
-relayed "Approve all" for the rest the same day, while the pilot was away; the pilot has not
-answered the decision card that asked about D1, D4, D6 to D9 directly.
+relayed "Approve all" for the rest the same day, while the pilot was away, and the pilot
+approved D1, D4 and D6 to D9 directly that evening.
 
 - **D1. One mediator per domain.** This answers the review's fifth question, and it disposes of
   three findings with no code change: the mediator's sequence deadline (4.4) never sees a foreign
