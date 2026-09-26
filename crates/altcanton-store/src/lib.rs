@@ -27,6 +27,12 @@ impl Neo4jStore {
     }
 
     pub async fn bootstrap(&self) -> Result<(), StoreError> {
+        // Before piece 2a an offset was unique store-wide. Left in place, that
+        // constraint refuses the second domain's sequence 0.
+        self.graph
+            .run(query("DROP CONSTRAINT tx_offset_unique IF EXISTS"))
+            .await
+            .map_err(|e| StoreError::Backend(e.to_string()))?;
         for ddl in schema::CONSTRAINTS {
             self.graph
                 .run(query(ddl))

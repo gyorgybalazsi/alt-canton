@@ -1,4 +1,4 @@
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, DomainId, PartyId};
 use thiserror::Error;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -13,6 +13,14 @@ pub struct ContractInfo {
     pub status: ContractStatus,
     pub signatories: Vec<PartyId>,
     pub observers: Vec<PartyId>,
+    /// The domain the contract was created on, as this store recorded it.
+    ///
+    /// **`None` means the store recorded none**, and a store that holds the
+    /// contract is expected to have recorded one. `check_view_domain` refuses a
+    /// held contract whose domain is `None`, so a store or a fake that forgets
+    /// the field fails closed rather than passing every request. An `Unknown`
+    /// contract carries `None` because there is nothing to record.
+    pub domain: Option<DomainId>,
 }
 
 #[derive(Debug, Error)]

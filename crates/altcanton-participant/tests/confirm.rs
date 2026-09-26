@@ -24,6 +24,10 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 /// Anchored to the manifest rather than the working directory, as
 /// `submission_events.rs` is and for the same reason: a bare relative path
 /// breaks when the binary runs straight from `target/debug/deps/`.
@@ -119,18 +123,19 @@ impl LedgerStore for FailingStore {
 /// ever pin check 4; this one answers a measured number of lookups and fails
 /// deeper in.
 ///
-/// **The count chooses the lookup, and nothing else here does.** Measured over
-/// `a_two_view_envelope()` with a recording store, the five reads are `5#0`,
-/// `6#0`, `6#0`, `5#0`, `6#0`. The first two are per-view check 4, one per top.
-/// The third is check 8, and it reads once rather than twice: only the second
-/// top's lookup reaches the store. The last two are the envelope-wide
-/// consistency check, which runs after the per-top loop.
+/// **The count chooses the lookup, and nothing else here does.** Before piece
+/// 2a, measured over `a_two_view_envelope()` with a recording store, the five
+/// reads were `5#0`, `6#0`, `6#0`, `5#0`, `6#0`: per-view check 4 once per top,
+/// check 8 once, and the envelope-wide consistency check twice after the
+/// per-top loop. **Piece 2a's domain check adds two reads**, and measured the
+/// same way on 2026-09-26 the seven are `5#0`, `6#0`, `5#0`, `6#0`, `6#0`,
+/// `5#0`, `6#0`. The last two are still the envelope-wide check.
 ///
 /// **Since issue #78 closed, no arm's assertion names a check.** All three of
 /// those checks now answer with the same `StoreError::Backend`, so `new(2)` and
-/// `new(4)` assert an identical value and neither one distinguishes a check.
+/// `new(6)` assert an identical value and neither one distinguishes a check.
 /// What the arms still pin is that a failure at each depth stops the node, and
-/// `new(5)` pins the total.
+/// `new(7)` pins the total.
 struct StoreThatBreaksAfter { remaining: Cell<usize>, sound: FakeStore }
 
 impl StoreThatBreaksAfter {
@@ -165,7 +170,7 @@ fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
     let (env, interp, store) = a_two_view_envelope();
     let tops: Vec<View> = env.tops.iter().map(|t| t.view.clone()).collect();
     let tree = informee_tree(&tops, &env.submitters);
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     let answered: Vec<Hash> = out.iter().map(|v| v.view_hash).collect();
     let awaited: Vec<Hash> = tree.views.iter().map(|v| v.view_hash).collect();
@@ -183,7 +188,7 @@ fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
 fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
     let (mut env, interp, store) = a_two_view_envelope();
     env.tops[0].view.threshold += 1;
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     assert_eq!(out.len(), 2);
     assert!(out.iter().all(|v| v.outcome.as_ref().unwrap_err().code == ReasonCode::ViewHash));
@@ -203,7 +208,7 @@ fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
 fn a_tampered_view_fails_check_one_before_any_other() {
     let (mut env, interp, store) = a_two_view_envelope();
     env.tops[0].view.threshold += 1;
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::ViewHash);
 }
@@ -216,7 +221,7 @@ fn a_bad_contract_id_reports_contract_id() {
     let mut views = two_views();
     corrupt_first_create_id(&mut views);
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::ContractId);
 }
@@ -232,7 +237,7 @@ fn a_core_that_does_not_reinterpret_reports_conformance() {
         other => panic!("the fixture's inner core opens with an exercise, not {other:?}"),
     }
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Conformance);
 }
@@ -244,7 +249,7 @@ fn a_core_that_does_not_reinterpret_reports_conformance() {
 fn a_view_consuming_an_archived_contract_reports_consistency() {
     let (env, interp, mut store) = a_two_view_envelope();
     store.archive("6#0");
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Consistency);
 }
@@ -259,7 +264,7 @@ fn a_view_consuming_an_archived_contract_reports_consistency() {
 #[test]
 fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
     let env = envelope_for(&two_views(), &[p("mallory")], &hosted(&["alice"]));
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization);
 }
@@ -275,7 +280,7 @@ fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
 fn a_non_root_top_view_skips_check_five() {
     let env = envelope_for(&two_views(), &[p("alice")], &hosted(&["bob"]));
     assert!(!env.tops[0].spine.is_empty(), "the inner view is addressed with a spine");
-    let out = validate_envelope(&env, &interp(), &hosted(&["bob"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["bob"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
@@ -287,7 +292,7 @@ fn a_non_root_top_view_skips_check_five() {
 #[test]
 fn an_ungrounded_authorizer_reports_grounding() {
     let (env, interp, store) = a_two_view_envelope();
-    let out = validate_envelope(&env, &interp, &hosted(&["alice", "bob"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice", "bob"]), &LockRegistry::new(),
         &store).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
@@ -302,7 +307,7 @@ fn a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone() {
     views[0].subviews[0].view.informees.push(
         Informee { party: p("mallory"), role: Role::Confirming });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[1]), ReasonCode::Informees);
     assert!(out[0].outcome.is_ok(), "the parent view is not at fault");
@@ -315,7 +320,7 @@ fn a_locked_contract_reports_conflict_and_not_consistency() {
     let (env, interp, store) = a_two_view_envelope();
     let mut locks = LockRegistry::new();
     locks.take(Hash([9; 32]), vec![the_consumed_contract()]).expect("a fresh registry");
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &locks, &store)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &locks, &store)
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Conflict);
 }
@@ -334,7 +339,7 @@ fn a_view_that_does_not_reassemble_reports_reassembly() {
     let mut views = two_views();
     views[0].core[0].parent = Some(Anchor { core_index: 0, position: 0 });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Reassembly);
 }
@@ -344,7 +349,7 @@ fn a_view_that_does_not_reassemble_reports_reassembly() {
 #[test]
 fn a_whole_valid_envelope_passes_every_check() {
     let (env, interp, store) = a_two_view_envelope();
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
@@ -372,7 +377,7 @@ fn a_top_failing_check_seven_does_not_run_check_six() {
     views[0].subviews[0].view.informees.push(
         Informee { party: p("mallory"), role: Role::Confirming });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice", "bob"]), &LockRegistry::new(),
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice", "bob"]), &LockRegistry::new(),
         &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[1]), ReasonCode::Informees);
     assert!(out[0].outcome.is_ok(), "check 6 must not read a contradicted informee list");
@@ -382,7 +387,7 @@ fn a_top_failing_check_seven_does_not_run_check_six() {
     // Without this the assertion above holds for a check 6 that never fires at
     // all, and the gate would be indistinguishable from deleting the check.
     let sound = envelope_for(&two_views(), &[p("alice")], &hosted(&["alice"]));
-    let out = validate_envelope(&sound, &interp(), &hosted(&["alice", "bob"]),
+    let out = validate_envelope(&sound, &dom(), &interp(), &hosted(&["alice", "bob"]),
         &LockRegistry::new(), &sound_store()).expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
@@ -404,13 +409,13 @@ fn a_top_failing_check_seven_does_not_run_check_six() {
 #[test]
 fn two_tops_consuming_one_contract_report_consistency() {
     let (env, store) = two_tops_consuming(&["5#0", "5#0"]);
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     assert_eq!(out.len(), 2, "the fixture carries two tops");
     assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
 
     let (env, store) = two_tops_consuming(&["5#0", "6#0"]);
-    let out = validate_envelope(&env, &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store)
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store)
         .expect("the store is sound");
     assert_eq!(out.len(), 2, "the control carries two tops too");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
@@ -445,36 +450,37 @@ fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
 /// check 8 reads 6#0 again, so a store that answers two lookups and then breaks
 /// fails inside check 8, which propagates.
 ///
-/// The control is the second half: five lookups is exactly what the whole
+/// The control is the second half: seven lookups is exactly what the whole
 /// envelope needs, so the same store answers every one of them and no view is
 /// rejected. Without it the `2` is a magic number, and a change in how often a
 /// check reads the store would move this test to a different check in silence.
 ///
 /// **Both numbers were measured, not reasoned.** The count rose from three to
-/// five when the envelope-wide consistency check landed, and this test is what
-/// caught that. Breaking after four lands inside that same envelope-wide check,
+/// five when the envelope-wide consistency check landed, and from five to seven
+/// when piece 2a's domain check did; this test caught both. Breaking after six
+/// lands inside that same envelope-wide check,
 /// which since issue #78 closed stops the node like every other check — the
 /// third arm below pins it.
 #[test]
 fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
     let (env, interp, _) = a_two_view_envelope();
-    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+    let err = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
         &StoreThatBreaksAfter::new(2)).expect_err("a broken store stops the node");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
         "got {err:?}");
 
-    let out = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(5)).expect("five lookups is the whole envelope");
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(7)).expect("seven lookups is the whole envelope");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 
-    // Four is one short, and it pins the five above: without this, deleting a
-    // whole check would leave `new(5)` passing and the control would measure
-    // nothing. It fails on the fifth read, which is the envelope-wide
+    // Six is one short, and it pins the seven above: without this, deleting a
+    // whole check would leave `new(7)` passing and the control would measure
+    // nothing. It fails on the seventh read, which is the envelope-wide
     // consistency check's second one, per the read order measured on
     // `StoreThatBreaksAfter`. Per-view check 4 is pinned by `FailingStore` in
     // the test below, not here.
-    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(4)).expect_err("the envelope-wide check stops the node too");
+    let err = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
+        &StoreThatBreaksAfter::new(6)).expect_err("the envelope-wide check stops the node too");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
         "got {err:?}");
 }
@@ -492,7 +498,7 @@ fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view(
 #[test]
 fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
     let (env, interp, _) = a_two_view_envelope();
-    let err = validate_envelope(&env, &interp, &hosted(&["alice"]), &LockRegistry::new(),
+    let err = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
         &FailingStore).expect_err("a broken store stops the node");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store is broken"), "got {err:?}");
 }

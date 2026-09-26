@@ -296,7 +296,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, `canon` (the canonical byte convention every hash goes through) and `topology` (the party-to-participant map). No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, `canon` (the canonical byte convention every hash goes through) and `topology` (the party-to-participant map), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
@@ -331,6 +331,13 @@ sub-DAG its hosted parties witness, which is its parties' projection of the
 ledger. The global ledger is the union of those projections, and no process holds
 it. Layers 1 and 2 assumed one shared graph, so read their docs with that in
 mind.
+
+**A participant's store is per domain inside.** Each ordering authority numbers
+from 0, so the watermark is `Counter {name:'applied_seq', domain:$d}`, the offset
+constraint is `(t.domain, t.offset)`, and `Transaction` and `Created` nodes carry
+`domain`. Layer 1 writes the domain `local`. Offsets compare only within one
+domain. A store without per-domain watermarks is refused at bootstrap, never
+migrated. `domain` is a reserved payload name.
 
 `altcanton-view` owns a participant's store and the project → validate → apply
 pipeline. It reuses `altcanton-store` for the Neo4j connection, the graph schema,

@@ -52,14 +52,29 @@ async fn graph_integrity_after_commit() {
     // transaction only ever references already-committed contracts (lower offset) or its
     // own new ones (same offset), such an edge never runs from a higher offset to a lower
     // one — which is exactly what forbids a cycle. Assert no backward causal edge exists.
+    //
+    // **Offsets compare only within one domain.** Every ordering authority numbers
+    // from 0, so an offset from one domain says nothing about an offset from another.
+    // Layer 1 writes every transaction on the one domain `local`, so the comparison
+    // keeps its meaning here; the `domain` term stops it spreading to a store that
+    // holds two.
     let mut rows = store.graph.execute(neo4rs::query(
         "MATCH (creator:Transaction)-[:ACTION|CONSEQUENCE*1..]->(:Created)<-[:TARGET|CONSUMES]-(ue), \
                (user:Transaction)-[:ACTION|CONSEQUENCE*1..]->(ue) \
-         WHERE creator.offset > user.offset \
+         WHERE creator.domain = user.domain AND creator.offset > user.offset \
          RETURN count(*) AS backward"
     )).await.unwrap();
     let backward: i64 = rows.next().await.unwrap().unwrap().get("backward").unwrap();
     assert_eq!(backward, 0);
+
+    // **The `domain` term above is vacuous unless every transaction carries one**:
+    // `null = null` is not true in Cypher, so a commit path that dropped the domain
+    // would pass the acyclicity check by comparing nothing.
+    let mut rows = store.graph.execute(neo4rs::query(
+        "MATCH (t:Transaction) WHERE t.domain IS NULL OR t.domain <> 'local' RETURN count(t) AS n"
+    )).await.unwrap();
+    let off_local: i64 = rows.next().await.unwrap().unwrap().get("n").unwrap();
+    assert_eq!(off_local, 0, "Layer 1 writes every transaction on the domain `local`");
 }
 
 // §11 #1 (real-store subset): draw a handful of generated well-formed transactions and

@@ -21,6 +21,10 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::StreamExt;
 use tonic::transport::Server;
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
 
 /// A sequencer with a mediator behind it.
@@ -121,13 +125,12 @@ async fn a_store_failure_stops_the_loop() {
     let stream = run::subscribe(&mut subscriber, "p1", &["alice".to_string()]).await.unwrap();
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let loop_handle = tokio::spawn(run::apply_stream(
-        stream,
+        vec![(dom(), stream)],
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
-        "mediator".to_string(),
+        run::default_route("mediator".to_string(), subscriber.clone()),
         vec![("counter".to_string(), COUNTER_WASM.into())],
-        subscriber.clone(),
         outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
@@ -277,14 +280,15 @@ where
             Delivery { message, cursor }
         }));
     let apply = tokio::spawn(run::apply_stream(
-        stream, store, "p1".to_string(), vec![PartyId("alice".into())],
-        "mediator".to_string(), components.clone(), responder, outcomes,
+        vec![(dom(), stream)], store, "p1".to_string(), vec![PartyId("alice".into())],
+        run::default_route("mediator".to_string(), responder), components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         vec!["alice".to_string()],
         altcanton_model::Topology::parse("alice=p1").unwrap(),
+        dom(),
         "mediator".to_string(),
         inner,
         components,
@@ -834,8 +838,9 @@ where
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let responder = client::connect(start_sequencer().await).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(60), run::apply_stream(
-        tokio_stream::iter(items), store, "p1".to_string(), vec![PartyId("alice".into())],
-        "mediator".to_string(), vec![("counter".to_string(), COUNTER_WASM.into())], responder, outcomes,
+        vec![(dom(), tokio_stream::iter(items))], store, "p1".to_string(), vec![PartyId("alice".into())],
+        run::default_route("mediator".to_string(), responder),
+        vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     )).await.expect("the loop must return once its stream ends")
 }
@@ -855,8 +860,8 @@ async fn a_delivery_with_nothing_addressed_here_writes_its_cursor() {
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![], "sig-0")), Ok(delivered(1, vec![], "sig-1"))])
         .await.unwrap();
-    assert_eq!(reader.applied_seq().await.unwrap(), 1);
-    assert_eq!(reader.last_signature().await.unwrap().as_deref(), Some("sig-1"));
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 1);
+    assert_eq!(reader.last_signature(&dom()).await.unwrap().as_deref(), Some("sig-1"));
 }
 
 /// The arm after the envelopes: a delivery addressed here that decodes as nothing.
@@ -866,8 +871,8 @@ async fn a_delivery_that_decodes_as_nothing_writes_its_cursor() {
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![Envelope::to(vec!["p1".into()], vec![0xff])], "sig-0"))])
         .await.unwrap();
-    assert_eq!(reader.applied_seq().await.unwrap(), 0);
-    assert_eq!(reader.last_signature().await.unwrap().as_deref(), Some("sig-0"));
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 0);
+    assert_eq!(reader.last_signature(&dom()).await.unwrap().as_deref(), Some("sig-0"));
 }
 
 /// The verdict's arm, through `apply_views`. The verdict is the last sequence, so
@@ -891,8 +896,8 @@ async fn an_applied_verdict_writes_its_cursor() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32, "{}", resp.reason);
-    assert_eq!(reader.applied_seq().await.unwrap(), resp.verdict_sequence as i64);
-    assert_eq!(reader.last_signature().await.unwrap(), Some(format!("sig-{}", resp.verdict_sequence)));
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), resp.verdict_sequence as i64);
+    assert_eq!(reader.last_signature(&dom()).await.unwrap(), Some(format!("sig-{}", resp.verdict_sequence)));
 }
 
 /// An error from any stream stops the loop with that error: the reader's own error
@@ -905,7 +910,7 @@ async fn an_error_from_the_stream_stops_the_loop_with_it() {
         Err(std::io::Error::other("the relay lied")), Ok(delivered(1, vec![], "sig-1"))])
         .await.unwrap_err();
     assert_eq!(err.to_string(), "the relay lied");
-    assert!(reader.applied_seq().await.unwrap() <= 0, "nothing after the error may apply");
+    assert!(reader.applied_seq(&dom()).await.unwrap() <= 0, "nothing after the error may apply");
 }
 
 /// A backlog four times the apply queue, as a resumed chain reader pages it (issue #161).
@@ -951,8 +956,9 @@ async fn apply_backlog(store: ParticipantStore, items: Vec<Result<Delivery, toni
     let responder = client::connect(start_sequencer().await).await.unwrap();
     let started = std::time::Instant::now();
     let returned = tokio::time::timeout(within, run::apply_stream(
-        tokio_stream::iter(items), store, "p1".to_string(), vec![PartyId("alice".into())],
-        "mediator".to_string(), vec![("counter".to_string(), COUNTER_WASM.into())], responder, outcomes,
+        vec![(dom(), tokio_stream::iter(items))], store, "p1".to_string(), vec![PartyId("alice".into())],
+        run::default_route("mediator".to_string(), responder),
+        vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
         queue_wait,
     )).await.expect("the loop must return within the test's bound");
     (returned, started.elapsed())
@@ -990,8 +996,8 @@ async fn a_backlog_with_cursors_waits_for_the_queue_and_applies_every_sequence()
     returned.unwrap();
     eprintln!("4096 deliveries applied in {took:?}");
     let last = 4 * run::QUEUE as i64 - 1;
-    assert_eq!(reader.applied_seq().await.unwrap(), last);
-    assert_eq!(reader.last_signature().await.unwrap(), Some(format!("sig-{last}")));
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), last);
+    assert_eq!(reader.last_signature(&dom()).await.unwrap(), Some(format!("sig-{last}")));
 }
 
 /// **The wait is bounded** (issue #161). A worker that hangs without failing would
@@ -1033,4 +1039,194 @@ async fn a_worker_that_fails_while_a_cursor_delivery_waits_stops_the_node_with_i
     release.await.unwrap();
     let err = returned.expect_err("a failed worker must stop the node");
     assert!(err.to_string().contains("sequence gap"), "unexpected error: {err}");
+}
+
+// ---- Piece 2a: one worker over several domains' streams ---------------------
+
+fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(d).unwrap() }
+
+type Items = tokio_stream::wrappers::ReceiverStream<Result<Delivery, tonic::Status>>;
+
+/// A stream of either shape, for a test that mixes a subscription with a channel.
+type Boxed = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<Delivery, tonic::Status>> + Send>>;
+
+/// Two domains' routes, each through its own in-memory sequencer's client, so a
+/// response on one never reaches the other.
+async fn two_routes() -> std::collections::BTreeMap<altcanton_model::DomainId,
+    run::Route<altcanton_proto::SequencerClient<tonic::transport::Channel>>>
+{
+    let a = client::connect(start_sequencer().await).await.unwrap();
+    let b = client::connect(start_sequencer().await).await.unwrap();
+    std::collections::BTreeMap::from([
+        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: a }),
+        (named("domain-b"), run::Route { mediator: "mediator-b".to_string(), orderer: b }),
+    ])
+}
+
+async fn wait_for_watermark(store: &ParticipantStore, domain: &altcanton_model::DomainId, seq: i64) {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while store.applied_seq(domain).await.unwrap() < seq {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await.expect("the watermark must reach its sequence");
+}
+
+/// **One worker applies both domains, each against its own watermark.** Both
+/// authorities number from 0 and their deliveries interleave. Before piece 2a
+/// the store's one watermark read domain B's sequence 0 as already applied once
+/// A's was, and B's sequence 2 after A's 1 as a gap that stops the node.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_domains_apply_through_one_worker() {
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
+    let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+    let streams: Vec<(altcanton_model::DomainId, Items)> = vec![
+        (named("domain-a"), tokio_stream::wrappers::ReceiverStream::new(a_rx)),
+        (named("domain-b"), tokio_stream::wrappers::ReceiverStream::new(b_rx)),
+    ];
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let apply = tokio::spawn(run::apply_stream(streams, store, "p1".to_string(),
+        vec![PartyId("alice".into())], two_routes().await,
+        vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
+
+    for seq in 0..3u64 {
+        b_tx.send(Ok(delivered(seq, vec![], &format!("sig-b{seq}")))).await.unwrap();
+        if seq < 2 { a_tx.send(Ok(delivered(seq, vec![], &format!("sig-a{seq}")))).await.unwrap(); }
+    }
+    wait_for_watermark(&reader, &named("domain-a"), 1).await;
+    wait_for_watermark(&reader, &named("domain-b"), 2).await;
+    assert_eq!(reader.last_signature(&named("domain-a")).await.unwrap().as_deref(), Some("sig-a1"));
+    assert_eq!(reader.last_signature(&named("domain-b")).await.unwrap().as_deref(), Some("sig-b2"));
+    assert!(!apply.is_finished(), "the node is still reading both domains");
+    drop((a_tx, b_tx));
+    tokio::time::timeout(std::time::Duration::from_secs(60), apply).await.unwrap().unwrap().unwrap();
+}
+
+/// **One domain's stream ending stops the node, though the other is still
+/// live.** Delivery is live-only, so a node that kept applying the other domain
+/// would fall silently behind the one it stopped hearing.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_domain_ending_stops_the_node() {
+    let (_container, store) = start_store().await;
+    let (a_tx, a_rx) = tokio::sync::mpsc::channel::<Result<Delivery, tonic::Status>>(16);
+    let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+    let streams: Vec<(altcanton_model::DomainId, Items)> = vec![
+        (named("domain-a"), tokio_stream::wrappers::ReceiverStream::new(a_rx)),
+        (named("domain-b"), tokio_stream::wrappers::ReceiverStream::new(b_rx)),
+    ];
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    drop(a_tx);
+    let returned = tokio::time::timeout(std::time::Duration::from_secs(60), run::apply_stream(streams, store,
+        "p1".to_string(), vec![PartyId("alice".into())], two_routes().await,
+        vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT)).await;
+    assert!(matches!(returned, Ok(Ok(()))), "domain A ended, so the loop returns: {returned:?}");
+    drop(b_tx);
+}
+
+/// A stream on a domain the routes do not name is refused before anything is
+/// read. Nothing would say where that domain's responses go, or whose verdicts
+/// to honour.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_on_a_domain_with_no_route_is_refused() {
+    let (_container, store) = start_store().await;
+    let (_tx, rx) = tokio::sync::mpsc::channel::<Result<Delivery, tonic::Status>>(1);
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let err = run::apply_stream(vec![(named("domain-c"), tokio_stream::wrappers::ReceiverStream::new(rx))],
+        store, "p1".to_string(), vec![], two_routes().await, vec![], outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT).await.unwrap_err();
+    assert!(err.to_string().contains("domain-c"), "{err}");
+}
+
+/// **A verdict is honoured only from the mediator of the domain that delivered
+/// it**, and that is a safety check, not a label (`run::Route`). The sender on
+/// the synchronizer's wire is whatever a submitter claims, so a forger on domain
+/// B can send a verdict under domain A's mediator name. Honoured, it would
+/// settle a request pending on B with a verdict B's mediator never reached.
+///
+/// The request is pending on B; the forged reject arrives on B under A's
+/// mediator name, then B's own mediator approves. Only the approve may count.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
+    use altcanton_proto::participant::submission_server::SubmissionServer;
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+
+    // Domain B is the real sequencer, and its mediator keeps the name the
+    // helpers here read; domain A is idle, and exists so that its mediator's
+    // name is a configured one.
+    let mut b = client::connect(addr.clone()).await.unwrap();
+    let b_stream = run::subscribe(&mut b, "p1", &["alice".to_string()]).await.unwrap()
+        .map(|item| item.map(Delivery::from));
+    let (_a_tx, a_rx) = tokio::sync::mpsc::channel::<Result<Delivery, tonic::Status>>(1);
+    let a_stream = tokio_stream::wrappers::ReceiverStream::new(a_rx);
+    let streams: Vec<(altcanton_model::DomainId, Boxed)> = vec![
+        (named("domain-a"), Box::pin(a_stream)),
+        (named("domain-b"), Box::pin(b_stream)),
+    ];
+    let routes = std::collections::BTreeMap::from([
+        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: b.clone() }),
+        (named("domain-b"), run::Route { mediator: "mediator".to_string(), orderer: b.clone() }),
+    ]);
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let submission_outcomes = outcomes.subscribe();
+    let _apply = tokio::spawn(run::apply_stream(streams, store, "p1".to_string(),
+        vec![PartyId("alice".into())], routes, components.clone(), outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
+    let svc = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(), vec!["alice".to_string()], Topology::parse("alice=p1").unwrap(),
+        named("domain-b"), "mediator".to_string(), reader.inner.clone(), components, b,
+        submission_outcomes);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let svc_addr = listener.local_addr().unwrap();
+    tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    let mut client = altcanton_proto::participant::submission_client::SubmissionClient::connect(
+        format!("http://{svc_addr}")).await.unwrap();
+
+    let mut submitted = tokio::spawn(async move {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            act_as: vec!["alice".into()],
+            seed: vec![12u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        }).await
+    });
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            response = next_confirmation_response(&mut inbox) => response,
+            ended = &mut submitted => panic!("the submission ended before it was answered: {ended:?}"),
+        }
+    }).await.expect("the participant answers its own request");
+    assert!(response.views.iter().all(|v| v.approve), "{:?}", response.views);
+
+    // The forgery: a reject carrying a reason, under domain A's mediator name, on B.
+    let forged = Verdict {
+        root_hash: response.root_hash,
+        approve: false,
+        reason: Some(altcanton_validation::ViewRejection::new(
+            altcanton_validation::ReasonCode::Timeout, "forged")),
+        counted: vec![],
+        reject_view_hash: None,
+    };
+    handle.submit("mediator-a".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&forged))]).await.unwrap();
+
+    // B's own mediator approves.
+    let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+    }).collect();
+    let honest = Verdict { root_hash: response.root_hash, approve: true, reason: None, counted,
+        reject_view_hash: None };
+    handle.submit("mediator".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&honest))]).await.unwrap();
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
+        .await.expect("the honest verdict settles it").unwrap().unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "only domain B's mediator settles a request pending on B: {}", resp.reason);
 }

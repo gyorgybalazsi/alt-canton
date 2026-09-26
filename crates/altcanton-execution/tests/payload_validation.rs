@@ -57,6 +57,15 @@ fn a_leaf_named_lock_is_rejected() {
     assert!(err.contains("_lock"), "{err}");
 }
 
+/// `domain` joined the reserved names with piece 2a. Every `Created` node carries
+/// the domain it was created on, and a payload field of that name would overwrite
+/// it, moving the contract to whatever domain the payload named.
+#[test]
+fn a_leaf_named_domain_is_rejected() {
+    let err = payload_from_wit(payload(vec![leaf("domain")])).unwrap_err();
+    assert!(err.contains("domain") && err.contains("reserved"), "{err}");
+}
+
 /// The rule holds for a choice argument too, though its keys land under an `arg.`
 /// prefix and cannot collide today. That prefix is one writer's detail rather than a
 /// guarantee, and an author should not have to know which payload makes a name legal.

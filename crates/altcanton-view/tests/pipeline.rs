@@ -5,6 +5,10 @@ use altcanton_validation::{Hash, ReasonCode};
 use altcanton_view::{apply_sequenced, apply_views, record_skipped, ApplyOutcome, ParticipantStore};
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 /// Captures the JSON a real subscriber writes, so a test can assert on the events
 /// under test rather than on a function call. `set_default` is thread-local, so
 /// each test's subscriber is its own and these tests still run in parallel.
@@ -130,17 +134,17 @@ async fn creates_then_archives_in_sequence() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     // seq 0: create c0 (alice signs) -> stored active
-    assert!(matches!(apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Applied));
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Applied));
     // seq 1: archive c0 -> applied, c0 now archived
-    assert!(matches!(apply_sequenced(&store, 1, &archive_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Applied));
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &archive_tx("c0", "alice"), &alice).await.unwrap(), ApplyOutcome::Applied));
     // seq 2: archive c0 again -> rejected (already archived): first-sequenced-wins.
     // The code, not just the variant: §7.2's set has four codes reachable from this
     // function and a matches!(Rejected(_)) cannot tell them apart.
-    match apply_sequenced(&store, 2, &archive_tx("c0", "alice"), &alice).await.unwrap() {
+    match apply_sequenced(&store, &dom(), 2, &archive_tx("c0", "alice"), &alice).await.unwrap() {
         ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::Consistency),
         other => panic!("expected a rejection, got {other:?}"),
     }
-    assert_eq!(store.applied_seq().await.unwrap(), 2);
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 2);
 }
 
 #[tokio::test]
@@ -148,7 +152,7 @@ async fn non_stakeholder_stores_nothing() {
     let (_c, store) = start().await;
     let bob = [PartyId("bob".into())];
     // alice's contract; bob hosts only bob -> witnesses nothing -> Skipped
-    assert!(matches!(apply_sequenced(&store, 0, &create_tx("c0", "alice"), &bob).await.unwrap(), ApplyOutcome::Skipped));
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &bob).await.unwrap(), ApplyOutcome::Skipped));
 }
 
 #[tokio::test]
@@ -158,7 +162,7 @@ async fn root_unauthorized_is_rejected() {
     // create signed by alice but submitted by bob; alice witnesses (signatory) -> root authz reject
     let mut tx = create_tx("c0", "alice");
     tx.submitters = vec![PartyId("bob".into())];
-    assert!(matches!(apply_sequenced(&store, 0, &tx, &alice).await.unwrap(), ApplyOutcome::Rejected(_)));
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &alice).await.unwrap(), ApplyOutcome::Rejected(_)));
 }
 
 /// The same rejection as above, asserting the code rather than the variant. §7.2's
@@ -170,7 +174,7 @@ async fn a_rejection_names_its_reason_code_and_not_a_free_string() {
     let alice = [PartyId("alice".into())];
     let mut tx = create_tx("c0", "alice");
     tx.submitters = vec![PartyId("bob".into())];
-    match apply_sequenced(&store, 0, &tx, &alice).await.unwrap() {
+    match apply_sequenced(&store, &dom(), 0, &tx, &alice).await.unwrap() {
         ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::RootAuthorization),
         other => panic!("expected a rejection, got {other:?}"),
     }
@@ -200,7 +204,7 @@ async fn divulged_targets_stored_without_edges() {
             })],
         })],
     };
-    assert!(matches!(apply_sequenced(&store, 0, &tx, &carol).await.unwrap(), ApplyOutcome::Applied));
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &carol).await.unwrap(), ApplyOutcome::Applied));
     // Both witnessed events stored, but no target/consumes edges (divulged, unheld).
     let mut n = store.inner.graph
         .execute(neo4rs::query("MATCH (x) WHERE x:Exercised OR x:Fetched RETURN count(x) AS c"))
@@ -248,7 +252,7 @@ async fn contract_created_and_consumed_in_one_transaction_is_archived() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     assert!(matches!(
-        apply_sequenced(&store, 0, &create_then_consume_tx("c1", "alice"), &alice).await.unwrap(),
+        apply_sequenced(&store, &dom(), 0, &create_then_consume_tx("c1", "alice"), &alice).await.unwrap(),
         ApplyOutcome::Applied
     ));
     assert_eq!(count_rel(&store, "CONSUMES").await, 1);
@@ -256,7 +260,7 @@ async fn contract_created_and_consumed_in_one_transaction_is_archived() {
 
     // The contract is gone, so consuming it again is rejected.
     assert!(matches!(
-        apply_sequenced(&store, 1, &archive_tx("c1", "alice"), &alice).await.unwrap(),
+        apply_sequenced(&store, &dom(), 1, &archive_tx("c1", "alice"), &alice).await.unwrap(),
         ApplyOutcome::Rejected(_)
     ));
 }
@@ -268,7 +272,7 @@ async fn contract_created_and_consumed_in_one_transaction_is_archived() {
 async fn stored_contract_reads_back_with_its_payload_intact() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"v" => 1i64});
@@ -303,8 +307,8 @@ async fn count_label(store: &ParticipantStore, label: &str) -> i64 {
 async fn each_applied_transaction_gets_its_own_node() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
-    apply_sequenced(&store, 1, &archive_tx("c0", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 1, &archive_tx("c0", "alice"), &alice).await.unwrap();
 
     assert_eq!(count_label(&store, "Transaction").await, 2);
     // One ACTION edge per transaction: each has a single witnessed root.
@@ -351,7 +355,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             })],
         })],
     };
-    assert!(matches!(apply_sequenced(&store, 0, &tx, &bob).await.unwrap(), ApplyOutcome::Applied));
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &bob).await.unwrap(), ApplyOutcome::Applied));
 
     // Bob stored the create and not the exercise above it.
     assert_eq!(count_label(&store, "Created").await, 1);
@@ -390,10 +394,10 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     let alice = [PartyId("alice".into())];
     // The literal list, not `RESERVED_CREATED` itself. Reading the constant would
     // make the test agree with any list, including a wrong one.
-    for key in ["offset", "contract_id", "template_module", "template_name", "tmp_offset",
-                "tmp_idx", "tmp_tx", "_lock"] {
+    for key in ["offset", "domain", "contract_id", "template_module", "template_name",
+                "tmp_offset", "tmp_idx", "tmp_tx", "_lock"] {
         let tx = create_with_payload("cx", "alice", fm!{key => 1i64});
-        let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+        let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
             "payload key `{key}` should reject, not error"
@@ -401,7 +405,7 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
         // The store advanced past it and stored nothing.
         assert_eq!(count_label(&store, "Created").await, 0);
         store.inner.graph
-            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 0"))
+            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq', domain:'default'}) SET c.value = 0"))
             .await.unwrap();
     }
 }
@@ -415,7 +419,7 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
 async fn an_exercise_argument_named_after_a_structural_property_is_rejected() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
     let tx = Transaction {
         seed: Seed::ZERO,
@@ -430,7 +434,7 @@ async fn an_exercise_argument_named_after_a_structural_property_is_rejected() {
             consequences: vec![],
         })],
     };
-    let outcome = apply_sequenced(&store, 1, &tx, &alice).await;
+    let outcome = apply_sequenced(&store, &dom(), 1, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
             "a reserved choice-argument name should reject, not error: {outcome:?}");
 }
@@ -444,7 +448,7 @@ async fn a_payload_field_named_choice_name_applies_and_reads_back() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("c0", "alice", fm!{"choice_name" => "Transfer", "v" => 1i64});
-    assert!(matches!(apply_sequenced(&store, 0, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
 
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"choice_name" => "Transfer", "v" => 1i64});
@@ -461,14 +465,14 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     for t in [i64::MAX, i64::MIN] {
         let tx = create_with_payload("cx", "alice",
             fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(t)});
-        let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+        let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
             "timestamp {t} should reject, not error: got {outcome:?}"
         );
         assert_eq!(count_label(&store, "Created").await, 0);
         store.inner.graph
-            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 0"))
+            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq', domain:'default'}) SET c.value = 0"))
             .await.unwrap();
     }
 }
@@ -481,7 +485,7 @@ async fn a_representable_timestamp_still_applies() {
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("cx", "alice",
         fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
-    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
     assert_eq!(count_label(&store, "Created").await, 1);
 }
@@ -496,7 +500,7 @@ async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
     use altcanton_model::fieldmap::Scalar;
     let nested = Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
-    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
 }
 
@@ -508,7 +512,7 @@ async fn an_empty_field_name_is_rejected_by_the_view_too() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("cx", "alice", fm!{"" => 1i64});
-    match apply_sequenced(&store, 0, &tx, &alice).await {
+    match apply_sequenced(&store, &dom(), 0, &tx, &alice).await {
         Ok(ApplyOutcome::Rejected(r)) => assert_eq!(r.code, ReasonCode::Payload),
         other => panic!("expected a rejection, got {other:?}"),
     }
@@ -524,7 +528,7 @@ async fn a_flat_list_still_applies() {
     use altcanton_model::fieldmap::Scalar;
     let flat = Scalar::List(vec![Scalar::Str("x".into()), Scalar::Str("y".into())]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => flat});
-    let outcome = apply_sequenced(&store, 0, &tx, &alice).await;
+    let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
     assert_eq!(count_label(&store, "Created").await, 1);
 }
@@ -537,10 +541,10 @@ async fn a_contract_id_this_store_already_holds_is_rejected() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     assert!(matches!(
-        apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap(),
+        apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap(),
         ApplyOutcome::Applied
     ));
-    match apply_sequenced(&store, 1, &create_tx("c0", "alice"), &alice).await.unwrap() {
+    match apply_sequenced(&store, &dom(), 1, &create_tx("c0", "alice"), &alice).await.unwrap() {
         ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::DuplicateContract),
         other => panic!("expected a rejection, got {other:?}"),
     }
@@ -554,7 +558,7 @@ async fn a_contract_id_this_store_already_holds_is_rejected() {
 async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
     // Captured, because the apply loop reports every `StoreError` under one label,
     // `store error`. An operator who reads only that label goes to Neo4j for a
@@ -562,10 +566,10 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     let buffer = Buffer::new();
     let err = {
         let _default = tracing::subscriber::set_default(buffer.subscriber());
-        apply_sequenced(&store, 5, &create_tx("c5", "alice"), &alice).await.unwrap_err()
+        apply_sequenced(&store, &dom(), 5, &create_tx("c5", "alice"), &alice).await.unwrap_err()
     };
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
-    assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0, "the watermark must not move");
 
     let gap = buffer.with_message("sequence gap: this store applied nothing for these sequences and cannot recover them");
     assert_eq!(gap.len(), 1, "the one fatal path that does not name itself is unreadable");
@@ -586,7 +590,7 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
         // guard held across the await below would still be entered while the runtime
         // polls other tasks on this thread, and their events would be attributed to
         // alice. `submission.rs` documents the same rule.
-        apply_sequenced(&store, 9, &create_tx("c9", "alice"), &alice)
+        apply_sequenced(&store, &dom(), 9, &create_tx("c9", "alice"), &alice)
             .instrument(tracing::error_span!("participant", node = "alice-node"))
             .await
             .unwrap_err();
@@ -607,7 +611,7 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
         use tracing::Instrument as _;
         let _default =
             tracing::subscriber::set_default(scoped.subscriber_for("altcanton_view=debug"));
-        apply_sequenced(&store, 11, &create_tx("c11", "alice"), &alice)
+        apply_sequenced(&store, &dom(), 11, &create_tx("c11", "alice"), &alice)
             .instrument(tracing::error_span!("participant", node = "alice-node"))
             .await
             .unwrap_err();
@@ -637,20 +641,20 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
 async fn recording_a_skip_cannot_jump_the_watermark_over_a_gap() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &alice).await.unwrap();
-    assert_eq!(store.applied_seq().await.unwrap(), 0);
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
 
-    let err = record_skipped(&store, 7, None).await.unwrap_err();
+    let err = record_skipped(&store, &dom(), 7, None).await.unwrap_err();
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
-    assert_eq!(store.applied_seq().await.unwrap(), 0, "the watermark must not move");
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0, "the watermark must not move");
 
     // The next one in order still works, which is what the apply loop needs.
-    record_skipped(&store, 1, None).await.unwrap();
-    assert_eq!(store.applied_seq().await.unwrap(), 1);
+    record_skipped(&store, &dom(), 1, None).await.unwrap();
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
 
     // And replaying one already accounted for is a no-op rather than a rewind.
-    record_skipped(&store, 0, None).await.unwrap();
-    assert_eq!(store.applied_seq().await.unwrap(), 1, "the watermark must not go backwards");
+    record_skipped(&store, &dom(), 0, None).await.unwrap();
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1, "the watermark must not go backwards");
 }
 
 /// A participant that subscribes to a running network starts part-way through.
@@ -660,10 +664,10 @@ async fn a_fresh_store_may_start_part_way_through_the_stream() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     assert!(matches!(
-        apply_sequenced(&store, 7, &create_tx("c7", "alice"), &alice).await.unwrap(),
+        apply_sequenced(&store, &dom(), 7, &create_tx("c7", "alice"), &alice).await.unwrap(),
         ApplyOutcome::Applied
     ));
-    assert_eq!(store.applied_seq().await.unwrap(), 7);
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 7);
 }
 
 /// Four gates can reject a transaction and the apply loop reports only that one
@@ -685,7 +689,7 @@ async fn a_rejection_names_the_gate_that_fired() {
     let buffer = Buffer::new();
     let outcome = {
         let _default = tracing::subscriber::set_default(buffer.subscriber());
-        apply_sequenced(&store, 0, &tx, &alice).await.unwrap()
+        apply_sequenced(&store, &dom(), 0, &tx, &alice).await.unwrap()
     };
     assert!(matches!(outcome, ApplyOutcome::Rejected(_)));
 
@@ -704,12 +708,12 @@ async fn a_rejection_names_the_gate_that_fired() {
     };
 
     // consistency: archive a contract this store has already seen archived.
-    apply_sequenced(&store, 1, &create_tx("c1", "alice"), &alice).await.unwrap();
-    apply_sequenced(&store, 2, &archive_tx("c1", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 1, &create_tx("c1", "alice"), &alice).await.unwrap();
+    apply_sequenced(&store, &dom(), 2, &archive_tx("c1", "alice"), &alice).await.unwrap();
     let consistency = Buffer::new();
     {
         let _d = tracing::subscriber::set_default(consistency.subscriber());
-        apply_sequenced(&store, 3, &archive_tx("c1", "alice"), &alice).await.unwrap();
+        apply_sequenced(&store, &dom(), 3, &archive_tx("c1", "alice"), &alice).await.unwrap();
     }
     assert_eq!(gate_of(&consistency), "consistency");
 
@@ -721,7 +725,7 @@ async fn a_rejection_names_the_gate_that_fired() {
         if let Action::Create(c) = &mut tx.roots[0] {
             c.arguments = fm! {"contract_id" => "stolen"};
         }
-        apply_sequenced(&store, 4, &tx, &alice).await.unwrap();
+        apply_sequenced(&store, &dom(), 4, &tx, &alice).await.unwrap();
     }
     assert_eq!(gate_of(&payload), "payload");
 
@@ -729,7 +733,7 @@ async fn a_rejection_names_the_gate_that_fired() {
     let duplicate = Buffer::new();
     {
         let _d = tracing::subscriber::set_default(duplicate.subscriber());
-        apply_sequenced(&store, 5, &create_tx("c1", "alice"), &alice).await.unwrap();
+        apply_sequenced(&store, &dom(), 5, &create_tx("c1", "alice"), &alice).await.unwrap();
     }
     assert_eq!(gate_of(&duplicate), "duplicate_contract");
 }
@@ -741,7 +745,7 @@ async fn a_rejection_names_the_gate_that_fired() {
 async fn apply_views_writes_the_root_hash_and_no_seed() {
     let (_c, store) = start().await;
     let root = Hash([7u8; 32]);
-    let out = apply_views(&store, 0, root, &[p("alice")], vec![a_create_action("c0")], 0, None)
+    let out = apply_views(&store, &dom(), 0, root, &[p("alice")], vec![a_create_action("c0")], 0, None)
         .await
         .unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
@@ -764,7 +768,7 @@ async fn apply_views_writes_the_root_hash_and_no_seed() {
 #[tokio::test]
 async fn a_partly_applied_transaction_reports_how_many_views_went() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, 0, Hash([1u8; 32]), &[p("alice")],
+    let out = apply_views(&store, &dom(), 0, Hash([1u8; 32]), &[p("alice")],
         vec![a_create_action("kept")], 2, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
@@ -777,11 +781,11 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
 #[tokio::test]
 async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, 0, Hash([2u8; 32]), &[p("alice")], vec![], 3, None).await.unwrap();
+    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), &[p("alice")], vec![], 3, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
     assert_eq!(count_label(&store, "Created").await, 0);
     assert_eq!(count_label(&store, "Transaction").await, 0);
-    assert_eq!(store.applied_seq().await.unwrap(), 0);
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
 }
 
 /// `apply_sequenced` keeps today's node shape. The pilot kept that entry point
@@ -790,7 +794,7 @@ async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() 
 #[tokio::test]
 async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
     let (_c, store) = start().await;
-    apply_sequenced(&store, 0, &create_tx("c0", "alice"), &[p("alice")]).await.unwrap();
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &[p("alice")]).await.unwrap();
     let mut rows = store
         .inner
         .graph
@@ -808,28 +812,28 @@ async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
 /// the watermark. Each path through `apply_views` that moves the watermark gets a
 /// test of its own below, because each writes it at a different line.
 async fn cursor(store: &ParticipantStore) -> Option<String> {
-    store.last_signature().await.unwrap()
+    store.last_signature(&dom()).await.unwrap()
 }
 
 #[tokio::test]
 async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
     let (_c, store) = start().await;
     assert_eq!(cursor(&store).await, None, "a fresh store holds no cursor");
-    let out = apply_views(&store, 0, Hash([3u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+    let out = apply_views(&store, &dom(), 0, Hash([3u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
         Some("sig-0")).await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
-    assert_eq!(store.applied_seq().await.unwrap(), 0);
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
     // The same write with no cursor removes the one before it, which ordered another sequence.
-    apply_views(&store, 1, Hash([8u8; 32]), &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
-    assert_eq!(store.applied_seq().await.unwrap(), 1);
+    apply_views(&store, &dom(), 1, Hash([8u8; 32]), &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(cursor(&store).await, None);
 }
 
 #[tokio::test]
 async fn a_view_with_nothing_left_to_apply_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, 0, Hash([4u8; 32]), &[p("alice")], vec![], 2, Some("sig-0")).await.unwrap();
+    apply_views(&store, &dom(), 0, Hash([4u8; 32]), &[p("alice")], vec![], 2, Some("sig-0")).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
 }
 
@@ -840,7 +844,7 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
     if let Action::Create(c) = &mut action {
         c.arguments = fm! {"contract_id" => "stolen"};
     }
-    let out = apply_views(&store, 0, Hash([5u8; 32]), &[p("alice")], vec![action], 0, Some("sig-0"))
+    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), &[p("alice")], vec![action], 0, Some("sig-0"))
         .await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::Payload), "got {out:?}");
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
@@ -851,9 +855,9 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
 #[tokio::test]
 async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, 0, Hash([6u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"))
+    apply_views(&store, &dom(), 0, Hash([6u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"))
         .await.unwrap();
-    let out = apply_views(&store, 1, Hash([7u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+    let out = apply_views(&store, &dom(), 1, Hash([7u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
         Some("sig-1")).await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::DuplicateContract),
         "got {out:?}");
@@ -866,11 +870,97 @@ async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
 #[tokio::test]
 async fn a_skip_writes_its_cursor_and_a_passed_sequence_writes_none() {
     let (_c, store) = start().await;
-    record_skipped(&store, 0, Some("sig-0")).await.unwrap();
+    record_skipped(&store, &dom(), 0, Some("sig-0")).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
-    record_skipped(&store, 0, Some("sig-late")).await.unwrap();
+    record_skipped(&store, &dom(), 0, Some("sig-late")).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"), "a passed sequence writes nothing");
-    record_skipped(&store, 1, None).await.unwrap();
-    assert_eq!(store.applied_seq().await.unwrap(), 1);
+    record_skipped(&store, &dom(), 1, None).await.unwrap();
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(cursor(&store).await, None);
+}
+
+// ---- Piece 2a: one store, several ordering authorities ----------------------
+
+fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(d).unwrap() }
+
+/// Every ordering authority numbers its sequences from 0, so a participant
+/// reading two meets the same integer on both at once. Before piece 2a the
+/// store's `tx_offset_unique` constraint refused the second `Transaction` node
+/// inside the apply transaction, a store error that stops the node.
+#[tokio::test]
+async fn sequence_zero_applies_on_two_domains() {
+    let (_c, store) = start().await;
+    let (a, b) = (named("domain-a"), named("domain-b"));
+    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), &[p("alice")], vec![a_create_action("ca")], 0, None)
+        .await.unwrap();
+    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), &[p("alice")], vec![a_create_action("cb")], 0, None)
+        .await.unwrap();
+    assert_eq!((on_a, on_b), (ApplyOutcome::Applied, ApplyOutcome::Applied));
+    let mut rows = store.inner.graph
+        .execute(neo4rs::query("MATCH (t:Transaction {offset:0}) RETURN t.domain AS d ORDER BY d"))
+        .await.unwrap();
+    let mut domains = Vec::new();
+    while let Some(r) = rows.next().await.unwrap() { domains.push(r.get::<String>("d").unwrap()); }
+    assert_eq!(domains, vec!["domain-a", "domain-b"]);
+}
+
+/// A gap is a fault of one authority's delivery, and the other authority's
+/// watermark does not move with it. Before piece 2a both shared one counter,
+/// so B's sequence 0 would have read as already applied once A had applied it.
+#[tokio::test]
+async fn a_gap_on_one_domain_leaves_the_other_applying() {
+    let (_c, store) = start().await;
+    let (a, b) = (named("domain-a"), named("domain-b"));
+    record_skipped(&store, &a, 0, None).await.unwrap();
+    record_skipped(&store, &a, 1, None).await.unwrap();
+    record_skipped(&store, &b, 0, None).await.unwrap();
+    let gap = record_skipped(&store, &a, 3, None).await.unwrap_err();
+    assert!(format!("{gap:?}").contains("domain-a"), "the gap names its domain: {gap:?}");
+    record_skipped(&store, &b, 1, None).await.unwrap();
+    assert_eq!(store.applied_seq(&a).await.unwrap(), 1);
+    assert_eq!(store.applied_seq(&b).await.unwrap(), 1);
+}
+
+/// Two different cursors, so a read that ignored the domain would return the
+/// other domain's rather than an equal one.
+#[tokio::test]
+async fn each_domain_keeps_its_own_cursor() {
+    let (_c, store) = start().await;
+    let (a, b) = (named("domain-a"), named("domain-b"));
+    record_skipped(&store, &a, 0, Some("sig-a0")).await.unwrap();
+    record_skipped(&store, &b, 0, Some("sig-b0")).await.unwrap();
+    record_skipped(&store, &b, 1, Some("sig-b1")).await.unwrap();
+    assert_eq!(store.last_signature(&a).await.unwrap().as_deref(), Some("sig-a0"));
+    assert_eq!(store.last_signature(&b).await.unwrap().as_deref(), Some("sig-b1"));
+    assert_eq!(store.applied_seq(&named("domain-c")).await.unwrap(), -1, "an unread domain applied nothing");
+}
+
+/// The domain check reads where a contract was created, and this is where it
+/// is written and read back. **Not `default` and not `local`**, so a read that
+/// dropped the property and a write that fell back to either name cannot agree.
+#[tokio::test]
+async fn a_create_records_the_domain_that_ordered_it() {
+    use altcanton_validation::LedgerStore;
+    let (_c, store) = start().await;
+    apply_views(&store, &named("domain-b"), 0, Hash([9u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+        None).await.unwrap();
+    let info = store.snapshot_for(&[ContractId("c0".into())]).await.unwrap()
+        .contract_info(&ContractId("c0".into())).unwrap();
+    assert_eq!(info.domain, Some(named("domain-b")));
+    let absent = store.snapshot_for(&[ContractId("nope".into())]).await.unwrap()
+        .contract_info(&ContractId("nope".into())).unwrap();
+    assert_eq!(absent.domain, None, "an unknown contract has no domain");
+}
+
+/// A store written before piece 2a holds one watermark with no domain. Nothing
+/// can say which authority it counted, so the store is refused rather than
+/// guessed at.
+#[tokio::test]
+async fn bootstrap_refuses_a_store_written_before_per_domain_watermarks() {
+    let (_c, store) = start().await;
+    store.inner.graph
+        .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 4"))
+        .await.unwrap();
+    let err = store.bootstrap().await.unwrap_err();
+    assert!(format!("{err:?}").contains("fresh database"), "{err:?}");
 }

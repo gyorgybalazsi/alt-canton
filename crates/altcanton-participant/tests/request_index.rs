@@ -11,6 +11,10 @@ use altcanton_view::ParticipantStore;
 use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
 use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
@@ -36,7 +40,7 @@ async fn commit_a_create(store: &ParticipantStore, cid: &str) {
             arguments: fm! {"amount" => 7i64},
         })],
     };
-    altcanton_view::apply_sequenced(store, 0, &tx, &[p("alice")]).await.unwrap();
+    altcanton_view::apply_sequenced(store, &dom(), 0, &tx, &[p("alice")]).await.unwrap();
 }
 
 fn an_exercise_on(target: &str) -> Transaction {

@@ -124,9 +124,9 @@ impl LedgerStore for ContractIndex {
     fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
         Ok(match self.0.get(id) {
             Some(c) => ContractInfo { status: ContractStatus::Unknown,
-                signatories: c.signatories.clone(), observers: c.observers.clone() },
+                signatories: c.signatories.clone(), observers: c.observers.clone(), domain: None },
             None => ContractInfo { status: ContractStatus::Unknown,
-                signatories: vec![], observers: vec![] },
+                signatories: vec![], observers: vec![], domain: None },
         })
     }
 }

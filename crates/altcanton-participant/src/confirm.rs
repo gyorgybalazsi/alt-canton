@@ -19,10 +19,11 @@
 
 use altcanton_execution::conformance::check_view_conformance;
 use altcanton_execution::interp::Interpreter;
-use altcanton_model::PartyId;
+use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
 use altcanton_validation::{check_envelope_consistency, check_inclusion, check_seeds_and_ids,
-    check_top_grounding, check_view_conflict, check_view_consistency, check_view_informees,
+    check_top_grounding, check_view_conflict, check_view_consistency, check_view_domain,
+    check_view_informees,
     check_view_root_authorization, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
     View, ViewEnvelope, ViewRejection};
 use altcanton_model::transaction::Action;
@@ -34,8 +35,11 @@ pub struct ViewVerdict {
     pub outcome: Result<(), ViewRejection>,
 }
 
+/// `domain` is the domain that delivered `env`. Piece 2a's domain check reads
+/// it, beside check 4.
 pub fn validate_envelope(
     env: &ViewEnvelope,
+    domain: &DomainId,
     interp: &Interpreter,
     hosted: &BTreeSet<PartyId>,
     locks: &LockRegistry,
@@ -75,7 +79,7 @@ pub fn validate_envelope(
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
-            interp, store)?;
+            domain, interp, store)?;
         push_view_verdicts(&top.view, &mut out);
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
@@ -168,7 +172,8 @@ pub fn validate_envelope(
     Ok(out)
 }
 
-/// Checks 2, 3, 4 and 5 over one top view and everything below it. Each of them
+/// Checks 2, 3, 4 and 5, and piece 2a's domain check, over one top view and
+/// everything below it. Each of them
 /// already covers the whole subtree, so each runs once and its answer belongs to
 /// every view in that subtree. Check 7 does not recurse and runs in the caller's
 /// walk; checks 6 and 8 run there too, check 6 last and only for a passing top.
@@ -176,6 +181,7 @@ fn whole_subtree_checks(
     v: &View,
     is_root: bool,
     env: &ViewEnvelope,
+    domain: &DomainId,
     interp: &Interpreter,
     store: &dyn LedgerStore,
 ) -> Result<Result<(), ViewRejection>, StoreError> {
@@ -201,6 +207,11 @@ fn whole_subtree_checks(
     // often answer from a view's own declared inputs and never reach the store.
     // `a_store_that_fails_from_the_first_lookup_stops_the_node` pins it.
     if let Err(r) = check_view_consistency(&subtree, store)? { return Ok(Err(r)); }
+    // Piece 2a. Every held contract the subtree targets sits on the delivering
+    // domain. After check 4, so a consuming replay keeps its `consistency`
+    // answer, and this check's own case — a replay holding only fetches and
+    // non-consuming exercises, which check 4 passes — gets `wrong_domain`.
+    if let Err(r) = check_view_domain(&subtree, store, domain)? { return Ok(Err(r)); }
     // 5. Authorization, at a root view only. §9 makes this the base case and
     //    check 6 the inductive one, so a non-root view skips it.
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {

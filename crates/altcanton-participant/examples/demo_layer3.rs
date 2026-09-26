@@ -68,7 +68,7 @@ use altcanton_proto::{codec, SequencerServer};
 use altcanton_store::Neo4jStore;
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{RelayService, SequencerHandle, SequencerService};
-use altcanton_view::{ApplyOutcome, ParticipantStore};
+use altcanton_view::ParticipantStore;
 use altcanton_contract::Template as _;
 use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
 use solana_keypair::Keypair;
@@ -684,12 +684,13 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     orderer: O,
-    outcomes: tokio::sync::broadcast::Receiver<(altcanton_validation::Hash, u64, ApplyOutcome)>,
+    outcomes: tokio::sync::broadcast::Receiver<run::ReportedOutcome>,
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let svc =
-        SubmissionService::new(id, parties, party_map, mediator, store, components, orderer, outcomes);
+    let domain = altcanton_model::DomainId::default_domain();
+    let svc = SubmissionService::new(
+        id, parties, party_map, domain, mediator, store, components, orderer, outcomes);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SubmissionServer::new(svc))
@@ -704,14 +705,14 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 /// a real node cannot, which is why the loop reports rather than waits.
 async fn wait_for(store: &ParticipantStore, name: &str, target: i64) -> Result<(), BoxError> {
     for _ in 0..100 {
-        if store.applied_seq().await? >= target {
+        if store.applied_seq(&altcanton_model::DomainId::default_domain()).await? >= target {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Err(format!(
         "{name} stopped at seq {} instead of {target}; see the log above for why",
-        store.applied_seq().await?
+        store.applied_seq(&altcanton_model::DomainId::default_domain()).await?
     )
     .into())
 }
@@ -754,7 +755,7 @@ async fn describe(
     println!("  consequence edges: {tree}");
     let txs = count(store, "MATCH (t:Transaction) RETURN count(t) AS c").await?;
     println!("  transactions witnessed: {txs} of 5");
-    println!("  applied through seq {}", store.applied_seq().await?);
+    println!("  applied through seq {}", store.applied_seq(&altcanton_model::DomainId::default_domain()).await?);
     Ok(())
 }
 
@@ -957,24 +958,22 @@ where
     // holding no component would reject everything it is sent.
     let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
     let _alice_loop = tokio::spawn(run::apply_stream(
-        alice_stream,
+        vec![(altcanton_model::DomainId::default_domain(), alice_stream)],
         ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
         map.parties_of("alice-node", 0).into_iter().collect(),
-        MEDIATOR.to_string(),
+        run::default_route(MEDIATOR.to_string(), alice_orderer.clone()),
         components.clone(),
-        alice_orderer.clone(),
         alice_outcomes,
         fetch_timeout,
     ));
     let _bob_loop = tokio::spawn(run::apply_stream(
-        bob_stream,
+        vec![(altcanton_model::DomainId::default_domain(), bob_stream)],
         ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
         map.parties_of("bob-node", 0).into_iter().collect(),
-        MEDIATOR.to_string(),
+        run::default_route(MEDIATOR.to_string(), bob_orderer.clone()),
         components.clone(),
-        bob_orderer.clone(),
         bob_outcomes,
         fetch_timeout,
     ));

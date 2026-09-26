@@ -42,6 +42,10 @@ use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, Reaso
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 /// Anchored to the manifest rather than the working directory, as `confirm.rs`
 /// is and for the same reason: a bare relative path breaks when the binary
 /// runs straight from `target/debug/deps/`.
@@ -244,7 +248,7 @@ fn a_plain_informee_sends_no_entry_for_that_view() {
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("bob-node", &env, &interp(), &hosted(&["bob"]), &sound_store())
+        .on_envelope("bob-node", &dom(), &env, &interp(), &hosted(&["bob"]), &sound_store())
         .unwrap()
         .expect("bob confirms top 1, so there is an answer");
 
@@ -280,7 +284,7 @@ fn a_confirming_participant_answers_approve_and_reject_per_view() {
     let env = envelope(&views, &["alice", "bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("both-node", &env, &interp(), &hosted(&["alice", "bob"]), &sound_store())
+        .on_envelope("both-node", &dom(), &env, &interp(), &hosted(&["alice", "bob"]), &sound_store())
         .unwrap()
         .expect("it confirms every view here");
 
@@ -308,7 +312,7 @@ fn a_confirming_participant_holding_no_valid_view_rejects() {
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("bob-node", &env, &interp(), &hosted(&["bob"]), &sound_store())
+        .on_envelope("bob-node", &dom(), &env, &interp(), &hosted(&["bob"]), &sound_store())
         .unwrap()
         .expect("he confirms two views, so he has a vote to cast");
 
@@ -331,7 +335,7 @@ fn a_participant_that_confirms_nothing_and_holds_no_valid_view_sends_nothing() {
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("bob-node", &env, &interp(), &hosted(&["bob"]), &sound_store())
+        .on_envelope("bob-node", &dom(), &env, &interp(), &hosted(&["bob"]), &sound_store())
         .unwrap();
 
     assert!(answer.is_none(), "he confirms no view here, so he has nothing to reject with");
@@ -346,7 +350,7 @@ fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict() {
 
     let first = envelope(&two_top_views(), &["alice", "bob"]);
     state
-        .on_envelope("both-node", &first, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("both-node", &dom(), &first, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("the first request is answered");
 
@@ -355,7 +359,7 @@ fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict() {
     let second = envelope(&one_top_views("a#0", "bob", 12), &["alice", "bob"]);
     assert_ne!(second.root_hash, first.root_hash, "otherwise this is the duplicate path");
     let answer = state
-        .on_envelope("both-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("both-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("alice confirms it, so there is an answer");
 
@@ -386,14 +390,14 @@ fn a_contract_locked_only_by_a_rejected_view_is_free_for_a_second_request() {
     corrupt(&mut views, 1);
     let first = envelope(&views, &["alice", "bob"]);
     state
-        .on_envelope("both-node", &first, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("both-node", &dom(), &first, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("the first request is answered");
 
     let second = envelope(&one_top_views("b#0", "alice", 13), &["alice", "bob"]);
     assert_ne!(second.root_hash, first.root_hash);
     let answer = state
-        .on_envelope("both-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("both-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("bob confirms it");
 
@@ -417,17 +421,17 @@ fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() {
     let env = envelope(&two_top_views(), &["alice", "bob"]);
 
     state
-        .on_envelope("both-node", &env, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("both-node", &dom(), &env, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("the first request is answered");
-    let passed_before = state.pending(&env.root_hash)
+    let passed_before = state.pending(&dom(), &env.root_hash)
         .expect("the first request recorded a pending entry")
         .passed
         .len();
     assert_eq!(passed_before, 2, "both tops passed, so both are held for the verdict");
 
     let answer = state
-        .on_envelope("both-node", &env, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("both-node", &dom(), &env, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("the duplicate is refused, per view");
     assert!(answer.views.iter().all(|v| !v.approve));
@@ -438,7 +442,7 @@ fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() {
     );
 
     // The one that matters: the live entry is untouched.
-    let after = state.pending(&env.root_hash).expect("the first request's entry survives");
+    let after = state.pending(&dom(), &env.root_hash).expect("the first request's entry survives");
     assert_eq!(after.passed.len(), passed_before,
         "the duplicate must not overwrite the first request's passed subtrees");
 }
@@ -455,7 +459,7 @@ fn answered(views: &[View], who: &[&str]) -> (ApplyState, ViewEnvelope) {
     let env = envelope(views, who);
     let mut state = ApplyState::new();
     state
-        .on_envelope("node", &env, &interp(), &hosted(who), &sound_store())
+        .on_envelope("node", &dom(), &env, &interp(), &hosted(who), &sound_store())
         .unwrap()
         .expect("every fixture below hosts a confirming party, so there is an answer");
     (state, env)
@@ -471,7 +475,7 @@ fn answered(views: &[View], who: &[&str]) -> (ApplyState, ViewEnvelope) {
 /// reads as a passing audit rather than as a broken test.
 fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
     state
-        .pending(root)
+        .pending(&dom(), root)
         .expect("phase one recorded this root")
         .confirming_by_view
         .iter()
@@ -511,12 +515,12 @@ fn a_verdict_omitting_this_participants_own_answer_is_detected() {
     let (mut state, env) = answered(&views, &["alice", "bob"]);
     // Both polarities are present in what this participant sent: top 0's two
     // views approved and top 1's two did not.
-    let sent = &state.pending(&env.root_hash).expect("recorded").sent;
+    let sent = &state.pending(&dom(), &env.root_hash).expect("recorded").sent;
     assert!(sent.iter().any(|e| e.approve) && sent.iter().any(|e| !e.approve),
         "the fixture must carry both answers, or an altered one cannot be told from a dropped field");
 
     let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
-    let settled = state.on_verdict(&verdict).expect("this root was pending");
+    let settled = state.on_verdict(&dom(), &verdict).expect("this root was pending");
 
     assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence),
         "the verdict carries an answer this participant did not give");
@@ -531,7 +535,7 @@ fn a_verdict_that_approves_while_a_counted_entry_rejects_is_rejected() {
     counted[0].approve = false;
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, counted))
         .expect("this root was pending");
 
     assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence));
@@ -563,7 +567,7 @@ fn a_verdict_omitting_a_confirming_party_of_a_held_view_is_rejected() {
     counted.push(CountedResponse { view_hash: alices, party: p("mallory"), approve: true });
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, counted))
         .expect("this root was pending");
 
     assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::VerdictEvidence));
@@ -578,7 +582,7 @@ fn a_verdict_that_agrees_with_its_evidence_applies() {
     let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
     let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
 
-    let settled = state.on_verdict(&verdict).expect("this root was pending");
+    let settled = state.on_verdict(&dom(), &verdict).expect("this root was pending");
 
     assert!(settled.rejected.is_none(), "the audit passes: {:?}",
         settled.rejected.as_ref().map(|r| r.code));
@@ -603,7 +607,7 @@ fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() {
     // rejecting entry comes first in what this participant sends.
     corrupt(&mut views, 0);
     let (mut state, env) = answered(&views, &["alice", "bob"]);
-    let sent = state.pending(&env.root_hash).expect("recorded").sent.clone();
+    let sent = state.pending(&dom(), &env.root_hash).expect("recorded").sent.clone();
     assert!(!sent[0].approve && sent[3].approve,
         "the fixture must reject before it approves, or the truncation is not the one §10 makes");
 
@@ -621,7 +625,7 @@ fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() {
         reject_view_hash: None,
     };
 
-    let settled = state.on_verdict(&verdict).expect("this root was pending");
+    let settled = state.on_verdict(&dom(), &verdict).expect("this root was pending");
 
     assert_eq!(settled.rejected.as_ref().map(|r| r.code), Some(ReasonCode::ContractId),
         "the verdict's own reason reaches the caller, and the audit does not overwrite it");
@@ -641,13 +645,13 @@ fn a_fabricated_approve_for_a_view_this_participant_does_not_hold_is_undetectabl
     let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
     let mut counted = honest_counted(&state, &env.root_hash);
     let fabricated = Hash([0xab; 32]);
-    assert!(!state.pending(&env.root_hash).expect("recorded")
+    assert!(!state.pending(&dom(), &env.root_hash).expect("recorded")
         .confirming_by_view.contains_key(&fabricated),
         "the fabricated hash must name no view this participant holds");
     counted.push(CountedResponse { view_hash: fabricated, party: p("carol"), approve: true });
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, counted))
         .expect("this root was pending");
 
     assert!(settled.rejected.is_none(), "undetectable here: {:?}",
@@ -666,12 +670,12 @@ fn a_verdict_for_an_unknown_root_settles_nothing() {
     let unknown = Hash([0x77; 32]);
     assert_ne!(unknown, env.root_hash);
 
-    let settled = state.on_verdict(&approve_verdict(unknown, Vec::new()));
+    let settled = state.on_verdict(&dom(), &approve_verdict(unknown, Vec::new()));
 
     assert!(settled.is_none(), "there is nothing to settle");
     // The one that matters: the live entry is untouched, so the verdict that
     // does name it still finds its subtrees.
-    assert_eq!(state.pending(&env.root_hash).expect("still pending").passed.len(), 2);
+    assert_eq!(state.pending(&dom(), &env.root_hash).expect("still pending").passed.len(), 2);
 }
 
 /// **§15's second criterion.** A conflicting pair of transactions produces one
@@ -709,9 +713,9 @@ fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
     // `a#0`; the second finds it held.
     let mut answers = Vec::new();
     for state in [&mut first_node, &mut second_node] {
-        let w = state.on_envelope("node", &winner, &interp(), &hosts, &store)
+        let w = state.on_envelope("node", &dom(), &winner, &interp(), &hosts, &store)
             .unwrap().expect("it confirms the first request");
-        let l = state.on_envelope("node", &loser, &interp(), &hosts, &store)
+        let l = state.on_envelope("node", &dom(), &loser, &interp(), &hosts, &store)
             .unwrap().expect("it answers the second too, rejecting");
         assert!(w.views.iter().all(|v| v.approve), "the first request passes: {:?}",
             w.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
@@ -742,8 +746,8 @@ fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
 
     let mut settled = Vec::new();
     for state in [&mut first_node, &mut second_node] {
-        let w = state.on_verdict(&approve).expect("both nodes answered the first request");
-        let l = state.on_verdict(&reject).expect("and the second");
+        let w = state.on_verdict(&dom(), &approve).expect("both nodes answered the first request");
+        let l = state.on_verdict(&dom(), &reject).expect("and the second");
         settled.push((w, l));
     }
 
@@ -782,7 +786,7 @@ fn a_view_the_verdict_omits_is_dropped_and_the_rest_applies() {
     // defect, and not the one this test is about.
     let (mut state, env) = answered(&views, &["alice"]);
     let all = honest_counted(&state, &env.root_hash);
-    let pending = state.pending(&env.root_hash).expect("recorded");
+    let pending = state.pending(&dom(), &env.root_hash).expect("recorded");
     let answered_views: BTreeSet<Hash> = pending.sent.iter().map(|e| e.view_hash).collect();
     let dropped = pending.confirming_by_view.keys()
         .find(|h| !answered_views.contains(h)).copied()
@@ -795,7 +799,7 @@ fn a_view_the_verdict_omits_is_dropped_and_the_rest_applies() {
     // for a transaction that was never narrowed.
     assert!(counted.len() < all.len(), "the fixture must omit at least one entry");
 
-    let settled = state.on_verdict(&approve_verdict(env.root_hash, counted))
+    let settled = state.on_verdict(&dom(), &approve_verdict(env.root_hash, counted))
         .expect("this root was pending");
 
     assert!(settled.rejected.is_none(),
@@ -841,7 +845,7 @@ fn a_verdict_dropping_every_entry_for_an_answered_view_is_rejected() {
         .map(altcanton_validation::hash::view_hash)
         .collect();
     {
-        let pending = state.pending(&env.root_hash).expect("phase one recorded this root");
+        let pending = state.pending(&dom(), &env.root_hash).expect("phase one recorded this root");
         // **Both guards, and neither is decoration.** Without the first, check 3
         // never reads a dropped view and the rejection below would come from
         // somewhere else. Without the second, the fixture would not be the
@@ -858,7 +862,7 @@ fn a_verdict_dropping_every_entry_for_an_answered_view_is_rejected() {
         .collect();
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, counted))
         .expect("this root was pending");
 
     let r = settled.rejected.as_ref().expect("a dropped own answer is evidence of a tampered verdict");
@@ -910,11 +914,11 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
     let mut state = ApplyState::new();
     let env = envelope(&views, &["alice"]);
     let answer = state
-        .on_envelope("skewed-node", &env, &interp(), &hosted(&["carol"]), &store)
+        .on_envelope("skewed-node", &dom(), &env, &interp(), &hosted(&["carol"]), &store)
         .unwrap();
     assert!(answer.is_none(),
         "it confirms no view here, so §11 gives it nothing to say: {answer:?}");
-    assert!(state.pending(&env.root_hash).is_some(),
+    assert!(state.pending(&dom(), &env.root_hash).is_some(),
         "it still records a Pending, which is what waits for a verdict");
 
     // **The lock, read through its effect.** `ApplyState` keeps its registry
@@ -929,7 +933,7 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
     // rather than from check 8 reading the registry.
     let mut clean = ApplyState::new();
     let free = clean
-        .on_envelope("clean-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("clean-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(free.views.iter().all(|v| v.approve),
@@ -937,7 +941,7 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
         free.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
 
     let blocked = state
-        .on_envelope("skewed-node", &second, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("skewed-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(blocked.views.iter().any(|v|
@@ -963,9 +967,9 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
     // **The fix, on the same fixture.** The notice broadcasts beside those
     // addressed verdicts, so this node drops the entry and frees a#0.
     let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
-    assert!(state.on_settlement_notice(&notice),
+    assert!(state.on_settlement_notice(&dom(), &notice),
         "the notice must find the entry it is for, or it released nothing");
-    assert!(state.pending(&env.root_hash).is_none(), "and the entry is gone");
+    assert!(state.pending(&dom(), &env.root_hash).is_none(), "and the entry is gone");
 
     // **A third root, not `second` again.** A refused envelope still records its
     // own root as pending — `locks.take` runs with an empty contract list when
@@ -974,7 +978,7 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
     let third = envelope(&one_top_views("a#0", "bob", 13), &["alice", "bob"]);
     assert_ne!(third.root_hash, second.root_hash);
     let freed = state
-        .on_envelope("skewed-node", &third, &interp(), &hosted(&["alice", "bob"]), &store)
+        .on_envelope("skewed-node", &dom(), &third, &interp(), &hosted(&["alice", "bob"]), &store)
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(freed.views.iter().all(|v| v.approve),
@@ -1024,7 +1028,7 @@ fn a_notice_after_its_verdict_changes_nothing() {
     let (mut state, env) = answered(&views, &["alice", "bob"]);
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
         .expect("this root was pending");
     assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
     // Without this the assertion below would hold for a verdict that applied
@@ -1032,13 +1036,13 @@ fn a_notice_after_its_verdict_changes_nothing() {
     assert!(!settled.subtrees.is_empty(), "the verdict applied this transaction");
 
     let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
-    assert!(!state.on_settlement_notice(&notice),
+    assert!(!state.on_settlement_notice(&dom(), &notice),
         "the verdict already took this root, so the notice reports no release");
-    assert!(state.pending(&env.root_hash).is_none(), "and there is nothing left to take");
+    assert!(state.pending(&dom(), &env.root_hash).is_none(), "and there is nothing left to take");
 
     // And a second verdict for the same root finds nothing either, which is
     // what says the notice did not resurrect the entry.
-    assert!(state.on_verdict(&approve_verdict(env.root_hash, vec![])).is_none(),
+    assert!(state.on_verdict(&dom(), &approve_verdict(env.root_hash, vec![])).is_none(),
         "the root is settled once, whichever message got there first");
 }
 
@@ -1057,7 +1061,7 @@ fn a_top_the_verdict_drops_leaves_its_create_named_as_tolerated() {
 
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .on_envelope("alice-node", &dom(), &env, &token_interp(), &who, &FakeStore::new())
         .unwrap()
         .expect("alice confirms the transfer view");
     assert_eq!(answer.views.len(), 1,
@@ -1075,7 +1079,7 @@ fn a_top_the_verdict_drops_leaves_its_create_named_as_tolerated() {
     assert!(counted.len() < all.len(), "the fixture must omit at least one entry");
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, counted))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, counted))
         .expect("this root was pending");
 
     assert!(settled.rejected.is_none(),
@@ -1103,12 +1107,12 @@ fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
     let env = envelope_for(&views, &token_submitters(), &who);
     let mut state = ApplyState::new();
     state
-        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .on_envelope("alice-node", &dom(), &env, &token_interp(), &who, &FakeStore::new())
         .unwrap()
         .expect("alice confirms the transfer view");
 
     let settled = state
-        .on_verdict(&Verdict {
+        .on_verdict(&dom(), &Verdict {
             root_hash: env.root_hash,
             approve: false,
             reason: Some(ViewRejection::new(ReasonCode::Conflict, "the network rejected it")),
@@ -1140,19 +1144,107 @@ fn a_top_this_node_dropped_leaves_its_create_named_as_tolerated() {
     let env = envelope_for(&views, &token_submitters(), &who);
     let mut state = ApplyState::new();
     state
-        .on_envelope("alice-node", &env, &token_interp(), &who, &FakeStore::new())
+        .on_envelope("alice-node", &dom(), &env, &token_interp(), &who, &FakeStore::new())
         .unwrap()
         .expect("alice confirms the transfer view");
-    let pending = state.pending(&env.root_hash).expect("phase one recorded this root");
+    let pending = state.pending(&dom(), &env.root_hash).expect("phase one recorded this root");
     assert_eq!(pending.passed.len(), 1, "root 0 failed check 7, so only the transfer passed");
     assert_eq!(pending.dropped.len(), 1, "and root 0's effects are kept for phase two");
 
     let settled = state
-        .on_verdict(&approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
+        .on_verdict(&dom(), &approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash)))
         .expect("this root was pending");
 
     assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
     assert!(!settled.subtrees.is_empty(), "the transfer applies");
     assert_eq!(settled.tolerated, vec![minted],
         "the transfer consumes a contract the locally dropped top created");
+}
+
+// ---- Piece 2a: one worker, several domains ----------------------------------
+
+fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(d).unwrap() }
+
+/// **Each domain has its own mediator, and a root hash names no domain.** A
+/// verdict delivered on another domain — its mediator settling a copy of this
+/// request replayed there — must not settle the request pending here, or this
+/// node would apply or drop it on a verdict its own mediator never reached.
+#[test]
+fn a_verdict_delivered_on_another_domain_does_not_settle_a_request_pending_here() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let verdict = approve_verdict(env.root_hash, honest_counted(&state, &env.root_hash));
+
+    assert!(state.on_verdict(&named("domain-b"), &verdict).is_none(),
+        "another domain's verdict names no request pending on that domain");
+    assert!(state.pending(&dom(), &env.root_hash).is_some(), "the request pending here is untouched");
+
+    let settled = state.on_verdict(&dom(), &verdict).expect("its own domain's verdict settles it");
+    assert!(settled.rejected.is_none());
+    assert_eq!(settled.subtrees.len(), 2);
+}
+
+/// The same for a settlement notice, which releases locks: another domain's
+/// notice must leave this domain's entry and its locks in place.
+///
+/// **The lock is read through its effect**, as
+/// `a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for`
+/// reads it: a later request consuming a#0 draws `conflict` while it is held.
+#[test]
+fn a_settlement_notice_from_another_domain_releases_nothing_here() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
+    assert!(!state.on_settlement_notice(&named("domain-b"), &notice));
+    assert!(state.pending(&dom(), &env.root_hash).is_some());
+
+    let second = envelope(&one_top_views("a#0", "bob", 12), &["alice", "bob"]);
+    let blocked = state
+        .on_envelope("node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &sound_store())
+        .unwrap()
+        .expect("alice confirms it, so there is an answer");
+    assert!(blocked.views.iter().any(|v|
+        v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::Conflict)),
+        "a#0 is still locked by the request pending here: {:?}",
+        blocked.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+
+    assert!(state.on_settlement_notice(&dom(), &notice), "its own domain's notice releases it");
+}
+
+/// **A root in flight on one domain is refused on another, before validation.**
+/// No honest request is ordered twice, so the second copy is a replay. The
+/// refusal records nothing for the second domain, so its mediator's verdict
+/// later finds no entry to settle.
+#[test]
+fn a_root_in_flight_on_one_domain_is_refused_on_another() {
+    let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
+    let answer = state
+        .on_envelope("node", &named("domain-b"), &env, &interp(), &hosted(&["alice", "bob"]),
+            &sound_store())
+        .unwrap()
+        .expect("the copy is refused, per view");
+    assert!(answer.views.iter().all(|v|
+        !v.approve && v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::DuplicateRequest)));
+    assert!(state.pending(&named("domain-b"), &env.root_hash).is_none());
+    assert!(state.pending(&dom(), &env.root_hash).is_some());
+}
+
+/// **The recipient's domain check, end to end through phase one.** The store
+/// holds both inputs on the default domain, and the request arrives on another.
+/// Every view this node confirms is refused as `wrong_domain`, and nothing is
+/// held for the verdict.
+#[test]
+fn a_request_naming_a_contract_held_on_another_domain_is_refused() {
+    let env = envelope(&two_top_views(), &["alice", "bob"]);
+    let mut state = ApplyState::new();
+    let answer = state
+        .on_envelope("node", &named("domain-b"), &env, &interp(), &hosted(&["alice", "bob"]),
+            &sound_store())
+        .unwrap()
+        .expect("it confirms views, so it answers");
+    assert!(!answer.views.is_empty());
+    assert!(answer.views.iter().all(|v|
+        !v.approve && v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::WrongDomain)),
+        "every view is refused for its domain: {:?}",
+        answer.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
+    let pending = state.pending(&named("domain-b"), &env.root_hash).expect("phase one recorded it");
+    assert!(pending.passed.is_empty(), "no top passed, so nothing is held for the verdict");
 }

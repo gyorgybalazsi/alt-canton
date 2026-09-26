@@ -17,8 +17,7 @@ use altcanton_participant::run;
 use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::Envelope;
 use altcanton_sync::RelayService;
-use altcanton_validation::Hash;
-use altcanton_view::{ApplyOutcome, ParticipantStore};
+use altcanton_view::ParticipantStore;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::collections::BTreeMap;
@@ -29,6 +28,10 @@ use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
 use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
 use tokio::sync::broadcast;
 use tonic::transport::Server;
+
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
 
 /// **`Net` cannot hold one `ChainConfig`.** That type holds exactly one `keypair`, and
 /// `reader::read` refuses a config whose `members` entry for `id` is not that keypair's key. Each
@@ -46,7 +49,7 @@ struct Net {
     stores: BTreeMap<String, ParticipantStore>,
     /// Each node's bolt URI, so a fresh handle can be connected per apply loop.
     uris: BTreeMap<String, String>,
-    outcomes: BTreeMap<String, broadcast::Sender<(Hash, u64, ApplyOutcome)>>,
+    outcomes: BTreeMap<String, broadcast::Sender<run::ReportedOutcome>>,
     /// Held so the containers outlive the test.
     _containers: Vec<ContainerAsync<Neo4jImage>>,
     dir: PathBuf,
@@ -79,7 +82,7 @@ impl Net {
         ParticipantStore::connect(id, &self.uris[id], "neo4j", "password").await.unwrap()
     }
 
-    fn outcomes(&self, id: &str) -> broadcast::Sender<(Hash, u64, ApplyOutcome)> {
+    fn outcomes(&self, id: &str) -> broadcast::Sender<run::ReportedOutcome> {
         self.outcomes[id].clone()
     }
 
@@ -109,8 +112,9 @@ impl Net {
         let outcomes = self.outcomes(id);
         let id = id.to_string();
         tokio::spawn(async move {
-            match run::apply_stream(stream, store, id, vec![], "mediator".to_string(), vec![],
-                orderer, outcomes, Duration::from_secs(30)).await
+            match run::apply_stream(vec![(dom(), stream)],
+                store, id, vec![], run::default_route("mediator".to_string(), orderer), vec![],
+                outcomes, Duration::from_secs(30)).await
             {
                 Ok(()) => "the apply loop ended cleanly".to_string(),
                 Err(e) => e.to_string(),
@@ -191,10 +195,10 @@ async fn wait_for_watermark(
     loop {
         if loop_handle.is_finished() {
             let why = loop_handle.await.unwrap();
-            let applied = store.applied_seq().await.unwrap();
+            let applied = store.applied_seq(&dom()).await.unwrap();
             panic!("the apply loop stopped at watermark {applied}, wanted {target}: {why}");
         }
-        let applied = store.applied_seq().await.unwrap();
+        let applied = store.applied_seq(&dom()).await.unwrap();
         if applied >= target { return; }
         assert!(started.elapsed() < Duration::from_secs(180),
             "watermark stuck at {applied}, wanted {target}");
@@ -237,8 +241,8 @@ async fn a_participant_resumes_past_one_history_page() {
     //    lags by one fails later in a way that reads exactly like a paging bug.
     bob.abort();
     let _ = bob.await;
-    let stopped_at = net.store("bob").applied_seq().await.unwrap();
-    let resumed_from = net.store("bob").last_signature().await.unwrap()
+    let stopped_at = net.store("bob").applied_seq(&dom()).await.unwrap();
+    let resumed_from = net.store("bob").last_signature(&dom()).await.unwrap()
         .expect("an applied order writes its signature beside the watermark");
     assert_eq!(net.counter_next().await, stopped_at as u64 + 1,
         "bob must be level with the counter before the backlog starts");

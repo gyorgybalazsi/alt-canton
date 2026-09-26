@@ -18,7 +18,7 @@
 use crate::store::ParticipantStore;
 use altcanton_store::commit::{scalar_to_bolt, RESERVED_CREATED};
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
 use altcanton_validation::{
     check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, ReasonCode,
@@ -136,11 +136,12 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
 
 pub async fn apply_sequenced(
     store: &ParticipantStore,
+    domain: &DomainId,
     seq: u64,
     tx: &Transaction,
     parties: &[PartyId],
 ) -> Result<ApplyOutcome, StoreError> {
-    if let Position::AlreadyPassed = check_watermark(store, seq).await? {
+    if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
     }
 
@@ -156,7 +157,7 @@ pub async fn apply_sequenced(
     }
     if witnessed.is_empty() {
         tracing::debug!(node = %store.node, seq, "skipped: not witnessed");
-        set_applied(store, seq, None).await?; // record progress even for no-op
+        set_applied(store, domain, seq, None).await?; // record progress even for no-op
         return Ok(ApplyOutcome::Skipped);
     }
     tracing::debug!(node = %store.node, seq, witnessed = witnessed.len(), "projected");
@@ -168,7 +169,7 @@ pub async fn apply_sequenced(
     // restates the other's level.
     if let Err(r) = check_root_authorization(tx) {
         tracing::debug!(node = %store.node, seq, gate = "root_authorization", reason = %r, "rejecting");
-        set_applied(store, seq, None).await?;
+        set_applied(store, domain, seq, None).await?;
         return Ok(ApplyOutcome::Rejected(
             ViewRejection::new(ReasonCode::RootAuthorization, format!("{}", r))));
     }
@@ -178,13 +179,13 @@ pub async fn apply_sequenced(
     // the compiler accepts the wrong one silently.
     if let Err(r) = check_consistency_tolerant(tx, &snapshot)? {
         tracing::debug!(node = %store.node, seq, gate = "consistency", reason = %r, "rejecting");
-        set_applied(store, seq, None).await?;
+        set_applied(store, domain, seq, None).await?;
         return Ok(ApplyOutcome::Rejected(
             ViewRejection::new(ReasonCode::Consistency, format!("{}", r))));
     }
     if let Err(r) = check_payloads(tx, &witnessed) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
-        set_applied(store, seq, None).await?;
+        set_applied(store, domain, seq, None).await?;
         return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
     }
     // Contract ids arrive from the wire as arbitrary strings, and nothing
@@ -197,14 +198,14 @@ pub async fn apply_sequenced(
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
             let reason = format!("contract {} already exists in this store", cid.0);
             tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
-            set_applied(store, seq, None).await?;
+            set_applied(store, domain, seq, None).await?;
             return Ok(ApplyOutcome::Rejected(
                 ViewRejection::new(ReasonCode::DuplicateContract, reason)));
         }
     }
 
     // Apply: materialize the witnessed sub-DAG.
-    write_projection(store, seq, tx, &witnessed, &snapshot, None, None).await?;
+    write_projection(store, domain, seq, tx, &witnessed, &snapshot, None, None).await?;
     Ok(ApplyOutcome::Applied)
 }
 
@@ -256,8 +257,10 @@ pub async fn snapshot_for_subtrees(
 /// `cursor` is the chain signature that ordered `seq`, or `None` off the chain.
 /// Every path that moves the watermark writes it beside the watermark, in the
 /// same statement, so a restart resumes reading exactly where applying stopped.
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_views(
     store: &ParticipantStore,
+    domain: &DomainId,
     seq: u64,
     root_hash: altcanton_validation::Hash,
     submitters: &[PartyId],
@@ -265,7 +268,7 @@ pub async fn apply_views(
     discarded: usize,
     cursor: Option<&str>,
 ) -> Result<ApplyOutcome, StoreError> {
-    if let Position::AlreadyPassed = check_watermark(store, seq).await? {
+    if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
     }
     let outcome = if discarded == 0 {
@@ -274,7 +277,7 @@ pub async fn apply_views(
         ApplyOutcome::PartiallyApplied { discarded }
     };
     if subtrees.is_empty() {
-        set_applied(store, seq, cursor).await?;
+        set_applied(store, domain, seq, cursor).await?;
         return Ok(outcome);
     }
 
@@ -291,7 +294,7 @@ pub async fn apply_views(
 
     if let Err(r) = check_payloads(&tx, &witnessed) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
-        set_applied(store, seq, cursor).await?;
+        set_applied(store, domain, seq, cursor).await?;
         return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
     }
     // An id this store already holds would violate the uniqueness constraint
@@ -303,7 +306,7 @@ pub async fn apply_views(
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
             let reason = format!("contract {} already exists in this store", cid.0);
             tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
-            set_applied(store, seq, cursor).await?;
+            set_applied(store, domain, seq, cursor).await?;
             return Ok(ApplyOutcome::Rejected(ViewRejection::new(
                 ReasonCode::DuplicateContract,
                 reason,
@@ -311,7 +314,7 @@ pub async fn apply_views(
         }
     }
 
-    write_projection(store, seq, &tx, &witnessed, &snapshot, Some(root_hash), cursor).await?;
+    write_projection(store, domain, seq, &tx, &witnessed, &snapshot, Some(root_hash), cursor).await?;
     Ok(outcome)
 }
 
@@ -330,10 +333,10 @@ enum Position {
 /// restarting against a persisted store could jump it forward over sequences it
 /// never saw, if the first message after resubscribing happened not to decode.
 /// The gap check below exists to stop exactly that.
-async fn check_watermark(store: &ParticipantStore, seq: u64) -> Result<Position, StoreError> {
-    let applied = store.applied_seq().await?;
+async fn check_watermark(store: &ParticipantStore, domain: &DomainId, seq: u64) -> Result<Position, StoreError> {
+    let applied = store.applied_seq(domain).await?;
     if (seq as i64) <= applied {
-        tracing::debug!(node = %store.node, seq, applied, "skipped: below the watermark");
+        tracing::debug!(node = %store.node, %domain, seq, applied, "skipped: below the watermark");
         return Ok(Position::AlreadyPassed);
     }
     // A gap means this participant missed messages it can never get back:
@@ -353,6 +356,7 @@ async fn check_watermark(store: &ParticipantStore, seq: u64) -> Result<Position,
         // would then arrive anonymous into a demo running two participants.
         tracing::error!(
             node = %store.node,
+            %domain,
             seq,
             applied,
             missing_from = applied + 1,
@@ -360,7 +364,7 @@ async fn check_watermark(store: &ParticipantStore, seq: u64) -> Result<Position,
             "sequence gap: this store applied nothing for these sequences and cannot recover them"
         );
         return Err(StoreError::Backend(format!(
-            "sequence gap: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
+            "sequence gap on domain {domain}: applied through {applied}, next delivered is {seq}; {}..={} were never delivered and cannot be recovered",
             applied + 1,
             seq as i64 - 1,
         )));
@@ -386,10 +390,10 @@ async fn check_watermark(store: &ParticipantStore, seq: u64) -> Result<Position,
 ///
 /// `cursor` is written beside the watermark, as `apply_views` writes it. A
 /// sequence already passed writes neither.
-pub async fn record_skipped(store: &ParticipantStore, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
-    match check_watermark(store, seq).await? {
+pub async fn record_skipped(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
+    match check_watermark(store, domain, seq).await? {
         Position::AlreadyPassed => Ok(()),
-        Position::Next => set_applied(store, seq, cursor).await,
+        Position::Next => set_applied(store, domain, seq, cursor).await,
     }
 }
 
@@ -399,12 +403,12 @@ pub async fn record_skipped(store: &ParticipantStore, seq: u64, cursor: Option<&
 /// **The cursor is written in the same statement, and `None` removes it.** It
 /// names the chain transaction that ordered the sequence the watermark covers,
 /// so a cursor left behind by an earlier write would name another sequence.
-async fn set_applied(store: &ParticipantStore, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
+async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
     store
         .inner
         .graph
-        .run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $v, c.last_signature = $sig")
-            .param("v", seq as i64 + 1).param("sig", cursor))
+        .run(query("MERGE (c:Counter {name:'applied_seq', domain:$d}) SET c.value = $v, c.last_signature = $sig")
+            .param("d", domain.as_str()).param("v", seq as i64 + 1).param("sig", cursor))
         .await
         .map_err(|e| StoreError::Backend(e.to_string()))
 }
@@ -417,8 +421,10 @@ async fn set_applied(store: &ParticipantStore, seq: u64, cursor: Option<&str>) -
 /// path could only write a lie there. `None` is today's shape, and
 /// `apply_sequenced` is its only caller — a test-only entry point the pilot
 /// kept on 2026-09-06.
+#[allow(clippy::too_many_arguments)]
 async fn write_projection(
     store: &ParticipantStore,
+    domain: &DomainId,
     seq: u64,
     tx: &Transaction,
     witnessed: &BTreeSet<usize>,
@@ -446,13 +452,15 @@ async fn write_projection(
         .collect();
     // 1. the participant's own node for this transaction. It groups this
     //    participant's slice and nothing more: the events below are only the
-    //    witnessed ones. `offset` is the global sequence, which identifies the
-    //    transaction in this store.
+    //    witnessed ones. `offset` is the sequence the delivering domain gave
+    //    it, so `(domain, offset)` identifies the transaction in this store: two
+    //    domains number from 0 alike.
     match root_hash {
         Some(h) => {
             txn.run(query(
-                "CREATE (t:Transaction {offset:$s, root_hash:$rh, tmp_offset:$s, tmp_tx:true})",
+                "CREATE (t:Transaction {domain:$d, offset:$s, root_hash:$rh, tmp_offset:$s, tmp_tx:true})",
             )
+            .param("d", domain.as_str())
             .param("s", s)
             .param("rh", h.0.to_vec()))
             .await
@@ -460,8 +468,9 @@ async fn write_projection(
         }
         None => {
             txn.run(query(
-                "CREATE (t:Transaction {offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})",
+                "CREATE (t:Transaction {domain:$d, offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})",
             )
+            .param("d", domain.as_str())
             .param("s", s)
             .param("seed", tx.seed.0.to_vec()))
             .await
@@ -475,8 +484,9 @@ async fn write_projection(
             Action::Create(c) => {
                 txn.run(query(
                     "CREATE (n:Created {contract_id:$cid, template_module:$module, template_name:$name, \
-                     offset:$s, tmp_offset:$s, tmp_idx:$i})"
+                     domain:$d, offset:$s, tmp_offset:$s, tmp_idx:$i})"
                 ).param("cid", c.contract_id.0.clone())
+                 .param("d", domain.as_str())
                  .param("module", c.code_ref.module.clone())
                  .param("name", c.code_ref.name.clone())
                  .param("s", s).param("i", n.index as i64)).await
@@ -540,8 +550,8 @@ async fn write_projection(
     // 5. strip transient markers, set watermark (next expected sequence)
     txn.run(query("MATCH (n {tmp_offset:$s}) REMOVE n.tmp_offset, n.tmp_idx, n.tmp_tx").param("s", s)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;
-    txn.run(query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = $next, c.last_signature = $sig")
-        .param("next", s + 1).param("sig", cursor)).await
+    txn.run(query("MERGE (c:Counter {name:'applied_seq', domain:$d}) SET c.value = $next, c.last_signature = $sig")
+        .param("d", domain.as_str()).param("next", s + 1).param("sig", cursor)).await
         .map_err(|e| StoreError::Backend(e.to_string()))?;
     Ok(())
     }.await;
