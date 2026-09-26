@@ -263,8 +263,16 @@ pilot's:
 
 **Theory §2 needs a correction either way.** Its first sentence is false for this revision. Its
 sources include the Daml 1.18.1 docs (`docs/theory/ledger-model-foundations.md:6`), which predate
-this revision by years. I have not read when Canton removed its causality tracking, so the correction should say "not present at
-`c548c9b`" rather than date a removal.
+this revision by years. **What Canton's vector clocks were, read 2026-09-26 from the release tags.** Tags v2.3.0 to
+v2.6.0 carry them, and v2.7.0 does not (`git ls-tree` for `GlobalCausalOrderer` and
+`MultiDomainCausalityStore`). The feature sat behind `enableCausalityTracking`, **default `false`**
+(`LocalParticipantConfig.scala:710` at v2.3.0). `VectorClock` held, for one party, "the most
+recent timestamp on each domain that `partyId` has causally observed" (`CausalityMessage.scala:104-111`).
+A `CausalityMessage` carried that clock "along with a transfer-in response" (`:23-30`), and
+`GlobalCausalOrderer` held back each event "waiting for their causal dependencies to get
+published" (`GlobalCausalOrderer.scala:34`). **So they ordered each party's published event stream
+across domains. They were not a validation check**, and nothing in them refused a transaction.
+Why Canton dropped them is unread.
 
 ---
 
@@ -312,5 +320,5 @@ not adopted without the pilot weighing it**, per §2 of the 3d design.
 - **The conflict detector**, which defines "free" on the target.
 - **The ledger API's consumer of incomplete reassignments.**
 - **`SynchronizerRank`'s ordering and `MapsUtil.intersectValues`**, which were outside the checkout.
-- **Canton's history.** When causality tracking left Canton, and why, is unread.
+- **Why Canton dropped causality tracking** between v2.6.0 and v2.7.0 is unread.
 - **Reassignment of contract keys**, which this repository does not have.
