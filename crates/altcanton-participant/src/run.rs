@@ -517,7 +517,22 @@ where
                         tracing::error!(parent: &node, node = %node_id, %domain, error = %e,
                             "subscription failed");
                     })?;
-                    let delivery = (domain, msg.into());
+                    let delivery: (DomainId, Delivery) = (domain, msg.into());
+                    // **A message stamped with another domain stops the node**, per the
+                    // Solana ordering design's decision 3: every fault stops it. It means
+                    // this stream was pointed at the wrong synchronizer, and applying
+                    // its sequences would move this domain's watermark with another's
+                    // numbers. **This has teeth on the gRPC path only**: the chain
+                    // reader stamps its own configured domain, and there the counter's
+                    // derivation from the relay key is the real guard.
+                    if delivery.1.message.domain != delivery.0.as_str() {
+                        tracing::error!(parent: &node, node = %node_id, domain = %delivery.0,
+                            stamped = %delivery.1.message.domain, seq = delivery.1.message.sequence,
+                            "a message from another domain");
+                        return Err(format!(
+                            "the stream for domain {} delivered a message stamped with domain {:?}",
+                            delivery.0, delivery.1.message.domain).into());
+                    }
                     // **A cursor means this delivery can wait** (issue #161). The
                     // chain reader resumes from finalized history, and nothing
                     // upstream of it drops a slow consumer, so the wait reaches its

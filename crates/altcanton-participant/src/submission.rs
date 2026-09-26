@@ -59,7 +59,8 @@ pub async fn wait_for_outcome(
 
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::neo4j::Neo4jReader;
-use altcanton_model::{CodeRef, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
+use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
     submission_server::Submission, Arguments, Command as ProtoCommand, Outcome,
     SubmitCommandsRequest, SubmitCommandsResponse,
@@ -152,8 +153,8 @@ pub fn validate_request(
 /// §7.3. The response names which verdict settled this request and where that
 /// verdict landed in the order, beside the sequence the request itself was
 /// given. A client can pair either.
-fn response_of(sequence: u64, root_hash: Hash, verdict_sequence: u64, outcome: ApplyOutcome)
-    -> SubmitCommandsResponse
+fn response_of(domain: &DomainId, sequence: u64, root_hash: Hash, verdict_sequence: u64,
+    outcome: ApplyOutcome) -> SubmitCommandsResponse
 {
     let (o, reason) = match outcome {
         ApplyOutcome::Applied => (Outcome::Applied, String::new()),
@@ -167,24 +168,97 @@ fn response_of(sequence: u64, root_hash: Hash, verdict_sequence: u64, outcome: A
         reason,
         root_hash: root_hash.0.to_vec(),
         verdict_sequence,
+        domain: domain.as_str().to_string(),
     }
+}
+
+/// One domain this node submits on: the orderer its requests go through, the
+/// mediator its informee trees are addressed to, and the party map it resolves
+/// recipients through (piece 2a). **The map is per domain**, because a party may
+/// be hosted by different participants on two domains.
+#[derive(Clone)]
+pub struct SubmitRoute<O> {
+    pub orderer: O,
+    pub mediator: String,
+    pub party_map: altcanton_model::Topology,
+}
+
+/// The routes of a node that submits on one domain.
+pub fn one_route<O>(domain: DomainId, party_map: altcanton_model::Topology, mediator: String,
+    orderer: O) -> BTreeMap<DomainId, SubmitRoute<O>>
+{
+    BTreeMap::from([(domain, SubmitRoute { orderer, mediator, party_map })])
+}
+
+/// A client's named domain, read before anything runs. A name this node does
+/// not order on is the client's error, so it costs no interpretation.
+pub fn named_domain<O>(named: Option<String>, routes: &BTreeMap<DomainId, SubmitRoute<O>>)
+    -> Result<Option<DomainId>, Status>
+{
+    let Some(raw) = named else { return Ok(None) };
+    let domain = DomainId::new(&raw)
+        .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
+    if !routes.contains_key(&domain) {
+        return Err(Status::invalid_argument(format!(
+            "this participant does not order on domain {domain}")));
+    }
+    Ok(Some(domain))
+}
+
+/// Piece 2a's routing rule. **Every input's domain must agree, and that domain
+/// is the route.** A named domain must equal it. With no inputs, the named
+/// domain is the route, or the only configured one. **Anything else is refused
+/// before ordering**, so a client's error never costs an order.
+///
+/// A request that reads a contract on A and orders on B would be refused by
+/// every participant holding that contract, under `wrong_domain`. Refusing it
+/// here tells the client why, at no cost.
+pub fn route_of<O>(
+    inputs: &BTreeMap<ContractId, Option<DomainId>>,
+    named: Option<&DomainId>,
+    routes: &BTreeMap<DomainId, SubmitRoute<O>>,
+) -> Result<DomainId, Status> {
+    let mut held: BTreeSet<&DomainId> = BTreeSet::new();
+    for (id, domain) in inputs {
+        match domain {
+            Some(d) => { held.insert(d); }
+            None => return Err(Status::failed_precondition(format!(
+                "this participant's store records no domain for contract {}", id.0))),
+        }
+    }
+    let mut held = held.into_iter();
+    let route = match (held.next(), held.next()) {
+        (Some(a), Some(b)) => return Err(Status::invalid_argument(format!(
+            "the inputs sit on two domains, {a} and {b}; a request orders on one"))),
+        (Some(d), None) => {
+            if let Some(n) = named && n != d {
+                return Err(Status::invalid_argument(format!(
+                    "the request names domain {n}, and its inputs sit on {d}")));
+            }
+            d.clone()
+        }
+        (None, _) => match named {
+            Some(n) => n.clone(),
+            None if routes.len() == 1 => routes.keys().next().expect("one route").clone(),
+            None => return Err(Status::invalid_argument(
+                "the request has no inputs and names no domain, and this participant orders on several")),
+        },
+    };
+    if !routes.contains_key(&route) {
+        return Err(Status::failed_precondition(format!(
+            "the inputs sit on domain {route}, which this participant does not order on")));
+    }
+    Ok(route)
 }
 
 pub struct SubmissionService<O> {
     id: String,
     parties: Vec<String>,
-    /// §13's party map. The submitter resolves every recipient through it, and
-    /// §19 point 14 records why it is configuration rather than an RPC.
-    party_map: altcanton_model::Topology,
-    /// The domain `orderer` orders on. A client's answer is the verdict this
-    /// domain's mediator reached, and no other domain's.
-    domain: DomainId,
-    /// §13's mediator identifier, the name the informee tree is addressed to.
-    mediator: String,
+    /// One route per domain this node orders on. A client's answer is the
+    /// verdict the routed domain's mediator reached, and no other domain's.
+    routes: BTreeMap<DomainId, SubmitRoute<O>>,
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
-    /// Where this node's requests are ordered: the synchronizer today, over gRPC.
-    orderer: O,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
     /// here would keep the channel open for as long as the service lives, and
@@ -193,21 +267,18 @@ pub struct SubmissionService<O> {
 }
 
 impl<O> SubmissionService<O> {
-    // Args mirror `SubmissionService`'s fields 1:1; grouping them into a struct
-    // isn't worth it. `builder.rs::record_exercise` draws the same line.
-    #[allow(clippy::too_many_arguments)]
+    /// `routes` must name at least one domain. §13's party map lives in each
+    /// route; §19 point 14 records why it is configuration rather than an RPC.
     pub fn new(
         id: String,
         parties: Vec<String>,
-        party_map: altcanton_model::Topology,
-        domain: DomainId,
-        mediator: String,
+        routes: BTreeMap<DomainId, SubmitRoute<O>>,
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
-        orderer: O,
         outcomes: Receiver<ReportedOutcome>,
     ) -> Self {
-        Self { id, parties, party_map, domain, mediator, store, components, orderer, outcomes }
+        assert!(!routes.is_empty(), "a submission service needs at least one route");
+        Self { id, parties, routes, store, components, outcomes }
     }
 }
 
@@ -252,6 +323,8 @@ where
         // design, and tonic's generated trait requires a `Send` future, so a guard
         // held across the awaits below does not compile. The language enforces this
         // rather than a style rule.
+        let mut request = request;
+        let named = request.domain.take();
         async move {
             let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
             // Judged here, and only here. This is the one step that examines the
@@ -262,7 +335,8 @@ where
             // `status_of` maps `ExErr::Reject` to `InvalidArgument`, the same code a
             // malformed request carries, and the interpreter raises `Reject` for a
             // guest that fails a precondition or returns a bad result.
-            let validated = validate_request(request, &hosted);
+            let validated = validate_request(request, &hosted)
+                .and_then(|v| Ok((v, named_domain(named, &self.routes)?)));
             let from_client = validated.is_err();
             // The sequence, once one exists. `request failed` carries it as a field
             // as well as on the span, because the span is a convenience and the field
@@ -277,7 +351,7 @@ where
 
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
-            let (submitters, seed, commands) = validated?;
+            let ((submitters, seed, commands), named) = validated?;
 
             // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
             // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
@@ -304,6 +378,12 @@ where
             // §8's third step, second half. `require_inputs` is the backstop:
             // `contract_index` has already failed for a target it could not read,
             // with a message naming the contract.
+            // Piece 2a: the domain every input sits on is where this request orders.
+            let inputs = crate::request::input_domains(&self.store, &txn)
+                .await
+                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+            let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
+            let route = &self.routes[&domain];
             let views = altcanton_validation::decompose(&txn, &index)
                 .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
             // §8's fourth step. A party the map cannot place is a local rejection,
@@ -311,8 +391,8 @@ where
             let (root_hash, envelopes) = crate::request::confirmation_request(
                 &views,
                 &txn.submitters,
-                &self.party_map,
-                &self.mediator,
+                &route.party_map,
+                &route.mediator,
             )
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
 
@@ -322,17 +402,17 @@ where
             // `resubscribe` starts from the channel's current tail, exactly as
             // `Sender::subscribe` does, so this request sees no earlier outcome.
             let mut rx = self.outcomes.resubscribe();
-            let sequence = self
+            let sequence = route
                 .orderer
                 .submit(self.id.clone(), envelopes)
                 .await
                 .map_err(|e| Status::unavailable(e.to_string()))?;
             tracing::Span::current().record("seq", sequence);
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
-            tracing::info!(node = %self.id, seq = sequence, root_hash = %root_hash, "submitted");
+            tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash, "submitted");
 
-            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &self.domain, root_hash).await?;
-            Ok(Response::new(response_of(sequence, root_hash, verdict_sequence, outcome)))
+            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &domain, root_hash).await?;
+            Ok(Response::new(response_of(&domain, sequence, root_hash, verdict_sequence, outcome)))
             }
             .await;
             // Four faults end this path, and each one is a `Status`: a request that
@@ -464,5 +544,94 @@ mod tests {
         }
         let err = wait_for_outcome(&mut rx, &dom("a"), root(4)).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Internal);
+    }
+
+    // ---- Piece 2a: routing ----
+
+    fn routes(names: &[&str]) -> BTreeMap<DomainId, SubmitRoute<()>> {
+        names.iter().map(|n| (dom(n), SubmitRoute { orderer: (), mediator: format!("m-{n}"),
+            party_map: altcanton_model::Topology::from_pairs([]) })).collect()
+    }
+
+    fn inputs(pairs: &[(&str, Option<&str>)]) -> BTreeMap<ContractId, Option<DomainId>> {
+        pairs.iter().map(|(c, d)| (ContractId(c.to_string()), d.map(dom))).collect()
+    }
+
+    /// **The inputs' domain is the route**, whatever else is configured. The
+    /// names differ from `default`, so a rule that fell back to it could not pass.
+    #[test]
+    fn a_request_routes_to_its_inputs_domain() {
+        let r = routes(&["domain-a", "domain-b"]);
+        let got = route_of(&inputs(&[("c1", Some("domain-b")), ("c2", Some("domain-b"))]), None, &r);
+        assert_eq!(got.unwrap(), dom("domain-b"));
+    }
+
+    #[test]
+    fn inputs_on_two_domains_are_refused() {
+        let r = routes(&["domain-a", "domain-b"]);
+        let e = route_of(&inputs(&[("c1", Some("domain-a")), ("c2", Some("domain-b"))]), None, &r)
+            .unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+        assert!(e.message().contains("domain-a") && e.message().contains("domain-b"), "{}", e.message());
+    }
+
+    #[test]
+    fn a_named_domain_contradicting_the_inputs_is_refused() {
+        let r = routes(&["domain-a", "domain-b"]);
+        let e = route_of(&inputs(&[("c1", Some("domain-a"))]), Some(&dom("domain-b")), &r).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+    }
+
+    #[test]
+    fn a_named_domain_agreeing_with_the_inputs_routes() {
+        let r = routes(&["domain-a", "domain-b"]);
+        let got = route_of(&inputs(&[("c1", Some("domain-a"))]), Some(&dom("domain-a")), &r);
+        assert_eq!(got.unwrap(), dom("domain-a"));
+    }
+
+    /// A create-only request has nothing to route by, so with two domains it
+    /// must name one.
+    #[test]
+    fn creates_only_with_two_domains_and_no_name_is_refused() {
+        let e = route_of(&inputs(&[]), None, &routes(&["domain-a", "domain-b"])).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+    }
+
+    #[test]
+    fn creates_only_routes_to_the_named_domain() {
+        let got = route_of(&inputs(&[]), Some(&dom("domain-b")), &routes(&["domain-a", "domain-b"]));
+        assert_eq!(got.unwrap(), dom("domain-b"));
+    }
+
+    /// Every command line written before 2a is one domain, so a create-only
+    /// request with no name keeps working there.
+    #[test]
+    fn creates_only_with_one_domain_routes_to_it() {
+        let got = route_of(&inputs(&[]), None, &routes(&["domain-a"]));
+        assert_eq!(got.unwrap(), dom("domain-a"));
+    }
+
+    /// A held input with no recorded domain fails closed, as the recipients'
+    /// domain check does.
+    #[test]
+    fn an_input_with_no_domain_is_refused() {
+        let e = route_of(&inputs(&[("c1", None)]), None, &routes(&["domain-a"])).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::FailedPrecondition);
+    }
+
+    /// Inputs on a domain this node does not order on cannot be ordered here.
+    #[test]
+    fn inputs_on_an_unconfigured_domain_are_refused() {
+        let e = route_of(&inputs(&[("c1", Some("domain-c"))]), None, &routes(&["domain-a"])).unwrap_err();
+        assert!(e.message().contains("domain-c"), "{}", e.message());
+    }
+
+    #[test]
+    fn a_named_domain_this_node_does_not_order_on_is_the_clients_error() {
+        let e = named_domain(Some("domain-c".into()), &routes(&["domain-a"])).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+        let e = named_domain(Some("a b".into()), &routes(&["domain-a"])).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+        assert_eq!(named_domain(None, &routes(&["domain-a"])).unwrap(), None);
     }
 }

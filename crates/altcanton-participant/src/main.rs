@@ -1,17 +1,18 @@
-use altcanton_chain::config::ChainConfig;
 use altcanton_chain::reader::{self, Start};
+use altcanton_chain::solana::SolanaOrderer;
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_participant::client;
-use altcanton_participant::config::ParticipantConfig;
-use altcanton_participant::run;
-use altcanton_participant::submission::SubmissionService;
+use altcanton_participant::config::{DomainConfig, ParticipantConfig};
+use altcanton_participant::run::{self, Route};
+use altcanton_participant::submission::{SubmissionService, SubmitRoute};
 use altcanton_proto::participant::submission_server::SubmissionServer;
-use altcanton_proto::{Envelope, SubscribeRequest};
+use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_store::Neo4jStore;
 use altcanton_view::ParticipantStore;
+use std::collections::BTreeMap;
 use std::time::Duration;
-use tokio_stream::Stream;
-use tonic::transport::Server;
+use tokio_stream::{Stream, StreamExt};
+use tonic::transport::{Channel, Server};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
@@ -55,66 +56,113 @@ async fn main() -> Result<(), BoxError> {
     tracing::info!(
         node = %cfg.id,
         parties = %cfg.parties.join(","),
-        // The chain path has no synchronizer to name, and the relay is what it talks to.
-        synchronizer = %cfg.synchronizer.clone().unwrap_or_default(),
-        ordering = ?cfg.ordering,
+        domains = %cfg.domains.iter().map(|d| d.id.as_str()).collect::<Vec<_>>().join(","),
         "participant starting"
     );
-    match cfg.chain.take() {
-        Some(chain) => on_chain(cfg, chain).await,
-        None => on_grpc(cfg).await,
+    for d in &cfg.domains {
+        tracing::info!(
+            node = %cfg.id,
+            domain = %d.id,
+            // The chain path has no synchronizer to name, and the relay is what it talks to.
+            synchronizer = %d.synchronizer.clone().unwrap_or_default(),
+            ordering = ?d.ordering,
+            mediator = %d.mediator,
+            "domain configured"
+        );
+    }
+    if cfg.store_uri.is_some() {
+        return serve(cfg).await;
+    }
+    // The 3a transport path. `ParticipantConfig::parse` refuses a second domain without a store.
+    let domain = cfg.domains.pop().expect("parse gives at least one domain");
+    match domain.chain {
+        Some(chain) => {
+            let orderer = chain.orderer(&cfg.id)?;
+            let stream = reader::read(chain.reader(&cfg.id, domain.id.as_str()), Start::Live).await?;
+            report(cfg, stream, orderer).await
+        }
+        None => {
+            let synchronizer = domain.synchronizer.expect("--ordering grpc requires --synchronizer");
+            let mut c = client::connect(synchronizer).await?;
+            // Subscribe first (live-only), so the node observes its own submission in the
+            // ordered stream, then report what arrives.
+            let stream = c
+                .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: cfg.parties.clone() })
+                .await?
+                .into_inner();
+            report(cfg, stream, c).await
+        }
     }
 }
 
-/// `--ordering grpc`: subscribe to the synchronizer and order through it.
-async fn on_grpc(cfg: ParticipantConfig) -> Result<(), BoxError> {
-    let synchronizer = cfg.synchronizer.clone().expect("--ordering grpc requires --synchronizer");
-    let mut c = client::connect(synchronizer).await?;
+/// The error an apply stream's item carries, whichever ordering path raised it.
+type SendError = Box<dyn std::error::Error + Send + Sync>;
 
-    if let Some(uri) = cfg.store_uri.clone() {
-        let store = connect_store(&cfg, &uri).await?;
-        // Delivery is live-only. A submission sequenced before this participant
-        // subscribes never reaches it, and the request then waits for an outcome
-        // that cannot arrive. So register first, and bind the listener only after.
-        let stream = run::subscribe(&mut c, &cfg.id, &cfg.parties)
-            .await
-            .map_err(|e| -> BoxError { e })?;
-        // The gRPC stream carries no cursor, so no delivery ever reads this bound. The chain
-        // path passes `--fetch-timeout-ms` instead.
-        return serve(cfg, store, stream, c, reader::DEFAULT_FETCH_TIMEOUT).await;
-    }
+/// One domain's deliveries, boxed so that a gRPC domain and a chain domain fit one `Vec`.
+type Deliveries = std::pin::Pin<Box<dyn Stream<Item = Result<Delivery, SendError>> + Send>>;
 
-    // 3a behaviour: subscribe first (live-only), so the node observes its own
-    // submission in the ordered stream, then report what arrives.
-    let stream = c
-        .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: cfg.parties.clone() })
-        .await?
-        .into_inner();
-    report(cfg, stream, c).await
+/// One domain's orderer, either path. **An enum rather than `dyn Orderer`**, because
+/// `Orderer::submit` returns `impl Future` and so is not dyn-compatible.
+#[derive(Clone)]
+enum AnyOrderer {
+    Grpc(SequencerClient<Channel>),
+    Chain(SolanaOrderer),
 }
 
-/// `--ordering solana`: read the chain and order on it. The synchronizer runs no sequencer here,
-/// so nothing is dialled but the relay and the RPC endpoint.
-async fn on_chain(cfg: ParticipantConfig, chain: ChainConfig) -> Result<(), BoxError> {
-    let orderer = chain.orderer(&cfg.id)?;
-
-    if let Some(uri) = cfg.store_uri.clone() {
-        let store = connect_store(&cfg, &uri).await?;
-        // **A persisted store resumes, a fresh one starts live, and a mixed one is refused.**
-        // The watermark alone is not enough: the reader pages by signature. `start_from` holds
-        // the decision and its reasons, because no test here runs a binary.
-        // One domain, the default: this binary reads one ordering authority until
-        // its configuration can name several.
-        let domain = altcanton_model::DomainId::default_domain();
-        let start = reader::start_from(
-            store.applied_seq(&domain).await?, store.last_signature(&domain).await?.as_deref())?;
-        tracing::info!(node = %cfg.id, start = ?start, "reading the chain");
-        let stream = reader::read(chain.reader(&cfg.id), start).await?;
-        return serve(cfg, store, stream, orderer, chain.fetch_timeout).await;
+impl Orderer for AnyOrderer {
+    fn submit(
+        &self,
+        sender: String,
+        envelopes: Vec<Envelope>,
+    ) -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send {
+        let this = self.clone();
+        async move {
+            match this {
+                // The path form: see `altcanton_chain`'s own note on method syntax.
+                AnyOrderer::Grpc(c) => Orderer::submit(&c, sender, envelopes).await,
+                AnyOrderer::Chain(o) => Orderer::submit(&o, sender, envelopes).await,
+            }
+        }
     }
+}
 
-    let stream = reader::read(chain.reader(&cfg.id), Start::Live).await?;
-    report(cfg, stream, orderer).await
+/// One domain's stream and orderer, and the longest a cursor-carrying delivery may wait.
+///
+/// **A persisted store resumes, a fresh one starts live, and a mixed one is refused**, on the
+/// chain path, per domain. The watermark alone is not enough: the reader pages by signature.
+/// `start_from` holds the decision and its reasons, because no test here runs a binary.
+async fn open(
+    id: &str,
+    parties: &[String],
+    store: &ParticipantStore,
+    domain: DomainConfig,
+) -> Result<(Deliveries, Route<AnyOrderer>, altcanton_model::Topology, Duration), BoxError> {
+    let DomainConfig { id: name, synchronizer, chain, party_map, mediator, .. } = domain;
+    let (stream, orderer, wait): (Deliveries, AnyOrderer, Duration) = match chain {
+        Some(chain) => {
+            let orderer = chain.orderer(id)?;
+            let start = reader::start_from(
+                store.applied_seq(&name).await?, store.last_signature(&name).await?.as_deref())?;
+            tracing::info!(node = %id, domain = %name, start = ?start, "reading the chain");
+            let stream = reader::read(chain.reader(id, name.as_str()), start).await?;
+            (Box::pin(stream.map(|item| item.map_err(SendError::from))),
+                AnyOrderer::Chain(orderer), chain.fetch_timeout)
+        }
+        None => {
+            let synchronizer = synchronizer.expect("--ordering grpc requires --synchronizer");
+            let mut c = client::connect(synchronizer).await?;
+            // Delivery is live-only. A submission sequenced before this participant
+            // subscribes never reaches it, and the request then waits for an outcome
+            // that cannot arrive. So register first, and bind the listener only after.
+            let stream = run::subscribe(&mut c, id, parties)
+                .await
+                .map_err(|e| -> BoxError { e })?;
+            // The gRPC stream carries no cursor, so no delivery ever reads this bound.
+            (Box::pin(stream.map(|item| item.map(Delivery::from).map_err(SendError::from))),
+                AnyOrderer::Grpc(c), reader::DEFAULT_FETCH_TIMEOUT)
+        }
+    };
+    Ok((stream, Route { mediator, orderer }, party_map, wait))
 }
 
 async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<ParticipantStore, BoxError> {
@@ -129,22 +177,31 @@ async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<Participant
     Ok(store)
 }
 
-/// The 3b view path: project, validate and apply every delivery, and serve submissions when
-/// `--listen` is given. **One function for both orderings**, because only the stream and the
-/// orderer differ between them.
-async fn serve<S, M, E, O>(
-    cfg: ParticipantConfig,
-    store: ParticipantStore,
-    stream: S,
-    orderer: O,
-    queue_wait: Duration,
-) -> Result<(), BoxError>
-where
-    S: Stream<Item = Result<M, E>> + Unpin + Send + 'static,
-    M: Into<Delivery> + Send + 'static,
-    E: Into<Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
-    O: Orderer + Clone + Send + Sync + 'static,
-{
+/// The 3b view path: project, validate and apply every domain's deliveries through one
+/// worker, and serve submissions when `--listen` is given. **One function for every
+/// ordering**, because only the streams and the orderers differ between them.
+async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
+    let uri = cfg.store_uri.clone().expect("serve runs with a store");
+    let store = connect_store(&cfg, &uri).await?;
+    let mut streams = Vec::new();
+    let mut routes = BTreeMap::new();
+    let mut submit_routes = BTreeMap::new();
+    // **The longest domain's bound.** It bounds how long a delivery with a cursor waits for
+    // room in the one queue, and a chain domain's backlog is what that bound was set for.
+    let mut queue_wait = Duration::ZERO;
+    for domain in std::mem::take(&mut cfg.domains) {
+        let name = domain.id.clone();
+        let (stream, route, party_map, wait) = open(&cfg.id, &cfg.parties, &store, domain).await?;
+        queue_wait = queue_wait.max(wait);
+        streams.push((name.clone(), stream));
+        submit_routes.insert(name.clone(), SubmitRoute {
+            orderer: route.orderer.clone(),
+            mediator: route.mediator.clone(),
+            party_map,
+        });
+        routes.insert(name, route);
+    }
+
     let parties: Vec<altcanton_model::PartyId> =
         cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
 
@@ -162,11 +219,11 @@ where
     let submission_outcomes = cfg.listen.is_some().then(|| outcomes.subscribe());
 
     let mut apply = tokio::spawn(run::apply_stream(
-        vec![(altcanton_model::DomainId::default_domain(), stream)],
+        streams,
         store,
         cfg.id.clone(),
         parties,
-        run::default_route(cfg.mediator.clone(), orderer.clone()),
+        routes,
         cfg.components.clone(),
         outcomes,
         queue_wait,
@@ -179,12 +236,9 @@ where
     let svc = SubmissionService::new(
         cfg.id.clone(),
         cfg.parties.clone(),
-        cfg.party_map.clone(),
-        altcanton_model::DomainId::default_domain(),
-        cfg.mediator.clone(),
+        submit_routes,
         submission_store,
         cfg.components.clone(),
-        orderer,
         submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
     );
     // Worded as a start, not a success: the bind that could still fail happens
@@ -222,7 +276,6 @@ where
     E: std::error::Error + Send + Sync + 'static,
     O: Orderer,
 {
-    use tokio_stream::StreamExt;
     if let Some(payload) = cfg.submit.clone() {
         let seq = orderer
             .submit(cfg.id.clone(), vec![Envelope::broadcast(payload.into_bytes())])

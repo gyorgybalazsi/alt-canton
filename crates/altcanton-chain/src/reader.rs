@@ -163,6 +163,10 @@ pub struct ReaderConfig {
     pub rpc_url: String,
     pub poll_interval: Duration,
     pub fetch_timeout: Duration,
+    /// The domain this counter orders, stamped on every message (piece 2a). **It is this
+    /// configuration's own claim**, so a participant's comparison of it against its stream's
+    /// domain cannot fail on this path; the counter check on the relay key is the real guard.
+    pub domain: String,
 }
 
 /// Start reading. It returns once the start position is fixed, so an order submitted after it
@@ -428,7 +432,8 @@ impl Reader {
             }
         };
         Ok(Delivery {
-            message: SequencedMessage { sequence: order.sequence, sender, envelopes },
+            message: SequencedMessage { sequence: order.sequence, sender, envelopes,
+                domain: self.config.domain.clone() },
             cursor: Some(signature.to_string()),
         })
     }

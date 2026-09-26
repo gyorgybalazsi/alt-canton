@@ -71,7 +71,7 @@ async fn main() -> Result<(), BoxError> {
 /// `--ordering grpc`: the in-memory sequencer serves `--listen`, and the mediator subscribes to it.
 async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let addr = cfg.listen.parse()?;
-    let handle = SequencerHandle::spawn(INBOX);
+    let handle = SequencerHandle::spawn_on(cfg.domain.clone(), INBOX);
     // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
     // inside its own spawned future could miss a tree submitted meanwhile: the
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
@@ -85,7 +85,8 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let svc = SequencerService::new(handle, cfg.parties.clone());
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
-    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, "sequencer listening");
+    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
+        "sequencer listening");
     let serving = Server::builder().add_service(SequencerServer::new(svc)).serve(addr);
     // **A stopped mediator stops the binary.** It returns when a verdict fails to
     // order, which can strand every recipient's locks, or when its inbox closes. The
@@ -132,7 +133,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     // The mediator's own submitter and its own view of the chain. It reads at `Live`: this piece
     // persists no mediator state, so a restart settles only what the chain orders after it.
     let orderer = chain.orderer(&cfg.mediator)?;
-    let stream = reader::read(chain.reader(&cfg.mediator), Start::Live).await?;
+    let stream = reader::read(chain.reader(&cfg.mediator, cfg.domain.as_str()), Start::Live).await?;
     let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
     // The pump is `altcanton_sync::pump`, a function rather than a block, so that a test can
     // drive it. Nothing in this repository runs a binary.
@@ -142,7 +143,8 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
         tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(), inbox));
 
     let svc = RelayService::new(relay_keypair, chain.members.clone(), batch_dir);
-    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, "relay listening");
+    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
+        "relay listening");
     let serving = Server::builder().add_service(RelayServer::new(svc)).serve(addr);
     tokio::select! {
         served = serving => served?,

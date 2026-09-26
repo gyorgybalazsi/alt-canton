@@ -4,10 +4,12 @@
 //! `<addr>` is a bare `host:port` (parsed as a `SocketAddr` by the binary).
 //! Note the asymmetry with the participant's `--synchronizer`, which is an
 //! `http://host:port` URI (a tonic client endpoint).
+//! `--domain <id>` names the one domain this process orders (piece 2a, D1),
+//! defaulting to `default`. The sequencer stamps it on every message.
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
-use altcanton_model::Topology;
+use altcanton_model::{DomainId, Topology};
 use std::path::PathBuf;
 
 /// §13's four settings, beside 3a's `--listen`.
@@ -33,6 +35,9 @@ pub struct SyncConfig {
     pub relay_keypair: Option<PathBuf>,
     /// Where the relay writes batches. Required with `--ordering solana`.
     pub batch_dir: Option<PathBuf>,
+    /// The one domain this process orders (D1). Stamped on every message the gRPC sequencer
+    /// delivers, and on every message the mediator's chain reader builds.
+    pub domain: DomainId,
 }
 
 /// The subset of `SyncConfig` the mediator's loop needs. It deliberately does
@@ -57,6 +62,7 @@ impl SyncConfig {
         let mut relay_keypair: Option<PathBuf> = None;
         let mut batch_dir: Option<PathBuf> = None;
         let mut chain = ChainOptions::default();
+        let mut domain = DomainId::default_domain();
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -71,6 +77,10 @@ impl SyncConfig {
                     deadline_backstop_ms = v.parse().map_err(|_| format!("--deadline-backstop-ms: not a number: {v}"))?;
                 }
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
+                "--domain" => {
+                    let raw = it.next().ok_or("--domain needs a value")?;
+                    domain = DomainId::new(&raw).map_err(|e| format!("--domain: {e}"))?;
+                }
                 "--relay-keypair" => {
                     relay_keypair =
                         Some(PathBuf::from(it.next().ok_or("--relay-keypair needs a value")?));
@@ -136,7 +146,7 @@ impl SyncConfig {
         }
         let chain = chain.resolve()?;
         Ok(SyncConfig { listen, parties, deadline_offset, deadline_backstop_ms, mediator, ordering,
-            chain, relay_keypair, batch_dir })
+            chain, relay_keypair, batch_dir, domain })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.

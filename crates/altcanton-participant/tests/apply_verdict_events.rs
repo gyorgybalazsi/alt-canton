@@ -126,12 +126,10 @@ async fn start_participant(
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         vec!["alice".to_string()],
-        Topology::parse("alice=p1").unwrap(),
-        dom(),
-        "mediator".to_string(),
+        altcanton_participant::submission::one_route(dom(), Topology::parse("alice=p1").unwrap(),
+            "mediator".to_string(), c),
         inner,
         components,
-        c,
         submission_outcomes,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -207,6 +205,7 @@ fn submit(commands: Vec<altcanton_proto::participant::Command>, seed: u8)
     -> altcanton_proto::participant::SubmitCommandsRequest
 {
     altcanton_proto::participant::SubmitCommandsRequest {
+        domain: None,
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
         commands,

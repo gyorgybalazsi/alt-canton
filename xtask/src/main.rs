@@ -80,6 +80,7 @@ const TASKS: &[(&str, &str)] = &[
     ("neo4j-layer3-stop", "Stop the two databases started by `neo4j-layer3`"),
     ("demo-layer3", "Run the Layer 3 demo against already-running databases, with the guest fixtures already built"),
     ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
+    ("demo-multidomain-up", "One-shot: start the databases, then run piece 2a's demo: one participant, two gRPC synchronizers"),
     ("validator", "Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)"),
     ("validator-stop", "Stop the validator started by `validator` and delete its ledger"),
     ("test", "Run the full workspace test suite (needs Docker for the integration tests)"),
@@ -149,6 +150,18 @@ fn run() -> Result<()> {
             build_contracts(&sh)?;
             cmd!(sh, "cargo run -p altcanton-participant --example demo_layer3 -- --ordering {ordering}")
                 .run()?;
+        }
+        Some("demo-multidomain-up") => {
+            // Piece 2a's demo. gRPC only: two in-process synchronizers. It uses alice's database,
+            // which `neo4j-layer3` recreates fresh, because a store written before 2a is refused.
+            if let Some(ordering) = std::env::args().nth(2).filter(|o| o != "grpc") {
+                return Err(format!("demo-multidomain-up runs grpc only, not {ordering}").into());
+            }
+            neo4j_layer3(&sh)?;
+            println!("Waiting for both Neo4j databases to accept connections...");
+            wait_for_neo4j(&sh, &[NEO4J_ALICE, NEO4J_BOB])?;
+            build_contracts(&sh)?;
+            cmd!(sh, "cargo run -p altcanton-participant --example demo_multidomain").run()?;
         }
         Some("validator") => validator(&sh)?,
         Some("validator-stop") => validator_stop(&sh),

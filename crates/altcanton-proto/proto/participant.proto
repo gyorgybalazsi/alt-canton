@@ -14,6 +14,10 @@ message SubmitCommandsRequest {
   repeated string act_as = 1;      // the parties the client acts as
   bytes seed = 2;                  // exactly 32 bytes, client-supplied
   repeated Command commands = 3;   // at least one
+  // Piece 2a. The domain to order on. Optional: a request with inputs is routed
+  // to their domain, and one naming another is refused. A request with no
+  // inputs needs it only when this participant orders on several domains.
+  optional string domain = 4;
 }
 
 message Command {
@@ -57,6 +61,9 @@ message SubmitCommandsResponse {
   // and where that verdict landed in the order.
   bytes root_hash = 4;
   uint64 verdict_sequence = 5;
+  // Piece 2a. The domain the request was ordered on. Each domain numbers from
+  // 0, so `sequence` and `verdict_sequence` name a position only beside it.
+  string domain = 6;
 }
 
 // Mirrors altcanton_view::ApplyOutcome. UNSPECIFIED holds tag 0 deliberately:

@@ -14,6 +14,7 @@
 //! which is the premise issue #62 was filed under. Issue #62 carries the fix, a
 //! non-blocking writer, and now carries the corrected premise too.
 
+use altcanton_model::DomainId;
 use altcanton_chain::{OrderError, Orderer};
 use altcanton_proto::{Envelope, SequencedMessage};
 use tokio::sync::{mpsc, oneshot};
@@ -57,6 +58,12 @@ impl SequencerHandle {
     /// delivery channel — the mechanism for slow-subscriber isolation (§7): a
     /// subscriber whose channel fills is dropped rather than stalling ordering.
     pub fn spawn(sub_capacity: usize) -> SequencerHandle {
+        SequencerHandle::spawn_on(DomainId::default_domain(), sub_capacity)
+    }
+
+    /// [`SequencerHandle::spawn`] for a named domain (piece 2a). **Every message it delivers
+    /// carries `domain`**, and a participant that subscribed for another domain stops on it.
+    pub fn spawn_on(domain: DomainId, sub_capacity: usize) -> SequencerHandle {
         let (cmds, rx) = mpsc::channel(1024);
         // A spawned task does not inherit the current span, so the actor gets its
         // own. The Layer 3 demo runs this and both participants in one process, and
@@ -73,7 +80,7 @@ impl SequencerHandle {
         // life. No caller is inside a span today, but `spawn` is public and 3d adds
         // a mediator.
         tokio::spawn(
-            run(rx).instrument(tracing::error_span!(parent: None, "sequencer")),
+            run(rx, domain).instrument(tracing::error_span!(parent: None, "sequencer")),
         );
         SequencerHandle { cmds, sub_capacity }
     }
@@ -132,7 +139,7 @@ fn addressed_to(envelopes: &[Envelope], subscriber: &str) -> Vec<Envelope> {
         .collect()
 }
 
-async fn run(mut rx: mpsc::Receiver<Command>) {
+async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId) {
     let mut next: u64 = 0;
     let mut subs: Vec<Subscriber> = Vec::new();
     while let Some(cmd) = rx.recv().await {
@@ -177,6 +184,7 @@ async fn run(mut rx: mpsc::Receiver<Command>) {
                         sequence,
                         sender: sender.clone(),
                         envelopes: addressed_to(&envelopes, &s.id),
+                        domain: domain.as_str().to_string(),
                     };
                     match s.tx.try_send(msg) {
                         Ok(()) => true,

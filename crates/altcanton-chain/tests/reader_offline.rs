@@ -128,7 +128,8 @@ fn an_order_without_the_ordering_programs_return_data_is_not_an_order() {
 /// with no cursor, and the store then holds none.
 #[test]
 fn a_sequenced_message_becomes_a_delivery_with_no_cursor() {
-    let message = altcanton_proto::SequencedMessage { sequence: 3, sender: "p1".into(), envelopes: vec![] };
+    let message = altcanton_proto::SequencedMessage { sequence: 3, sender: "p1".into(), envelopes: vec![],
+        domain: "domain-a".into() };
     assert_eq!(Delivery::from(message.clone()), Delivery { message, cursor: None });
 }
 
@@ -138,7 +139,7 @@ const NOWHERE: &str = "http://127.0.0.1:9";
 fn config(id: &str, keypair: Keypair, keys: MemberKeys, relay_uri: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair, relay_key: Address::new_unique(), members: keys,
         relay_uri: relay_uri.into(), rpc_url: NOWHERE.into(), poll_interval: Duration::from_millis(50),
-        fetch_timeout: Duration::from_millis(300) }
+        fetch_timeout: Duration::from_millis(300), domain: "default".into() }
 }
 
 #[tokio::test]

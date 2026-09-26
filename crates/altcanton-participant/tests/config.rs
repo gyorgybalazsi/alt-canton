@@ -11,7 +11,7 @@ fn parses_full_participant_args() {
     .unwrap();
     assert_eq!(cfg.id, "p1");
     assert_eq!(cfg.parties, vec!["alice".to_string(), "bob".to_string()]);
-    assert_eq!(cfg.synchronizer.as_deref(), Some("http://127.0.0.1:50051"));
+    assert_eq!(cfg.domains[0].synchronizer.as_deref(), Some("http://127.0.0.1:50051"));
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn the_party_map_parses() {
             .map(String::from),
     )
     .unwrap();
-    assert_eq!(cfg.party_map.hosts(&PartyId("bob".into()), 0), Some("p2"));
+    assert_eq!(cfg.domains[0].party_map.hosts(&PartyId("bob".into()), 0), Some("p2"));
 }
 
 /// §13: one misspelling between the two processes sends every informee tree
@@ -185,7 +185,7 @@ fn the_mediator_identifier_defaults_to_mediator() {
         ["--id", "p1", "--synchronizer", "http://127.0.0.1:1"].map(String::from),
     )
     .unwrap();
-    assert_eq!(cfg.mediator, "mediator");
+    assert_eq!(cfg.domains[0].mediator, "mediator");
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn the_mediator_identifier_takes_the_value_its_flag_carries() {
             .map(String::from),
     )
     .unwrap();
-    assert_eq!(cfg.mediator, "m0");
+    assert_eq!(cfg.domains[0].mediator, "m0");
 }
 
 /// §19 point 14: the mediator's identifier must appear in no map value. A
@@ -268,8 +268,8 @@ fn the_default_ordering_is_grpc_and_no_chain_config_is_built() {
     let cfg =
         ParticipantConfig::parse(chain_args(&["--synchronizer", "http://127.0.0.1:50051"]))
             .unwrap();
-    assert_eq!(cfg.ordering, Ordering::Grpc);
-    assert!(cfg.chain.is_none());
+    assert_eq!(cfg.domains[0].ordering, Ordering::Grpc);
+    assert!(cfg.domains[0].chain.is_none());
 }
 
 /// **The conflict is reported before any missing flag.** An error about a flag the operator
@@ -400,7 +400,7 @@ fn the_timing_flags_default_to_the_values_the_design_names() {
     let dir = tempdir("participant-config");
     let key = write_keypair(&dir, "p1.json");
     let cfg = ParticipantConfig::parse(solana_args(&key, &[])).unwrap();
-    let chain = cfg.chain.expect("--ordering solana resolves a chain config");
+    let chain = cfg.domains.into_iter().next().unwrap().chain.expect("--ordering solana resolves a chain config");
     assert_eq!(chain.fetch_timeout, std::time::Duration::from_millis(30_000));
     assert_eq!(chain.finality_timeout, std::time::Duration::from_millis(30_000));
     assert_eq!(chain.poll_interval, std::time::Duration::from_millis(400));
@@ -420,4 +420,141 @@ fn submit_with_a_store_is_refused_before_the_store_is_touched() {
     ]))
     .unwrap_err();
     assert!(e.starts_with("--submit is not supported with --store-uri"), "{e}");
+}
+
+// ---- Piece 2a: `--domain` blocks ----
+
+fn args(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+
+/// **Every command line written before 2a is one domain named `default`.**
+#[test]
+fn a_command_line_with_no_domain_is_one_default_domain() {
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x"])).unwrap();
+    assert_eq!(cfg.domains.len(), 1);
+    assert_eq!(cfg.domains[0].id.as_str(), "default");
+}
+
+/// Two blocks, each with its own synchronizer, mediator and map. The names differ from
+/// `default`, so a block that fell back to it could not pass.
+#[test]
+fn two_domain_blocks_parse_in_order() {
+    let cfg = ParticipantConfig::parse(args(&[
+        "--id", "p1", "--parties", "alice,bob",
+        "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a",
+        "--party-map", "alice=p1",
+        "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b",
+        "--party-map", "bob=p1,carol=p2",
+    ])).unwrap();
+    let got: Vec<(&str, Option<&str>, &str)> = cfg.domains.iter()
+        .map(|d| (d.id.as_str(), d.synchronizer.as_deref(), d.mediator.as_str())).collect();
+    assert_eq!(got, vec![("domain-a", Some("http://a"), "med-a"), ("domain-b", Some("http://b"), "med-b")]);
+    assert_eq!(cfg.domains[1].party_map.hosts(&PartyId("carol".into()), 0), Some("p2"));
+    assert_eq!(cfg.domains[0].party_map.hosts(&PartyId("carol".into()), 0), None);
+}
+
+/// A node flag may follow a block: it is still the node's own.
+#[test]
+fn a_node_flag_after_a_block_stays_the_nodes() {
+    let cfg = ParticipantConfig::parse(args(&[
+        "--domain", "domain-a", "--synchronizer", "http://a", "--id", "p1",
+    ])).unwrap();
+    assert_eq!(cfg.id, "p1");
+    assert_eq!(cfg.domains[0].id.as_str(), "domain-a");
+}
+
+#[test]
+fn a_domain_given_twice_is_refused() {
+    let e = parse_err(&[
+        "--id", "p1", "--store-uri", "bolt://x", "--parties", "alice", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
+        "--domain", "domain-a", "--synchronizer", "http://b", "--mediator", "m2",
+    ]);
+    assert_eq!(e, "--domain domain-a is given twice");
+}
+
+/// **The review's silence 7.** Both binaries default the mediator's name to `mediator`, so
+/// two blocks that set none share it, and a verdict from either would settle the other's.
+#[test]
+fn two_domains_sharing_a_mediator_name_are_refused() {
+    let e = parse_err(&[
+        "--id", "p1", "--store-uri", "bolt://x", "--parties", "alice", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a",
+        "--domain", "domain-b", "--synchronizer", "http://b",
+    ]);
+    assert!(e.contains("--mediator") && e.contains("domain-a") && e.contains("domain-b"), "{e}");
+}
+
+/// A flag before the first `--domain` names no block. Read as the first block's, it would
+/// change meaning with the order of the flags.
+#[test]
+fn a_domain_flag_before_the_first_domain_is_refused() {
+    let e = parse_err(&["--id", "p1", "--synchronizer", "http://a", "--domain", "domain-a"]);
+    assert_eq!(e, "--synchronizer comes before the first --domain, so it names no domain");
+}
+
+/// A block's own error names its domain, so an operator can tell which block is wrong.
+#[test]
+fn a_blocks_own_error_names_its_domain() {
+    let e = parse_err(&[
+        "--id", "p1", "--store-uri", "bolt://x", "--parties", "alice", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
+        "--domain", "domain-b", "--mediator", "m2",
+    ]);
+    assert_eq!(e, "--domain domain-b: --synchronizer is required");
+}
+
+#[test]
+fn a_domain_name_with_a_comma_is_refused() {
+    let e = parse_err(&["--id", "p1", "--domain", "a,b"]);
+    assert!(e.starts_with("--domain: "), "{e}");
+}
+
+/// Silence 2 made expressible: a map may host a party elsewhere on another domain, but a
+/// map that hosts a party on this node must agree with `--parties`, or the view would
+/// project to a set the map contradicts.
+#[test]
+fn a_party_map_hosting_a_party_parties_omits_is_refused() {
+    let e = parse_err(&[
+        "--id", "p1", "--parties", "alice",
+        "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
+        "--party-map", "alice=p1,bob=p1",
+    ]);
+    assert_eq!(e, "--domain domain-a: --party-map hosts bob on this node, and --parties omits it");
+}
+
+/// The transport-only path reports one stream and has no apply loop to merge several.
+#[test]
+fn two_domains_without_a_store_are_refused() {
+    let e = parse_err(&[
+        "--id", "p1",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
+        "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "m2",
+    ]);
+    assert!(e.contains("--store-uri"), "{e}");
+}
+
+/// D2 and D4: a counter's address derives from its relay key, so two chain domains with one
+/// key would read one counter twice.
+#[test]
+fn two_chain_domains_sharing_a_relay_key_are_refused() {
+    use solana_keypair::Signer;
+    let dir = tempdir("participant-config-two");
+    let key = write_keypair(&dir, "p1.json");
+    let mine = solana_keypair::read_keypair_file(&key).unwrap().pubkey().to_string();
+    let block = |d: &'static str, m: &'static str| -> Vec<String> {
+        [
+            "--domain", d, "--mediator", m, "--ordering", "solana",
+            "--rpc-url", "http://127.0.0.1:8899", "--relay", "http://127.0.0.1:50051",
+            "--relay-key", "11111111111111111111111111111114",
+            "--keypair", key.to_str().unwrap(), "--member-keys", &format!("p1={mine}"),
+        ].iter().map(|s| s.to_string()).collect()
+    };
+    let mut v = args(&["--id", "p1", "--parties", "alice", "--store-uri", "bolt://x",
+        "--component", "c=/a.wasm"]);
+    v.extend(block("domain-a", "m1"));
+    v.extend(block("domain-b", "m2"));
+    let e = ParticipantConfig::parse(v).unwrap_err();
+    assert!(e.contains("--relay-key") && e.contains("one counter"), "{e}");
 }
