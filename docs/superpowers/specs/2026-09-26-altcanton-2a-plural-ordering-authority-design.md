@@ -123,7 +123,8 @@ behaves as before.
 ## 7. Accepted gaps
 
 - **A recipient that holds none of a request's targets cannot apply the domain check.** It
-  concedes, as check 4 does. Piece 2b's causal summary is what such a recipient would need.
+  concedes, as check 4 does. Piece 2b's causal summary would have given it one, and the pilot
+  dropped 2b on 2026-09-26, so this gap stays accepted.
 - **So a replay reaching only participants that hold none of its targets is not refused by 2a.**
   Every participant that does hold one refuses it.
 - **The mediator checks no domain.** Under D1 it sees one domain and holds no contracts.
