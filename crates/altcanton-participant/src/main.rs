@@ -103,8 +103,11 @@ async fn on_chain(cfg: ParticipantConfig, chain: ChainConfig) -> Result<(), BoxE
         // **A persisted store resumes, a fresh one starts live, and a mixed one is refused.**
         // The watermark alone is not enough: the reader pages by signature. `start_from` holds
         // the decision and its reasons, because no test here runs a binary.
-        let start =
-            reader::start_from(store.applied_seq().await?, store.last_signature().await?.as_deref())?;
+        // One domain, the default: this binary reads one ordering authority until
+        // its configuration can name several.
+        let domain = altcanton_model::DomainId::default_domain();
+        let start = reader::start_from(
+            store.applied_seq(&domain).await?, store.last_signature(&domain).await?.as_deref())?;
         tracing::info!(node = %cfg.id, start = ?start, "reading the chain");
         let stream = reader::read(chain.reader(&cfg.id), start).await?;
         return serve(cfg, store, stream, orderer, chain.fetch_timeout).await;
@@ -159,13 +162,12 @@ where
     let submission_outcomes = cfg.listen.is_some().then(|| outcomes.subscribe());
 
     let mut apply = tokio::spawn(run::apply_stream(
-        stream,
+        vec![(altcanton_model::DomainId::default_domain(), stream)],
         store,
         cfg.id.clone(),
         parties,
-        cfg.mediator.clone(),
+        run::default_route(cfg.mediator.clone(), orderer.clone()),
         cfg.components.clone(),
-        orderer.clone(),
         outcomes,
         queue_wait,
     ));
@@ -178,6 +180,7 @@ where
         cfg.id.clone(),
         cfg.parties.clone(),
         cfg.party_map.clone(),
+        altcanton_model::DomainId::default_domain(),
         cfg.mediator.clone(),
         submission_store,
         cfg.components.clone(),

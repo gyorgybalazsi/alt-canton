@@ -697,6 +697,12 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `verdict_evidence` | §11's verdict audit | yes |
 | `duplicate_request` | §11's pending-key collision | yes |
 | `reassembly` | a view whose core does not reassemble into a subtree | yes |
+| `wrong_domain` | piece 2a's domain check, beside §9's check 4 | yes |
+
+**`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
+it when a view targets a contract its store holds on a domain other than the one that delivered
+the request. `docs/superpowers/specs/2026-09-26-altcanton-2a-plural-ordering-authority-design.md`
+carries the check and why it exists.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`

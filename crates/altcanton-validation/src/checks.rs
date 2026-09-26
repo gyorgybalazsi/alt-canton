@@ -9,12 +9,12 @@
 
 use crate::projection::{action_roles, index_local_stakeholders};
 use crate::reason::{ReasonCode, ViewRejection};
-use crate::store::{ContractInfo, LedgerStore, StoreError};
+use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use crate::view::{ContractIndex, Role, View};
 use crate::{check_consistency_tolerant, check_root_authorization};
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{ContractId, PartyId, Seed};
-use std::collections::BTreeMap;
+use altcanton_model::{ContractId, DomainId, PartyId, Seed};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A store that answers from a view's input contracts first, then from the
 /// participant's own store. §9: a recipient recomputing a view's informee set is
@@ -75,6 +75,70 @@ pub fn check_view_consistency(subtree: &Action, store: &dyn LedgerStore)
 {
     Ok(check_consistency_tolerant(&shell(subtree, &[]), store)?
         .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string())))
+}
+
+/// Piece 2a's domain check, beside §9's check 4. **Every contract this subtree
+/// exercises or fetches, and this participant holds, must sit on the domain
+/// that delivered the request.**
+///
+/// **This is what refuses a cross-domain replay.** The root hash carries no
+/// domain, so a request ordered on domain A is valid, byte for byte, on domain
+/// B. Check 4 catches a replay that consumes, because the contract is archived
+/// by then, and the duplicate-contract gate catches one that creates. **A replay
+/// holding only fetches and non-consuming exercises passes both**, and this is
+/// the check that refuses it (the multi-domain review, section 4.1).
+///
+/// It reads the subtree against this participant's own store, never the view's
+/// declared inputs: an input list is the submitter's assertion, and the store
+/// is the record of where the contract was created.
+///
+/// **It concedes a contract this participant does not hold**, exactly as check
+/// 4 does. Nothing here can say where an unheld contract lives, and a recipient
+/// that holds none of the targets is not protected by this check. Piece 2b's
+/// causal summary is what a recipient without the contract would need.
+///
+/// **A held contract with no recorded domain is refused.** Every create piece
+/// 2a writes records one, so an absent domain is a store written before it, or
+/// a reader that dropped the field. Either way the check cannot pass it
+/// honestly.
+///
+/// Archived counts as held. A request on B exercising a contract A archived is
+/// refused as `wrong_domain` here, and check 4 would refuse the consuming case
+/// as `consistency` in any event.
+pub fn check_view_domain(subtree: &Action, store: &dyn LedgerStore, domain: &DomainId)
+    -> Result<Result<(), ViewRejection>, StoreError>
+{
+    let tx = shell(subtree, &[]);
+    let created: BTreeSet<&ContractId> = tx.preorder().into_iter()
+        .filter_map(|(_, a)| match a {
+            Action::Create(c) => Some(&c.contract_id),
+            _ => None,
+        })
+        .collect();
+    for (_, a) in tx.preorder() {
+        let target = match a {
+            Action::Exercise(e) => &e.target,
+            Action::Fetch(f) => &f.target,
+            Action::Create(_) => continue,
+        };
+        if created.contains(target) { continue; }
+        let info = store.contract_info(target)?;
+        if matches!(info.status, ContractStatus::Unknown) { continue; }
+        match &info.domain {
+            Some(d) if d == domain => {}
+            Some(d) => return Ok(Err(ViewRejection::new(
+                ReasonCode::WrongDomain,
+                format!("contract {} is on domain {d}, and this request was delivered on {domain}",
+                    target.0),
+            ))),
+            None => return Ok(Err(ViewRejection::new(
+                ReasonCode::WrongDomain,
+                format!("contract {} has no recorded domain, and this request was delivered on {domain}",
+                    target.0),
+            ))),
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// Check 4 again, once over every top the recipient holds together.

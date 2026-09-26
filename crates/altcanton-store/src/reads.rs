@@ -1,5 +1,5 @@
 use crate::Neo4jStore;
-use altcanton_model::{CodeRef, ContractId, PartyId};
+use altcanton_model::{CodeRef, ContractId, DomainId, PartyId};
 use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use neo4rs::query;
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ pub struct SnapshotStore {
 impl LedgerStore for SnapshotStore {
     fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
         Ok(self.map.get(&id.0).cloned().unwrap_or(ContractInfo {
-            status: ContractStatus::Unknown, signatories: vec![], observers: vec![],
+            status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None,
         }))
     }
 }
@@ -27,25 +27,37 @@ impl Neo4jStore {
                   EXISTS { (c)<-[:CONSUMES]-() } AS archived \
              OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
              OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
-             RETURN exists, archived, collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
+             RETURN exists, archived, c.domain AS domain, \
+                    collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
         ).param("cid", id.0.clone()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
 
         let row = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))?;
         let Some(row) = row else {
-            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![] });
+            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None });
         };
         let exists: bool = row.get("exists").unwrap_or(false);
         if !exists {
-            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![] });
+            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None });
         }
         let archived: bool = row.get("archived").unwrap_or(false);
         let sigs: Vec<String> = row.get("sigs").unwrap_or_default();
         let obs: Vec<String> = row.get("obs").unwrap_or_default();
+        // **Absent is `None`, and a malformed name is an error.** A node written
+        // before piece 2a has no `domain` property; `check_view_domain` then
+        // refuses it closed. A name `DomainId::new` refuses was never written by
+        // this code, so it is reported rather than read as absent.
+        let domain = match row.get::<Option<String>>("domain")
+            .map_err(|e| StoreError::Backend(format!("domain: {e}")))?
+        {
+            None => None,
+            Some(d) => Some(DomainId::new(d).map_err(|e| StoreError::Backend(e.to_string()))?),
+        };
         Ok(ContractInfo {
             status: if archived { ContractStatus::Archived } else { ContractStatus::Active },
             signatories: sigs.into_iter().map(PartyId).collect(),
             observers: obs.into_iter().map(PartyId).collect(),
+            domain,
         })
     }
 

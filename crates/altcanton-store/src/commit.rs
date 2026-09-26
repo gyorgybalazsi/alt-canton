@@ -29,12 +29,17 @@ use neo4rs::query;
 /// Both losses leave the stored payload disagreeing with the contract id it was
 /// hashed from.
 ///
+/// **`domain` joined the list with piece 2a.** Every `Created` node carries the
+/// domain its creating transaction was ordered on, and a recipient's domain
+/// check reads it. A payload field of that name would overwrite it, and the
+/// contract would then read as created on whatever domain the payload named.
+///
 /// **`choice_name` is deliberately absent**, though `altcanton-view` once listed
 /// it. It belongs to an `Exercised` node, whose payload keys all carry the
 /// `arg.` prefix. No writer sets or removes it on a `Created` node.
 pub const RESERVED_CREATED: &[&str] = &[
-    "contract_id", "template_module", "template_name", "offset", "tmp_offset", "tmp_idx",
-    "tmp_tx", "_lock",
+    "contract_id", "template_module", "template_name", "offset", "domain", "tmp_offset",
+    "tmp_idx", "tmp_tx", "_lock",
 ];
 
 #[derive(Debug)]
@@ -89,14 +94,14 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
 
     // 2. Create the Transaction node (carrying its seed) + REQUESTED edges. The
     //    content-addressed contract_ids are already carried on each Create.
-    txn.run(query("CREATE (t:Transaction {offset: $offset, seed: $seed})")
-        .param("offset", offset).param("seed", tx.seed.0.to_vec()))
+    txn.run(query("CREATE (t:Transaction {domain: $domain, offset: $offset, seed: $seed})")
+        .param("domain", altcanton_model::DomainId::LOCAL).param("offset", offset).param("seed", tx.seed.0.to_vec()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     for s in &tx.submitters {
         txn.run(query(
             "MERGE (p:Party {party_id:$pid}) WITH p \
-             MATCH (t:Transaction {offset:$offset}) MERGE (p)-[:REQUESTED]->(t)"
-        ).param("pid", s.0.clone()).param("offset", offset))
+             MATCH (t:Transaction {domain:$domain, offset:$offset}) MERGE (p)-[:REQUESTED]->(t)"
+        ).param("pid", s.0.clone()).param("domain", altcanton_model::DomainId::LOCAL).param("offset", offset))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
     }
 
@@ -113,9 +118,10 @@ async fn write_transaction(txn: &mut neo4rs::Txn, tx: &Transaction) -> Result<Co
         match n.parent {
             None => {
                 txn.run(query(
-                    "MATCH (t:Transaction {offset:$o}), (n {tmp_offset:$o, tmp_idx:$i}) \
+                    "MATCH (t:Transaction {domain:$domain, offset:$o}), (n {tmp_offset:$o, tmp_idx:$i}) \
                      MERGE (t)-[:ACTION {index:$pos}]->(n)"
-                ).param("o", offset).param("i", n.index as i64).param("pos", n.child_pos as i64))
+                ).param("domain", altcanton_model::DomainId::LOCAL).param("o", offset)
+                 .param("i", n.index as i64).param("pos", n.child_pos as i64))
                 .await.map_err(|e| StoreError::Backend(e.to_string()))?;
             }
             Some(parent_idx) => {
@@ -159,8 +165,8 @@ async fn write_action(
             let cid = c.contract_id.0.clone();
             txn.run(tmp(query(
                 "CREATE (n:Created {contract_id:$cid, template_module:$module, template_name:$name, \
-                 offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
-            ).param("cid", cid.clone())
+                 domain:$domain, offset:$tmp_offset, tmp_offset:$tmp_offset, tmp_idx:$tmp_idx})"
+            ).param("cid", cid.clone()).param("domain", altcanton_model::DomainId::LOCAL)
              .param("module", c.code_ref.module.clone())
              .param("name", c.code_ref.name.clone())))
             .await.map_err(|e| StoreError::Backend(e.to_string()))?;

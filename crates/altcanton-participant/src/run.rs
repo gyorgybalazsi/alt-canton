@@ -16,13 +16,13 @@
 use crate::apply::ApplyState;
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
-use altcanton_model::PartyId;
+use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
 use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
     decode_view_envelope_bytes, encode_confirmation_response_bytes};
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_stream::{Stream, StreamExt};
 use tonic::transport::Channel;
@@ -31,6 +31,12 @@ use tracing::Instrument;
 /// The apply queue's depth. The 3c outcome broadcast matches it: a smaller channel
 /// could lag a waiting request while the apply loop itself is healthy.
 pub const QUEUE: usize = 1024;
+
+/// What the apply loop reports for one request it settled: the domain that
+/// ordered it, its root hash, the sequence its verdict landed at, and what this
+/// node did. **The domain is part of the key**, because a root hash names no
+/// domain and a waiting client must not take another domain's answer as its own.
+pub type ReportedOutcome = (DomainId, Hash, u64, ApplyOutcome);
 
 // `Send + Sync` so callers can spawn the loop onto another task.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -60,30 +66,62 @@ pub async fn subscribe(
 /// as a hole and `apply_sequenced` stops the node for a delivery that was never
 /// missed. Three arms reach here: an empty delivery, a delivery this node cannot
 /// read, and an undecodable payload.
-async fn skip(store: &ParticipantStore, id: &str, seq: u64, cursor: Option<&str>) -> Result<(), String> {
-    match record_skipped(store, seq, cursor).await {
+async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, cursor: Option<&str>)
+    -> Result<(), String>
+{
+    match record_skipped(store, domain, seq, cursor).await {
         Ok(()) => Ok(()),
         Err(e) => {
-            tracing::error!(node = %id, seq, error = ?e, "store error");
-            Err(format!("[{id}] store error at seq {seq}: {e:?}"))
+            tracing::error!(node = %id, %domain, seq, error = ?e, "store error");
+            Err(format!("[{id}] store error on domain {domain} at seq {seq}: {e:?}"))
         }
     }
 }
 
-/// Drain an already-registered subscription and apply each message in order.
+/// What one domain gives the apply loop: its mediator's identifier, and where
+/// this node's own submits on that domain go.
 ///
 /// **`mediator` is §13's configured identifier**, and it does two jobs: a
-/// confirmation response is addressed to it, and a message whose sender is it
-/// is a verdict. **`components` are the wasm components §9's check 3
+/// confirmation response is addressed to it, and a message on this domain whose
+/// sender is it is a verdict. **It is a safety check, not a label.** The root
+/// hash carries no domain, so the same request is valid on every domain, and
+/// what keeps one domain's mediator from settling another's request is that a
+/// verdict is honoured only from the mediator of the domain that delivered it
+/// (the multi-domain review, section 4.1 and silence 7).
+#[derive(Clone)]
+pub struct Route<O> {
+    pub mediator: String,
+    pub orderer: O,
+}
+
+/// The routes of a node that reads one domain, [`DomainId::DEFAULT`] — every
+/// node whose configuration names no domain.
+pub fn default_route<O>(mediator: String, orderer: O) -> BTreeMap<DomainId, Route<O>> {
+    BTreeMap::from([(DomainId::default_domain(), Route { mediator, orderer })])
+}
+
+/// Drain already-registered subscriptions, one per domain, and apply each
+/// message in its domain's order.
+///
+/// **One worker serves every stream.** Each stream is drained into the one
+/// queue, and a single serial task applies from it, so check-then-lock stays
+/// free of races across domains without a lock of its own. Two workers would
+/// hold two lock registries, and both could lock one contract at once.
+///
+/// **`routes` names a mediator and an orderer for every domain a stream
+/// carries**, and a stream whose domain it does not name is refused before
+/// anything is read. **`components` are the wasm components §9's check 3
 /// re-interprets against**; `--store-uri` requires at least one, per decision
 /// 4, because a recipient that cannot re-interpret rejects every view it
 /// receives. **`orderer` is where this node's own submits go**, because a
 /// confirmation response is a submit like any other.
 ///
-/// **`stream` is any stream of deliveries.** The synchronizer's subscription
+/// **Each stream is any stream of deliveries.** The synchronizer's subscription
 /// yields `SequencedMessage`s, which convert into deliveries with no cursor, and
 /// the Solana ordering design's reader yields deliveries carrying one. An `Err`
-/// item stops the loop with that error, whichever source raised it.
+/// item stops the loop with that error, whichever source raised it, and so does
+/// the end of any one stream: delivery is live-only, so a node that stopped
+/// hearing one domain would apply the others while silently falling behind it.
 ///
 /// **`queue_wait` bounds how long a delivery with a cursor waits for room in the
 /// apply queue** (issue #161). A resumed chain reader pages its backlog faster
@@ -95,14 +133,13 @@ async fn skip(store: &ParticipantStore, id: &str, seq: u64, cursor: Option<&str>
 // struct isn't worth it. `builder.rs::record_exercise` draws the same line.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_stream<S, M, E, O>(
-    mut stream: S,
+    streams: Vec<(DomainId, S)>,
     store: ParticipantStore,
     id: String,
     parties: Vec<PartyId>,
-    mediator: String,
+    routes: BTreeMap<DomainId, Route<O>>,
     components: Vec<(String, std::path::PathBuf)>,
-    orderer: O,
-    outcomes: tokio::sync::broadcast::Sender<(Hash, u64, ApplyOutcome)>,
+    outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
 ) -> Result<(), BoxError>
 where
@@ -111,7 +148,19 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Delivery>(QUEUE);
+    if streams.is_empty() {
+        return Err("the apply loop was given no stream to read".into());
+    }
+    let mut seen = BTreeSet::new();
+    for (domain, _) in &streams {
+        if !routes.contains_key(domain) {
+            return Err(format!("no mediator or orderer is configured for domain {domain}").into());
+        }
+        if !seen.insert(domain.clone()) {
+            return Err(format!("domain {domain} is read by two streams").into());
+        }
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(DomainId, Delivery)>(QUEUE);
 
     // A spawned task does not inherit the current span, so the worker is
     // instrumented explicitly. The Layer 3 demo runs both participants and the
@@ -149,17 +198,19 @@ where
             // task, which is what makes check-then-lock free of races.
             let mut state = ApplyState::new();
             let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
-            while let Some(Delivery { message: msg, cursor }) = rx.recv().await {
+            while let Some((domain, Delivery { message: msg, cursor })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
+                let domain = &domain;
+                let Route { mediator, orderer } = &routes[domain];
                 // §7.1 delivers every sequence to every subscriber, carrying
                 // only that subscriber's envelopes. A subscriber addressed
                 // nothing receives an empty list, and the watermark still has
                 // to move: `check_watermark` reads a hole as loss this node
                 // can never recover, which an empty delivery is not.
                 if msg.envelopes.is_empty() {
-                    tracing::debug!(node = %id, seq = msg.sequence, "nothing addressed here");
-                    skip(&store, &id, msg.sequence, cursor).await?;
+                    tracing::debug!(node = %id, %domain, seq = msg.sequence, "nothing addressed here");
+                    skip(&store, &id, domain, msg.sequence, cursor).await?;
                     continue;
                 }
                 // **The sender is the discriminator, and decoding order is
@@ -170,7 +221,12 @@ where
                 // one. The mediator submits every verdict under its own
                 // configured identifier, and `mediator::run` tells its own
                 // traffic apart the same way.
-                let from_mediator = msg.sender == mediator;
+                //
+                // **This domain's mediator, and no other.** The root hash
+                // carries no domain, so another domain's mediator can name a
+                // root pending here; this comparison is what keeps it from
+                // settling it. See `Route`.
+                let from_mediator = msg.sender == *mediator;
                 // **Collected here and acted on after the loop, so a notice
                 // cannot pre-empt the verdict beside it.** The mediator sends
                 // both in one batch, and a notice handled first would drop the
@@ -187,7 +243,7 @@ where
                                 tracing::info!(node = %id, seq = msg.sequence,
                                     root_hash = %verdict.root_hash, approve = verdict.approve,
                                     "verdict");
-                                let Some(settled) = state.on_verdict(&verdict) else {
+                                let Some(settled) = state.on_verdict(domain, &verdict) else {
                                     // A verdict for a root this node never had
                                     // pending. The watermark still moves below.
                                     tracing::debug!(node = %id, seq = msg.sequence,
@@ -259,6 +315,7 @@ where
                                     None => {
                                         let outcome = altcanton_view::apply_views(
                                             &store,
+                                            domain,
                                             msg.sequence,
                                             settled.root_hash,
                                             &settled.submitters,
@@ -294,7 +351,7 @@ where
                                         outcome
                                     }
                                 };
-                                let _ = outcomes.send((settled.root_hash, msg.sequence, outcome));
+                                let _ = outcomes.send((domain.clone(), settled.root_hash, msg.sequence, outcome));
                             }
                             // Not a verdict. §7.1's settlement notice is the
                             // other thing the mediator sends, and it is
@@ -343,7 +400,7 @@ where
                         let interp = Interpreter::new(components)
                             .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
                         state
-                            .on_envelope(&id, &decoded, &interp, &hosted, &snapshot)
+                            .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot)
                             .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
                                 msg.sequence))
                     })?;
@@ -381,7 +438,7 @@ where
                 // A root this node was addressed a verdict for is gone already,
                 // so this reaches only the entries nothing else will settle.
                 for notice in notices {
-                    if !state.on_settlement_notice(&notice) { continue; }
+                    if !state.on_settlement_notice(domain, &notice) { continue; }
                     // Issue #117. This node held a request the mediator
                     // addressed no verdict to, which means the submitter's
                     // party map and the synchronizer's disagree about a party.
@@ -408,7 +465,7 @@ where
                              this node was addressed no verdict and wrote nothing")),
                         None => ApplyOutcome::Skipped,
                     };
-                    let _ = outcomes.send((notice.root_hash, msg.sequence, outcome));
+                    let _ = outcomes.send((domain.clone(), notice.root_hash, msg.sequence, outcome));
                 }
                 // **The watermark moves for every delivered sequence, and this
                 // is the line that does it.** A confirmation request neither
@@ -417,7 +474,7 @@ where
                 // node. A verdict moves it through `apply_views` instead, and
                 // `record_skipped` answers `AlreadyPassed` for that sequence,
                 // so this line is idempotent behind it.
-                skip(&store, &id, msg.sequence, cursor).await?;
+                skip(&store, &id, domain, msg.sequence, cursor).await?;
             }
             // Annotated: every `?` above yields `String`, and nothing else now
             // pins the worker's error type. The broadcast arm that used to
@@ -427,7 +484,17 @@ where
         .instrument(node.clone()),
     );
 
-    // Drain the stream promptly. Watch the worker at the same time, so a failed
+    // Every stream into one, each item tagged with its domain. **Each stream
+    // ends with an explicit `None`**, because `StreamMap` drops a finished
+    // stream in silence and yields its own `None` only once every stream has
+    // finished. One domain going quiet must stop the node, not leave it
+    // applying the others.
+    let mut merged = tokio_stream::StreamMap::new();
+    for (domain, stream) in streams {
+        merged.insert(domain, stream.map(Some).chain(tokio_stream::once(None)));
+    }
+
+    // Drain the streams promptly. Watch the worker at the same time, so a failed
     // apply stops the node now instead of waiting for the next message to arrive.
     loop {
         tokio::select! {
@@ -442,18 +509,20 @@ where
             // `main`, but the demo drops these join handles and never awaits them, so
             // a node would die showing only a lower witnessed count.
             //
-            // `transpose` turns the stream's `Option<Result>` into the `Result<Option>`
-            // these arms were written against when this was tonic's `.message()`.
-            incoming = stream.next() => match incoming.transpose().map_err(Into::<BoxError>::into).inspect_err(|e| {
-                tracing::error!(parent: &node, node = %node_id, error = %e, "subscription failed");
-            })? {
-                Some(msg) => {
-                    let delivery: Delivery = msg.into();
+            // The end marker above turns a stream's end into `Some((domain, None))`,
+            // and the merged stream's own `None` cannot arrive before one of those.
+            incoming = merged.next() => match incoming {
+                Some((domain, Some(item))) => {
+                    let msg = item.map_err(Into::<BoxError>::into).inspect_err(|e| {
+                        tracing::error!(parent: &node, node = %node_id, %domain, error = %e,
+                            "subscription failed");
+                    })?;
+                    let delivery = (domain, msg.into());
                     // **A cursor means this delivery can wait** (issue #161). The
                     // chain reader resumes from finalized history, and nothing
                     // upstream of it drops a slow consumer, so the wait reaches its
                     // RPC paging, which is where it belongs.
-                    if delivery.cursor.is_some() {
+                    if delivery.1.cursor.is_some() {
                         match tokio::time::timeout(queue_wait, tx.send(delivery)).await {
                             Ok(Ok(())) => {}
                             // The worker is gone; await it below for the real cause.
@@ -494,10 +563,11 @@ where
                 // The consequence is that a participant dropped for lag exits 0, and
                 // a supervisor does not restart it. Issue #61 carries that; changing
                 // the exit code is a behaviour change, not an observability one.
-                None => {
-                    tracing::warn!(parent: &node, node = %node_id, "subscription ended");
+                Some((domain, None)) => {
+                    tracing::warn!(parent: &node, node = %node_id, %domain, "subscription ended");
                     break;
                 }
+                None => break,
             },
             finished = &mut worker => {
                 finished?.map_err(|e| -> BoxError { e.into() })?;

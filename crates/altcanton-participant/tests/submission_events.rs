@@ -25,6 +25,10 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 /// Anchored to the manifest rather than the working directory. cargo sets the cwd
 /// to the package root, so a bare relative path works under `cargo test` and breaks
 /// when the binary is run straight from `target/debug/deps/`, as a debugger does.
@@ -112,13 +116,12 @@ async fn start_participant(
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     tokio::spawn(run::apply_stream(
-        stream,
+        vec![(dom(), stream)],
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
-        "mediator".to_string(),
+        run::default_route("mediator".to_string(), c.clone()),
         components.clone(),
-        c.clone(),
         outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
@@ -126,6 +129,7 @@ async fn start_participant(
         "p1".to_string(),
         vec!["alice".to_string()],
         altcanton_model::Topology::parse("alice=p1").unwrap(),
+        dom(),
         "mediator".to_string(),
         inner,
         components,

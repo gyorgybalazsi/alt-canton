@@ -19,6 +19,10 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -55,7 +59,7 @@ async fn drain_and_apply(
     for _ in 0..n {
         let msg = stream.message().await.unwrap().expect("stream ended early");
         let tx = codec::decode_bytes(&msg.envelopes[0].payload).unwrap();
-        let outcome = apply_sequenced(store, msg.sequence, &tx, parties).await.unwrap();
+        let outcome = apply_sequenced(store, &dom(), msg.sequence, &tx, parties).await.unwrap();
         assert!(
             matches!(outcome, ApplyOutcome::Applied | ApplyOutcome::Skipped),
             "seq {} was rejected in a conflict-free stream",
@@ -190,6 +194,6 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
     assert_eq!(count_label(&bob_store, "Transaction").await, 2);
 
     // Both participants processed the same ordered stream to the same point.
-    assert_eq!(alice_store.applied_seq().await.unwrap(), 3);
-    assert_eq!(bob_store.applied_seq().await.unwrap(), 3);
+    assert_eq!(alice_store.applied_seq(&dom()).await.unwrap(), 3);
+    assert_eq!(bob_store.applied_seq(&dom()).await.unwrap(), 3);
 }

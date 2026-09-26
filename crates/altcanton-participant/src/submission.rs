@@ -9,29 +9,36 @@
 //! thread: tonic serves it inside a tokio task, and the runtime may move that task
 //! between worker threads at any await. The interpreter's lifetime turns on that.
 
+use crate::run::ReportedOutcome;
+use altcanton_model::DomainId;
 use altcanton_validation::Hash;
 use altcanton_view::ApplyOutcome;
 use tokio::sync::broadcast::Receiver;
 use tonic::Status;
 
-/// Wait for the verdict on one request, by root hash.
+/// Wait for the verdict on one request, by domain and root hash.
 ///
 /// **Not by sequence.** A verdict is a later sequenced message than the request
 /// it settles, so a wait keyed on the request's sequence would never resolve.
 /// §6.6 makes the root hash the transaction's identity, and the submitter
 /// computed it itself.
 ///
+/// **And by domain, because a root hash names none.** The same request is valid
+/// on every domain, so a copy replayed on another domain settles under the same
+/// root, and that answer is not this request's.
+///
 /// A free function rather than code inside the service, so both failure paths have
 /// tests: code inlined into a request method cannot be driven past a channel's
 /// capacity from a test.
 pub async fn wait_for_outcome(
-    rx: &mut Receiver<(Hash, u64, ApplyOutcome)>,
+    rx: &mut Receiver<ReportedOutcome>,
+    domain: &DomainId,
     root: Hash,
 ) -> Result<(u64, ApplyOutcome), Status> {
     use tokio::sync::broadcast::error::RecvError;
     loop {
         match rx.recv().await {
-            Ok((h, seq, outcome)) if h == root => return Ok((seq, outcome)),
+            Ok((d, h, seq, outcome)) if h == root && d == *domain => return Ok((seq, outcome)),
             Ok(_) => continue,
             // The apply loop stopped, so nothing will ever report this sequence.
             Err(RecvError::Closed) => {
@@ -169,6 +176,9 @@ pub struct SubmissionService<O> {
     /// §13's party map. The submitter resolves every recipient through it, and
     /// §19 point 14 records why it is configuration rather than an RPC.
     party_map: altcanton_model::Topology,
+    /// The domain `orderer` orders on. A client's answer is the verdict this
+    /// domain's mediator reached, and no other domain's.
+    domain: DomainId,
     /// §13's mediator identifier, the name the informee tree is addressed to.
     mediator: String,
     store: Neo4jStore,
@@ -179,7 +189,7 @@ pub struct SubmissionService<O> {
     /// broadcast channel closes only when every sender drops, so a sender kept
     /// here would keep the channel open for as long as the service lives, and
     /// `wait_for_outcome`'s `Aborted` branch could never fire.
-    outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
+    outcomes: Receiver<ReportedOutcome>,
 }
 
 impl<O> SubmissionService<O> {
@@ -190,13 +200,14 @@ impl<O> SubmissionService<O> {
         id: String,
         parties: Vec<String>,
         party_map: altcanton_model::Topology,
+        domain: DomainId,
         mediator: String,
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
         orderer: O,
-        outcomes: Receiver<(Hash, u64, ApplyOutcome)>,
+        outcomes: Receiver<ReportedOutcome>,
     ) -> Self {
-        Self { id, parties, party_map, mediator, store, components, orderer, outcomes }
+        Self { id, parties, party_map, domain, mediator, store, components, orderer, outcomes }
     }
 }
 
@@ -320,7 +331,7 @@ where
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
             tracing::info!(node = %self.id, seq = sequence, root_hash = %root_hash, "submitted");
 
-            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, root_hash).await?;
+            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &self.domain, root_hash).await?;
             Ok(Response::new(response_of(sequence, root_hash, verdict_sequence, outcome)))
             }
             .await;
@@ -397,6 +408,8 @@ mod tests {
     /// compares identities, and these are identities.
     fn root(b: u8) -> Hash { Hash([b; 32]) }
 
+    fn dom(name: &str) -> DomainId { DomainId::new(name).unwrap() }
+
     /// One root per request, and the wait ignores every other root's verdict.
     ///
     /// **The verdict sequences here are unrelated to the roots**, which is the
@@ -405,11 +418,26 @@ mod tests {
     #[tokio::test]
     async fn returns_the_outcome_for_its_own_root_and_ignores_the_rest() {
         let (tx, mut rx) = broadcast::channel(16);
-        tx.send((root(1), 11, ApplyOutcome::Skipped)).unwrap();
-        tx.send((root(2), 12,
+        tx.send((dom("a"), root(1), 11, ApplyOutcome::Skipped)).unwrap();
+        tx.send((dom("a"), root(2), 12,
             ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, "nope")))).unwrap();
-        tx.send((root(3), 13, ApplyOutcome::Applied)).unwrap();
-        assert_eq!(wait_for_outcome(&mut rx, root(3)).await.unwrap(), (13, ApplyOutcome::Applied));
+        tx.send((dom("a"), root(3), 13, ApplyOutcome::Applied)).unwrap();
+        assert_eq!(wait_for_outcome(&mut rx, &dom("a"), root(3)).await.unwrap(),
+            (13, ApplyOutcome::Applied));
+    }
+
+    /// Piece 2a. **The same root settled on another domain is not this
+    /// request's answer.** A root hash names no domain, so a copy of the request
+    /// replayed on domain B settles under the root the client on domain A is
+    /// waiting for — here as a rejection that arrives first.
+    #[tokio::test]
+    async fn the_same_root_settled_on_another_domain_is_ignored() {
+        let (tx, mut rx) = broadcast::channel(16);
+        tx.send((dom("b"), root(3), 7,
+            ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Timeout, "b's copy")))).unwrap();
+        tx.send((dom("a"), root(3), 13, ApplyOutcome::Applied)).unwrap();
+        assert_eq!(wait_for_outcome(&mut rx, &dom("a"), root(3)).await.unwrap(),
+            (13, ApplyOutcome::Applied));
     }
 
     /// The apply loop stops when a store write fails. Nothing will ever report this
@@ -420,9 +448,9 @@ mod tests {
     /// `tests/apply_loop.rs` asserts it against a real service.
     #[tokio::test]
     async fn a_closed_channel_aborts_rather_than_hanging() {
-        let (tx, mut rx) = broadcast::channel::<(Hash, u64, ApplyOutcome)>(16);
+        let (tx, mut rx) = broadcast::channel::<ReportedOutcome>(16);
         drop(tx);
-        let err = wait_for_outcome(&mut rx, root(1)).await.unwrap_err();
+        let err = wait_for_outcome(&mut rx, &dom("a"), root(1)).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Aborted);
     }
 
@@ -432,9 +460,9 @@ mod tests {
     async fn lagging_past_capacity_fails_rather_than_answering_wrongly() {
         let (tx, mut rx) = broadcast::channel(2);
         for seq in 0..5u64 {
-            tx.send((root(seq as u8), seq, ApplyOutcome::Applied)).unwrap();
+            tx.send((dom("a"), root(seq as u8), seq, ApplyOutcome::Applied)).unwrap();
         }
-        let err = wait_for_outcome(&mut rx, root(4)).await.unwrap_err();
+        let err = wait_for_outcome(&mut rx, &dom("a"), root(4)).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Internal);
     }
 }

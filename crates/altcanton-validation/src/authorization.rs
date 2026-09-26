@@ -109,6 +109,7 @@ mod tests {
                 status: ContractStatus::Active,
                 signatories: sigs.into_iter().map(|s| PartyId(s.into())).collect(),
                 observers: vec![],
+                domain: None,
             })
         }
     }

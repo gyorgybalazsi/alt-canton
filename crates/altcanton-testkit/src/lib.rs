@@ -1,4 +1,4 @@
-use altcanton_model::{ContractId, NonEmpty, PartyId};
+use altcanton_model::{ContractId, DomainId, NonEmpty, PartyId};
 use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use std::collections::HashMap;
 
@@ -10,11 +10,21 @@ pub struct FakeStore {
 impl FakeStore {
     pub fn new() -> Self { Self::default() }
 
+    /// An active contract on [`DomainId::DEFAULT`], the domain a node runs when
+    /// its configuration names none. A fake holding a contract with no domain
+    /// would fail `check_view_domain` closed, which is not what a test inserting
+    /// an ordinary contract means.
     pub fn insert_active(&mut self, id: &str, sigs: &[&str], obs: &[&str]) {
+        self.insert_active_on(id, sigs, obs, DomainId::default_domain());
+    }
+
+    /// An active contract on a named domain.
+    pub fn insert_active_on(&mut self, id: &str, sigs: &[&str], obs: &[&str], domain: DomainId) {
         self.contracts.insert(id.to_string(), ContractInfo {
             status: ContractStatus::Active,
             signatories: sigs.iter().map(|s| PartyId(s.to_string())).collect(),
             observers: obs.iter().map(|s| PartyId(s.to_string())).collect(),
+            domain: Some(domain),
         });
     }
 
@@ -31,6 +41,7 @@ impl LedgerStore for FakeStore {
             status: ContractStatus::Unknown,
             signatories: vec![],
             observers: vec![],
+            domain: None,
         }))
     }
 }

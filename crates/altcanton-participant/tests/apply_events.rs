@@ -22,6 +22,10 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
+/// The domain a node runs when its configuration names none, which is every
+/// node these tests start.
+fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
+
 const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
 
 /// A writer the test can read back. `tracing_subscriber` accepts any
@@ -105,13 +109,12 @@ async fn start_participant(
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
     tokio::spawn(run::apply_stream(
-        stream,
+        vec![(dom(), stream)],
         store,
         "p1".to_string(),
         vec![PartyId("alice".into())],
-        "mediator".to_string(),
+        run::default_route("mediator".to_string(), c.clone()),
         components.clone(),
-        c.clone(),
         outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
     ));
@@ -119,6 +122,7 @@ async fn start_participant(
         "p1".to_string(),
         vec!["alice".to_string()],
         Topology::parse("alice=p1").unwrap(),
+        dom(),
         "mediator".to_string(),
         inner,
         components,

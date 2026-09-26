@@ -7,14 +7,17 @@
 //! Phase two: a delivered verdict. Audit it, then write the views that passed
 //! and release the locks, or release them and write nothing.
 //!
-//! **Pending state and locks live in memory, keyed by root hash.** Delivery is
+//! **Pending state lives in memory, keyed by domain and root hash, and locks
+//! by root hash alone.** A participant reading two domains runs one worker, so
+//! a verdict from one domain's mediator must never settle a request pending on
+//! another; the key's domain half is what stops that. Delivery is
 //! live-only, so a restart already loses everything in flight. Persisting this
 //! buys nothing until durable catch-up exists, and §17 keeps that out of scope.
 
 use crate::confirm::{validate_envelope, views_in_order};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::transaction::Action;
-use altcanton_model::{ContractId, PartyId};
+use altcanton_model::{ContractId, DomainId, PartyId};
 #[cfg(test)]
 use altcanton_model::{fieldmap::FieldMap, transaction::Create, CodeRef, NonEmpty, Seed};
 use altcanton_validation::view::CoreKind;
@@ -79,7 +82,12 @@ pub struct Pending {
 #[derive(Default)]
 pub struct ApplyState {
     locks: LockRegistry,
-    pending: BTreeMap<Hash, Pending>,
+    /// **Keyed by the delivering domain as well as the root.** Each domain has
+    /// its own mediator, so two mediators can send a verdict naming one root —
+    /// the second for a copy of the request this node refused as a duplicate.
+    /// Keyed on the root alone, that verdict would settle the first domain's
+    /// request under the second domain's answer.
+    pending: BTreeMap<(DomainId, Hash), Pending>,
 }
 
 impl ApplyState {
@@ -88,7 +96,9 @@ impl ApplyState {
     /// What this participant recorded for one request it answered, if it is
     /// still in flight. Task 8's verdict phase reads it; a test reads it to
     /// show the duplicate path left it alone.
-    pub fn pending(&self, root: &Hash) -> Option<&Pending> { self.pending.get(root) }
+    pub fn pending(&self, domain: &DomainId, root: &Hash) -> Option<&Pending> {
+        self.pending.get(&(domain.clone(), *root))
+    }
 
     /// Phase one. Returns the response to send, or `None` when this
     /// participant confirms no view of this request — §11's participant with
@@ -101,9 +111,13 @@ impl ApplyState {
     ///
     /// **A `StoreError` leaves through `?`**, per §19 point 18: the
     /// participant answers for no view of that request, and stops.
+    ///
+    /// `domain` is the domain that delivered the envelope. The domain check
+    /// reads it, and the pending entry is filed under it.
     pub fn on_envelope(
         &mut self,
         node: &str,
+        domain: &DomainId,
         env: &ViewEnvelope,
         interp: &Interpreter,
         hosted: &BTreeSet<PartyId>,
@@ -114,6 +128,11 @@ impl ApplyState {
         // recorded nowhere.** `self.pending` is keyed by root hash, so an
         // insert here would overwrite the live entry and lose the first
         // request's `passed` subtrees — §16 asks for a test of exactly that.
+        //
+        // **The lock registry is keyed by root alone, so this refuses a root in
+        // flight on any domain.** No honest request is ordered on two domains,
+        // so a second copy is a replay, and refusing it before validation is
+        // the safe answer. `pending` carries the domain for the verdict phase.
         if self.locks.is_pending(env.root_hash) {
             let r = ViewRejection::new(
                 ReasonCode::DuplicateRequest,
@@ -122,7 +141,7 @@ impl ApplyState {
             return Ok(refusal(node, env, hosted, &r));
         }
 
-        let verdicts = validate_envelope(env, interp, hosted, &self.locks, store)?;
+        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store)?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the
@@ -191,7 +210,7 @@ impl ApplyState {
             }
         }
 
-        self.pending.insert(env.root_hash, Pending {
+        self.pending.insert((domain.clone(), env.root_hash), Pending {
             root_hash: env.root_hash,
             submitters: env.submitters.clone(),
             passed,
@@ -366,14 +385,20 @@ impl ApplyState {
     /// evidence that the transaction was approved, and §11 writes only against
     /// a verdict it audited. Returns whether an entry was actually dropped, so
     /// the caller warns exactly once and only when it means something.
-    pub fn on_settlement_notice(&mut self, n: &SettlementNotice) -> bool {
-        let had = self.pending.remove(&n.root_hash).is_some();
-        self.locks.release(n.root_hash);
+    ///
+    /// **Only a notice from the domain holding the entry releases it.** A notice
+    /// from another domain's mediator names a root this node refused there, and
+    /// the locks belong to the request still pending here.
+    pub fn on_settlement_notice(&mut self, domain: &DomainId, n: &SettlementNotice) -> bool {
+        let had = self.pending.remove(&(domain.clone(), n.root_hash)).is_some();
+        if had { self.locks.release(n.root_hash); }
         had
     }
 
-    pub fn on_verdict(&mut self, v: &Verdict) -> Option<Settled> {
-        let p = self.pending.remove(&v.root_hash)?;
+    /// `domain` is the domain that delivered the verdict. A verdict names a
+    /// request pending on that domain or on none.
+    pub fn on_verdict(&mut self, domain: &DomainId, v: &Verdict) -> Option<Settled> {
+        let p = self.pending.remove(&(domain.clone(), v.root_hash))?;
         self.locks.release(v.root_hash);
         let (rejected, omitted) = match audit_verdict(v, &p) {
             Err(r) => (Some(r), Vec::new()),

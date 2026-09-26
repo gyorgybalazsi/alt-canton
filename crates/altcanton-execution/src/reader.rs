@@ -69,8 +69,11 @@ impl LedgerStore for InMemoryContracts {
                 status: if rc.active { ContractStatus::Active } else { ContractStatus::Archived },
                 signatories: rc.signatories.clone(),
                 observers: rc.observers.clone(),
+                // The interpreter's reads never ask which domain a contract is on,
+                // and `ContractRow` does not carry it.
+                domain: None,
             },
-            None => ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![] },
+            None => ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None },
         })
     }
 }
