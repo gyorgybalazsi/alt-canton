@@ -123,7 +123,13 @@ races across domains without a lock of its own (review section 7). `LockRegistry
   Two domains without `--store-uri` are refused too: only the apply loop merges streams.
 - **Routing.** A request routes to the one domain its inputs sit on. A named domain must agree
   with it; a request with no inputs takes the named domain, or the only configured one. Anything
-  else is `INVALID_ARGUMENT` before ordering. The response names the domain.
+  else is refused before ordering: `INVALID_ARGUMENT` for the client's error, and
+  `FAILED_PRECONDITION` when this node's store records no domain for an input or the inputs sit on
+  a domain this node does not order on. A submitter the routed domain's map does not place on this
+  node is `INVALID_ARGUMENT` too. The response names the domain.
+- **Each synchronizer is declared its own map's parties.** A named block with a non-empty map
+  subscribes with the parties that map places on this node, because a gRPC synchronizer refuses a
+  declared set that differs from its map. Every domain is opened before any is subscribed.
 - **`SequencedMessage.domain`.** The synchronizer's `--domain` stamps it, and so does the chain
   reader's configuration. A participant stream delivering another domain's stamp stops the node.
   **The check has teeth on the gRPC path only**: the chain reader stamps its own configuration,

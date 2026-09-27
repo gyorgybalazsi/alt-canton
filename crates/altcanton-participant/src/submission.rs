@@ -251,6 +251,24 @@ pub fn route_of<O>(
     Ok(route)
 }
 
+/// `--parties` says what this node hosts somewhere, and the routed domain's map
+/// says what it hosts there. A submitter the map places elsewhere, or nowhere,
+/// would be refused by that domain's mediator after ordering, so it is the
+/// client's error here. An empty map places no one and checks nothing: the
+/// confirmation request then fails for it, naming the party.
+pub fn hosted_on<O>(id: &str, domain: &DomainId, route: &SubmitRoute<O>, act_as: &[PartyId])
+    -> Result<(), Status>
+{
+    if route.party_map.is_empty() { return Ok(()); }
+    for p in act_as {
+        if route.party_map.hosts(p, 0) != Some(id) {
+            return Err(Status::invalid_argument(format!(
+                "this participant does not host party {} on domain {domain}", p.0)));
+        }
+    }
+    Ok(())
+}
+
 pub struct SubmissionService<O> {
     id: String,
     parties: Vec<String>,
@@ -352,6 +370,7 @@ where
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
             let ((submitters, seed, commands), named) = validated?;
+            let act_as = submitters.clone();
 
             // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
             // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
@@ -384,6 +403,7 @@ where
                 .map_err(|e| Status::failed_precondition(format!("{e}")))?;
             let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
             let route = &self.routes[&domain];
+            hosted_on(&self.id, &domain, route, &act_as)?;
             let views = altcanton_validation::decompose(&txn, &index)
                 .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
             // §8's fourth step. A party the map cannot place is a local rejection,
@@ -547,6 +567,31 @@ mod tests {
     }
 
     // ---- Piece 2a: routing ----
+
+    fn mapped(spec: &str) -> SubmitRoute<()> {
+        SubmitRoute { orderer: (), mediator: "m".into(),
+            party_map: altcanton_model::Topology::parse(spec).unwrap() }
+    }
+
+    /// A party `--parties` names but the routed domain's map places on another
+    /// node is refused before ordering, naming the party and the domain.
+    #[test]
+    fn a_submitter_the_routed_map_places_elsewhere_is_refused() {
+        let route = mapped("alice=n1,bob=n2");
+        let e = hosted_on("n1", &dom("domain-b"), &route,
+            &[PartyId("alice".into()), PartyId("bob".into())]).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+        assert!(e.message().contains("party bob on domain domain-b"), "{}", e.message());
+        hosted_on("n1", &dom("domain-b"), &route, &[PartyId("alice".into())]).unwrap();
+    }
+
+    /// A party the routed map does not name at all is refused the same way.
+    #[test]
+    fn a_submitter_the_routed_map_omits_is_refused() {
+        let e = hosted_on("n1", &dom("a"), &mapped("alice=n1"), &[PartyId("carol".into())])
+            .unwrap_err();
+        assert_eq!(e.code(), tonic::Code::InvalidArgument);
+    }
 
     fn routes(names: &[&str]) -> BTreeMap<DomainId, SubmitRoute<()>> {
         names.iter().map(|n| (dom(n), SubmitRoute { orderer: (), mediator: format!("m-{n}"),

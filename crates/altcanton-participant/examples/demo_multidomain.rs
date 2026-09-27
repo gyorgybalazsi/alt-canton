@@ -122,11 +122,20 @@ async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, Bo
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    tracing_subscriber::fmt().json().with_writer(std::io::stderr)
-        .with_env_filter(tracing_subscriber::EnvFilter::builder()
-            .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
-            .from_env_lossy()
-            .add_directive("neo4rs=warn".parse()?))
+    // The same block as the participant binary; see its comment in src/main.rs.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
+        .from_env_lossy();
+    let filter = match std::env::var("RUST_LOG") {
+        Ok(directives) if !directives.trim().is_empty() => filter,
+        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+    };
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
         .init();
 
     let uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7787".into());

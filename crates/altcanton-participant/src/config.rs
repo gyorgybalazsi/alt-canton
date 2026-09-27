@@ -73,6 +73,11 @@ pub struct DomainConfig {
     /// and every transaction to a timeout, so the default matches
     /// `SyncConfig`'s.
     pub mediator: String,
+    /// The parties this node declares when it subscribes on this domain. The
+    /// synchronizer refuses a declaration its own map disagrees with, so a named
+    /// block with a map declares the parties that map places on this node. The
+    /// implicit block, and a block with no map, declare `--parties`, as before 2a.
+    pub parties: Vec<String>,
 }
 
 /// One domain's flags as read, before any check runs.
@@ -182,6 +187,7 @@ impl Block {
             chain,
             party_map,
             mediator,
+            parties: Vec::new(),
         })
     }
 }
@@ -313,6 +319,14 @@ impl ParticipantConfig {
             domains.push(domain);
         }
         check_across_domains(&id, &parties, &domains, explicit)?;
+        for d in &mut domains {
+            d.parties = if explicit && !d.party_map.is_empty() {
+                // `check_across_domains` has shown this is a subset of `--parties`.
+                d.party_map.parties_of(&id, 0).into_iter().map(|p| p.0).collect()
+            } else {
+                parties.clone()
+            };
+        }
         Ok(ParticipantConfig {
             id,
             parties,

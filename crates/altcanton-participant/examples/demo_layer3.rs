@@ -629,7 +629,7 @@ async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
     // mediator state, so a restart would settle only what the chain orders after it. Started
     // before this returns, so that it is already reading when the first request is ordered.
     let orderer = mediator.orderer(MEDIATOR)?;
-    let stream = reader::read(mediator.reader(MEDIATOR, "default"), Start::Live).await?;
+    let stream = reader::read(mediator.reader(MEDIATOR, altcanton_model::DomainId::DEFAULT), Start::Live).await?;
     // The depth `altcanton-sync`'s binary gives the same inbox. The pump waits on a full inbox
     // rather than dropping, which holds the reader rather than losing a sequence.
     let (tx, inbox) = mpsc::channel(1024);
@@ -880,8 +880,8 @@ async fn main() -> Result<(), BoxError> {
             // containers — so both readers start at the counter's current value rather than
             // resuming from a watermark. The binary is what resumes; `reader::start_from` holds
             // that decision.
-            let alice_stream = reader::read(chain.alice.reader("alice-node", "default"), Start::Live).await?;
-            let bob_stream = reader::read(chain.bob.reader("bob-node", "default"), Start::Live).await?;
+            let alice_stream = reader::read(chain.alice.reader("alice-node", altcanton_model::DomainId::DEFAULT), Start::Live).await?;
+            let bob_stream = reader::read(chain.bob.reader("bob-node", altcanton_model::DomainId::DEFAULT), Start::Live).await?;
             println!();
             run_demo(demo, alice_stream, bob_stream, alice_orderer, bob_orderer, fetch_timeout)
                 .await

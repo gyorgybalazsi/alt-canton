@@ -79,7 +79,7 @@ async fn main() -> Result<(), BoxError> {
         Some(chain) => {
             let orderer = chain.orderer(&cfg.id)?;
             let stream = reader::read(chain.reader(&cfg.id, domain.id.as_str()), Start::Live).await?;
-            report(cfg, stream, orderer).await
+            report(cfg, &domain.id, stream, orderer).await
         }
         None => {
             let synchronizer = domain.synchronizer.expect("--ordering grpc requires --synchronizer");
@@ -87,10 +87,10 @@ async fn main() -> Result<(), BoxError> {
             // Subscribe first (live-only), so the node observes its own submission in the
             // ordered stream, then report what arrives.
             let stream = c
-                .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: cfg.parties.clone() })
+                .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: domain.parties.clone() })
                 .await?
                 .into_inner();
-            report(cfg, stream, c).await
+            report(cfg, &domain.id, stream, c).await
         }
     }
 }
@@ -126,43 +126,41 @@ impl Orderer for AnyOrderer {
     }
 }
 
-/// One domain's stream and orderer, and the longest a cursor-carrying delivery may wait.
+/// One domain, prepared but not yet subscribed on the gRPC path.
+enum Opened {
+    Chain { stream: Deliveries, orderer: AnyOrderer, wait: Duration },
+    Grpc { client: SequencerClient<Channel>, parties: Vec<String> },
+}
+
+/// Prepare one domain: a chain domain's reader starts, a gRPC domain's client connects.
 ///
 /// **A persisted store resumes, a fresh one starts live, and a mixed one is refused**, on the
 /// chain path, per domain. The watermark alone is not enough: the reader pages by signature.
 /// `start_from` holds the decision and its reasons, because no test here runs a binary.
-async fn open(
-    id: &str,
-    parties: &[String],
-    store: &ParticipantStore,
-    domain: DomainConfig,
-) -> Result<(Deliveries, Route<AnyOrderer>, altcanton_model::Topology, Duration), BoxError> {
-    let DomainConfig { id: name, synchronizer, chain, party_map, mediator, .. } = domain;
-    let (stream, orderer, wait): (Deliveries, AnyOrderer, Duration) = match chain {
+///
+/// **A gRPC domain is not subscribed here.** Its sequencer drops a subscriber whose channel
+/// fills (§7), and nothing drains it until the apply loop starts, so `serve` subscribes every
+/// gRPC domain only after every domain is prepared. A chain reader waits for its reader instead.
+async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig) -> Result<Opened, BoxError> {
+    let name = &domain.id;
+    Ok(match &domain.chain {
         Some(chain) => {
             let orderer = chain.orderer(id)?;
             let start = reader::start_from(
-                store.applied_seq(&name).await?, store.last_signature(&name).await?.as_deref())?;
+                store.applied_seq(name).await?, store.last_signature(name).await?.as_deref())?;
             tracing::info!(node = %id, domain = %name, start = ?start, "reading the chain");
             let stream = reader::read(chain.reader(id, name.as_str()), start).await?;
-            (Box::pin(stream.map(|item| item.map_err(SendError::from))),
-                AnyOrderer::Chain(orderer), chain.fetch_timeout)
+            Opened::Chain {
+                stream: Box::pin(stream.map(|item| item.map_err(SendError::from))),
+                orderer: AnyOrderer::Chain(orderer),
+                wait: chain.fetch_timeout,
+            }
         }
         None => {
-            let synchronizer = synchronizer.expect("--ordering grpc requires --synchronizer");
-            let mut c = client::connect(synchronizer).await?;
-            // Delivery is live-only. A submission sequenced before this participant
-            // subscribes never reaches it, and the request then waits for an outcome
-            // that cannot arrive. So register first, and bind the listener only after.
-            let stream = run::subscribe(&mut c, id, parties)
-                .await
-                .map_err(|e| -> BoxError { e })?;
-            // The gRPC stream carries no cursor, so no delivery ever reads this bound.
-            (Box::pin(stream.map(|item| item.map(Delivery::from).map_err(SendError::from))),
-                AnyOrderer::Grpc(c), reader::DEFAULT_FETCH_TIMEOUT)
+            let synchronizer = domain.synchronizer.clone().expect("--ordering grpc requires --synchronizer");
+            Opened::Grpc { client: client::connect(synchronizer).await?, parties: domain.parties.clone() }
         }
-    };
-    Ok((stream, Route { mediator, orderer }, party_map, wait))
+    })
 }
 
 async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<ParticipantStore, BoxError> {
@@ -189,17 +187,35 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // **The longest domain's bound.** It bounds how long a delivery with a cursor waits for
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
-    for domain in std::mem::take(&mut cfg.domains) {
+    let domains = std::mem::take(&mut cfg.domains);
+    let mut opened = Vec::with_capacity(domains.len());
+    for domain in &domains {
+        opened.push(open(&cfg.id, &store, domain).await?);
+    }
+    for (domain, opened) in domains.into_iter().zip(opened) {
         let name = domain.id.clone();
-        let (stream, route, party_map, wait) = open(&cfg.id, &cfg.parties, &store, domain).await?;
+        let (stream, orderer, wait): (Deliveries, AnyOrderer, Duration) = match opened {
+            Opened::Chain { stream, orderer, wait } => (stream, orderer, wait),
+            Opened::Grpc { mut client, parties } => {
+                // Delivery is live-only. A submission sequenced before this participant
+                // subscribes never reaches it, and the request then waits for an outcome
+                // that cannot arrive. So register first, and bind the listener only after.
+                let stream = run::subscribe(&mut client, &cfg.id, &parties)
+                    .await
+                    .map_err(|e| -> BoxError { e })?;
+                // The gRPC stream carries no cursor, so no delivery ever reads this bound.
+                (Box::pin(stream.map(|item| item.map(Delivery::from).map_err(SendError::from))),
+                    AnyOrderer::Grpc(client), reader::DEFAULT_FETCH_TIMEOUT)
+            }
+        };
         queue_wait = queue_wait.max(wait);
         streams.push((name.clone(), stream));
         submit_routes.insert(name.clone(), SubmitRoute {
-            orderer: route.orderer.clone(),
-            mediator: route.mediator.clone(),
-            party_map,
+            orderer: orderer.clone(),
+            mediator: domain.mediator.clone(),
+            party_map: domain.party_map,
         });
-        routes.insert(name, route);
+        routes.insert(name, Route { mediator: domain.mediator, orderer });
     }
 
     let parties: Vec<altcanton_model::PartyId> =
@@ -269,7 +285,8 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
 /// output is one event per delivered message, and it printing nothing on an
 /// unconfigured run is what settled the default level — see CLAUDE.md, "Logging
 /// is `tracing`".
-async fn report<S, M, E, O>(cfg: ParticipantConfig, mut stream: S, orderer: O) -> Result<(), BoxError>
+async fn report<S, M, E, O>(cfg: ParticipantConfig, domain: &altcanton_model::DomainId, mut stream: S,
+    orderer: O) -> Result<(), BoxError>
 where
     S: Stream<Item = Result<M, E>> + Unpin,
     M: Into<Delivery>,
@@ -284,6 +301,11 @@ where
     }
     while let Some(item) = stream.next().await {
         let m = item?.into().message;
+        // As in the apply loop: a stream stamping another domain is misconfigured.
+        if m.domain != domain.as_str() {
+            return Err(format!("the stream for domain {domain} delivered a message stamped with domain {:?}",
+                m.domain).into());
+        }
         // The 3a path has no store and no apply loop, so this event has no span to
         // sit in. `node` as a field is what carries the identity here.
         tracing::info!(

@@ -453,6 +453,30 @@ fn two_domain_blocks_parse_in_order() {
     assert_eq!(cfg.domains[0].party_map.hosts(&PartyId("carol".into()), 0), None);
 }
 
+/// **Each block declares the parties its own map places on this node**, not the node's
+/// whole `--parties`: a synchronizer refuses a declared set that differs from its map.
+#[test]
+fn each_domain_declares_the_parties_its_map_places_here() {
+    let cfg = ParticipantConfig::parse(args(&[
+        "--id", "p1", "--parties", "alice,bob",
+        "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a",
+        "--party-map", "alice=p1,bob=p2",
+        "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b",
+        "--party-map", "alice=p1,bob=p1",
+    ])).unwrap();
+    assert_eq!(cfg.domains[0].parties, vec!["alice".to_string()]);
+    assert_eq!(cfg.domains[1].parties, vec!["alice".to_string(), "bob".to_string()]);
+}
+
+/// With no `--domain`, the one domain declares `--parties`, as before 2a.
+#[test]
+fn the_default_domain_declares_the_nodes_parties() {
+    let cfg = ParticipantConfig::parse(args(&[
+        "--id", "p1", "--parties", "alice,bob", "--synchronizer", "http://x"])).unwrap();
+    assert_eq!(cfg.domains[0].parties, vec!["alice".to_string(), "bob".to_string()]);
+}
+
 /// A node flag may follow a block: it is still the node's own.
 #[test]
 fn a_node_flag_after_a_block_stays_the_nodes() {
