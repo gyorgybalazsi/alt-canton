@@ -226,6 +226,18 @@ fn an_assignment_ahead_of_its_unassignment_abstains() {
         Some(ReasonCode::UnassignmentUnknown));
 }
 
+/// The abstain covers exactly the counter before. A contract active on the
+/// source at a later counter has moved on since, and one two or more behind
+/// cannot be this assignment's: both reject, so neither can be retried.
+#[test]
+fn an_assignment_at_any_other_counter_than_the_next_is_rejected_not_abstained() {
+    for (stored, sent) in [(2, 1), (1, 1), (0, 2)] {
+        assert_eq!(check(&assign(sent, 5), "p1", "b", &both(),
+            &held(ContractStatus::Active, "a", stored)), Some(ReasonCode::Reassignment),
+            "stored counter {stored}, assignment's {sent}");
+    }
+}
+
 #[test]
 fn an_assignment_already_applied_is_rejected() {
     assert_eq!(check(&assign(1, 5), "p1", "b", &both(), &held(ContractStatus::Active, "b", 1)),
