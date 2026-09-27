@@ -1323,14 +1323,28 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     let apply = tokio::spawn(run::apply_stream(streams, store, "p1".to_string(),
         vec![PartyId("alice".into())], routes, components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
-    let svc = SubmissionService::new("p1".to_string(), hosted.to_vec(), submit_routes,
-        reader.inner.clone(), components, submission_outcomes);
+    // `--parties` names bob too, and neither domain's map places him: the routed
+    // domain's map, not `--parties`, decides whom this node may act for there.
+    let svc = SubmissionService::new("p1".to_string(), vec!["alice".into(), "bob".into()],
+        submit_routes, reader.inner.clone(), components, submission_outcomes);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let svc_addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = altcanton_proto::participant::submission_client::SubmissionClient::connect(
         format!("http://{svc_addr}")).await.unwrap();
+
+    // Refused as the client's error, naming the domain. Without the check, the
+    // confirmation request fails instead, as FAILED_PRECONDITION.
+    let err = client.submit_commands(SubmitCommandsRequest {
+        domain: Some("domain-a".into()),
+        act_as: vec!["bob".into()],
+        seed: vec![9; 32],
+        commands: vec![create_counter("bob", 0)],
+    }).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+    assert!(err.message().contains("party bob on domain domain-a"), "{err}");
+
     let req = |domain: Option<&str>, seed: u8, command| SubmitCommandsRequest {
         domain: domain.map(String::from),
         act_as: vec!["alice".into()],
