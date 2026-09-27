@@ -159,7 +159,8 @@ async fn main() -> Result<(), BoxError> {
         // Subscribe before anything submits: delivery is live-only.
         let stream = run::subscribe(&mut c, NODE, &hosted).await?.map(|i| i.map(Delivery::from));
         streams.push((domain.clone(), stream));
-        routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone() });
+        routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone(),
+            party_map: map.clone() });
         submit_routes.insert(domain, SubmitRoute {
             orderer: c, mediator: mediator.to_string(), party_map: map.clone() });
     }

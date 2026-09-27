@@ -121,6 +121,7 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         sent: Vec::new(),
         confirming_by_view,
         dropped: Vec::new(),
+        reassignment: None,
     }
 }
 

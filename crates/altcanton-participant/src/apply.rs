@@ -26,6 +26,9 @@ use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, Subview};
 use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, LedgerStore,
     LockRegistry, ReasonCode, Role, SettlementNotice, StoreError, Verdict, View, ViewEnvelope,
     ViewRejection, ViewResponse};
+use altcanton_validation::reassignment::{self, check_reassignment, confirming_hosted,
+    root_hash_of, Judge, ReassignmentEnvelope, ReassignmentState};
+use altcanton_validation::ContractStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One top's contribution to §19 point 5's set.
@@ -77,6 +80,11 @@ pub struct Pending {
     /// not a tolerated input; a verdict-dropped top joins this list in
     /// `on_verdict`, which is where the two sources of a drop meet.
     pub dropped: Vec<TopEffects>,
+    /// Piece 2c. The half to write on an approve, and the sequence its request
+    /// was ordered at, which an unassignment's id derives from. `None` for a
+    /// transaction, and for a half this participant's own checks rejected: a
+    /// rejected view is discarded here exactly as a transaction's is.
+    pub reassignment: Option<(ReassignmentEnvelope, u64)>,
 }
 
 #[derive(Default)]
@@ -218,8 +226,77 @@ impl ApplyState {
             sent: sent.clone(),
             confirming_by_view,
             dropped,
+            reassignment: None,
         });
         Ok(response(node, env.root_hash, sent))
+    }
+
+    /// Piece 2c's phase one: one delivered reassignment half. `state` is what
+    /// this participant's store says about the contract, read by the caller;
+    /// `judge` carries who is judging and on which domain.
+    ///
+    /// **An abstain still applies on an approve.** A participant that is not
+    /// reassigning does not judge the target side, but it holds the contract
+    /// and must record where it went, which is Canton's rule: it abstains, and
+    /// it commits. Only a rejection — a fault this participant could judge —
+    /// discards the half here.
+    ///
+    /// **The lock is taken for a contract this store holds**, as
+    /// `consumed_and_held` takes one for a transaction: an unassignment and a
+    /// transaction consuming the same contract must not both confirm.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_reassignment(
+        &mut self,
+        node: &str,
+        domain: &DomainId,
+        seq: u64,
+        sender: &str,
+        maps: &BTreeMap<DomainId, altcanton_model::Topology>,
+        env: &ReassignmentEnvelope,
+        hosted: &BTreeSet<PartyId>,
+        state: &ReassignmentState,
+    ) -> Option<ConfirmationResponse> {
+        let root = root_hash_of(env);
+        let vh = reassignment::view_hash(&env.view);
+        let mine = confirming_hosted(&env.view, hosted);
+        let answer = |outcome: &Result<(), ViewRejection>| {
+            if mine.is_empty() { return None; }
+            response(node, root, vec![ViewResponse {
+                view_hash: vh, parties: mine.clone(), approve: outcome.is_ok(),
+                reason: outcome.as_ref().err().cloned(),
+            }])
+        };
+        if self.locks.is_pending(root) {
+            return answer(&Err(ViewRejection::new(ReasonCode::DuplicateRequest,
+                format!("root {root} is already in flight on this participant"))));
+        }
+        let outcome = {
+            let j = Judge { node, delivering: domain, seq, sender, maps, locks: &self.locks };
+            check_reassignment(env, root, &j, state)
+        };
+        let writes = match &outcome {
+            Ok(()) => true,
+            Err(r) => r.code.is_abstain(),
+        };
+        let lock_ids = if writes && state.status != ContractStatus::Unknown {
+            vec![env.view.contract.contract_id.clone()]
+        } else {
+            Vec::new()
+        };
+        if let Err(r) = self.locks.take(root, lock_ids) {
+            return answer(&Err(r));
+        }
+        self.pending.insert((domain.clone(), root), Pending {
+            root_hash: root,
+            submitters: vec![env.submitter.clone()],
+            passed: Vec::new(),
+            discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
+            sent: answer(&outcome).map(|r| r.views).unwrap_or_default(),
+            confirming_by_view: BTreeMap::from([(vh, reassignment::confirming(&env.view))]),
+            dropped: Vec::new(),
+            reassignment: writes.then(|| (env.clone(), seq)),
+        });
+        answer(&outcome)
     }
 }
 
@@ -356,6 +433,9 @@ pub struct Settled {
     /// `discarded == 0` branch — and `PartiallyApplied` exists for exactly this
     /// meaning.
     pub dropped_views: usize,
+    /// Piece 2c. The half to write, and its request's sequence, when the
+    /// verdict approved one this participant kept.
+    pub reassignment: Option<(ReassignmentEnvelope, u64)>,
 }
 
 impl ApplyState {
@@ -440,6 +520,7 @@ impl ApplyState {
         // alone left all 23 tests green and only removing both reddened it. One
         // mechanism, one test that fails when it breaks.
         let tolerated = tolerated_inputs(&written, &dropped);
+        let reassignment = if rejected.is_some() { None } else { p.reassignment };
         Some(Settled {
             root_hash: v.root_hash,
             submitters: p.submitters,
@@ -449,6 +530,7 @@ impl ApplyState {
             rejected,
             omitted,
             dropped_views,
+            reassignment,
         })
     }
 }

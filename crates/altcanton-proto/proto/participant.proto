@@ -8,6 +8,36 @@ import "transaction.proto";
 // its own view then did. The outcome is local: there is no global verdict before 3d.
 service Submission {
   rpc SubmitCommands(SubmitCommandsRequest) returns (SubmitCommandsResponse);
+  // Piece 2c. Move one contract to another domain: an unassignment on the
+  // domain it sits on, then an assignment on the target, each awaited.
+  rpc Reassign(ReassignRequest) returns (ReassignResponse);
+}
+
+message ReassignRequest {
+  string submitter = 1;    // a stakeholder this participant hosts on both domains
+  string contract_id = 2;
+  string target = 3;       // the domain to move it to
+  bytes seed = 4;          // exactly 32 bytes, client-supplied
+}
+
+// One half's result, in SubmitCommandsResponse's terms.
+message HalfOutcome {
+  uint64 sequence = 1;          // where the request was ordered
+  Outcome outcome = 2;
+  string reason = 3;            // set only when outcome is REJECTED
+  bytes root_hash = 4;
+  uint64 verdict_sequence = 5;
+  string domain = 6;
+}
+
+message ReassignResponse {
+  HalfOutcome unassign = 1;
+  // Absent when the unassignment did not apply. The contract then stays where
+  // it was.
+  HalfOutcome assign = 2;
+  // How many assignments were sent. More than one means a reassigning
+  // participant had not applied the unassignment yet and abstained.
+  uint32 assign_attempts = 3;
 }
 
 message SubmitCommandsRequest {

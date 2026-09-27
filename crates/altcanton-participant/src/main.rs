@@ -213,9 +213,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         submit_routes.insert(name.clone(), SubmitRoute {
             orderer: orderer.clone(),
             mediator: domain.mediator.clone(),
-            party_map: domain.party_map,
+            party_map: domain.party_map.clone(),
         });
-        routes.insert(name, Route { mediator: domain.mediator, orderer });
+        routes.insert(name, Route { mediator: domain.mediator, orderer, party_map: domain.party_map });
     }
 
     let parties: Vec<altcanton_model::PartyId> =

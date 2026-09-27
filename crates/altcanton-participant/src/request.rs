@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum IndexError {
     Store(StoreError),
     Missing(ContractId),
+    /// Piece 2c. The contract is being reassigned to the named domain.
+    InTransit(ContractId, DomainId),
 }
 
 impl std::fmt::Display for IndexError {
@@ -39,6 +41,9 @@ impl std::fmt::Display for IndexError {
             IndexError::Store(e) => write!(f, "{e}"),
             IndexError::Missing(id) => {
                 write!(f, "this participant's store holds no contract {}", id.0)
+            }
+            IndexError::InTransit(id, to) => {
+                write!(f, "contract {} is being reassigned to domain {to}", id.0)
             }
         }
     }
@@ -127,6 +132,11 @@ pub async fn input_domains(
         let info = store.contract_info_async(target).await.map_err(IndexError::Store)?;
         if info.status == altcanton_validation::ContractStatus::Unknown {
             return Err(IndexError::Missing(target.clone()));
+        }
+        // Piece 2c, R10. A contract in transit is usable on neither domain, and
+        // every holder would refuse the request. Refused here, before ordering.
+        if let altcanton_validation::ContractStatus::ReassignedAway { target: to, .. } = &info.status {
+            return Err(IndexError::InTransit(target.clone(), to.clone()));
         }
         domains.insert(target.clone(), info.domain);
     }
