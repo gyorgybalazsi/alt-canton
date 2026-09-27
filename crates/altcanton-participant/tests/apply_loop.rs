@@ -1083,8 +1083,8 @@ async fn two_routes() -> std::collections::BTreeMap<altcanton_model::DomainId,
     let a = client::connect(start_sequencer().await).await.unwrap();
     let b = client::connect(start_sequencer().await).await.unwrap();
     std::collections::BTreeMap::from([
-        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: a }),
-        (named("domain-b"), run::Route { mediator: "mediator-b".to_string(), orderer: b }),
+        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: a , party_map: altcanton_model::Topology::default() }),
+        (named("domain-b"), run::Route { mediator: "mediator-b".to_string(), orderer: b , party_map: altcanton_model::Topology::default() }),
     ])
 }
 
@@ -1197,8 +1197,8 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
         (named("domain-b"), Box::pin(b_stream)),
     ];
     let routes = std::collections::BTreeMap::from([
-        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: b.clone() }),
-        (named("domain-b"), run::Route { mediator: "mediator".to_string(), orderer: b.clone() }),
+        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: b.clone() , party_map: altcanton_model::Topology::default() }),
+        (named("domain-b"), run::Route { mediator: "mediator".to_string(), orderer: b.clone() , party_map: altcanton_model::Topology::default() }),
     ]);
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
@@ -1274,7 +1274,7 @@ async fn a_stream_delivering_another_domains_messages_stops_the_node() {
         .map(|item| item.map(Delivery::from));
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let routes = std::collections::BTreeMap::from([(named("domain-b"),
-        run::Route { mediator: "mediator".to_string(), orderer: c.clone() })]);
+        run::Route { mediator: "mediator".to_string(), orderer: c.clone() , party_map: altcanton_model::Topology::default() })]);
     let apply = tokio::spawn(run::apply_stream(vec![(named("domain-b"), stream)], store,
         "p1".to_string(), vec![PartyId("alice".into())], routes,
         vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
@@ -1310,8 +1310,8 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     let streams: Vec<(altcanton_model::DomainId, Boxed)> =
         vec![(named("domain-a"), Box::pin(sa)), (named("domain-b"), Box::pin(sb))];
     let routes = std::collections::BTreeMap::from([
-        (named("domain-a"), run::Route { mediator: "med-a".to_string(), orderer: a.clone() }),
-        (named("domain-b"), run::Route { mediator: "med-b".to_string(), orderer: b.clone() }),
+        (named("domain-a"), run::Route { mediator: "med-a".to_string(), orderer: a.clone() , party_map: altcanton_model::Topology::default() }),
+        (named("domain-b"), run::Route { mediator: "med-b".to_string(), orderer: b.clone() , party_map: altcanton_model::Topology::default() }),
     ]);
     let map = Topology::parse("alice=p1").unwrap();
     let submit_routes = std::collections::BTreeMap::from([

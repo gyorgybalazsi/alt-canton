@@ -35,6 +35,8 @@ pub enum CodecError {
     BadHashLength(usize),
     /// A rejection carried a code outside §7.2's closed set. Carries the string.
     UnknownReasonCode(String),
+    /// A domain name `DomainId::new` refuses. Carries the name.
+    BadDomain(String),
 }
 
 impl std::fmt::Display for CodecError {
@@ -42,6 +44,7 @@ impl std::fmt::Display for CodecError {
         match self {
             CodecError::Decode(e) => write!(f, "malformed protobuf: {e}"),
             CodecError::BadSeedLength(n) => write!(f, "seed is {n} bytes, expected 32"),
+            CodecError::BadDomain(d) => write!(f, "{d:?} is not a domain id"),
             CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
             CodecError::EmptyPartySet(path) => write!(f, "party set {path} must not be empty"),
             CodecError::BadFieldName(k) => write!(f, "payload field name `{k}` is empty or repeated"),

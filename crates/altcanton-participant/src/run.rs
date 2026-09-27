@@ -16,12 +16,14 @@
 use crate::apply::ApplyState;
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
-use altcanton_model::{DomainId, PartyId};
+use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
 use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
-    decode_view_envelope_bytes, encode_confirmation_response_bytes};
+    decode_reassignment_envelope_bytes, decode_view_envelope_bytes,
+    encode_confirmation_response_bytes};
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
-use altcanton_view::{record_skipped, snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
+use altcanton_view::{record_skipped, reassignment_state, snapshot_for_subtrees, ApplyOutcome,
+    ParticipantStore};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_stream::{Stream, StreamExt};
@@ -88,16 +90,55 @@ async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, c
 /// what keeps one domain's mediator from settling another's request is that a
 /// verdict is honoured only from the mediator of the domain that delivered it
 /// (the multi-domain review, section 4.1 and silence 7).
+///
+/// **`party_map` is the domain's map**, which piece 2c's voting rule reads for
+/// both of a reassignment's domains: a participant judges one only when it
+/// hosts a stakeholder on each.
 #[derive(Clone)]
 pub struct Route<O> {
     pub mediator: String,
     pub orderer: O,
+    pub party_map: Topology,
 }
 
 /// The routes of a node that reads one domain, [`DomainId::DEFAULT`] — every
-/// node whose configuration names no domain.
+/// node whose configuration names no domain. **Its map is empty**: a node on
+/// one domain is never reassigning, so the voting rule has nothing to read.
 pub fn default_route<O>(mediator: String, orderer: O) -> BTreeMap<DomainId, Route<O>> {
-    BTreeMap::from([(DomainId::default_domain(), Route { mediator, orderer })])
+    BTreeMap::from([(DomainId::default_domain(),
+        Route { mediator, orderer, party_map: Topology::default() })])
+}
+
+/// §8's eighth step: a response, through the sequencer, to the mediator.
+/// **Addressed, never broadcast** — the mediator acts only on an envelope
+/// naming it, for the reason `handle_payload` records.
+///
+/// **Handed to a task, never awaited here.** An orderer may wait for finality
+/// before it answers, and the apply worker is the node's only applier: awaited
+/// inline, one response holds every later sequence. The drain loop's queue then
+/// overruns for a delivery with no cursor, and a delivery with one stops the
+/// node once the wait bound passes with no progress. The Solana ordering
+/// design, decision 9.
+fn respond<O>(orderer: &O, mediator: &str, id: &str, seq: u64,
+    response: &altcanton_validation::ConfirmationResponse)
+where
+    O: Orderer + Clone + Send + Sync + 'static,
+{
+    let orderer = orderer.clone();
+    let id = id.to_string();
+    let envelopes = vec![Envelope::to(
+        vec![mediator.to_string()],
+        encode_confirmation_response_bytes(response),
+    )];
+    tokio::spawn(
+        async move {
+            if let Err(e) = orderer.submit(id.clone(), envelopes).await {
+                tracing::error!(node = %id, seq, error = %e,
+                    "the sequencer refused this participant's response");
+            }
+        }
+        .in_current_span(),
+    );
 }
 
 /// Drain already-registered subscriptions, one per domain, and apply each
@@ -198,11 +239,14 @@ where
             // task, which is what makes check-then-lock free of races.
             let mut state = ApplyState::new();
             let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
+            // Every domain's map, which a reassignment's voting rule reads two of.
+            let maps: BTreeMap<DomainId, Topology> =
+                routes.iter().map(|(d, r)| (d.clone(), r.party_map.clone())).collect();
             while let Some((domain, Delivery { message: msg, cursor })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
-                let Route { mediator, orderer } = &routes[domain];
+                let Route { mediator, orderer, .. } = &routes[domain];
                 // §7.1 delivers every sequence to every subscriber, carrying
                 // only that subscriber's envelopes. A subscriber addressed
                 // nothing receives an empty list, and the watermark still has
@@ -312,6 +356,29 @@ where
                                     // node is behind a transaction the network
                                     // committed, and live-only delivery gives it
                                     // no way to catch up. §11.
+                                    // Piece 2c: an approved reassignment half.
+                                    None if settled.reassignment.is_some() => {
+                                        let (env, request_seq) = settled.reassignment
+                                            .as_ref().expect("guarded");
+                                        let outcome = altcanton_view::apply_reassignment(
+                                            &store, domain, msg.sequence, *request_seq,
+                                            settled.root_hash, env, cursor,
+                                        )
+                                        .await
+                                        .map_err(|e| {
+                                            tracing::error!(node = %id, seq = msg.sequence,
+                                                error = ?e, "store error");
+                                            format!("[{}] store error at seq {}: {:?}",
+                                                id, msg.sequence, e)
+                                        })?;
+                                        tracing::info!(node = %id, seq = msg.sequence,
+                                            root_hash = %settled.root_hash,
+                                            contract = %env.view.contract.contract_id.0,
+                                            kind = if env.view.is_unassign() { "unassign" } else { "assign" },
+                                            source = %env.view.source, target = %env.view.target,
+                                            "applied a reassignment");
+                                        outcome
+                                    }
                                     None => {
                                         let outcome = altcanton_view::apply_views(
                                             &store,
@@ -367,6 +434,26 @@ where
                         }
                         continue;
                     }
+                    // Piece 2c. A reassignment envelope first: its `kind`
+                    // is what keeps either from decoding as the other, and
+                    // `a_reassignment_and_a_view_envelope_never_decode_as_each_other`
+                    // measures both directions.
+                    if let Ok(r) = decode_reassignment_envelope_bytes(&env.payload) {
+                        let rstate = reassignment_state(&store, &r.view.contract.contract_id)
+                            .await
+                            .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
+                        let answered = state.on_reassignment(&id, domain, msg.sequence,
+                            &msg.sender, &maps, &r, &hosted, &rstate);
+                        tracing::info!(node = %id, seq = msg.sequence,
+                            contract = %r.view.contract.contract_id.0,
+                            kind = if r.view.is_unassign() { "unassign" } else { "assign" },
+                            source = %r.view.source, target = %r.view.target,
+                            answered = answered.is_some(), "reassignment request");
+                        if let Some(response) = answered {
+                            respond(orderer, mediator, &id, msg.sequence, &response);
+                        }
+                        continue;
+                    }
                     let decoded = match decode_view_envelope_bytes(&env.payload) {
                         Ok(v) => v,
                         // The sender's fault, and this node cannot repair it.
@@ -405,33 +492,7 @@ where
                                 msg.sequence))
                     })?;
                     if let Some(response) = answered {
-                        // §8's eighth step: through the sequencer, to the
-                        // mediator. **Addressed, never broadcast** — the
-                        // mediator acts only on an envelope naming it, for the
-                        // reason `handle_payload` records.
-                        //
-                        // **Handed to a task, never awaited here.** An orderer may
-                        // wait for finality before it answers, and this worker is
-                        // the node's only applier: awaited inline, one response holds
-                        // every later sequence. The drain loop's queue then overruns
-                        // for a delivery with no cursor, and a delivery with one
-                        // stops the node once the wait bound passes with no
-                        // progress. The Solana ordering design, decision 9.
-                        let orderer = orderer.clone();
-                        let (id, seq) = (id.clone(), msg.sequence);
-                        let envelopes = vec![Envelope::to(
-                            vec![mediator.clone()],
-                            encode_confirmation_response_bytes(&response),
-                        )];
-                        tokio::spawn(
-                            async move {
-                                if let Err(e) = orderer.submit(id.clone(), envelopes).await {
-                                    tracing::error!(node = %id, seq, error = %e,
-                                        "the sequencer refused this participant's response");
-                                }
-                            }
-                            .in_current_span(),
-                        );
+                        respond(orderer, mediator, &id, msg.sequence, &response);
                     }
                 }
                 // §7.1's settlement notice, after every verdict in this batch.

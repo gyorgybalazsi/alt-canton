@@ -1,0 +1,76 @@
+//! Piece 2c's envelope on the wire.
+//!
+//! **Every fixture value differs from its default**, per this repository's
+//! measurement discipline: a counter of 0, an empty observer list or a zero
+//! sequence would hide a dropped field.
+
+use altcanton_model::{fm, CodeRef, ContractId, DomainId, PartyId, Seed};
+use altcanton_proto::codec::CodecError;
+use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
+    decode_view_envelope_bytes, encode_reassignment_envelope_bytes, encode_view_envelope_bytes};
+use altcanton_validation::reassignment::{stakeholder_informees, ReassignmentEnvelope,
+    ReassignmentKind, ReassignmentView};
+use altcanton_validation::{Hash, InputContract, ViewEnvelope};
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+
+fn envelope(kind: ReassignmentKind) -> ReassignmentEnvelope {
+    let contract = InputContract {
+        contract_id: ContractId("c-17".into()),
+        code_ref: CodeRef::new("iou", "Iou"),
+        signatories: vec![p("alice"), p("carol")],
+        observers: vec![p("bob")],
+        arguments: fm!{"amount" => 7i64, "note" => "x"},
+    };
+    let (informees, threshold) = stakeholder_informees(&contract);
+    ReassignmentEnvelope {
+        submitter: p("carol"),
+        view: ReassignmentView {
+            seed: Seed([5; 32]),
+            kind,
+            contract,
+            counter: 3,
+            source: DomainId::new("domain-a").unwrap(),
+            target: DomainId::new("domain-b").unwrap(),
+            informees,
+            threshold,
+        },
+    }
+}
+
+#[test]
+fn an_unassignment_round_trips() {
+    let e = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });
+    assert_eq!(e.view.threshold, 2);
+    assert_eq!(decode_reassignment_envelope_bytes(&encode_reassignment_envelope_bytes(&e)).unwrap(), e);
+}
+
+#[test]
+fn an_assignment_round_trips() {
+    let e = envelope(ReassignmentKind::Assign { unassignment_seq: 12, reassignment_id: Hash([9; 32]) });
+    assert_eq!(decode_reassignment_envelope_bytes(&encode_reassignment_envelope_bytes(&e)).unwrap(), e);
+}
+
+/// Both directions, as `a_settlement_notice_does_not_decode_as_a_verdict`
+/// measures its pair. The apply loop tries a reassignment first, so the first
+/// direction is the one a view envelope's safety rests on.
+#[test]
+fn a_reassignment_and_a_view_envelope_never_decode_as_each_other() {
+    let view = ViewEnvelope { root_hash: Hash([1; 32]), submitters: vec![p("alice")],
+        root_view_hashes: vec![Hash([2; 32])], tops: Vec::new() };
+    assert!(decode_reassignment_envelope_bytes(&encode_view_envelope_bytes(&view)).is_err());
+    let r = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });
+    assert!(decode_view_envelope_bytes(&encode_reassignment_envelope_bytes(&r)).is_err());
+}
+
+/// A domain name `DomainId::new` refuses never reaches a check.
+#[test]
+fn a_malformed_domain_is_a_decode_failure() {
+    use prost::Message;
+    let e = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });
+    let mut wire = altcanton_proto::confirmation_proto::ReassignmentEnvelope::decode(
+        encode_reassignment_envelope_bytes(&e).as_slice()).unwrap();
+    wire.view.as_mut().unwrap().target = "a b".into();
+    let got = decode_reassignment_envelope_bytes(&wire.encode_to_vec());
+    assert!(matches!(got, Err(CodecError::BadDomain(_))), "{got:?}");
+}
