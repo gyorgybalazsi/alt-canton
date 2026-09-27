@@ -15,4 +15,9 @@ pub const CONSTRAINTS: &[&str] = &[
      FOR (t:Transaction) REQUIRE (t.domain, t.offset) IS UNIQUE",
     "CREATE CONSTRAINT party_id_unique IF NOT EXISTS \
      FOR (p:Party) REQUIRE p.party_id IS UNIQUE",
+    // Piece 3. A topology transaction is placed by its domain, the sequence that
+    // ordered it, and its position among the topology transactions of that
+    // sequence, which is the order a restarted participant folds them in.
+    "CREATE CONSTRAINT topology_domain_offset_position_unique IF NOT EXISTS \
+     FOR (t:TopologyTransaction) REQUIRE (t.domain, t.offset, t.position) IS UNIQUE",
 ];

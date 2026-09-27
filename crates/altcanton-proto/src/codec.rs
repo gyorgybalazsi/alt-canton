@@ -37,6 +37,11 @@ pub enum CodecError {
     UnknownReasonCode(String),
     /// A domain name `DomainId::new` refuses. Carries the name.
     BadDomain(String),
+    /// A fixed-width `bytes` field of the wrong length: piece 3's member key
+    /// (32) or topology signature (64). Carries the field's path and the length.
+    BadLength { field: &'static str, len: usize },
+    /// A topology op outside 1 (replace) and 2 (remove). Carries the number.
+    UnknownOp(u32),
 }
 
 impl std::fmt::Display for CodecError {
@@ -50,6 +55,8 @@ impl std::fmt::Display for CodecError {
             CodecError::BadFieldName(k) => write!(f, "payload field name `{k}` is empty or repeated"),
             CodecError::BadHashLength(n) => write!(f, "hash is {n} bytes, expected 32"),
             CodecError::UnknownReasonCode(c) => write!(f, "reason code `{c}` is not in the closed set"),
+            CodecError::BadLength { field, len } => write!(f, "{field} is {len} bytes, which is not its width"),
+            CodecError::UnknownOp(n) => write!(f, "topology op {n} is neither 1 (replace) nor 2 (remove)"),
         }
     }
 }

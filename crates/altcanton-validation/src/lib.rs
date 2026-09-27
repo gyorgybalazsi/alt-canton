@@ -16,6 +16,7 @@ pub mod reassignment;
 pub mod seeds;
 pub mod spine;
 pub mod store;
+pub mod topology;
 pub mod view;
 
 pub use checks::{check_envelope_consistency, check_view_consistency, check_view_domain, check_view_informees,
