@@ -5,8 +5,8 @@ Two confirmation requests carry the move, an unassignment on A and an assignment
 participant that hosts a stakeholder on both domains judges either one.
 
 **Status:** design and plan, 2026-09-27. The rules come from the pilot's six decisions in §8 of
-the reassignment reading, and from T12 of the topology design. **One choice was open, R2**, and
-this document proposes a default for it rather than waiting.
+the reassignment reading, and from T12 of the topology design. **One choice was open, R2.** This
+document proposed a default for it, and the pilot confirmed it on 2026-09-27.
 
 **Sources.**
 
@@ -42,8 +42,8 @@ repository builds each, and add what the reading left open.
   uuid, so a rejected request can be sent again under a new root. Without it the mediator's
   settled-roots record would answer a retry with the first reject (issue #84's rule).
 - **R2. The domains enter a reassignment's hashes as content, and a transaction's hashes stay
-  free of them.** This is the choice 2a's D3 left open, and it is a default, not a decision the
-  pilot has taken. §3 gives the reason.
+  free of them.** This is the choice 2a's D3 left open. It was proposed as a default, and the
+  pilot confirmed it on 2026-09-27. §3 gives the reason.
 - **R3. The counter is kept** (decision 2). A `Created` node gains `reassignment_counter`, absent
   meaning 0. An unassignment declares `n`, and every recipient holding the contract requires it
   active on the source at `n − 1`. An assignment declares the same `n`, and a reassigning
