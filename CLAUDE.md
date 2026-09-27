@@ -44,7 +44,8 @@ to the repository root.
   `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`, and add
   `&& cargo xtask validator-stop` after a solana run.
 - Piece 2a demo: `cargo xtask demo-multidomain-up`, one participant against two gRPC synchronizers
-  on alice's database. gRPC only. Stop it with `pkill -f demo_multidomain && cargo xtask
+  on alice's database. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to
+  the other, then exercised where it arrived. gRPC only. Stop it with `pkill -f demo_multidomain && cargo xtask
   neo4j-layer3-stop`.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.

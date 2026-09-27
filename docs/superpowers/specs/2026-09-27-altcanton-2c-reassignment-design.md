@@ -216,8 +216,10 @@ is how Canton's non-reassigning participants learn a contract (the reading, §4)
 6. **Participant.** `Route.party_map`, the apply loop's arm, `ApplyState::on_reassignment`, the
    router's refusal, the `Reassign` RPC.
 7. **An end-to-end test**: one participant on two in-process synchronizers creates on A,
-   reassigns to B and exercises on B, and a second participant hosting an observer on A only is
-   shown to abstain.
+   reassigns to B and exercises on B. A second contract, whose observer's participant is on A
+   only, makes the signatory's participant abstain, so its unassignment fails with
+   `not_reassigning` and it stays on A. The observer's participant hosts no confirming party, so
+   the abstain that settles the view is the signatory's (R7).
 8. **The demo**, `demo-multidomain-up`, gains the reassignment and the exercise after it.
 
 ## 10. Accepted gaps

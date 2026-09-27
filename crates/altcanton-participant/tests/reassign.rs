@@ -1,0 +1,195 @@
+//! Piece 2c end to end: one participant on two in-process synchronizers moves a
+//! contract from one to the other through the `Reassign` call, and a contract
+//! whose observer has no participant on the target stays where it is. Needs
+//! Docker, so run with `-- --test-threads=1`.
+
+use altcanton_chain::Delivery;
+use altcanton_model::{DomainId, PartyId, Topology};
+use altcanton_participant::client;
+use altcanton_participant::run::{self, Route};
+use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_proto::participant::submission_client::SubmissionClient;
+use altcanton_proto::participant::submission_server::SubmissionServer;
+use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
+    Outcome, ReassignRequest, SubmitCommandsRequest};
+use altcanton_proto::transaction as tx;
+use altcanton_proto::SequencerServer;
+use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_validation::ContractStatus;
+use altcanton_view::ParticipantStore;
+use std::collections::BTreeMap;
+use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::StreamExt;
+use tonic::transport::{Channel, Server};
+
+const NODE: &str = "alice-node";
+const COUNTER_WASM: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
+const DISCLOSURE_WASM: &str = "../altcanton-execution/tests/fixtures/disclosure.wasm";
+
+fn named(d: &str) -> DomainId { DomainId::new(d).unwrap() }
+
+/// One domain: a sequencer stamping `domain`, and a mediator behind it that
+/// reads `map`.
+async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = SequencerHandle::spawn_on(named(domain), 1024);
+    let cfg = MediatorConfig {
+        mediator: mediator.to_string(),
+        parties: map.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    let inbox = handle.subscribe(mediator.to_string()).await;
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
+    let svc = SequencerService::new(handle, map.clone());
+    tokio::spawn(Server::builder().add_service(SequencerServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    format!("http://{addr}")
+}
+
+/// alice-node on domains `a` and `b`, whose party maps are the two given, with
+/// its submission service. Returns the store and a client of the service.
+async fn start_node(uri: &str, map_a: &str, map_b: &str)
+    -> (ParticipantStore, SubmissionClient<Channel>)
+{
+    let store = ParticipantStore::connect(NODE, uri, "neo4j", "password").await.unwrap();
+    store.bootstrap().await.unwrap();
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let hosted = vec!["alice".to_string()];
+    let mut streams = Vec::new();
+    let mut routes = BTreeMap::new();
+    let mut submit_routes = BTreeMap::new();
+    for (name, mediator, map) in [("a", "med-a", map_a), ("b", "med-b", map_b)] {
+        let map = Topology::parse(map).unwrap();
+        let addr = start_domain(name, mediator, &map).await;
+        let mut c = client::connect(addr).await.unwrap();
+        // Subscribe before anything submits: delivery is live-only.
+        let stream = run::subscribe(&mut c, NODE, &hosted).await.unwrap()
+            .map(|i| i.map(Delivery::from));
+        streams.push((named(name), stream));
+        routes.insert(named(name), Route { mediator: mediator.to_string(), orderer: c.clone(),
+            party_map: map.clone() });
+        submit_routes.insert(named(name), SubmitRoute {
+            orderer: c, mediator: mediator.to_string(), party_map: map });
+    }
+    let components = vec![("counter".to_string(), COUNTER_WASM.into()),
+        ("disclosure".to_string(), DISCLOSURE_WASM.into())];
+    let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+    let submission_outcomes = outcomes.subscribe();
+    tokio::spawn(run::apply_stream(streams, store, NODE.to_string(), vec![PartyId("alice".into())],
+        routes, components.clone(), outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
+    let svc = SubmissionService::new(NODE.to_string(), hosted, submit_routes,
+        reader.inner.clone(), components, submission_outcomes);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let svc_addr = listener.local_addr().unwrap();
+    tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    let client = SubmissionClient::connect(format!("http://{svc_addr}")).await.unwrap();
+    (reader, client)
+}
+
+fn entry(key: &str, v: tx::value::V) -> tx::FieldEntry {
+    tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) }
+}
+
+fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> Command {
+    Command { kind: Some(Kind::Create(CreateCommand {
+        code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+        arguments: Some(Arguments { fields }),
+    })) }
+}
+
+async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, seed: u8,
+    command: Command) -> altcanton_proto::participant::SubmitCommandsResponse
+{
+    client.submit_commands(SubmitCommandsRequest {
+        domain: domain.map(String::from),
+        act_as: vec!["alice".into()],
+        seed: vec![seed; 32],
+        commands: vec![command],
+    }).await.unwrap().into_inner()
+}
+
+/// The one contract this node's store holds.
+async fn only_contract(store: &ParticipantStore) -> altcanton_model::ContractId {
+    let mut rows = store.inner.graph.execute(neo4rs::query(
+        "MATCH (c:Created) RETURN c.contract_id AS id")).await.unwrap();
+    let id: String = rows.next().await.unwrap().unwrap().get("id").unwrap();
+    assert!(rows.next().await.unwrap().is_none(), "the store holds more than one contract");
+    altcanton_model::ContractId(id)
+}
+
+async fn neo4j() -> (impl Sized, String) {
+    let c = Neo4j::default().with_password("password").start().await.unwrap();
+    let uri = format!("neo4j://127.0.0.1:{}", c.get_host_port_ipv4(7687).await.unwrap());
+    (c, uri)
+}
+
+/// Create on `a`, reassign to `b`, then exercise with no domain named: the
+/// router sends it to `b`, where the contract now sits, and `b` applies it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contract_created_on_one_domain_is_exercised_on_the_other() {
+    let (_c, uri) = neo4j().await;
+    let (store, mut client) = start_node(&uri, "alice=alice-node", "alice=alice-node").await;
+
+    let r = submit(&mut client, Some("a"), 1, create("counter", "Counter", vec![
+        entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let cid = only_contract(&store).await;
+
+    let r = client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+    let un = r.unassign.expect("an unassignment outcome");
+    assert_eq!((Outcome::try_from(un.outcome).unwrap(), un.domain.as_str()), (Outcome::Applied, "a"),
+        "{}", un.reason);
+    let assign = r.assign.expect("an assignment outcome");
+    assert_eq!((Outcome::try_from(assign.outcome).unwrap(), assign.domain.as_str()),
+        (Outcome::Applied, "b"), "{}", assign.reason);
+
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter),
+        (ContractStatus::Active, Some(named("b")), 1));
+
+    let r = submit(&mut client, None, 3, Command { kind: Some(Kind::Exercise(ExerciseCommand {
+        target: cid.0.clone(), choice: "Increment".into(),
+        argument: Some(Arguments { fields: vec![] }), code_ref: None })) }).await;
+    assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
+        "{}", r.reason);
+    // The exercise consumed the reassigned contract on `b`.
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!(state.status, ContractStatus::Archived);
+}
+
+/// bob, the observer, is hosted on `a` only. alice-node hosts alice on both,
+/// but bob has no participant on `b`, so alice-node abstains for alice and the
+/// unanimous view fails with `not_reassigning`. The contract stays on `a`, and
+/// no assignment is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_with_no_participant_on_the_target_makes_the_signatory_abstain() {
+    let (_c, uri) = neo4j().await;
+    let (store, mut client) = start_node(&uri,
+        "alice=alice-node,bob=bob-node", "alice=alice-node").await;
+
+    let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![
+        entry("owner", tx::value::V::Str("alice".into())),
+        entry("watcher", tx::value::V::Str("bob".into())),
+        entry("amount", tx::value::V::Int(5))])).await;
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let cid = only_contract(&store).await;
+
+    let r = client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+    let un = r.unassign.expect("an unassignment outcome");
+    assert_eq!(Outcome::try_from(un.outcome).unwrap(), Outcome::Rejected);
+    assert!(un.reason.contains("not_reassigning"), "{}", un.reason);
+    assert!(r.assign.is_none());
+    assert_eq!(r.assign_attempts, 0);
+
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter),
+        (ContractStatus::Active, Some(named("a")), 0));
+}

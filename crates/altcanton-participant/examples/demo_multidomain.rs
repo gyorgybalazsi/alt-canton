@@ -1,5 +1,6 @@
 //! Piece 2a's demo: one participant reads two ordering authorities through one apply
-//! worker, and routes each request to the domain its inputs sit on.
+//! worker, and routes each request to the domain its inputs sit on. Piece 2c's steps 6 and 7
+//! move a contract from one domain to the other and exercise it where it arrived.
 //!
 //! 1. Start the databases: `cargo xtask neo4j-layer3` (this demo uses alice's)
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
@@ -26,7 +27,7 @@ use altcanton_participant::submission::{SubmissionService, SubmitRoute};
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
-    Outcome, SubmitCommandsRequest, SubmitCommandsResponse};
+    HalfOutcome, Outcome, ReassignRequest, SubmitCommandsRequest, SubmitCommandsResponse};
 use altcanton_proto::transaction as tx;
 use altcanton_proto::SequencerServer;
 use altcanton_sync::config::MediatorConfig;
@@ -104,6 +105,12 @@ async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, se
         seed: vec![seed; 32],
         commands: vec![command],
     }).await.map(|r| r.into_inner())
+}
+
+fn half(h: &Option<HalfOutcome>) -> String {
+    let Some(h) = h else { return "not sent".into() };
+    let o = Outcome::try_from(h.outcome).map(|o| o.as_str_name()).unwrap_or("?");
+    format!("{o} on {} at sequence {}, verdict at {}", h.domain, h.sequence, h.verdict_sequence)
 }
 
 fn outcome(r: &SubmitCommandsResponse) -> String {
@@ -198,6 +205,17 @@ async fn main() -> Result<(), BoxError> {
         Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
         Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
     }
+
+    let moving = counter_on(&reader, "domain-a").await?;
+    println!("6. Reassign domain-a's counter to domain-b: an unassignment ordered on domain-a,");
+    println!("   then an assignment ordered on domain-b.");
+    let r = client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
+    println!("   unassign: {}", half(&r.unassign));
+    println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
+    println!("7. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
+    println!("   so it routes there.");
+    println!("   {}", outcome(&submit(&mut client, None, 7, increment(&moving)).await?));
 
     println!("\nEach domain keeps its own watermark:");
     for name in ["domain-a", "domain-b"] {
