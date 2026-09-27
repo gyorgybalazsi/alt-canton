@@ -140,7 +140,7 @@ async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
     let mut bob_node = handle.subscribe("bob-node".to_string()).await;
 
     let (_root, envelopes) = altcanton_participant::request::confirmation_request(
-        &views, &submitters, &topo, MEDIATOR,
+        &views, &submitters, &topo, u64::MAX, MEDIATOR,
     )
     .unwrap();
     handle.submit("alice-node".to_string(), envelopes).await.unwrap();

@@ -20,18 +20,25 @@
 //! demo. `2>/dev/null` reads the story alone.
 
 use altcanton_chain::Delivery;
-use altcanton_model::{DomainId, Topology};
+use altcanton_model::topology::{Mapping, Op};
+use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run::{self, Route};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::topology::{Topologies, LATEST};
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
     HalfOutcome, Outcome, ReassignRequest, SubmitCommandsRequest, SubmitCommandsResponse};
 use altcanton_proto::transaction as tx;
+use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::SequencerServer;
 use altcanton_sync::config::MediatorConfig;
-use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_sync::topology::{describe, order_remote};
+use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+use std::sync::Arc;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
 use tokio::net::TcpListener;
@@ -42,34 +49,43 @@ use tonic::transport::{Channel, Server};
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 const NODE: &str = "alice-node";
-const PARTY_MAP: &str = "alice=alice-node";
 const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
     "/../altcanton-execution/tests/fixtures/counter.wasm");
 
-/// One domain: a sequencer stamping `domain`, and a mediator named `mediator` behind it.
-async fn start_domain(domain: &str, mediator: &str) -> Result<String, BoxError> {
+/// One domain: a sequencer stamping `domain`, a mediator named `mediator` behind it, and the
+/// admin call that orders its topology. Returns the address and the topology key's public half.
+async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32]), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let handle = SequencerHandle::spawn_on(DomainId::new(domain)?, 1024);
-    let parties = Topology::parse(PARTY_MAP)?;
+    let domain = DomainId::new(domain)?;
+    let handle = SequencerHandle::spawn_on(domain.clone(), 1024);
+    // Piece 3: the domain starts empty. alice-node and its hosting arrive as topology
+    // transactions, signed with a key this process makes for itself.
+    let signer = Arc::new(Keypair::new());
+    let key = signer.pubkey().to_bytes();
+    let state = SharedTopology::new(Topology::genesis(false));
     // Subscribe, then spawn: delivery is live-only.
     let cfg = MediatorConfig {
         mediator: mediator.to_string(),
-        parties: parties.clone(),
+        parties: state.clone(),
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
+        topology_key: Some(TopologyKey { domain: domain.clone(), key }),
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle, parties);
+    let svc = SequencerService::new(handle.clone());
+    let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
+        signer, domain, state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
+            .add_service(TopologyAdminServer::new(admin))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
             .unwrap();
     });
-    Ok(format!("http://{addr}"))
+    Ok((format!("http://{addr}"), key))
 }
 
 fn create_counter(count: i64) -> Command {
@@ -153,37 +169,57 @@ async fn main() -> Result<(), BoxError> {
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
 
     println!("Two synchronizers: domain-a (mediator med-a) and domain-b (mediator med-b).");
-    let a_addr = start_domain("domain-a", "med-a").await?;
-    let b_addr = start_domain("domain-b", "med-b").await?;
-    let hosted = vec!["alice".to_string()];
-    let map = Topology::parse(PARTY_MAP)?;
+    let (a_addr, a_key) = start_domain("domain-a", "med-a").await?;
+    let (b_addr, b_key) = start_domain("domain-b", "med-b").await?;
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
-    for (name, addr, mediator) in [("domain-a", a_addr, "med-a"), ("domain-b", b_addr, "med-b")] {
+    let mut genesis = Vec::new();
+    let domains = [("domain-a", a_addr, a_key, "med-a"), ("domain-b", b_addr, b_key, "med-b")];
+    for (name, addr, key, mediator) in domains.clone() {
+        let addr = addr.clone();
         let domain = DomainId::new(name)?;
         let mut c = client::connect(addr).await?;
         // Subscribe before anything submits: delivery is live-only.
-        let stream = run::subscribe(&mut c, NODE, &hosted).await?.map(|i| i.map(Delivery::from));
+        let stream = run::subscribe(&mut c, NODE).await?.map(|i| i.map(Delivery::from));
         streams.push((domain.clone(), stream));
         routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone(),
-            party_map: map.clone() });
+            topology_key: Some(key) });
+        genesis.push((domain.clone(), Topology::genesis(false)));
         submit_routes.insert(domain, SubmitRoute {
-            orderer: c, mediator: mediator.to_string(), party_map: map.clone() });
+            orderer: c, mediator: mediator.to_string() });
     }
+    let topologies = Topologies::from_genesis(genesis);
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
-    let apply = tokio::spawn(run::apply_stream(streams, store, NODE.to_string(),
-        vec![altcanton_model::PartyId("alice".into())], routes, components.clone(), outcomes,
-        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
-    let svc = SubmissionService::new(NODE.to_string(), hosted, submit_routes,
-        reader.inner.clone(), components, submission_outcomes);
+    let apply = tokio::spawn(run::apply_stream(streams, store, NODE.to_string(), routes, components.clone(), outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
+        topologies.clone()));
+    let svc = SubmissionService::new(NODE.to_string(), submit_routes,
+        reader.inner.clone(), components, submission_outcomes,
+        topologies.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let svc_addr = listener.local_addr()?;
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
+    println!("Each domain starts with no members. Order {NODE} as a member of both, then alice");
+    println!("on {NODE}: four topology transactions, each signed with its domain's topology key.");
+    let alice = PartyId("alice".to_string());
+    for (name, addr, _, _) in &domains {
+        let member = Mapping::Member { id: NODE.to_string(), key: None };
+        let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
+        for mapping in [member, hosting] {
+            let (seq, serial) = order_remote(addr, Op::Replace, &mapping).await?;
+            println!("   {name}: {} at sequence {seq}, serial {serial}", describe(&mapping));
+        }
+        // The admin call returns once the mediator has folded it; the node folds on its own.
+        let domain = DomainId::new(*name)?;
+        while topologies.hosts(&domain, &alice, LATEST).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
     println!("{NODE} hosts alice on both, and applies both through one worker.\n");
 
     println!("1. Create a counter on domain-a. A create has no inputs, so it names its domain.");

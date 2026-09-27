@@ -1,16 +1,17 @@
-use altcanton_model::PartyId;
 use altcanton_participant::config::ParticipantConfig;
+
+/// A well-formed topology key: base58 for 32 zero bytes.
+const KEY: &str = "11111111111111111111111111111111";
 
 #[test]
 fn parses_full_participant_args() {
     let cfg = ParticipantConfig::parse(
-        ["--id", "p1", "--parties", "alice,bob", "--synchronizer", "http://127.0.0.1:50051"]
+        ["--id", "p1", "--synchronizer", "http://127.0.0.1:50051"]
             .into_iter()
             .map(String::from),
     )
     .unwrap();
     assert_eq!(cfg.id, "p1");
-    assert_eq!(cfg.parties, vec!["alice".to_string(), "bob".to_string()]);
     assert_eq!(cfg.domains[0].synchronizer.as_deref(), Some("http://127.0.0.1:50051"));
 }
 
@@ -21,15 +22,6 @@ fn missing_id_is_error() {
     )
     .unwrap_err();
     assert!(err.contains("--id"));
-}
-
-#[test]
-fn parties_optional_and_empty_ok() {
-    let cfg = ParticipantConfig::parse(
-        ["--id", "p1", "--synchronizer", "http://x"].into_iter().map(String::from),
-    )
-    .unwrap();
-    assert!(cfg.parties.is_empty());
 }
 
 #[test]
@@ -46,7 +38,7 @@ fn parses_submit_flag() {
 #[test]
 fn parses_store_flags() {
     let cfg = ParticipantConfig::parse(
-        ["--id","p1","--parties","alice","--synchronizer","http://x","--store-uri","neo4j://127.0.0.1:7687","--store-user","neo4j","--store-pass","pw","--component","c=/a.wasm"]
+        ["--id","p1","--synchronizer","http://x","--topology-key","11111111111111111111111111111111","--store-uri","neo4j://127.0.0.1:7687","--store-user","neo4j","--store-pass","pw","--component","c=/a.wasm"]
             .into_iter().map(String::from),
     ).unwrap();
     assert_eq!(cfg.store_uri.as_deref(), Some("neo4j://127.0.0.1:7687"));
@@ -69,9 +61,9 @@ use std::path::PathBuf;
 fn parses_listen_and_repeated_components() {
     let cfg = ParticipantConfig::parse(
         [
-            "--id", "p1", "--parties", "alice", "--synchronizer", "http://127.0.0.1:50051",
+            "--id", "p1", "--synchronizer", "http://127.0.0.1:50051",
             "--store-uri", "bolt://127.0.0.1:7687", "--listen", "127.0.0.1:50061",
-            "--party-map", "alice=p1",
+            "--topology-key", "11111111111111111111111111111111",
             "--component", "counter=/tmp/counter.wasm",
             "--component", "iou=/tmp/iou.wasm",
         ]
@@ -116,7 +108,7 @@ fn one_package_named_twice_is_rejected() {
 #[test]
 fn listen_without_store_uri_is_rejected() {
     let err = parse_err(&[
-        "--id", "p1", "--parties", "alice", "--synchronizer", "http://x",
+        "--id", "p1", "--synchronizer", "http://x",
         "--listen", "127.0.0.1:1", "--component", "c=/a.wasm",
     ]);
     assert!(err.contains("--store-uri"), "{err}");
@@ -125,7 +117,7 @@ fn listen_without_store_uri_is_rejected() {
 #[test]
 fn listen_without_a_component_is_rejected() {
     let err = parse_err(&[
-        "--id", "p1", "--parties", "alice", "--synchronizer", "http://x",
+        "--id", "p1", "--synchronizer", "http://x",
         "--store-uri", "bolt://x", "--listen", "127.0.0.1:1",
     ]);
     assert!(err.contains("--component"), "{err}");
@@ -137,7 +129,7 @@ fn listen_without_a_component_is_rejected() {
 #[test]
 fn store_uri_requires_a_component() {
     let err = parse_err(&[
-        "--id", "p1", "--synchronizer", "http://x", "--parties", "alice",
+        "--id", "p1", "--synchronizer", "http://x", "--topology-key", KEY,
         "--store-uri", "neo4j://127.0.0.1:7687",
     ]);
     assert!(err.contains("--component"), "{err}");
@@ -148,33 +140,12 @@ fn store_uri_requires_a_component() {
 #[test]
 fn a_component_without_listen_is_now_accepted() {
     let cfg = ParticipantConfig::parse(
-        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--parties", "alice",
-         "--store-uri", "neo4j://127.0.0.1:7687", "--component", "pkg=/tmp/x.wasm"]
+        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--store-uri", "neo4j://127.0.0.1:7687", "--component", "pkg=/tmp/x.wasm",
+            "--topology-key", KEY]
             .map(String::from),
     )
     .unwrap();
     assert_eq!(cfg.components.len(), 1);
-}
-
-/// A view that projects to no party witnesses nothing, stores nothing, and still
-/// looks healthy. --listen inherits the requirement through --store-uri.
-#[test]
-fn store_uri_without_parties_is_rejected() {
-    let err = parse_err(&[
-        "--id", "p1", "--synchronizer", "http://x", "--store-uri", "bolt://x",
-    ]);
-    assert!(err.contains("--parties"), "{err}");
-}
-
-/// §13: the participant takes the same map the synchronizer takes.
-#[test]
-fn the_party_map_parses() {
-    let cfg = ParticipantConfig::parse(
-        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--party-map", "alice=p1,bob=p2"]
-            .map(String::from),
-    )
-    .unwrap();
-    assert_eq!(cfg.domains[0].party_map.hosts(&PartyId("bob".into()), 0), Some("p2"));
 }
 
 /// §13: one misspelling between the two processes sends every informee tree
@@ -198,19 +169,6 @@ fn the_mediator_identifier_takes_the_value_its_flag_carries() {
     assert_eq!(cfg.domains[0].mediator, "m0");
 }
 
-/// §19 point 14: the mediator's identifier must appear in no map value. A
-/// participant whose identifier collides with it receives every informee tree.
-#[test]
-fn a_mediator_identifier_that_is_also_a_map_value_is_refused() {
-    let err = ParticipantConfig::parse(
-        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--party-map", "alice=m0",
-         "--mediator", "m0"]
-            .map(String::from),
-    )
-    .unwrap_err();
-    assert!(err.contains("m0"), "{err}");
-}
-
 /// The same collision, seen from this node's own identifier. Nothing in the
 /// map need name it for the two to clash.
 #[test]
@@ -221,21 +179,6 @@ fn a_mediator_identifier_equal_to_this_nodes_own_id_is_refused() {
     )
     .unwrap_err();
     assert!(err.contains("m0"), "{err}");
-}
-
-/// A submitter addresses one envelope per recipient participant, and it
-/// resolves a recipient through this map. Without one it can address nothing,
-/// so the node fails at startup rather than at its first submission.
-#[test]
-fn listen_requires_the_party_map() {
-    let err = ParticipantConfig::parse(
-        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--parties", "alice",
-         "--store-uri", "neo4j://127.0.0.1:7687", "--listen", "127.0.0.1:9000",
-         "--component", "pkg=/tmp/x.wasm"]
-            .map(String::from),
-    )
-    .unwrap_err();
-    assert!(err.contains("--party-map"), "{err}");
 }
 
 /// The batch commitment keys its broadcast leaf by the empty string, so a node named `""` would
@@ -413,7 +356,6 @@ fn the_timing_flags_default_to_the_values_the_design_names() {
 fn submit_with_a_store_is_refused_before_the_store_is_touched() {
     let e = ParticipantConfig::parse(chain_args(&[
         "--synchronizer", "http://x",
-        "--parties", "alice",
         "--store-uri", "neo4j://127.0.0.1:7687",
         "--component", "pkg=/tmp/pkg.wasm",
         "--submit", "hello",
@@ -434,47 +376,23 @@ fn a_command_line_with_no_domain_is_one_default_domain() {
     assert_eq!(cfg.domains[0].id.as_str(), "default");
 }
 
-/// Two blocks, each with its own synchronizer, mediator and map. The names differ from
+/// Two blocks, each with its own synchronizer, mediator and topology key. The names differ from
 /// `default`, so a block that fell back to it could not pass.
 #[test]
 fn two_domain_blocks_parse_in_order() {
     let cfg = ParticipantConfig::parse(args(&[
-        "--id", "p1", "--parties", "alice,bob",
-        "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+        "--id", "p1", "--store-uri", "bolt://x", "--component", "c=/a.wasm",
         "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a",
-        "--party-map", "alice=p1",
+        "--topology-key", KEY,
         "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b",
-        "--party-map", "bob=p1,carol=p2",
+        "--topology-key", "11111111111111111111111111111114",
     ])).unwrap();
     let got: Vec<(&str, Option<&str>, &str)> = cfg.domains.iter()
         .map(|d| (d.id.as_str(), d.synchronizer.as_deref(), d.mediator.as_str())).collect();
     assert_eq!(got, vec![("domain-a", Some("http://a"), "med-a"), ("domain-b", Some("http://b"), "med-b")]);
-    assert_eq!(cfg.domains[1].party_map.hosts(&PartyId("carol".into()), 0), Some("p2"));
-    assert_eq!(cfg.domains[0].party_map.hosts(&PartyId("carol".into()), 0), None);
-}
-
-/// **Each block declares the parties its own map places on this node**, not the node's
-/// whole `--parties`: a synchronizer refuses a declared set that differs from its map.
-#[test]
-fn each_domain_declares_the_parties_its_map_places_here() {
-    let cfg = ParticipantConfig::parse(args(&[
-        "--id", "p1", "--parties", "alice,bob",
-        "--store-uri", "bolt://x", "--component", "c=/a.wasm",
-        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a",
-        "--party-map", "alice=p1,bob=p2",
-        "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b",
-        "--party-map", "alice=p1,bob=p1",
-    ])).unwrap();
-    assert_eq!(cfg.domains[0].parties, vec!["alice".to_string()]);
-    assert_eq!(cfg.domains[1].parties, vec!["alice".to_string(), "bob".to_string()]);
-}
-
-/// With no `--domain`, the one domain declares `--parties`, as before 2a.
-#[test]
-fn the_default_domain_declares_the_nodes_parties() {
-    let cfg = ParticipantConfig::parse(args(&[
-        "--id", "p1", "--parties", "alice,bob", "--synchronizer", "http://x"])).unwrap();
-    assert_eq!(cfg.domains[0].parties, vec!["alice".to_string(), "bob".to_string()]);
+    assert_eq!(cfg.domains[0].topology_key, Some([0; 32]));
+    assert_ne!(cfg.domains[1].topology_key, Some([0; 32]), "each block reads its own key");
+    assert!(cfg.domains[1].topology_key.is_some());
 }
 
 /// A node flag may follow a block: it is still the node's own.
@@ -490,7 +408,7 @@ fn a_node_flag_after_a_block_stays_the_nodes() {
 #[test]
 fn a_domain_given_twice_is_refused() {
     let e = parse_err(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--parties", "alice", "--component", "c=/a.wasm",
+        "--id", "p1", "--store-uri", "bolt://x", "--component", "c=/a.wasm",
         "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
         "--domain", "domain-a", "--synchronizer", "http://b", "--mediator", "m2",
     ]);
@@ -502,9 +420,9 @@ fn a_domain_given_twice_is_refused() {
 #[test]
 fn two_domains_sharing_a_mediator_name_are_refused() {
     let e = parse_err(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--parties", "alice", "--component", "c=/a.wasm",
-        "--domain", "domain-a", "--synchronizer", "http://a",
-        "--domain", "domain-b", "--synchronizer", "http://b",
+        "--id", "p1", "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--topology-key", KEY,
+        "--domain", "domain-b", "--synchronizer", "http://b", "--topology-key", KEY,
     ]);
     assert!(e.contains("--mediator") && e.contains("domain-a") && e.contains("domain-b"), "{e}");
 }
@@ -521,9 +439,9 @@ fn a_domain_flag_before_the_first_domain_is_refused() {
 #[test]
 fn a_blocks_own_error_names_its_domain() {
     let e = parse_err(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--parties", "alice", "--component", "c=/a.wasm",
-        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
-        "--domain", "domain-b", "--mediator", "m2",
+        "--id", "p1", "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1", "--topology-key", KEY,
+        "--domain", "domain-b", "--mediator", "m2", "--topology-key", KEY,
     ]);
     assert_eq!(e, "--domain domain-b: --synchronizer is required");
 }
@@ -532,20 +450,6 @@ fn a_blocks_own_error_names_its_domain() {
 fn a_domain_name_with_a_comma_is_refused() {
     let e = parse_err(&["--id", "p1", "--domain", "a,b"]);
     assert!(e.starts_with("--domain: "), "{e}");
-}
-
-/// Silence 2 made expressible: a map may host a party elsewhere on another domain, but a
-/// map that hosts a party on this node must agree with `--parties`, or the view would
-/// project to a set the map contradicts.
-#[test]
-fn a_party_map_hosting_a_party_parties_omits_is_refused() {
-    let e = parse_err(&[
-        "--id", "p1", "--parties", "alice",
-        "--store-uri", "bolt://x", "--component", "c=/a.wasm",
-        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
-        "--party-map", "alice=p1,bob=p1",
-    ]);
-    assert_eq!(e, "--domain domain-a: --party-map hosts bob on this node, and --parties omits it");
 }
 
 /// The transport-only path reports one stream and has no apply loop to merge several.
@@ -573,12 +477,40 @@ fn two_chain_domains_sharing_a_relay_key_are_refused() {
             "--rpc-url", "http://127.0.0.1:8899", "--relay", "http://127.0.0.1:50051",
             "--relay-key", "11111111111111111111111111111114",
             "--keypair", key.to_str().unwrap(), "--member-keys", &format!("p1={mine}"),
+            "--topology-key", KEY,
         ].iter().map(|s| s.to_string()).collect()
     };
-    let mut v = args(&["--id", "p1", "--parties", "alice", "--store-uri", "bolt://x",
+    let mut v = args(&["--id", "p1", "--store-uri", "bolt://x",
         "--component", "c=/a.wasm"]);
     v.extend(block("domain-a", "m1"));
     v.extend(block("domain-b", "m2"));
     let e = ParticipantConfig::parse(v).unwrap_err();
     assert!(e.contains("--relay-key") && e.contains("one counter"), "{e}");
+}
+
+// ---- Piece 3: the topology key ----
+
+/// T6: a node with a store learns every member and hosting from signed topology transactions,
+/// so without the key it would host nothing and still look healthy.
+#[test]
+fn store_uri_requires_a_topology_key() {
+    let e = parse_err(&[
+        "--id", "p1", "--synchronizer", "http://x", "--store-uri", "bolt://x", "--component", "c=/a.wasm",
+    ]);
+    assert!(e.contains("--topology-key"), "{e}");
+}
+
+#[test]
+fn a_topology_key_that_is_not_a_public_key_is_refused() {
+    let e = parse_err(&["--id", "p1", "--synchronizer", "http://x", "--topology-key", "not-a-key"]);
+    assert!(e.starts_with("--topology-key: "), "{e}");
+}
+
+/// T7: the hosted set comes from the topology ledger, so the flag that declared it is gone.
+#[test]
+fn the_parties_flag_is_gone() {
+    let e = parse_err(&["--id", "p1", "--synchronizer", "http://x", "--parties", "alice"]);
+    assert!(e.contains("--parties"), "{e}");
+    let e = parse_err(&["--id", "p1", "--synchronizer", "http://x", "--party-map", "alice=p1"]);
+    assert!(e.contains("--party-map"), "{e}");
 }

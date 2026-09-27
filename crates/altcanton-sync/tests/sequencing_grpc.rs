@@ -2,7 +2,6 @@ use altcanton_participant::client as participant;
 use altcanton_proto::{
     Envelope, SequencedMessage, SequencerClient, SequencerServer, SubmitRequest, SubscribeRequest,
 };
-use altcanton_model::Topology;
 use altcanton_sync::{SequencerHandle, SequencerService};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -12,7 +11,7 @@ async fn start_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
+    let svc = SequencerService::new(handle);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -36,12 +35,12 @@ async fn two_subscribers_observe_identical_order_over_grpc() {
     // guarantees each Subscribe call returns only once registered, so no submit
     // is missed.
     let mut a = ca
-        .subscribe(SubscribeRequest { subscriber: "A".into(), parties: vec![] })
+        .subscribe(SubscribeRequest { subscriber: "A".into() })
         .await
         .unwrap()
         .into_inner();
     let mut b = cb
-        .subscribe(SubscribeRequest { subscriber: "B".into(), parties: vec![] })
+        .subscribe(SubscribeRequest { subscriber: "B".into() })
         .await
         .unwrap()
         .into_inner();
@@ -90,7 +89,7 @@ async fn participant_client_submit_delivered_over_grpc() {
     // A subscriber via the generated client.
     let mut ca = SequencerClient::connect(addr.clone()).await.unwrap();
     let mut a = ca
-        .subscribe(SubscribeRequest { subscriber: "A".into(), parties: vec![] })
+        .subscribe(SubscribeRequest { subscriber: "A".into() })
         .await
         .unwrap()
         .into_inner();
@@ -122,7 +121,7 @@ fn a_stopped_sequencer_answers_submit_with_unavailable() {
     let doomed = tokio::runtime::Runtime::new().unwrap();
     let handle = doomed.block_on(async { SequencerHandle::spawn(8) });
     drop(doomed);
-    let svc = SequencerService::new(handle, Topology::parse("alice=p1").unwrap());
+    let svc = SequencerService::new(handle);
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     let status = rt

@@ -1,0 +1,122 @@
+//! Piece 3 through the apply loop: a topology transaction arrives on the stream, the node folds
+//! it, stores it beside the watermark, and a restarted node rebuilds it from the store (T10).
+//! Needs Docker, so run with `-- --test-threads=1`.
+
+use altcanton_chain::Delivery;
+use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+use altcanton_model::{DomainId, PartyId, Topology};
+use altcanton_participant::run;
+use altcanton_participant::topology::{Topologies, LATEST};
+use altcanton_proto::topology::encode_topology_transaction_bytes;
+use altcanton_proto::{Envelope, SequencedMessage};
+use altcanton_sync::SequencerHandle;
+use altcanton_validation::topology::{signing_hash, SignedTopologyTransaction};
+use altcanton_view::{stored_topology, ParticipantStore};
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+use std::time::Duration;
+use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+fn dom() -> DomainId { DomainId::default_domain() }
+
+fn alice() -> PartyId { PartyId("alice".into()) }
+
+async fn start_store() -> (ContainerAsync<Neo4jImage>, String) {
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
+    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
+    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    store.bootstrap().await.unwrap();
+    (container, uri)
+}
+
+/// One topology transaction, signed for the default domain by `key`.
+fn signed(key: &Keypair, op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
+    let tx = TopologyTransaction { op, serial, mapping };
+    let signature = key.sign_message(&signing_hash(&dom(), &tx).0).into();
+    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature })
+}
+
+fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status> {
+    Ok(Delivery {
+        message: SequencedMessage { sequence, sender: "synchronizer".into(), envelopes: vec![envelope],
+            domain: "default".into() },
+        cursor: None,
+    })
+}
+
+/// An apply loop over a channel the test feeds, checking topology against `key`. The sender
+/// comes back so the test decides when the stream ends.
+async fn start_loop(uri: &str, key: [u8; 32], topologies: Topologies)
+    -> mpsc::Sender<Result<Delivery, tonic::Status>>
+{
+    let store = ParticipantStore::connect("p1", uri, "neo4j", "password").await.unwrap();
+    let (tx, rx) = mpsc::channel(16);
+    let mut routes = run::default_route("mediator".to_string(), SequencerHandle::spawn(16));
+    routes.values_mut().for_each(|r| r.topology_key = Some(key));
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    tokio::spawn(run::apply_stream(vec![(dom(), ReceiverStream::new(rx))], store, "p1".to_string(),
+        routes, vec![], outcomes, Duration::from_secs(30), topologies));
+    tx
+}
+
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..600 {
+        if done() { return; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting until {what}");
+}
+
+/// **A hosting takes effect from the sequence after its own (T2), a refused transaction moves
+/// nothing and is stored nowhere (T11), and a restarted node rebuilds the rest (T10).**
+///
+/// Five deliveries. Two are accepted: p1 as a member at 0, and alice on p1 at 1. Three are
+/// refused, each by a different rule: bob's hosting is signed by another key, carol's is
+/// addressed rather than broadcast, and removing p1 would orphan alice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_folds_stores_and_rebuilds_its_topology() {
+    let (_container, uri) = start_store().await;
+    let key = Keypair::new();
+    let stranger = Keypair::new();
+    let p1 = || Mapping::Member { id: "p1".into(), key: None };
+    let hosting = |party: &str| Mapping::Hosting { party: PartyId(party.into()), participant: "p1".into() };
+
+    let topologies = Topologies::from_genesis([(dom(), Topology::genesis(false))]);
+    let feed = start_loop(&uri, key.pubkey().to_bytes(), topologies.clone()).await;
+    for d in [
+        delivery(0, Envelope::broadcast(signed(&key, Op::Replace, 1, p1()))),
+        delivery(1, Envelope::broadcast(signed(&key, Op::Replace, 1, hosting("alice")))),
+        delivery(2, Envelope::broadcast(signed(&stranger, Op::Replace, 1, hosting("bob")))),
+        delivery(3, Envelope::to(vec!["p1".into()], signed(&key, Op::Replace, 1, hosting("carol")))),
+        delivery(4, Envelope::broadcast(signed(&key, Op::Remove, 2, p1()))),
+    ] {
+        feed.send(d).await.unwrap();
+    }
+    let reader = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    for _ in 0..600 {
+        if reader.applied_seq(&dom()).await.unwrap() >= 4 { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 4, "every refusal still moves the watermark");
+
+    assert_eq!(topologies.hosts(&dom(), &alice(), 1), None, "ordered at 1, so not yet at 1");
+    assert_eq!(topologies.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
+    assert_eq!(topologies.hosts(&dom(), &PartyId("bob".into()), LATEST), None, "another key signed it");
+    assert_eq!(topologies.hosts(&dom(), &PartyId("carol".into()), LATEST), None, "it was not broadcast");
+    assert!(topologies.read()[&dom()].members(LATEST).contains_key("p1"), "p1 hosts alice, so it stays");
+
+    let stored = stored_topology(&reader, &dom()).await.unwrap();
+    assert_eq!(stored.len(), 2, "only the two accepted transactions are stored: {stored:?}");
+
+    // A second loop on the same store, from an empty genesis: everything it hosts it reads back.
+    drop(feed);
+    let restarted = Topologies::from_genesis([(dom(), Topology::genesis(false))]);
+    let _feed = start_loop(&uri, key.pubkey().to_bytes(), restarted.clone()).await;
+    wait_until("the restarted node rebuilds alice's hosting",
+        || restarted.hosts(&dom(), &alice(), LATEST).is_some()).await;
+    assert_eq!(restarted.hosts(&dom(), &alice(), 1), None, "the rebuild keeps the sequence it took effect");
+    assert_eq!(restarted.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
+}

@@ -18,3 +18,18 @@ message TopologyTransaction { string kind = 1; uint32 op = 2; uint32 serial = 3;
 // key is 32 bytes, or absent on a domain whose members need none.
 message Member  { string id = 1; optional bytes key = 2; }
 message Hosting { string party = 1; string participant = 2; }
+
+// Piece 3's admin call (T6). The synchronizer holds its domain's topology key,
+// so it fills the serial, signs, and orders the transaction as a broadcast on
+// its own stream. It answers once its own mediator has folded that sequence,
+// so a caller that sees Ok knows the transaction took effect from sequence + 1.
+//
+// **No authentication**, as §17 ships none: whoever reaches the synchronizer's
+// listen address can rewrite its topology. The design's accepted gap, "the
+// topology key is one key", covers the same exposure.
+service TopologyAdmin {
+  rpc Order(OrderTopologyRequest) returns (OrderTopologyResponse);
+}
+// op as in TopologyTransaction: 1 replace, 2 remove.
+message OrderTopologyRequest  { uint32 op = 1; oneof mapping { Member member = 2; Hosting hosting = 3; } }
+message OrderTopologyResponse { uint64 sequence = 1; uint32 serial = 2; }

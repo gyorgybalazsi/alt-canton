@@ -4,10 +4,11 @@
 //! Docker, so run with `-- --test-threads=1`.
 
 use altcanton_chain::Delivery;
-use altcanton_model::{DomainId, PartyId, Topology};
+use altcanton_model::{DomainId, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run::{self, Route};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::topology::Topologies;
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
@@ -39,13 +40,14 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
     let handle = SequencerHandle::spawn_on(named(domain), 1024);
     let cfg = MediatorConfig {
         mediator: mediator.to_string(),
-        parties: map.clone(),
+        parties: map.clone().into(),
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
+        topology_key: None,
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle, map.clone());
+    let svc = SequencerService::new(handle);
     tokio::spawn(Server::builder().add_service(SequencerServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     format!("http://{addr}")
@@ -59,31 +61,35 @@ async fn start_node(uri: &str, map_a: &str, map_b: &str)
     let store = ParticipantStore::connect(NODE, uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
-    let hosted = vec!["alice".to_string()];
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
+    let mut genesis = Vec::new();
     for (name, mediator, map) in [("a", "med-a", map_a), ("b", "med-b", map_b)] {
         let map = Topology::parse(map).unwrap();
         let addr = start_domain(name, mediator, &map).await;
         let mut c = client::connect(addr).await.unwrap();
         // Subscribe before anything submits: delivery is live-only.
-        let stream = run::subscribe(&mut c, NODE, &hosted).await.unwrap()
+        let stream = run::subscribe(&mut c, NODE).await.unwrap()
             .map(|i| i.map(Delivery::from));
         streams.push((named(name), stream));
         routes.insert(named(name), Route { mediator: mediator.to_string(), orderer: c.clone(),
-            party_map: map.clone() });
+            topology_key: None });
+        genesis.push((named(name), map));
         submit_routes.insert(named(name), SubmitRoute {
-            orderer: c, mediator: mediator.to_string(), party_map: map });
+            orderer: c, mediator: mediator.to_string() });
     }
+    let topologies = Topologies::from_genesis(genesis);
     let components = vec![("counter".to_string(), COUNTER_WASM.into()),
         ("disclosure".to_string(), DISCLOSURE_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
-    tokio::spawn(run::apply_stream(streams, store, NODE.to_string(), vec![PartyId("alice".into())],
-        routes, components.clone(), outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
-    let svc = SubmissionService::new(NODE.to_string(), hosted, submit_routes,
-        reader.inner.clone(), components, submission_outcomes);
+    tokio::spawn(run::apply_stream(streams, store, NODE.to_string(),
+        routes, components.clone(), outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
+        topologies.clone()));
+    let svc = SubmissionService::new(NODE.to_string(), submit_routes,
+        reader.inner.clone(), components, submission_outcomes,
+        topologies.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let svc_addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))

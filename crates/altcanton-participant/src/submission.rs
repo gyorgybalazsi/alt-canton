@@ -10,6 +10,7 @@
 //! between worker threads at any await. The interpreter's lifetime turns on that.
 
 use crate::run::ReportedOutcome;
+use crate::topology::{Topologies, LATEST};
 use altcanton_model::DomainId;
 use altcanton_validation::Hash;
 use altcanton_view::ApplyOutcome;
@@ -127,7 +128,8 @@ fn command_of(c: ProtoCommand) -> Result<Command, Status> {
     }
 }
 
-/// Everything checkable before the interpreter runs. `hosted` is `--parties`.
+/// Everything checkable before the interpreter runs. `hosted` is every party
+/// the topology ledger places on this node, on any domain (T7).
 pub fn validate_request(
     req: SubmitCommandsRequest,
     hosted: &[&str],
@@ -177,22 +179,21 @@ fn response_of(domain: &DomainId, sequence: u64, root_hash: Hash, verdict_sequen
     }
 }
 
-/// One domain this node submits on: the orderer its requests go through, the
-/// mediator its informee trees are addressed to, and the party map it resolves
-/// recipients through (piece 2a). **The map is per domain**, because a party may
-/// be hosted by different participants on two domains.
+/// One domain this node submits on: the orderer its requests go through and
+/// the mediator its informee trees are addressed to (piece 2a). **The map a
+/// request is addressed by is the domain's topology** (piece 3), which the
+/// service reads from its [`Topologies`] at this node's applied head.
 #[derive(Clone)]
 pub struct SubmitRoute<O> {
     pub orderer: O,
     pub mediator: String,
-    pub party_map: altcanton_model::Topology,
 }
 
 /// The routes of a node that submits on one domain.
-pub fn one_route<O>(domain: DomainId, party_map: altcanton_model::Topology, mediator: String,
-    orderer: O) -> BTreeMap<DomainId, SubmitRoute<O>>
+pub fn one_route<O>(domain: DomainId, mediator: String, orderer: O)
+    -> BTreeMap<DomainId, SubmitRoute<O>>
 {
-    BTreeMap::from([(domain, SubmitRoute { orderer, mediator, party_map })])
+    BTreeMap::from([(domain, SubmitRoute { orderer, mediator })])
 }
 
 /// A client's named domain, read before anything runs. A name this node does
@@ -256,17 +257,14 @@ pub fn route_of<O>(
     Ok(route)
 }
 
-/// `--parties` says what this node hosts somewhere, and the routed domain's map
-/// says what it hosts there. A submitter the map places elsewhere, or nowhere,
-/// would be refused by that domain's mediator after ordering, so it is the
-/// client's error here. An empty map places no one and checks nothing: the
-/// confirmation request then fails for it, naming the party.
-pub fn hosted_on<O>(id: &str, domain: &DomainId, route: &SubmitRoute<O>, act_as: &[PartyId])
+/// The routed domain's topology says what this node hosts there, at its
+/// applied head. A submitter it places elsewhere, or nowhere, would be refused
+/// by that domain's mediator after ordering, so it is the client's error here.
+pub fn hosted_on(id: &str, domain: &DomainId, topologies: &Topologies, act_as: &[PartyId])
     -> Result<(), Status>
 {
-    if route.party_map.is_empty() { return Ok(()); }
     for p in act_as {
-        if route.party_map.hosts(p, 0) != Some(id) {
+        if topologies.hosts(domain, p, LATEST).as_deref() != Some(id) {
             return Err(Status::invalid_argument(format!(
                 "this participant does not host party {} on domain {domain}", p.0)));
         }
@@ -276,7 +274,8 @@ pub fn hosted_on<O>(id: &str, domain: &DomainId, route: &SubmitRoute<O>, act_as:
 
 pub struct SubmissionService<O> {
     id: String,
-    parties: Vec<String>,
+    /// Every domain's topology, which the apply loop folds and this reads.
+    topologies: Topologies,
     /// One route per domain this node orders on. A client's answer is the
     /// verdict the routed domain's mediator reached, and no other domain's.
     routes: BTreeMap<DomainId, SubmitRoute<O>>,
@@ -290,18 +289,18 @@ pub struct SubmissionService<O> {
 }
 
 impl<O> SubmissionService<O> {
-    /// `routes` must name at least one domain. §13's party map lives in each
-    /// route; §19 point 14 records why it is configuration rather than an RPC.
+    /// `routes` must name at least one domain. `topologies` is the handle the
+    /// apply loop folds into.
     pub fn new(
         id: String,
-        parties: Vec<String>,
         routes: BTreeMap<DomainId, SubmitRoute<O>>,
         store: Neo4jStore,
         components: Vec<(String, PathBuf)>,
         outcomes: Receiver<ReportedOutcome>,
+        topologies: Topologies,
     ) -> Self {
         assert!(!routes.is_empty(), "a submission service needs at least one route");
-        Self { id, parties, routes, store, components, outcomes }
+        Self { id, topologies, routes, store, components, outcomes }
     }
 }
 
@@ -341,10 +340,11 @@ where
         let route = &self.routes[domain];
         let mut hosts: BTreeSet<String> = BTreeSet::new();
         for i in &env.view.informees {
-            let host = route.party_map.hosts(&i.party, 0).ok_or_else(|| Status::failed_precondition(
-                format!("domain {domain}'s party map places no participant for stakeholder {}",
+            let host = self.topologies.hosts(domain, &i.party, LATEST)
+                .ok_or_else(|| Status::failed_precondition(format!(
+                    "domain {domain}'s topology places no participant for stakeholder {}",
                     i.party.0)))?;
-            hosts.insert(host.to_string());
+            hosts.insert(host);
         }
         let tree = altcanton_validation::reassignment::informee_tree(env);
         let root_hash = tree.root_hash;
@@ -367,10 +367,6 @@ where
     /// succeeds leaves the contract in transit, and sending one again is the
     /// remedy.
     async fn reassign_inner(&self, req: ReassignRequest) -> Result<ReassignResponse, Status> {
-        if !self.parties.contains(&req.submitter) {
-            return Err(Status::invalid_argument(format!(
-                "this participant does not host party {}", req.submitter)));
-        }
         let submitter = PartyId(req.submitter);
         let seed: [u8; 32] = req.seed.as_slice().try_into().map_err(|_| {
             Status::invalid_argument(format!("seed must be 32 bytes, got {}", req.seed.len()))
@@ -403,8 +399,8 @@ where
             return Err(Status::invalid_argument(format!(
                 "party {} is not a stakeholder of contract {}", submitter.0, cid.0)));
         }
-        hosted_on(&self.id, &source, &self.routes[&source], std::slice::from_ref(&submitter))?;
-        hosted_on(&self.id, &target, &self.routes[&target], std::slice::from_ref(&submitter))?;
+        hosted_on(&self.id, &source, &self.topologies, std::slice::from_ref(&submitter))?;
+        hosted_on(&self.id, &target, &self.topologies, std::slice::from_ref(&submitter))?;
         // T12: this node's applied head on the target.
         let target_topology_seq =
             pstore.applied_seq(&target).await.map_err(internal)?.max(0) as u64;
@@ -503,7 +499,8 @@ where
         let mut request = request;
         let named = request.domain.take();
         async move {
-            let hosted: Vec<&str> = self.parties.iter().map(String::as_str).collect();
+            let hosted_parties = self.topologies.hosted_anywhere(&self.id);
+            let hosted: Vec<&str> = hosted_parties.iter().map(|p| p.0.as_str()).collect();
             // Judged here, and only here. This is the one step that examines the
             // request without doing anything, so its verdict is the one thing about
             // blame this code actually knows.
@@ -562,7 +559,7 @@ where
                 .map_err(|e| Status::failed_precondition(format!("{e}")))?;
             let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
             let route = &self.routes[&domain];
-            hosted_on(&self.id, &domain, route, &act_as)?;
+            hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
             let views = altcanton_validation::decompose(&txn, &index)
                 .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
             // §8's fourth step. A party the map cannot place is a local rejection,
@@ -570,7 +567,8 @@ where
             let (root_hash, envelopes) = crate::request::confirmation_request(
                 &views,
                 &txn.submitters,
-                &route.party_map,
+                &self.topologies.snapshot(&domain),
+                LATEST,
                 &route.mediator,
             )
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
@@ -727,16 +725,15 @@ mod tests {
 
     // ---- Piece 2a: routing ----
 
-    fn mapped(spec: &str) -> SubmitRoute<()> {
-        SubmitRoute { orderer: (), mediator: "m".into(),
-            party_map: altcanton_model::Topology::parse(spec).unwrap() }
+    fn mapped(domain: &str, spec: &str) -> Topologies {
+        Topologies::from_genesis([(dom(domain), altcanton_model::Topology::parse(spec).unwrap())])
     }
 
-    /// A party `--parties` names but the routed domain's map places on another
-    /// node is refused before ordering, naming the party and the domain.
+    /// A party the routed domain's topology places on another node is refused
+    /// before ordering, naming the party and the domain.
     #[test]
     fn a_submitter_the_routed_map_places_elsewhere_is_refused() {
-        let route = mapped("alice=n1,bob=n2");
+        let route = mapped("domain-b", "alice=n1,bob=n2");
         let e = hosted_on("n1", &dom("domain-b"), &route,
             &[PartyId("alice".into()), PartyId("bob".into())]).unwrap_err();
         assert_eq!(e.code(), tonic::Code::InvalidArgument);
@@ -747,14 +744,14 @@ mod tests {
     /// A party the routed map does not name at all is refused the same way.
     #[test]
     fn a_submitter_the_routed_map_omits_is_refused() {
-        let e = hosted_on("n1", &dom("a"), &mapped("alice=n1"), &[PartyId("carol".into())])
+        let e = hosted_on("n1", &dom("a"), &mapped("a", "alice=n1"), &[PartyId("carol".into())])
             .unwrap_err();
         assert_eq!(e.code(), tonic::Code::InvalidArgument);
     }
 
     fn routes(names: &[&str]) -> BTreeMap<DomainId, SubmitRoute<()>> {
-        names.iter().map(|n| (dom(n), SubmitRoute { orderer: (), mediator: format!("m-{n}"),
-            party_map: altcanton_model::Topology::from_pairs([]) })).collect()
+        names.iter().map(|n| (dom(n), SubmitRoute { orderer: (), mediator: format!("m-{n}") }))
+            .collect()
     }
 
     fn inputs(pairs: &[(&str, Option<&str>)]) -> BTreeMap<ContractId, Option<DomainId>> {
