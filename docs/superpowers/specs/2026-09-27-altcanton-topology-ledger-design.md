@@ -4,9 +4,9 @@
 that domain orders, so a party or a participant can join a running network, and the flags
 `--party-map`, `--member-keys` and `--parties` disappear.
 
-**Status:** design, 2026-09-27. **The decisions in section 2 are proposed defaults, not decisions
-yet.** The pilot confirms or changes each one before a plan is written. **Code waits until 2c
-lands**, because this piece edits the same participant and synchronizer files as #179 and 2c.
+**Status:** design, 2026-09-27. **The pilot approved T1 to T12 on 2026-09-27** ("go with your
+recommendations"), so section 2 holds decisions. **Code waits until 2c lands**, because this piece
+edits the same participant and synchronizer files as #179 and 2c.
 
 **Sources.**
 
@@ -36,9 +36,10 @@ authorized by that key. Each node folds them, in sequence order, into a **versio
 
 ---
 
-## 2. Proposed defaults for the pilot to confirm
+## 2. Decisions
 
-**T1 is the one to read first**, because every other default assumes it.
+The pilot approved every decision below on 2026-09-27. **T1 is the one to read first**, because
+every other decision assumes it.
 
 - **T1. Each domain orders its own topology.** A topology transaction is an ordinary broadcast on
   the domain's stream, sequenced by that domain's sequencer or counter. A party hosted on two
