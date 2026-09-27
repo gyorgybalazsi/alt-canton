@@ -156,6 +156,7 @@ async fn submit(
 ) -> Result<SubmitCommandsResponse, BoxError> {
     let resp = client
         .submit_commands(SubmitCommandsRequest {
+            domain: None,
             act_as: vec![act_as.to_string()],
             seed: vec![seed; 32],
             commands,
@@ -628,7 +629,7 @@ async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
     // mediator state, so a restart would settle only what the chain orders after it. Started
     // before this returns, so that it is already reading when the first request is ordered.
     let orderer = mediator.orderer(MEDIATOR)?;
-    let stream = reader::read(mediator.reader(MEDIATOR), Start::Live).await?;
+    let stream = reader::read(mediator.reader(MEDIATOR, altcanton_model::DomainId::DEFAULT), Start::Live).await?;
     // The depth `altcanton-sync`'s binary gives the same inbox. The pump waits on a full inbox
     // rather than dropping, which holds the reader rather than losing a sequence.
     let (tx, inbox) = mpsc::channel(1024);
@@ -690,7 +691,8 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     let addr = listener.local_addr()?;
     let domain = altcanton_model::DomainId::default_domain();
     let svc = SubmissionService::new(
-        id, parties, party_map, domain, mediator, store, components, orderer, outcomes);
+        id, parties, altcanton_participant::submission::one_route(domain, party_map, mediator, orderer),
+        store, components, outcomes);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SubmissionServer::new(svc))
@@ -878,8 +880,8 @@ async fn main() -> Result<(), BoxError> {
             // containers — so both readers start at the counter's current value rather than
             // resuming from a watermark. The binary is what resumes; `reader::start_from` holds
             // that decision.
-            let alice_stream = reader::read(chain.alice.reader("alice-node"), Start::Live).await?;
-            let bob_stream = reader::read(chain.bob.reader("bob-node"), Start::Live).await?;
+            let alice_stream = reader::read(chain.alice.reader("alice-node", altcanton_model::DomainId::DEFAULT), Start::Live).await?;
+            let bob_stream = reader::read(chain.bob.reader("bob-node", altcanton_model::DomainId::DEFAULT), Start::Live).await?;
             println!();
             run_demo(demo, alice_stream, bob_stream, alice_orderer, bob_orderer, fetch_timeout)
                 .await

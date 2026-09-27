@@ -189,8 +189,8 @@ impl ChainConfig {
         )
     }
 
-    /// This node's reader configuration.
-    pub fn reader(&self, id: &str) -> crate::reader::ReaderConfig {
+    /// This node's reader configuration, for the domain this counter orders.
+    pub fn reader(&self, id: &str, domain: &str) -> crate::reader::ReaderConfig {
         crate::reader::ReaderConfig {
             id: id.to_string(),
             keypair: self.keypair.insecure_clone(),
@@ -200,6 +200,7 @@ impl ChainConfig {
             rpc_url: self.rpc_url.clone(),
             poll_interval: self.poll_interval,
             fetch_timeout: self.fetch_timeout,
+            domain: domain.to_string(),
         }
     }
 }

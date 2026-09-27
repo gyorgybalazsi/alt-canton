@@ -26,6 +26,7 @@ fn a_create() -> Command {
 
 fn req(act_as: &[&str], seed_len: usize, commands: Vec<Command>) -> SubmitCommandsRequest {
     SubmitCommandsRequest {
+        domain: None,
         act_as: act_as.iter().map(|s| s.to_string()).collect(),
         seed: vec![0u8; seed_len],
         commands,
@@ -107,6 +108,7 @@ fn each_interpreter_failure_gets_its_own_status() {
 #[test]
 fn a_request_built_without_the_contract_crate_validates() {
     let hand_built = SubmitCommandsRequest {
+        domain: None,
         act_as: vec!["alice".to_string()],
         seed: vec![9u8; 32],
         commands: vec![Command {

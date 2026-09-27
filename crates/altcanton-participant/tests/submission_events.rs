@@ -128,12 +128,10 @@ async fn start_participant(
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         vec!["alice".to_string()],
-        altcanton_model::Topology::parse("alice=p1").unwrap(),
-        dom(),
-        "mediator".to_string(),
+        altcanton_participant::submission::one_route(dom(), altcanton_model::Topology::parse("alice=p1").unwrap(),
+            "mediator".to_string(), c),
         inner,
         components,
-        c,
         submission_outcomes,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -218,6 +216,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
 
     let response = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_counter("alice", 1)],
@@ -278,6 +277,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // client and wrote nothing at all.
     let refused = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None,
             act_as: vec!["mallory".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_counter("mallory", 1)],
@@ -320,6 +320,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // client-error set would drop a node fault below WARN and the suite would pass.
     let misconfigured = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_in_package("nosuch", "alice")],
@@ -346,6 +347,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // path: it passes `validate_request` and fails inside the guest.
     let after_validation = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_in_package("counter", "alice")],

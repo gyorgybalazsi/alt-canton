@@ -1,0 +1,208 @@
+//! Piece 2a's demo: one participant reads two ordering authorities through one apply
+//! worker, and routes each request to the domain its inputs sit on.
+//!
+//! 1. Start the databases: `cargo xtask neo4j-layer3` (this demo uses alice's)
+//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
+//!    (or `cargo xtask demo-multidomain-up` for both steps at once)
+//! 3. Browse the store at http://localhost:7574 (user `neo4j`, password `password`,
+//!    connect URL `neo4j://localhost:7787`). Every `Transaction` and `Created` node
+//!    carries the `domain` that ordered it, and `MATCH (c:Counter) RETURN c` shows one
+//!    watermark per domain.
+//!
+//! Override the connection with ALICE_STORE_URI, STORE_USER and STORE_PASSWORD.
+//!
+//! **Two synchronizers, gRPC only.** Each is an in-process sequencer with its own mediator,
+//! stamping its own domain on everything it delivers, and each numbers from 0. The chain
+//! variant, two counters on one validator, is not built yet.
+//!
+//! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
+//! demo. `2>/dev/null` reads the story alone.
+
+use altcanton_chain::Delivery;
+use altcanton_model::{DomainId, Topology};
+use altcanton_participant::client;
+use altcanton_participant::run::{self, Route};
+use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_proto::participant::submission_client::SubmissionClient;
+use altcanton_proto::participant::submission_server::SubmissionServer;
+use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
+    Outcome, SubmitCommandsRequest, SubmitCommandsResponse};
+use altcanton_proto::transaction as tx;
+use altcanton_proto::SequencerServer;
+use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_view::ParticipantStore;
+use std::collections::BTreeMap;
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::StreamExt;
+use tonic::transport::{Channel, Server};
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+const NODE: &str = "alice-node";
+const PARTY_MAP: &str = "alice=alice-node";
+const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
+    "/../altcanton-execution/tests/fixtures/counter.wasm");
+
+/// One domain: a sequencer stamping `domain`, and a mediator named `mediator` behind it.
+async fn start_domain(domain: &str, mediator: &str) -> Result<String, BoxError> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = SequencerHandle::spawn_on(DomainId::new(domain)?, 1024);
+    let parties = Topology::parse(PARTY_MAP)?;
+    // Subscribe, then spawn: delivery is live-only.
+    let cfg = MediatorConfig {
+        mediator: mediator.to_string(),
+        parties: parties.clone(),
+        deadline_offset: 20,
+        deadline_backstop_ms: 30_000,
+    };
+    let inbox = handle.subscribe(mediator.to_string()).await;
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
+    let svc = SequencerService::new(handle, parties);
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(SequencerServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    Ok(format!("http://{addr}"))
+}
+
+fn create_counter(count: i64) -> Command {
+    let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments { fields: vec![
+                entry("owner", tx::value::V::Str("alice".into())),
+                entry("count", tx::value::V::Int(count)),
+            ] }),
+        })),
+    }
+}
+
+fn increment(target: &str) -> Command {
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: target.into(),
+            choice: "Increment".into(),
+            argument: Some(Arguments { fields: vec![] }),
+            code_ref: None,
+        })),
+    }
+}
+
+async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, seed: u8,
+    command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
+{
+    client.submit_commands(SubmitCommandsRequest {
+        domain: domain.map(String::from),
+        act_as: vec!["alice".into()],
+        seed: vec![seed; 32],
+        commands: vec![command],
+    }).await.map(|r| r.into_inner())
+}
+
+fn outcome(r: &SubmitCommandsResponse) -> String {
+    let o = Outcome::try_from(r.outcome).map(|o| o.as_str_name()).unwrap_or("?");
+    format!("{o} on {} at sequence {}, verdict at {}", r.domain, r.sequence, r.verdict_sequence)
+}
+
+/// The id of the active counter created on `domain`.
+async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, BoxError> {
+    let mut rows = store.inner.graph.execute(neo4rs::query(
+        "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id")
+        .param("d", domain)).await?;
+    let row = rows.next().await?.ok_or(format!("no active counter on {domain}"))?;
+    Ok(row.get::<String>("id")?)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), BoxError> {
+    // The same block as the participant binary; see its comment in src/main.rs.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
+        .from_env_lossy();
+    let filter = match std::env::var("RUST_LOG") {
+        Ok(directives) if !directives.trim().is_empty() => filter,
+        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+    };
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
+        .init();
+
+    let uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7787".into());
+    let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
+    let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
+    let store = ParticipantStore::connect(NODE, &uri, &user, &pass).await?;
+    store.bootstrap().await?;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+
+    println!("Two synchronizers: domain-a (mediator med-a) and domain-b (mediator med-b).");
+    let a_addr = start_domain("domain-a", "med-a").await?;
+    let b_addr = start_domain("domain-b", "med-b").await?;
+    let hosted = vec!["alice".to_string()];
+    let map = Topology::parse(PARTY_MAP)?;
+    let mut streams = Vec::new();
+    let mut routes = BTreeMap::new();
+    let mut submit_routes = BTreeMap::new();
+    for (name, addr, mediator) in [("domain-a", a_addr, "med-a"), ("domain-b", b_addr, "med-b")] {
+        let domain = DomainId::new(name)?;
+        let mut c = client::connect(addr).await?;
+        // Subscribe before anything submits: delivery is live-only.
+        let stream = run::subscribe(&mut c, NODE, &hosted).await?.map(|i| i.map(Delivery::from));
+        streams.push((domain.clone(), stream));
+        routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone() });
+        submit_routes.insert(domain, SubmitRoute {
+            orderer: c, mediator: mediator.to_string(), party_map: map.clone() });
+    }
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+    let submission_outcomes = outcomes.subscribe();
+    let apply = tokio::spawn(run::apply_stream(streams, store, NODE.to_string(),
+        vec![altcanton_model::PartyId("alice".into())], routes, components.clone(), outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT));
+    let svc = SubmissionService::new(NODE.to_string(), hosted, submit_routes,
+        reader.inner.clone(), components, submission_outcomes);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let svc_addr = listener.local_addr()?;
+    tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
+    println!("{NODE} hosts alice on both, and applies both through one worker.\n");
+
+    println!("1. Create a counter on domain-a. A create has no inputs, so it names its domain.");
+    println!("   {}", outcome(&submit(&mut client, Some("domain-a"), 1, create_counter(0)).await?));
+    println!("2. Create a counter on domain-b. Each domain numbers from 0.");
+    println!("   {}", outcome(&submit(&mut client, Some("domain-b"), 2, create_counter(10)).await?));
+
+    let on_a = counter_on(&reader, "domain-a").await?;
+    println!("3. Increment domain-a's counter, naming domain-b. Its input sits on domain-a,");
+    println!("   so the participant refuses it before anything is ordered.");
+    match submit(&mut client, Some("domain-b"), 3, increment(&on_a)).await {
+        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
+        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
+    }
+    println!("4. The same increment, naming no domain. It routes to domain-a, where its input sits.");
+    println!("   {}", outcome(&submit(&mut client, None, 4, increment(&on_a)).await?));
+    println!("5. A create naming no domain has nothing to route by, and this node orders on two.");
+    match submit(&mut client, None, 5, create_counter(1)).await {
+        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
+        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
+    }
+
+    println!("\nEach domain keeps its own watermark:");
+    for name in ["domain-a", "domain-b"] {
+        println!("   {name}: applied through sequence {}", reader.applied_seq(&DomainId::new(name)?).await?);
+    }
+    println!("\nBrowse the store at http://localhost:7574. Ctrl-C stops the demo.");
+    apply.await??;
+    Ok(())
+}

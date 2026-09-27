@@ -43,6 +43,9 @@ to the repository root.
   `cargo xtask demo-layer3-up solana` for the Solana one. Stop it with
   `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`, and add
   `&& cargo xtask validator-stop` after a solana run.
+- Piece 2a demo: `cargo xtask demo-multidomain-up`, one participant against two gRPC synchronizers
+  on alice's database. gRPC only. Stop it with `pkill -f demo_multidomain && cargo xtask
+  neo4j-layer3-stop`.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -331,6 +334,11 @@ sub-DAG its hosted parties witness, which is its parties' projection of the
 ledger. The global ledger is the union of those projections, and no process holds
 it. Layers 1 and 2 assumed one shared graph, so read their docs with that in
 mind.
+
+**A participant reads one stream per domain, configured by `--domain` blocks.** A command line
+with no `--domain` is the one domain `default`. Every `SequencedMessage` carries the domain that
+ordered it, and a stream delivering another domain's stamp stops the node. A request routes to the
+domain its inputs sit on.
 
 **A participant's store is per domain inside.** Each ordering authority numbers
 from 0, so the watermark is `Counter {name:'applied_seq', domain:$d}`, the offset

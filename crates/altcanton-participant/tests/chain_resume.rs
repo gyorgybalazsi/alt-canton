@@ -106,7 +106,7 @@ impl Net {
     /// sabotage row F2 took 674 s to fail and said only "watermark stuck at 0". With it
     /// surfaced, it fails in 88 s and names `ReadError::Gap`.
     async fn run_apply_loop(&self, id: &str, start: Start) -> tokio::task::JoinHandle<String> {
-        let stream = reader::read(self.chain(id).reader(id), start).await.unwrap();
+        let stream = reader::read(self.chain(id).reader(id, altcanton_model::DomainId::DEFAULT), start).await.unwrap();
         let store = self.connect(id).await;
         let orderer = self.chain(id).orderer(id).unwrap();
         let outcomes = self.outcomes(id);

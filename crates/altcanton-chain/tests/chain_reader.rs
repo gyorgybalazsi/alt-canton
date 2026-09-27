@@ -89,7 +89,7 @@ async fn orderer(net: &Net, id: &str, key: &Keypair) -> SolanaOrderer {
 fn config(net: &Net, id: &str, key: &Keypair, relay_url: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair: key.insecure_clone(), relay_key: net.relay.pubkey(),
         members: net.keys.clone(), relay_uri: relay_url.into(), rpc_url: String::new(),
-        poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT }
+        poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT, domain: "domain-a".into() }
 }
 
 type Deliveries = tokio_stream::wrappers::ReceiverStream<Result<Delivery, ReadError>>;
@@ -136,6 +136,8 @@ async fn a_live_reader_delivers_every_order_in_counter_order() {
     let seen: Vec<Delivery> = vec![delivery(&mut r1).await, delivery(&mut r1).await, delivery(&mut r1).await];
     assert_eq!(seen.iter().map(|d| d.message.sequence).collect::<Vec<_>>(), vec![0, 1, 2]);
     assert_eq!(seen.iter().map(|d| d.message.sender.as_str()).collect::<Vec<_>>(), vec!["p1", "p2", "p1"]);
+    // Piece 2a: the reader stamps its configured domain on every message.
+    assert!(seen.iter().all(|d| d.message.domain == "domain-a"));
     assert_eq!(payloads(&seen[0]), vec!["a to all"]);
     assert!(seen[1].message.envelopes.is_empty(), "p1 was addressed nothing at sequence 1");
     assert_eq!(payloads(&seen[2]), vec!["c to both", "c to all"]);

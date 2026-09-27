@@ -198,3 +198,27 @@ fn a_batch_dir_without_ordering_solana_is_refused() {
     let e = SyncConfig::parse(sync_args(&["--batch-dir", "/tmp/batches"])).unwrap_err();
     assert_eq!(e, "--batch-dir needs --ordering solana; under grpc no relay runs");
 }
+
+/// Piece 2a, D1: one domain per synchronizer, `default` unless named.
+#[test]
+fn the_domain_defaults_to_default() {
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:1", "--party-map", "alice=p1"].map(String::from))
+        .unwrap();
+    assert_eq!(cfg.domain.as_str(), "default");
+}
+
+#[test]
+fn the_domain_takes_the_value_its_flag_carries() {
+    let cfg = SyncConfig::parse(
+        ["--listen", "127.0.0.1:1", "--party-map", "alice=p1", "--domain", "domain-a"].map(String::from))
+        .unwrap();
+    assert_eq!(cfg.domain.as_str(), "domain-a");
+}
+
+#[test]
+fn a_domain_name_with_whitespace_is_refused() {
+    let e = SyncConfig::parse(
+        ["--listen", "127.0.0.1:1", "--party-map", "alice=p1", "--domain", "a b"].map(String::from))
+        .unwrap_err();
+    assert!(e.starts_with("--domain: "), "{e}");
+}

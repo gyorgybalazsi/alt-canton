@@ -10,7 +10,7 @@
 //! halves are testable without tonic.
 
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{ContractId, PartyId, Topology};
+use altcanton_model::{ContractId, DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
 use altcanton_proto::Envelope;
 use altcanton_store::Neo4jStore;
@@ -92,6 +92,45 @@ pub async fn contract_index(
         });
     }
     Ok(index)
+}
+
+/// Piece 2a's routing input: the domain this participant's store records for
+/// every target the transaction exercises or fetches and does not itself
+/// create. `None` for a target the store holds with no domain, which the
+/// routing rule refuses.
+///
+/// **A second read of each target, beside `contract_index`'s.** The row
+/// `resolve_contract` returns carries no domain, and widening it would move
+/// every interpreter read for one caller.
+pub async fn input_domains(
+    store: &Neo4jStore,
+    tx: &Transaction,
+) -> Result<BTreeMap<ContractId, Option<DomainId>>, IndexError> {
+    let created: BTreeSet<&ContractId> = tx
+        .preorder()
+        .into_iter()
+        .filter_map(|(_, a)| match a {
+            Action::Create(c) => Some(&c.contract_id),
+            _ => None,
+        })
+        .collect();
+    let mut domains = BTreeMap::new();
+    for (_, a) in tx.preorder() {
+        let target = match a {
+            Action::Exercise(ex) => &ex.target,
+            Action::Fetch(f) => &f.target,
+            Action::Create(_) => continue,
+        };
+        if created.contains(target) || domains.contains_key(target) {
+            continue;
+        }
+        let info = store.contract_info_async(target).await.map_err(IndexError::Store)?;
+        if info.status == altcanton_validation::ContractStatus::Unknown {
+            return Err(IndexError::Missing(target.clone()));
+        }
+        domains.insert(target.clone(), info.domain);
+    }
+    Ok(domains)
 }
 
 /// Why a submitter cannot address its request.

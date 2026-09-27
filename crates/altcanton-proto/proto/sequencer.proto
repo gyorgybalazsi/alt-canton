@@ -24,4 +24,6 @@ message SubmitResponse   { uint64 sequence = 1; }
 // subscriber, and refuses a mismatch. The map itself does NOT travel here:
 // each participant reads it from its own configuration.
 message SubscribeRequest { string subscriber = 1; repeated string parties = 2; }
-message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; }
+// `domain` is piece 2a's: the ordering authority that assigned `sequence`. A
+// receiver compares it with the domain it subscribed to, and stops on a mismatch.
+message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; string domain = 4; }
