@@ -25,10 +25,14 @@ const VIEW_DS: &[u8] = b"altcanton-view-v1";
 const SUBMITTERS_DS: &[u8] = b"altcanton-submitters-v1";
 const ROOT_DS: &[u8] = b"altcanton-root-v1";
 // The batch commitment's three, which `batch.rs` uses. They live here beside the other seven so
-// that one test checks all ten against each other.
+// that one test checks all twelve against each other.
 pub(crate) const BATCH_LEAF_DS: &[u8] = b"altcanton-batch-leaf-v1";
 pub(crate) const BATCH_NODE_DS: &[u8] = b"altcanton-batch-node-v1";
 pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
+// Piece 2c's two, which `reassignment.rs` uses: a reassignment view's core, and the
+// reassignment id.
+pub(crate) const REASSIGN_CORE_DS: &[u8] = b"altcanton-reassign-core-v1";
+pub(crate) const REASSIGNMENT_ID_DS: &[u8] = b"altcanton-reassignment-id-v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -118,7 +122,7 @@ fn core_hash(core: &[CoreAction]) -> Hash {
 /// Sorted by contract id, because a view's inputs are a set. `decompose` already
 /// yields them in that order, out of a `BTreeMap`. Sorting here makes the hash a
 /// property of the set rather than of one construction path.
-fn inputs_hash(inputs: &[InputContract]) -> Hash {
+pub(crate) fn inputs_hash(inputs: &[InputContract]) -> Hash {
     let mut sorted: Vec<&InputContract> = inputs.iter().collect();
     sorted.sort_by(|a, b| a.contract_id.0.cmp(&b.contract_id.0));
     let mut out = Vec::new();
@@ -155,7 +159,7 @@ pub fn informee_hash(informees: &[Informee], threshold: usize) -> Hash {
 
 /// The subview anchors, in subview order and not sorted. `subview_hashes` is a
 /// positional list, so the two must line up entry by entry.
-fn anchors_hash(subviews: &[Subview]) -> Hash {
+pub(crate) fn anchors_hash(subviews: &[Subview]) -> Hash {
     let mut out = Vec::new();
     put_u32(&mut out, subviews.len() as u32);
     for s in subviews { put_anchor(&mut out, &s.anchor); }
@@ -316,7 +320,8 @@ mod tests {
         let all = [("core", CORE_DS), ("inputs", INPUTS_DS), ("informees", INFORMEES_DS),
             ("anchors", ANCHORS_DS), ("view", VIEW_DS), ("submitters", SUBMITTERS_DS),
             ("root", ROOT_DS), ("batch-leaf", BATCH_LEAF_DS), ("batch-node", BATCH_NODE_DS),
-            ("batch", BATCH_DS)];
+            ("batch", BATCH_DS), ("reassign-core", REASSIGN_CORE_DS),
+            ("reassignment-id", REASSIGNMENT_ID_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {

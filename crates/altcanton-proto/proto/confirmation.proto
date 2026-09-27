@@ -103,3 +103,19 @@ message SettlementNotice     { string kind = 1; bytes root_hash = 2;
 // The code is spec 7.2's closed set, so the mediator can aggregate on it. The
 // detail is free text and is never parsed: it is attacker-influenced.
 message RejectReason         { string code = 1; string detail = 2; }
+
+// Piece 2c. What a recipient of a reassignment receives, in place of a
+// ViewEnvelope. The mediator receives an ordinary InformeeTree with one view.
+//
+// **kind is always "reassignment", and it is what keeps this from decoding as a
+// ViewEnvelope**, whose field 1 is its 32-byte root hash: the reason
+// SettlementNotice.kind gives. There is no root hash field: a recipient
+// computes it from the view and the submitter.
+message ReassignmentEnvelope { string kind = 1; string submitter = 2; ReassignmentView view = 3; }
+message ReassignmentView     { bytes seed = 1; uint64 counter = 2; string source = 3; string target = 4;
+                               InputContract contract = 5; repeated Informee informees = 6;
+                               uint32 threshold = 7;
+                               oneof kind { Unassign unassign = 8; Assign assign = 9; } }
+// T12: the submitter's applied head on the target domain.
+message Unassign             { uint64 target_topology_seq = 1; }
+message Assign               { uint64 unassignment_seq = 1; bytes reassignment_id = 2; }

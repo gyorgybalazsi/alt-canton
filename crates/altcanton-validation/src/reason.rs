@@ -32,6 +32,18 @@ pub enum ReasonCode {
     /// participant holds on another domain. Last, so no earlier code's position
     /// moves.
     WrongDomain,
+    /// Piece 2c. A reassignment failed a check a recipient can judge: its
+    /// counter, its id, its contract copy, its submitter, or an assignment
+    /// already completed. A rejection, not an abstain.
+    Reassignment,
+    /// Piece 2c, and an abstain. This participant hosts no stakeholder on both
+    /// of the reassignment's domains, or a stakeholder has no participant that
+    /// does, so it cannot judge the target side.
+    NotReassigning,
+    /// Piece 2c, and an abstain. A reassigning participant received an
+    /// assignment whose unassignment it has not applied, which one domain
+    /// running ahead of the other produces on honest traffic.
+    UnassignmentUnknown,
 }
 
 impl ReasonCode {
@@ -55,19 +67,32 @@ impl ReasonCode {
             ReasonCode::DuplicateRequest => "duplicate_request",
             ReasonCode::Reassembly => "reassembly",
             ReasonCode::WrongDomain => "wrong_domain",
+            ReasonCode::Reassignment => "reassignment",
+            ReasonCode::NotReassigning => "not_reassigning",
+            ReasonCode::UnassignmentUnknown => "unassignment_unknown",
         }
     }
 
     /// Every variant, so a test can quantify over the set without a second list
     /// that drifts from the enum.
-    pub const ALL: [ReasonCode; 17] = [
+    pub const ALL: [ReasonCode; 20] = [
         ReasonCode::ViewHash, ReasonCode::ContractId, ReasonCode::Conformance,
         ReasonCode::Consistency, ReasonCode::RootAuthorization, ReasonCode::Grounding,
         ReasonCode::Informees, ReasonCode::Conflict, ReasonCode::Payload,
         ReasonCode::DuplicateContract, ReasonCode::MalformedTree, ReasonCode::UnanswerableView,
         ReasonCode::Timeout, ReasonCode::VerdictEvidence, ReasonCode::DuplicateRequest,
-        ReasonCode::Reassembly, ReasonCode::WrongDomain,
+        ReasonCode::Reassembly, ReasonCode::WrongDomain, ReasonCode::Reassignment,
+        ReasonCode::NotReassigning, ReasonCode::UnassignmentUnknown,
     ];
+
+    /// Whether this code is an abstain: the participant did not judge the view,
+    /// rather than judging it invalid. **The mediator settles an abstain as it
+    /// settles a reject**, because every threshold here is unanimous and one
+    /// confirming party that does not approve leaves it unreachable. The class
+    /// is what tells a client to retry rather than give up. Piece 2c, R6.
+    pub fn is_abstain(self) -> bool {
+        matches!(self, ReasonCode::NotReassigning | ReasonCode::UnassignmentUnknown)
+    }
 
     /// The inverse of `as_str`, over §7.2's closed set. A string outside it is a
     /// malformed message: the mediator and §11's warnings both key on the code,
@@ -111,7 +136,7 @@ mod tests {
         assert_eq!(spellings.len(), ReasonCode::ALL.len());
     }
 
-    /// The seventeen rows of §7.2's table, written out. If somebody renames a
+    /// The twenty rows of §7.2's table, written out. If somebody renames a
     /// variant's string without editing the design, this is what says so.
     #[test]
     fn the_spellings_are_the_ones_the_design_table_gives() {
@@ -120,7 +145,8 @@ mod tests {
             "view_hash", "contract_id", "conformance", "consistency", "root_authorization",
             "grounding", "informees", "conflict", "payload", "duplicate_contract",
             "malformed_tree", "unanswerable_view", "timeout", "verdict_evidence",
-            "duplicate_request", "reassembly", "wrong_domain",
+            "duplicate_request", "reassembly", "wrong_domain", "reassignment",
+            "not_reassigning", "unassignment_unknown",
         ]);
     }
 
@@ -128,9 +154,18 @@ mod tests {
     /// skips one. The compiler cannot check an array against an enum, so the
     /// count is the guard.
     #[test]
-    fn the_all_array_holds_seventeen_distinct_variants() {
+    fn the_all_array_holds_twenty_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
-        assert_eq!(distinct.len(), 17);
+        assert_eq!(distinct.len(), 20);
+    }
+
+    /// Exactly two codes abstain. A third would let a participant that judged a
+    /// request invalid tell the client to retry it.
+    #[test]
+    fn exactly_the_two_reassignment_abstains_are_abstains() {
+        let abstains: Vec<ReasonCode> =
+            ReasonCode::ALL.into_iter().filter(|c| c.is_abstain()).collect();
+        assert_eq!(abstains, vec![ReasonCode::NotReassigning, ReasonCode::UnassignmentUnknown]);
     }
 
     // The wire carries `as_str`'s spelling. A reader must be able to get back

@@ -464,3 +464,77 @@ pub fn decode_verdict_bytes(b: &[u8]) -> Result<Verdict, CodecError> {
     use prost::Message;
     decode_verdict(&conf::Verdict::decode(b)?)
 }
+
+// ---- Piece 2c: reassignment ----
+
+use altcanton_model::DomainId;
+use altcanton_validation::reassignment::{ReassignmentEnvelope, ReassignmentKind, ReassignmentView};
+
+/// The discriminator `ReassignmentEnvelope.kind` must carry. A string rather
+/// than a bytes field, for the reason `SETTLEMENT_NOTICE_KIND` gives: a
+/// `ViewEnvelope`'s field 1 is a 32-byte hash.
+pub const REASSIGNMENT_KIND: &str = "reassignment";
+
+fn domain_of(s: &str) -> Result<DomainId, CodecError> {
+    DomainId::new(s).map_err(|_| CodecError::BadDomain(s.to_string()))
+}
+
+pub fn encode_reassignment_envelope_bytes(e: &ReassignmentEnvelope) -> Vec<u8> {
+    use prost::Message;
+    let v = &e.view;
+    let kind = match &v.kind {
+        ReassignmentKind::Unassign { target_topology_seq } =>
+            conf::reassignment_view::Kind::Unassign(conf::Unassign {
+                target_topology_seq: *target_topology_seq }),
+        ReassignmentKind::Assign { unassignment_seq, reassignment_id } =>
+            conf::reassignment_view::Kind::Assign(conf::Assign {
+                unassignment_seq: *unassignment_seq, reassignment_id: h(*reassignment_id) }),
+    };
+    conf::ReassignmentEnvelope {
+        kind: REASSIGNMENT_KIND.to_string(),
+        submitter: e.submitter.0.clone(),
+        view: Some(conf::ReassignmentView {
+            seed: v.seed.0.to_vec(),
+            counter: v.counter,
+            source: v.source.as_str().to_string(),
+            target: v.target.as_str().to_string(),
+            contract: Some(input_contract(&v.contract)),
+            informees: v.informees.iter().map(informee).collect(),
+            threshold: v.threshold as u32,
+            kind: Some(kind),
+        }),
+    }.encode_to_vec()
+}
+
+/// **A wrong `kind` is a decode failure**, so a `ViewEnvelope` never reads as
+/// a reassignment, and the reverse fails on its 12-byte root hash.
+pub fn decode_reassignment_envelope_bytes(b: &[u8]) -> Result<ReassignmentEnvelope, CodecError> {
+    use prost::Message;
+    let e = conf::ReassignmentEnvelope::decode(b)?;
+    if e.kind != REASSIGNMENT_KIND {
+        return Err(CodecError::MissingField("ReassignmentEnvelope.kind"));
+    }
+    let v = e.view.as_ref().ok_or(CodecError::MissingField("ReassignmentEnvelope.view"))?;
+    let kind = match v.kind.as_ref().ok_or(CodecError::MissingField("ReassignmentView.kind"))? {
+        conf::reassignment_view::Kind::Unassign(u) =>
+            ReassignmentKind::Unassign { target_topology_seq: u.target_topology_seq },
+        conf::reassignment_view::Kind::Assign(a) => ReassignmentKind::Assign {
+            unassignment_seq: a.unassignment_seq,
+            reassignment_id: hash_of(&a.reassignment_id)?,
+        },
+    };
+    Ok(ReassignmentEnvelope {
+        submitter: PartyId(e.submitter.clone()),
+        view: ReassignmentView {
+            seed: seed_of(&v.seed)?,
+            kind,
+            contract: input_contract_of(
+                v.contract.as_ref().ok_or(CodecError::MissingField("ReassignmentView.contract"))?)?,
+            counter: v.counter,
+            source: domain_of(&v.source)?,
+            target: domain_of(&v.target)?,
+            informees: v.informees.iter().map(informee_of).collect(),
+            threshold: v.threshold as usize,
+        },
+    })
+}

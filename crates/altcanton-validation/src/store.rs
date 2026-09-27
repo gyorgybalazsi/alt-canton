@@ -6,6 +6,11 @@ pub enum ContractStatus {
     Unknown,
     Active,
     Archived,
+    /// Piece 2c. The contract was unassigned from the domain it sat on and
+    /// is in transit to `target`, at reassignment counter `counter`. **It is
+    /// not active anywhere** until its assignment applies. `ContractInfo.domain`
+    /// still names the source.
+    ReassignedAway { target: DomainId, counter: u64 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

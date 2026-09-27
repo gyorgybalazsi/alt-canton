@@ -93,6 +93,9 @@ fn check_target_active(
     Ok(match info.status {
         ContractStatus::Active => Ok(()),
         ContractStatus::Archived => Err(reject(format!("contract {} is archived", target.0))),
+        // Piece 2c. Held, and not usable: it is on its way to another domain.
+        ContractStatus::ReassignedAway { target: to, .. } => Err(reject(format!(
+            "contract {} is being reassigned to domain {to}", target.0))),
         ContractStatus::Unknown => {
             if tolerate_unknown { Ok(()) } else { Err(reject(format!("contract {} does not exist", target.0))) }
         }

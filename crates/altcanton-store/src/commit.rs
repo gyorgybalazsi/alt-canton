@@ -34,12 +34,17 @@ use neo4rs::query;
 /// check reads it. A payload field of that name would overwrite it, and the
 /// contract would then read as created on whatever domain the payload named.
 ///
+/// **`reassignment_counter` and `reassigned_to` joined with piece 2c.** A
+/// reassignment writes both on the contract, and `domain` now names the domain
+/// the contract sits on rather than the one it was created on. A payload field
+/// of either name would overwrite the counter or put the contract in transit.
+///
 /// **`choice_name` is deliberately absent**, though `altcanton-view` once listed
 /// it. It belongs to an `Exercised` node, whose payload keys all carry the
 /// `arg.` prefix. No writer sets or removes it on a `Created` node.
 pub const RESERVED_CREATED: &[&str] = &[
     "contract_id", "template_module", "template_name", "offset", "domain", "tmp_offset",
-    "tmp_idx", "tmp_tx", "_lock",
+    "tmp_idx", "tmp_tx", "_lock", "reassignment_counter", "reassigned_to",
 ];
 
 #[derive(Debug)]

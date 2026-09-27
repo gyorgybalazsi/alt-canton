@@ -1,0 +1,383 @@
+//! Piece 2c: moving one contract from one domain to another.
+//!
+//! **A reassignment is its own request kind, and it is one view.** An
+//! unassignment on the source and an assignment on the target are each a
+//! confirmation request with a single view and no subviews. The mediator reads
+//! that view as it reads any other — six hashes and the informees — so it needs
+//! no reassignment branch, which is also true of Canton's mediator (the
+//! reassignment reading, §3). The design is
+//! `docs/superpowers/specs/2026-09-27-altcanton-2c-reassignment-design.md`, whose
+//! decisions this file cites as R1 to R10.
+//!
+//! **Only a reassigning participant judges.** A participant is reassigning when
+//! it hosts some stakeholder on both domains. Any other participant abstains for
+//! the confirming parties it hosts, and every threshold here is unanimous, so an
+//! abstain from a signatory's host ends the request as a reject would (R6, R7).
+
+use crate::hash::{anchors_hash, hash_with, informee_hash, inputs_hash, root_hash,
+    root_hash_from_parts, submitters_hash, view_hash_from_parts, FieldHashes, Hash,
+    REASSIGNMENT_ID_DS, REASSIGN_CORE_DS};
+use crate::informee::{InformeeTree, InformeeView};
+use crate::locks::LockRegistry;
+use crate::reason::{ReasonCode, ViewRejection};
+use crate::store::ContractStatus;
+use crate::view::{Informee, InputContract, Role};
+use altcanton_model::canon::{put_bytes, put_seed, put_str};
+use altcanton_model::{ContractId, DomainId, PartyId, Seed, Topology};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What distinguishes the two halves.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ReassignmentKind {
+    /// T12: the submitter's applied head on the target's stream. A reassigning
+    /// participant reads the target's map at exactly this sequence (R8).
+    Unassign { target_topology_seq: u64 },
+    /// The sequence the unassignment request was ordered at on the source, and
+    /// the id R4 derives from it. A recipient recomputes the id; a reassigning
+    /// participant compares it with the one it stored.
+    Assign { unassignment_seq: u64, reassignment_id: Hash },
+}
+
+/// One reassignment's single view.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReassignmentView {
+    /// Makes a retry a new request. Without it a rejected request sent again
+    /// has the same root, and the mediator answers it with the first reject.
+    pub seed: Seed,
+    pub kind: ReassignmentKind,
+    /// The whole contract. An assignment's recipient that never held it learns
+    /// it from this copy; every holder compares the copy with its own.
+    pub contract: InputContract,
+    /// R3. An unassignment's is the stored counter plus one, and its
+    /// assignment carries the same value.
+    pub counter: u64,
+    pub source: DomainId,
+    pub target: DomainId,
+    /// The stakeholders, signatories confirming (R5).
+    pub informees: Vec<Informee>,
+    pub threshold: usize,
+}
+
+/// What a recipient participant receives. The root hash is not a field: it is
+/// computed from the view and the submitter, so there is nothing to disagree.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReassignmentEnvelope {
+    pub submitter: PartyId,
+    pub view: ReassignmentView,
+}
+
+impl ReassignmentView {
+    pub fn is_unassign(&self) -> bool { matches!(self.kind, ReassignmentKind::Unassign { .. }) }
+
+    /// The domain this half is ordered on: the source for an unassignment, the
+    /// target for an assignment.
+    pub fn ordered_on(&self) -> &DomainId {
+        if self.is_unassign() { &self.source } else { &self.target }
+    }
+}
+
+/// The informees and threshold R5 gives a contract: every stakeholder, the
+/// signatories confirming. Sorted by party, so a builder and a checker agree.
+pub fn stakeholder_informees(c: &InputContract) -> (Vec<Informee>, usize) {
+    let sigs: BTreeSet<&PartyId> = c.signatories.iter().collect();
+    let all: BTreeSet<&PartyId> = c.signatories.iter().chain(c.observers.iter()).collect();
+    let informees = all.into_iter().map(|p| Informee {
+        party: p.clone(),
+        role: if sigs.contains(p) { Role::Confirming } else { Role::Plain },
+    }).collect();
+    (informees, sigs.len())
+}
+
+/// The core hash: every field of the view the other three field hashes do not
+/// cover. **The domains are here as content**, which is R2: a reassignment asks
+/// to move a contract between two named domains, and the view hash covers what
+/// a view asks. It is not a replay guard; the delivering-domain comparison in
+/// `check_reassignment` is.
+pub fn core_hash(v: &ReassignmentView) -> Hash {
+    let mut out = Vec::new();
+    put_seed(&mut out, &v.seed);
+    match &v.kind {
+        ReassignmentKind::Unassign { target_topology_seq } => {
+            out.push(0x01);
+            out.extend_from_slice(&target_topology_seq.to_be_bytes());
+        }
+        ReassignmentKind::Assign { unassignment_seq, reassignment_id } => {
+            out.push(0x02);
+            out.extend_from_slice(&unassignment_seq.to_be_bytes());
+            put_bytes(&mut out, &reassignment_id.0);
+        }
+    }
+    out.extend_from_slice(&v.counter.to_be_bytes());
+    put_str(&mut out, v.source.as_str());
+    put_str(&mut out, v.target.as_str());
+    hash_with(REASSIGN_CORE_DS, &out)
+}
+
+/// The four field hashes. Three are a transaction view's own functions, over
+/// one input contract and no subviews, so the mediator's recomputation reads a
+/// reassignment exactly as it reads a transaction's view.
+pub fn field_hashes(v: &ReassignmentView) -> FieldHashes {
+    FieldHashes {
+        core: core_hash(v),
+        inputs: inputs_hash(std::slice::from_ref(&v.contract)),
+        informees: informee_hash(&v.informees, v.threshold),
+        anchors: anchors_hash(&[]),
+    }
+}
+
+pub fn view_hash(v: &ReassignmentView) -> Hash { view_hash_from_parts(&field_hashes(v), &[]) }
+
+/// The request's identity, over its one view and its one submitter.
+pub fn root_hash_of(env: &ReassignmentEnvelope) -> Hash {
+    root_hash(&[view_hash(&env.view)], std::slice::from_ref(&env.submitter))
+}
+
+/// The tree the mediator receives: one view, no subviews.
+pub fn informee_tree(env: &ReassignmentEnvelope) -> InformeeTree {
+    let f = field_hashes(&env.view);
+    let vh = view_hash_from_parts(&f, &[]);
+    let subs = submitters_hash(std::slice::from_ref(&env.submitter));
+    InformeeTree {
+        root_hash: root_hash_from_parts(&[vh], subs),
+        submitters_hash: subs,
+        root_view_hashes: vec![vh],
+        views: vec![InformeeView {
+            view_hash: vh,
+            core_hash: f.core,
+            inputs_hash: f.inputs,
+            anchors_hash: f.anchors,
+            informees: env.view.informees.clone(),
+            threshold: env.view.threshold,
+            subview_hashes: Vec::new(),
+        }],
+    }
+}
+
+/// R4: `H(DS ‖ source ‖ target ‖ unassignment sequence ‖ contract id ‖ counter)`.
+/// Canton's formula with this repository's request sequence in place of its
+/// sequencing timestamp.
+pub fn reassignment_id(source: &DomainId, target: &DomainId, unassignment_seq: u64,
+    contract: &ContractId, counter: u64) -> Hash
+{
+    let mut out = Vec::new();
+    put_str(&mut out, source.as_str());
+    put_str(&mut out, target.as_str());
+    out.extend_from_slice(&unassignment_seq.to_be_bytes());
+    put_str(&mut out, &contract.0);
+    out.extend_from_slice(&counter.to_be_bytes());
+    hash_with(REASSIGNMENT_ID_DS, &out)
+}
+
+/// The confirming informees `hosted` holds: the parties a participant answers for.
+pub fn confirming_hosted(v: &ReassignmentView, hosted: &BTreeSet<PartyId>) -> Vec<PartyId> {
+    v.informees.iter()
+        .filter(|i| i.role == Role::Confirming && hosted.contains(&i.party))
+        .map(|i| i.party.clone()).collect()
+}
+
+/// Every confirming informee, hosted here or not. §11's audit reads it.
+pub fn confirming(v: &ReassignmentView) -> Vec<PartyId> {
+    v.informees.iter().filter(|i| i.role == Role::Confirming).map(|i| i.party.clone()).collect()
+}
+
+/// What this participant's store says about the contract, read before the
+/// checks run so they stay a pure function.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReassignmentState {
+    /// `Unknown` when the store does not hold the contract.
+    pub status: ContractStatus,
+    /// The domain the contract sits on, as the store recorded it.
+    pub domain: Option<DomainId>,
+    /// The stored counter, 0 for a contract never reassigned.
+    pub counter: u64,
+    /// The stored contract, for the copy comparison.
+    pub stored: Option<InputContract>,
+    /// The id of the unassignment that put the contract in transit, when it is.
+    pub unassignment_id: Option<Hash>,
+}
+
+impl ReassignmentState {
+    /// A contract this store does not hold.
+    pub fn unknown() -> ReassignmentState {
+        ReassignmentState { status: ContractStatus::Unknown, domain: None, counter: 0,
+            stored: None, unassignment_id: None }
+    }
+}
+
+/// Who is judging, and on what.
+pub struct Judge<'a> {
+    /// This participant's identifier, which topology names.
+    pub node: &'a str,
+    /// The domain that delivered the request, and the sequence it was ordered at.
+    pub delivering: &'a DomainId,
+    pub seq: u64,
+    /// The participant that ordered the request, off the sequenced message.
+    pub sender: &'a str,
+    /// Every domain's map this participant reads. R7's rule reads two.
+    pub maps: &'a BTreeMap<DomainId, Topology>,
+    pub locks: &'a LockRegistry,
+}
+
+fn reject(detail: impl Into<String>) -> ViewRejection {
+    ViewRejection::new(ReasonCode::Reassignment, detail)
+}
+
+/// Two copies of one contract agree, parties compared as sets.
+fn same_contract(a: &InputContract, b: &InputContract) -> bool {
+    let set = |v: &[PartyId]| v.iter().cloned().collect::<BTreeSet<_>>();
+    a.contract_id == b.contract_id && a.code_ref == b.code_ref && a.arguments == b.arguments
+        && set(&a.signatories) == set(&b.signatories) && set(&a.observers) == set(&b.observers)
+}
+
+/// The design's §6, over one delivered reassignment. `Ok` approves; an `Err`
+/// whose code `is_abstain` abstains; any other `Err` rejects.
+///
+/// **The order is the design's**: every recipient's own checks first, so a
+/// malformed request is rejected by everyone who sees it, then the voting rule,
+/// then the reassigning participant's checks against its own unassignment. A
+/// non-reassigning participant therefore rejects what it can judge and abstains
+/// on the rest, which is Canton's split (the reading, §3).
+///
+/// **A rejection here names no party**, for the reason `check_tree` gives: the
+/// detail reaches every recipient of the view.
+pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
+    state: &ReassignmentState) -> Result<(), ViewRejection>
+{
+    let v = &env.view;
+    let cid = &v.contract.contract_id;
+    // A move needs two domains, and a counter starts at 1.
+    if v.source == v.target {
+        return Err(reject(format!("source and target are both {}", v.source)));
+    }
+    if v.counter == 0 {
+        return Err(reject("a reassignment counter starts at 1"));
+    }
+    // The delivering domain is the one this half is ordered on. This is the
+    // replay guard R2 leaves in place.
+    if v.ordered_on() != j.delivering {
+        return Err(ViewRejection::new(ReasonCode::WrongDomain, format!(
+            "this {} is ordered on domain {} and was delivered on {}",
+            if v.is_unassign() { "unassignment" } else { "assignment" },
+            v.ordered_on(), j.delivering)));
+    }
+    // The informees are exactly the stakeholders, R5.
+    let (expected, threshold) = stakeholder_informees(&v.contract);
+    let mut declared = v.informees.clone();
+    declared.sort_by(|a, b| a.party.cmp(&b.party));
+    if declared != expected || v.threshold != threshold {
+        return Err(ViewRejection::new(ReasonCode::Informees,
+            "the informees are not the contract's stakeholders with its signatories confirming"));
+    }
+    // The submitter is a stakeholder, placed on the sender. An empty map
+    // places no one and checks nothing, as the submission router's does.
+    if !v.informees.iter().any(|i| i.party == env.submitter) {
+        return Err(reject("the submitter is not a stakeholder of the contract"));
+    }
+    if let Some(map) = j.maps.get(j.delivering)
+        && !map.is_empty()
+        && map.hosts(&env.submitter, j.seq) != Some(j.sender)
+    {
+        return Err(reject(format!("the submitter is not hosted by the sender on domain {}",
+            j.delivering)));
+    }
+    // An assignment's id recomputes from its own fields.
+    if let ReassignmentKind::Assign { unassignment_seq, reassignment_id: id } = &v.kind
+        && reassignment_id(&v.source, &v.target, *unassignment_seq, cid, v.counter) != *id
+    {
+        return Err(reject("the reassignment id does not recompute from its fields"));
+    }
+    // Not locked by another request in flight.
+    if let Some(other) = j.locks.holder(cid)
+        && other != root
+    {
+        return Err(ViewRejection::new(ReasonCode::Conflict,
+            format!("contract {} is locked by root {other}", cid.0)));
+    }
+    // A holder compares the carried copy with its own.
+    if let Some(stored) = &state.stored
+        && !same_contract(stored, &v.contract)
+    {
+        return Err(reject("the carried contract differs from this participant's copy"));
+    }
+    // An unassignment's holder checks the contract is active on the source at
+    // counter − 1. A recipient that does not hold it concedes, as check 4 does.
+    if v.is_unassign() && state.status != ContractStatus::Unknown {
+        match &state.status {
+            ContractStatus::Active => {}
+            ContractStatus::Archived => return Err(reject("the contract is archived")),
+            ContractStatus::ReassignedAway { target, .. } => return Err(reject(format!(
+                "the contract is already being reassigned to {target}"))),
+            ContractStatus::Unknown => unreachable!("excluded by the guard above"),
+        }
+        if state.domain.as_ref() != Some(&v.source) {
+            return Err(ViewRejection::new(ReasonCode::WrongDomain,
+                "the contract does not sit on this unassignment's source"));
+        }
+        if state.counter + 1 != v.counter {
+            return Err(reject(format!("the counter is {} and the stored counter is {}",
+                v.counter, state.counter)));
+        }
+    }
+
+    // The voting rule, R7. Each side's map is read at the sequence that side
+    // names: T12's for an unassignment's target, the unassignment's own for an
+    // assignment's source.
+    let (source_seq, target_seq) = match &v.kind {
+        ReassignmentKind::Unassign { target_topology_seq } => (j.seq, *target_topology_seq),
+        ReassignmentKind::Assign { unassignment_seq, .. } => (*unassignment_seq, j.seq),
+    };
+    let (Some(src), Some(tgt)) = (j.maps.get(&v.source), j.maps.get(&v.target)) else {
+        return Err(ViewRejection::new(ReasonCode::NotReassigning,
+            "this participant does not read both of the reassignment's domains"));
+    };
+    let reassigning = v.informees.iter().any(|i| {
+        src.hosts(&i.party, source_seq) == Some(j.node)
+            && tgt.hosts(&i.party, target_seq) == Some(j.node)
+    });
+    if !reassigning {
+        return Err(ViewRejection::new(ReasonCode::NotReassigning,
+            "this participant hosts no stakeholder on both domains"));
+    }
+    // Every stakeholder needs a reassigning participant. One host per party, so
+    // its host on the source must be its host on the target. A target-side
+    // failure, so an abstain, as Canton's is.
+    for i in &v.informees {
+        let here = src.hosts(&i.party, source_seq);
+        if here.is_none() || here != tgt.hosts(&i.party, target_seq) {
+            return Err(ViewRejection::new(ReasonCode::NotReassigning,
+                "a stakeholder has no participant hosting it on both domains"));
+        }
+    }
+
+    // An assignment at a reassigning participant needs its own unassignment.
+    if let ReassignmentKind::Assign { reassignment_id: id, .. } = &v.kind {
+        match &state.status {
+            ContractStatus::ReassignedAway { target, counter }
+                if *target == v.target && *counter == v.counter =>
+            {
+                if state.unassignment_id != Some(*id) {
+                    return Err(reject("the reassignment id differs from the stored unassignment's"));
+                }
+            }
+            ContractStatus::Active
+                if state.domain.as_ref() == Some(&v.target) && state.counter == v.counter =>
+            {
+                return Err(reject("this reassignment is already assigned"));
+            }
+            // It may simply not have processed the unassignment yet, which is
+            // Canton's own reason for abstaining here.
+            ContractStatus::Unknown => return Err(ViewRejection::new(
+                ReasonCode::UnassignmentUnknown, "this participant does not hold the contract")),
+            ContractStatus::Active
+                if state.counter + 1 == v.counter && state.domain.as_ref() == Some(&v.source) =>
+            {
+                return Err(ViewRejection::new(ReasonCode::UnassignmentUnknown,
+                    "this participant has not applied the unassignment yet"));
+            }
+            _ => return Err(reject(format!(
+                "the contract's stored state at counter {} does not match this assignment",
+                state.counter))),
+        }
+    }
+    Ok(())
+}

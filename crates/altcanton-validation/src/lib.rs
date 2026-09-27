@@ -12,6 +12,7 @@ pub mod locks;
 pub mod partial;
 pub mod projection;
 pub mod reason;
+pub mod reassignment;
 pub mod seeds;
 pub mod spine;
 pub mod store;

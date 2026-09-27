@@ -134,6 +134,26 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
     Ok(())
 }
 
+/// `check_payloads` over one contract a reassignment carries, for piece 2c's
+/// assignment of a contract this store never held. It also refuses an empty
+/// signatory list, which no create can have and the wire does not prevent.
+pub(crate) fn check_payloads_of_create(c: &altcanton_validation::InputContract) -> Result<(), String> {
+    let signatories = altcanton_model::NonEmpty::new(c.signatories.clone())
+        .map_err(|_| "the carried contract has no signatory".to_string())?;
+    let shell = Transaction {
+        seed: altcanton_model::Seed::ZERO,
+        submitters: Vec::new(),
+        roots: vec![Action::Create(altcanton_model::transaction::Create {
+            contract_id: c.contract_id.clone(),
+            code_ref: c.code_ref.clone(),
+            signatories,
+            observers: c.observers.clone(),
+            arguments: c.arguments.clone(),
+        })],
+    };
+    check_payloads(&shell, &BTreeSet::from([0]))
+}
+
 pub async fn apply_sequenced(
     store: &ParticipantStore,
     domain: &DomainId,
@@ -319,7 +339,7 @@ pub async fn apply_views(
 }
 
 /// Where a delivered sequence sits against this store's watermark.
-enum Position {
+pub(crate) enum Position {
     /// At or below the watermark: already accounted for, so do nothing.
     AlreadyPassed,
     /// Exactly the next one expected, or the first this store has ever seen.
@@ -333,7 +353,7 @@ enum Position {
 /// restarting against a persisted store could jump it forward over sequences it
 /// never saw, if the first message after resubscribing happened not to decode.
 /// The gap check below exists to stop exactly that.
-async fn check_watermark(store: &ParticipantStore, domain: &DomainId, seq: u64) -> Result<Position, StoreError> {
+pub(crate) async fn check_watermark(store: &ParticipantStore, domain: &DomainId, seq: u64) -> Result<Position, StoreError> {
     let applied = store.applied_seq(domain).await?;
     if (seq as i64) <= applied {
         tracing::debug!(node = %store.node, %domain, seq, applied, "skipped: below the watermark");
@@ -403,7 +423,7 @@ pub async fn record_skipped(store: &ParticipantStore, domain: &DomainId, seq: u6
 /// **The cursor is written in the same statement, and `None` removes it.** It
 /// names the chain transaction that ordered the sequence the watermark covers,
 /// so a cursor left behind by an earlier write would name another sequence.
-async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
+pub(crate) async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
     store
         .inner
         .graph

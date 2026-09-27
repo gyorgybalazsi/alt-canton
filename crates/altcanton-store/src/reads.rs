@@ -27,7 +27,8 @@ impl Neo4jStore {
                   EXISTS { (c)<-[:CONSUMES]-() } AS archived \
              OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
              OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
-             RETURN exists, archived, c.domain AS domain, \
+             RETURN exists, archived, c.domain AS domain, c.reassigned_to AS reassigned_to, \
+                    coalesce(c.reassignment_counter, 0) AS counter, \
                     collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
         ).param("cid", id.0.clone()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
@@ -53,8 +54,23 @@ impl Neo4jStore {
             None => None,
             Some(d) => Some(DomainId::new(d).map_err(|e| StoreError::Backend(e.to_string()))?),
         };
+        // Piece 2c. A contract with `reassigned_to` set is in transit, which is
+        // neither active nor archived. Archived wins: a consumed contract is never
+        // reassigned, and one that somehow carried both is not usable either way.
+        let reassigned_to = row.get::<Option<String>>("reassigned_to")
+            .map_err(|e| StoreError::Backend(format!("reassigned_to: {e}")))?;
+        let counter: i64 = row.get("counter")
+            .map_err(|e| StoreError::Backend(format!("reassignment_counter: {e}")))?;
+        let status = match (archived, reassigned_to) {
+            (true, _) => ContractStatus::Archived,
+            (false, Some(t)) => ContractStatus::ReassignedAway {
+                target: DomainId::new(t).map_err(|e| StoreError::Backend(e.to_string()))?,
+                counter: counter as u64,
+            },
+            (false, None) => ContractStatus::Active,
+        };
         Ok(ContractInfo {
-            status: if archived { ContractStatus::Archived } else { ContractStatus::Active },
+            status,
             signatories: sigs.into_iter().map(PartyId).collect(),
             observers: obs.into_iter().map(PartyId).collect(),
             domain,
@@ -79,7 +95,7 @@ impl Neo4jStore {
              OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
              OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
              RETURN c.template_module AS module, c.template_name AS name, properties(c) AS props, \
-                    NOT EXISTS { (c)<-[:CONSUMES]-() } AS active, \
+                    NOT EXISTS { (c)<-[:CONSUMES]-() } AND c.reassigned_to IS NULL AS active, \
                     collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
         ).param("cid", id.0.clone()))
         .await.map_err(|e| StoreError::Backend(e.to_string()))?;

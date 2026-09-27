@@ -456,6 +456,16 @@ impl Aggregator {
                     view_hash: entry.view_hash, party: p.clone(), approve: entry.approve });
             }
             if !entry.approve {
+                // Piece 2c's abstain settles exactly as a reject does: every
+                // threshold here is unanimous, so a confirming party that does
+                // not approve leaves its view unreachable. It is logged as what
+                // it is, so an operator does not read "could not judge" as
+                // "judged invalid". The code travels in the verdict either way.
+                if let Some(reason) = &entry.reason && reason.code.is_abstain() {
+                    tracing::info!(node = %self.node, sender = %r.sender,
+                        view_hash = %entry.view_hash, code = reason.code.as_str(),
+                        "abstained; the view cannot reach its threshold");
+                }
                 // One rejection settles the verdict. The mediator stops waiting,
                 // which releases every participant's locks sooner. The
                 // rejecting entry is already in `self.counted` (pushed above,
