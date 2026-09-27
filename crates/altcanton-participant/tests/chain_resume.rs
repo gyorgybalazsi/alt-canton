@@ -249,11 +249,15 @@ async fn a_participant_resumes_past_one_history_page() {
 
     // 3. Order 1001 more while bob applies nothing. **Waves of 200**, against 45 minutes one at
     //    a time.
+    //    Every task clones one orderer, so the waves share one relay channel. An orderer per
+    //    task opened 200 connects at once, past macOS's listen backlog of 128, and the relay
+    //    reset the excess.
     let started = Instant::now();
+    let shared = net.chain("alice").orderer("alice").unwrap();
     for _ in 0..5 {
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..200 {
-            let orderer = net.chain("alice").orderer("alice").unwrap();
+            let orderer = shared.clone();
             set.spawn(async move {
                 orderer.submit("alice".into(), vec![Envelope::broadcast(b"x".to_vec())]).await
             });
