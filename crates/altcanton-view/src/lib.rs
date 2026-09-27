@@ -5,8 +5,10 @@
 pub mod pipeline;
 pub mod reassign;
 pub mod store;
+pub mod topology;
 
 pub use pipeline::{apply_sequenced, apply_views, record_skipped, snapshot_for_subtrees,
     ApplyOutcome};
 pub use reassign::{apply_reassignment, reassignment_state};
 pub use store::ParticipantStore;
+pub use topology::{apply_topology, rebuild_topology, stored_topology};

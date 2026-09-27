@@ -22,8 +22,13 @@ pub mod relay_proto {
     tonic::include_proto!("altcanton.relay");
 }
 
+pub mod topology_proto {
+    tonic::include_proto!("altcanton.topology");
+}
+
 pub mod codec;
 pub mod confirmation;
+pub mod topology;
 
 pub use sequencer::{
     sequencer_client::SequencerClient,

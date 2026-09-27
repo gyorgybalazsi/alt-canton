@@ -436,6 +436,7 @@ version = "0.1.0"
 dependencies = [
  "altcanton-model",
  "altcanton-testkit",
+ "ed25519-dalek 2.2.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",

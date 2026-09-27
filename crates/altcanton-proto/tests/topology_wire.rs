@@ -1,0 +1,108 @@
+//! Piece 3's topology transaction on the wire.
+//!
+//! **Every fixture value differs from its default**, per this repository's
+//! measurement discipline: an op of 0, a serial of 0, an absent key or an empty
+//! name would hide a dropped field.
+
+use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+use altcanton_model::PartyId;
+use altcanton_proto::codec::CodecError;
+use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
+    decode_settlement_notice_bytes, decode_verdict_bytes, decode_view_envelope_bytes,
+    encode_settlement_notice_bytes, encode_verdict_bytes, encode_view_envelope_bytes};
+use altcanton_proto::topology::{decode_topology_transaction_bytes,
+    encode_topology_transaction_bytes};
+use altcanton_proto::topology_proto as topo;
+use altcanton_validation::topology::SignedTopologyTransaction;
+use altcanton_validation::{Hash, ReasonCode, SettlementNotice, Verdict, ViewEnvelope,
+    ViewRejection};
+use prost::Message;
+
+fn member() -> SignedTopologyTransaction {
+    SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Remove, serial: 7,
+            mapping: Mapping::Member { id: "participant-a".into(), key: Some([3; 32]) } },
+        signature: [9; 64],
+    }
+}
+
+fn hosting() -> SignedTopologyTransaction {
+    SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 4,
+            mapping: Mapping::Hosting { party: PartyId("alice".into()), participant: "p1".into() } },
+        signature: [5; 64],
+    }
+}
+
+#[test]
+fn every_mapping_and_op_round_trips() {
+    let keyless = SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 2,
+            mapping: Mapping::Member { id: "p2".into(), key: None } },
+        signature: [1; 64],
+    };
+    for s in [member(), hosting(), keyless] {
+        assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
+    }
+}
+
+/// Op 0 is what a dropped op decodes to, so it is refused rather than read as
+/// either op.
+#[test]
+fn an_op_outside_one_and_two_is_refused() {
+    for n in [0, 3] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+        wire.op = n;
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()), Err(CodecError::UnknownOp(n)));
+    }
+}
+
+#[test]
+fn a_short_key_or_signature_is_refused() {
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
+    if let Some(topo::topology_transaction::Mapping::Member(m)) = wire.mapping.as_mut() {
+        m.key = Some(vec![3; 31]);
+    }
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::BadLength { field: "Member.key", len: 31 }));
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+    wire.signature.clear();
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::BadLength { field: "TopologyTransaction.signature", len: 0 }));
+}
+
+#[test]
+fn a_missing_mapping_is_refused() {
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+    wire.mapping = None;
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::MissingField("TopologyTransaction.mapping")));
+}
+
+/// Both directions against every other payload a stream carries, so no decode
+/// order in the apply loop can mistake one for the other.
+#[test]
+fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
+    let view = encode_view_envelope_bytes(&ViewEnvelope { root_hash: Hash([1; 32]),
+        submitters: vec![PartyId("alice".into())], root_view_hashes: vec![Hash([2; 32])],
+        tops: Vec::new() });
+    let verdict = encode_verdict_bytes(&Verdict { root_hash: Hash([1; 32]), approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")), counted: Vec::new(),
+        reject_view_hash: None });
+    let notice = encode_settlement_notice_bytes(&SettlementNotice { root_hash: Hash([1; 32]),
+        rejected: None });
+    for other in [&view, &verdict, &notice] {
+        assert!(decode_topology_transaction_bytes(other).is_err());
+    }
+    for t in [member(), hosting()] {
+        let b = encode_topology_transaction_bytes(&t);
+        assert!(decode_view_envelope_bytes(&b).is_err());
+        assert!(decode_verdict_bytes(&b).is_err());
+        assert!(decode_settlement_notice_bytes(&b).is_err());
+        assert!(decode_reassignment_envelope_bytes(&b).is_err());
+    }
+}

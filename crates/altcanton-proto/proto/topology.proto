@@ -1,0 +1,20 @@
+syntax = "proto3";
+package altcanton.topology;
+
+// Piece 3. A topology transaction, broadcast on its domain's own stream and
+// signed by that domain's topology key (the topology ledger design, section 4).
+//
+// **kind is always "topology", and it is what keeps this from decoding as any
+// other payload**, for the reason SettlementNotice.kind gives: a ViewEnvelope's
+// and a Verdict's field 1 is a 32-byte root hash, and a SettlementNotice's and a
+// ReassignmentEnvelope's is a kind the decoder compares.
+//
+// **op is 1 for replace and 2 for remove, and 0 is refused**, so a dropped op
+// fails to decode rather than reading as either. serial is the same: the fold
+// refuses 0.
+message TopologyTransaction { string kind = 1; uint32 op = 2; uint32 serial = 3;
+                              oneof mapping { Member member = 4; Hosting hosting = 5; }
+                              bytes signature = 6; }
+// key is 32 bytes, or absent on a domain whose members need none.
+message Member  { string id = 1; optional bytes key = 2; }
+message Hosting { string party = 1; string participant = 2; }
