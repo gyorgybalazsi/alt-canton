@@ -367,7 +367,7 @@ where
     /// succeeds leaves the contract in transit, and sending one again is the
     /// remedy.
     async fn reassign_inner(&self, req: ReassignRequest) -> Result<ReassignResponse, Status> {
-        if !self.parties.iter().any(|p| *p == req.submitter) {
+        if !self.parties.contains(&req.submitter) {
             return Err(Status::invalid_argument(format!(
                 "this participant does not host party {}", req.submitter)));
         }
