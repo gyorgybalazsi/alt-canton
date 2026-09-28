@@ -503,10 +503,6 @@ impl Reader {
         let keys = self.config.members.members_at(h)
             .ok_or_else(|| format!("topology sequence {h} is not folded yet"))?;
         let members = keys.members().at(h);
-        let broadcast = response.broadcast.ok_or("the relay served no broadcast leaf")?;
-        let broadcast = relay::leaf_from_wire(broadcast).map_err(|e| e.to_string())?;
-        let broadcasts = batch::verify(&order.root, &members, BROADCAST, &broadcast)
-            .map_err(|e| format!("the broadcast leaf: {e}"))?;
         // **A node that was no member at `h` has no leaf in this batch**, and receives its
         // broadcasts alone. That is how a participant admitted later reads the topology ordered
         // before it, its own admission included.
@@ -521,6 +517,12 @@ impl Reader {
                 "the relay served a leaf for this node, which is no member at topology sequence {h}")),
             (None, None) => vec![],
         };
+        // After this node's own leaf, as before piece 3, so a relay serving another batch is named
+        // by the leaf this node relies on first.
+        let broadcast = response.broadcast.ok_or("the relay served no broadcast leaf")?;
+        let broadcast = relay::leaf_from_wire(broadcast).map_err(|e| e.to_string())?;
+        let broadcasts = batch::verify(&order.root, &members, BROADCAST, &broadcast)
+            .map_err(|e| format!("the broadcast leaf: {e}"))?;
         let merged = batch::interleave(&own, &broadcasts).map_err(|e| e.to_string())?;
         Ok(merged.into_iter().map(|d| Envelope { recipients: d.recipients, payload: d.payload }).collect())
     }
