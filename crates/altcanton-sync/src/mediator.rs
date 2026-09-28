@@ -602,6 +602,10 @@ where
                 // other traffic, and a mediator that excluded them would read a
                 // busy network as a silent one.
                 for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
+                // Piece 3. Topology first, so a request ordered after a topology
+                // transaction is judged with it, and before the sender filter
+                // below: on the chain the mediator orders topology itself.
+                cfg.parties.fold_message(&cfg.mediator, cfg.topology_key.as_ref(), &msg);
                 // The mediator never acts on its own message. The envelope
                 // filter below already drops a settled verdict, because that
                 // one names a participant rather than this mediator; the
@@ -833,7 +837,7 @@ where
             }
             None => {}
         }
-        if let Err(rejection) = check_tree(&tree, &cfg.parties, msg.sequence) {
+        if let Err(rejection) = check_tree(&tree, &cfg.parties.read().topology, msg.sequence) {
             tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                 root_hash = %tree.root_hash, code = rejection.code.as_str(),
                 detail = %rejection.detail, "rejecting a tree");
@@ -847,7 +851,7 @@ where
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
             root_hash = %tree.root_hash, views = tree.views.len(), "aggregating");
         live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree,
-            &cfg.parties, msg.sequence, cfg.deadline_offset, now_ms(),
+            &cfg.parties.read().topology, msg.sequence, cfg.deadline_offset, now_ms(),
             cfg.deadline_backstop_ms));
         return;
     }
@@ -855,7 +859,7 @@ where
         Ok(response) => match live.get_mut(&response.root_hash) {
             // `on_response` writes its own warning per `Ignored`, so the return
             // value is the caller's to use and this caller has no use for it.
-            Some(agg) => { agg.on_response(&response, &cfg.parties); }
+            Some(agg) => { agg.on_response(&response, &cfg.parties.read().topology); }
             // Not `Ignored::WrongRoot`: that one names a live aggregation the
             // response does not match. This response matches nothing at all —
             // a settled transaction, or one this mediator never saw.

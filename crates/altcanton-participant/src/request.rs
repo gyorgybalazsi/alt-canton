@@ -159,7 +159,7 @@ impl std::fmt::Display for RequestError {
         match self {
             RequestError::Unplaceable(p) => write!(
                 f,
-                "this participant's --party-map places no participant for informee {}",
+                "the domain's topology places no participant for informee {}",
                 p.0
             ),
         }
@@ -176,13 +176,15 @@ impl std::error::Error for RequestError {}
 /// `mediator::handle_payload` acts only on an envelope naming the mediator, so
 /// a broadcast tree would be read by nobody.
 ///
-/// **Topology is read at sequence 0.** The sequencer has not assigned this
-/// request a sequence yet, and `hosts` ignores the argument today. Issue #110
-/// carries what a topology ledger would cost here.
+/// **Topology is read at `seq`**, which a submitter passes as its applied head
+/// (`topology::LATEST`): the sequencer has not assigned this request a sequence
+/// yet. The request is judged at its own, so a stale read is a race the
+/// mediator settles (the topology ledger design, section 5).
 pub fn confirmation_request(
     views: &[View],
     submitters: &[PartyId],
     topo: &Topology,
+    seq: u64,
     mediator: &str,
 ) -> Result<(Hash, Vec<Envelope>), RequestError> {
     // The parties each participant hosts, over every view in the transaction.
@@ -192,7 +194,7 @@ pub fn confirmation_request(
     for v in all_views(views) {
         for inf in &v.informees {
             let host = topo
-                .hosts(&inf.party, 0)
+                .hosts(&inf.party, seq)
                 .ok_or_else(|| RequestError::Unplaceable(inf.party.clone()))?;
             by_participant.entry(host.to_string()).or_default().insert(inf.party.clone());
         }

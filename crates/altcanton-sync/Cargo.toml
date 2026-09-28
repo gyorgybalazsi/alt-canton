@@ -11,6 +11,8 @@ altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
 prost = { workspace = true }
 solana-keypair = "3.1.2"
+# The admin client reads a member key as a base58 public key, as the participant reads `--topology-key`.
+solana-address = { version = "2.6.1", features = ["curve25519"] }
 solana-signer = "3.0.1"
 tokio = { workspace = true }
 tonic = { workspace = true }
@@ -22,6 +24,12 @@ tracing-subscriber = { workspace = true }
 [[bin]]
 name = "altcanton-sync"
 path = "src/main.rs"
+
+# Piece 3's admin client (T6): orders one topology transaction through a running
+# synchronizer's admin call. `cargo xtask topology` runs it.
+[[bin]]
+name = "altcanton-topology"
+path = "src/bin/topology.rs"
 
 [dev-dependencies]
 # `test-util` for `start_paused`: the drain test's negative waits must elapse only

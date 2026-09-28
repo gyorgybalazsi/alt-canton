@@ -16,14 +16,17 @@
 use crate::apply::ApplyState;
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
-use altcanton_model::{DomainId, PartyId, Topology};
+use crate::topology::Topologies;
+use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::{Hash, SettlementNotice, ViewRejection};
 use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
     decode_reassignment_envelope_bytes, decode_view_envelope_bytes,
     encode_confirmation_response_bytes};
+use altcanton_proto::topology::decode_topology_transaction_bytes;
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
-use altcanton_view::{record_skipped, reassignment_state, snapshot_for_subtrees, ApplyOutcome,
-    ParticipantStore};
+use altcanton_validation::topology::check_and_fold;
+use altcanton_view::{apply_topology, rebuild_topology, record_skipped, reassignment_state,
+    snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_stream::{Stream, StreamExt};
@@ -43,9 +46,9 @@ pub type ReportedOutcome = (DomainId, Hash, u64, ApplyOutcome);
 // `Send + Sync` so callers can spawn the loop onto another task.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Register as a subscriber, declaring the parties this node hosts. The
-/// synchronizer refuses a declaration that disagrees with its own map, per §19
-/// point 14. The sequencer registers before it answers, so a message submitted
+/// Register as a subscriber. **No party declaration** since piece 3 (T7): the
+/// parties a node hosts come from the topology ledger. The sequencer registers
+/// before it answers, so a message submitted
 /// after this returns is delivered. Callers that must not miss a message
 /// subscribe with this first, then spawn [`apply_stream`] — waiting a fixed
 /// time instead is a race, because delivery is live-only and a message missed
@@ -53,10 +56,9 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub async fn subscribe(
     client: &mut SequencerClient<Channel>,
     id: &str,
-    parties: &[String],
 ) -> Result<tonic::Streaming<altcanton_proto::SequencedMessage>, BoxError> {
     Ok(client
-        .subscribe(SubscribeRequest { subscriber: id.to_string(), parties: parties.to_vec() })
+        .subscribe(SubscribeRequest { subscriber: id.to_string() })
         .await?
         .into_inner())
 }
@@ -91,22 +93,22 @@ async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, c
 /// verdict is honoured only from the mediator of the domain that delivered it
 /// (the multi-domain review, section 4.1 and silence 7).
 ///
-/// **`party_map` is the domain's map**, which piece 2c's voting rule reads for
-/// both of a reassignment's domains: a participant judges one only when it
-/// hosts a stakeholder on each.
+/// **`topology_key` is the domain's topology key** (piece 3, T6), the only
+/// topology a configuration names. Every topology transaction on this domain
+/// must carry its signature. `None` folds nothing, and the domain keeps the
+/// genesis its [`Topologies`] entry was built with.
 #[derive(Clone)]
 pub struct Route<O> {
     pub mediator: String,
     pub orderer: O,
-    pub party_map: Topology,
+    pub topology_key: Option<[u8; 32]>,
 }
 
 /// The routes of a node that reads one domain, [`DomainId::DEFAULT`] — every
-/// node whose configuration names no domain. **Its map is empty**: a node on
-/// one domain is never reassigning, so the voting rule has nothing to read.
+/// node whose configuration names no domain — with no topology key.
 pub fn default_route<O>(mediator: String, orderer: O) -> BTreeMap<DomainId, Route<O>> {
     BTreeMap::from([(DomainId::default_domain(),
-        Route { mediator, orderer, party_map: Topology::default() })])
+        Route { mediator, orderer, topology_key: None })])
 }
 
 /// §8's eighth step: a response, through the sequencer, to the mediator.
@@ -170,6 +172,11 @@ where
 /// A pending send frees as soon as one apply finishes, so a wait that outlasts
 /// the bound means one apply took that long, and the node stops. A delivery with
 /// no cursor never waits and never reads this bound.
+///
+/// **`topologies` holds each domain's genesis on entry** (piece 3). Before it
+/// reads a delivery the loop folds each domain's stored history on top, and
+/// from then on it is the only writer: the parties this node hosts on a domain
+/// are `parties_of(id, seq)` there, at each delivery's own sequence (T7).
 // Args are the loop's own inputs, one per collaborator; grouping them into a
 // struct isn't worth it. `builder.rs::record_exercise` draws the same line.
 #[allow(clippy::too_many_arguments)]
@@ -177,11 +184,11 @@ pub async fn apply_stream<S, M, E, O>(
     streams: Vec<(DomainId, S)>,
     store: ParticipantStore,
     id: String,
-    parties: Vec<PartyId>,
     routes: BTreeMap<DomainId, Route<O>>,
     components: Vec<(String, std::path::PathBuf)>,
     outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
+    topologies: Topologies,
 ) -> Result<(), BoxError>
 where
     S: Stream<Item = Result<M, E>> + Unpin,
@@ -238,15 +245,71 @@ where
             // The worker owns it, and it is not shared: this is one serial
             // task, which is what makes check-then-lock free of races.
             let mut state = ApplyState::new();
-            let hosted: BTreeSet<PartyId> = parties.iter().cloned().collect();
-            // Every domain's map, which a reassignment's voting rule reads two of.
-            let maps: BTreeMap<DomainId, Topology> =
-                routes.iter().map(|(d, r)| (d.clone(), r.party_map.clone())).collect();
+            // T10: a restarted node rebuilds each domain's topology from its own
+            // store, never from configuration. **In the worker, not before it**,
+            // so a store that hangs or fails here meets the same bound and the
+            // same report as one that hangs or fails on a delivery.
+            for domain in &seen {
+                let genesis = topologies.snapshot(domain);
+                let rebuilt = rebuild_topology(&store, domain, genesis).await.map_err(|e| {
+                    tracing::error!(node = %id, %domain, error = ?e, "store error");
+                    format!("[{id}] store error on domain {domain} rebuilding its topology: {e:?}")
+                })?;
+                tracing::info!(node = %id, %domain, head = ?rebuilt.head(), "topology rebuilt from the store");
+                topologies.write().insert(domain.clone(), rebuilt);
+            }
             while let Some((domain, Delivery { message: msg, cursor })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
-                let Route { mediator, orderer, .. } = &routes[domain];
+                let Route { mediator, orderer, topology_key } = &routes[domain];
+                // Piece 3. A delivery carrying topology transactions is folded and
+                // stored in one step, and carries nothing else this node reads:
+                // the synchronizer orders each one in a batch of its own.
+                let topology: Vec<_> = msg.envelopes.iter()
+                    .filter_map(|e| decode_topology_transaction_bytes(&e.payload).ok()
+                        .map(|t| (t, e.recipients.is_empty())))
+                    .collect();
+                if !topology.is_empty() {
+                    let others = msg.envelopes.len() - topology.len();
+                    if others > 0 {
+                        tracing::warn!(node = %id, %domain, seq = msg.sequence, others,
+                            "a delivery mixed topology with other envelopes; only the topology is read");
+                    }
+                    let mut accepted = Vec::new();
+                    {
+                        let mut all = topologies.write();
+                        let t = all.entry(domain.clone()).or_default();
+                        for (signed, broadcast) in topology {
+                            let Some(key) = topology_key else {
+                                tracing::warn!(node = %id, %domain, seq = msg.sequence,
+                                    "a topology transaction, and no topology key is configured for this domain");
+                                continue;
+                            };
+                            match check_and_fold(t, domain, key, msg.sequence, &signed, broadcast) {
+                                Ok(()) => {
+                                    tracing::info!(node = %id, %domain, seq = msg.sequence,
+                                        op = signed.tx.op.as_str(), serial = signed.tx.serial,
+                                        mapping = ?signed.tx.mapping, "folded a topology transaction");
+                                    accepted.push(signed);
+                                }
+                                // T11: logged, stored nowhere.
+                                Err(e) => tracing::warn!(node = %id, %domain, seq = msg.sequence,
+                                    sender = %msg.sender, op = signed.tx.op.as_str(),
+                                    serial = signed.tx.serial, reason = %e,
+                                    "refused a topology transaction"),
+                            }
+                        }
+                    }
+                    apply_topology(&store, domain, msg.sequence, &accepted, cursor).await
+                        .map_err(|e| {
+                            tracing::error!(node = %id, %domain, seq = msg.sequence, error = ?e, "store error");
+                            format!("[{id}] store error on domain {domain} at seq {}: {e:?}", msg.sequence)
+                        })?;
+                    continue;
+                }
+                // T7: the parties this node hosts here, as of this sequence.
+                let hosted: BTreeSet<PartyId> = topologies.parties_of(domain, &id, msg.sequence);
                 // §7.1 delivers every sequence to every subscriber, carrying
                 // only that subscriber's envelopes. A subscriber addressed
                 // nothing receives an empty list, and the watermark still has
@@ -443,7 +506,7 @@ where
                             .await
                             .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
                         let answered = state.on_reassignment(&id, domain, msg.sequence,
-                            &msg.sender, &maps, &r, &hosted, &rstate);
+                            &msg.sender, &topologies.read(), &r, &hosted, &rstate);
                         tracing::info!(node = %id, seq = msg.sequence,
                             contract = %r.view.contract.contract_id.0,
                             kind = if r.view.is_unassign() { "unassign" } else { "assign" },

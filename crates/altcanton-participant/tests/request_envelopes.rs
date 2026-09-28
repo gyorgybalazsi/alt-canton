@@ -36,7 +36,7 @@ fn map() -> Topology { Topology::parse("alice=alice-node,bob=bob-node").unwrap()
 #[tokio::test]
 async fn the_tree_goes_to_the_mediator_and_one_envelope_goes_to_each_recipient() {
     let (views, submitters) = two_party_views();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &map(), "mediator").unwrap();
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator").unwrap();
 
     let recipients: Vec<Vec<String>> =
         envelopes.iter().map(|e| e.recipients.clone()).collect();
@@ -56,7 +56,7 @@ async fn the_tree_goes_to_the_mediator_and_one_envelope_goes_to_each_recipient()
 #[tokio::test]
 async fn the_mediators_envelope_decodes_as_a_tree_and_a_recipients_as_an_envelope() {
     let (views, submitters) = two_party_views();
-    let (root, envelopes) = confirmation_request(&views, &submitters, &map(), "mediator").unwrap();
+    let (root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator").unwrap();
 
     let tree = decode_informee_tree_bytes(&envelopes[0].payload).unwrap();
     assert_eq!(tree.root_hash, root);
@@ -76,7 +76,7 @@ async fn a_plain_informee_the_map_cannot_place_is_refused_before_submitting() {
     let (views, submitters) = two_party_views();
     // bob is an observer of the create, so he is a plain informee of the view.
     let partial = Topology::parse("alice=alice-node").unwrap();
-    let err = confirmation_request(&views, &submitters, &partial, "mediator").unwrap_err();
+    let err = confirmation_request(&views, &submitters, &partial, u64::MAX, "mediator").unwrap_err();
     assert!(matches!(&err, RequestError::Unplaceable(party) if party.0 == "bob"), "{err:?}");
     assert!(err.to_string().contains("bob"), "{err}");
 }
@@ -87,22 +87,20 @@ async fn a_plain_informee_the_map_cannot_place_is_refused_before_submitting() {
 async fn two_parties_on_one_participant_share_one_envelope() {
     let (views, submitters) = two_party_views();
     let together = Topology::parse("alice=one-node,bob=one-node").unwrap();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &together, "mediator").unwrap();
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &together, u64::MAX, "mediator").unwrap();
     assert_eq!(envelopes.len(), 2, "the mediator's, and one shared recipient's");
     assert_eq!(envelopes[1].recipients, vec!["one-node".to_string()]);
 }
 
-/// **The other half of the accept in §19 point 14**, and the half that makes
-/// it an accept. `a_node_whose_own_row_is_right_subscribes_whatever_else_its_map_says`
-/// in `altcanton-sync/tests/subscribe_declaration.rs` shows the synchronizer
-/// admitting a node whose map is wrong about *another* participant. This shows
-/// what that admission permits: the node addresses bob's view to itself, and
-/// bob never receives it.
+/// **The other half of the accept in §19 point 14.** Before piece 3 the
+/// synchronizer admitted a node whose map was wrong about *another*
+/// participant, and this shows what that admission permitted: the node
+/// addresses bob's view to itself, and bob never receives it.
 ///
-/// **Nothing anywhere catches this.** The subscribe check reads one row, and
-/// for a plain informee §10 checks nothing either. §20 carries the gap and the
-/// topology ledger is what closes it. A reader who closes it turns this test
-/// red on purpose.
+/// **Piece 3 closes the gap upstream, not here.** Every node now reads one
+/// signed topology ledger, so no node holds a map of its own to be wrong. This
+/// function still addresses views by whatever topology it is handed, so the
+/// test still pins what a wrong one would do.
 #[tokio::test]
 async fn a_wrong_row_for_another_participant_misroutes_its_view() {
     let (views, submitters) = two_party_views();
@@ -110,7 +108,7 @@ async fn a_wrong_row_for_another_participant_misroutes_its_view() {
     // wrong — the synchronizer's own map puts bob on bob-node — and the
     // subscribe check never reads bob's row from p1.
     let wrong = Topology::parse("alice=p1,bob=p1").unwrap();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &wrong, "mediator").unwrap();
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &wrong, u64::MAX, "mediator").unwrap();
 
     let recipients: Vec<Vec<String>> = envelopes.iter().map(|e| e.recipients.clone()).collect();
     assert_eq!(

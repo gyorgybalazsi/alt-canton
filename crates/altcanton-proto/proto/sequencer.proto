@@ -19,11 +19,11 @@ message SubmitRequest    { string sender = 1; repeated Envelope envelopes = 2; }
 // 3a's shape and the fan-out's one documented special case (spec 7.1).
 message Envelope         { repeated string recipients = 1; bytes payload = 2; }
 message SubmitResponse   { uint64 sequence = 1; }
-// `parties` is the declaration of spec section 19 point 14. The synchronizer
-// compares it, as a set, against what its own configured map assigns this
-// subscriber, and refuses a mismatch. The map itself does NOT travel here:
-// each participant reads it from its own configuration.
-message SubscribeRequest { string subscriber = 1; repeated string parties = 2; }
+// Field 2 was `parties`, §19 point 14's declaration, which the synchronizer
+// compared against its configured map. Piece 3 removed it (T7): a node's hosted
+// parties are read from the topology ledger, so there is no second source to
+// compare, and nothing reads topology at sequence 0 any more (issue #110).
+message SubscribeRequest { string subscriber = 1; reserved 2; reserved "parties"; }
 // `domain` is piece 2a's: the ordering authority that assigned `sequence`. A
 // receiver compares it with the domain it subscribed to, and stops on a mismatch.
 message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; string domain = 4; }

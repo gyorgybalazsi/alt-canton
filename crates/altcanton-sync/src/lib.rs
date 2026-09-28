@@ -14,6 +14,7 @@ pub mod mediator;
 pub mod relay;
 pub mod sequencer;
 pub mod service;
+pub mod topology;
 
 pub use config::SyncConfig;
 pub use relay::RelayService;
@@ -21,6 +22,7 @@ pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse
     Verdict, VerdictNotOrdered, ViewResponse};
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;
+pub use topology::{SharedTopology, TopologyAdminService, TopologyKey};
 
 /// Feed a mediator from a stream of chain deliveries.
 ///

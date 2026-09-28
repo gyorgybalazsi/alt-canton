@@ -14,6 +14,7 @@ use altcanton_chain::solana;
 use altcanton_chain::testing::{fund, rpc, validator};
 use altcanton_chain::Orderer;
 use altcanton_participant::run;
+use altcanton_participant::topology::Topologies;
 use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::Envelope;
 use altcanton_sync::RelayService;
@@ -112,9 +113,11 @@ impl Net {
         let outcomes = self.outcomes(id);
         let id = id.to_string();
         tokio::spawn(async move {
+            // Hosts nothing: every delivery here is a bare broadcast.
+            let topologies = Topologies::from_genesis([(dom(), altcanton_model::Topology::genesis(true))]);
             match run::apply_stream(vec![(dom(), stream)],
-                store, id, vec![], run::default_route("mediator".to_string(), orderer), vec![],
-                outcomes, Duration::from_secs(30)).await
+                store, id, run::default_route("mediator".to_string(), orderer), vec![],
+                outcomes, Duration::from_secs(30), topologies).await
             {
                 Ok(()) => "the apply loop ended cleanly".to_string(),
                 Err(e) => e.to_string(),

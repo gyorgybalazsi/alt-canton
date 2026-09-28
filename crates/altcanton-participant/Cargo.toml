@@ -18,6 +18,8 @@ altcanton-validation = { path = "../altcanton-validation" }
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
+# Piece 3: `--topology-key` is a base58 public key, parsed as `altcanton-chain` parses one.
+solana-address = { version = "2.6.1", features = ["curve25519"] }
 tokio = { workspace = true }
 # `apply_stream` drains any stream of deliveries: the synchronizer's subscription, and from the
 # Solana ordering design the chain reader.
@@ -56,7 +58,6 @@ altcanton-chain = { path = "../altcanton-chain", features = ["testing"] }
 # The resume test reads each node's address and signs with its key. Task 2 already added
 # `solana-keypair` to this table, so these are the two that are missing. The versions are the
 # ones `altcanton-chain` names.
-solana-address = { version = "2.6.1", features = ["curve25519"] }
 solana-signer = "3.0.1"
 
 [[bin]]

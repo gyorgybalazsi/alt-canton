@@ -8,7 +8,7 @@
 //! Needs Docker. One test in this file on purpose: `set_global_default` takes
 //! effect once per process, and a second test here would share this buffer.
 
-use altcanton_model::{PartyId, Topology};
+use altcanton_model::Topology;
 use altcanton_participant::{client, run};
 use altcanton_proto::{Envelope, SequencerServer};
 use altcanton_sync::config::MediatorConfig;
@@ -68,13 +68,14 @@ async fn start_sequencer() -> String {
     // meanwhile.
     let cfg = MediatorConfig {
         mediator: "mediator".to_string(),
-        parties: parties.clone(),
+        parties: parties.clone().into(),
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
+        topology_key: None,
     };
     let inbox = handle.subscribe("mediator".to_string()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle, parties);
+    let svc = SequencerService::new(handle);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -107,26 +108,25 @@ async fn start_participant(
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
-    let stream = run::subscribe(&mut c, "p1", &["alice".to_string()]).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_model::Topology::parse("alice=p1").unwrap())]);
     tokio::spawn(run::apply_stream(
         vec![(dom(), stream)],
         store,
         "p1".to_string(),
-        vec![PartyId("alice".into())],
         run::default_route("mediator".to_string(), c.clone()),
         components.clone(),
         outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
-    ));
+        topologies.clone()));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
-        vec!["alice".to_string()],
-        altcanton_participant::submission::one_route(dom(), Topology::parse("alice=p1").unwrap(),
+        altcanton_participant::submission::one_route(dom(),
             "mediator".to_string(), c),
         inner,
         components,
         submission_outcomes,
-    );
+        topologies.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

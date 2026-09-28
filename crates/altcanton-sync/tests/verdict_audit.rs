@@ -77,9 +77,10 @@ fn config() -> MediatorConfig {
         parties: Topology::from_pairs([
             (p("alice"), "p1".to_string()),
             (p("bob"), "p2".to_string()),
-        ]),
+        ]).into(),
         deadline_offset: 1_000,
         deadline_backstop_ms: 30_000,
+        topology_key: None,
     }
 }
 
@@ -186,7 +187,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
         (p("alice"), "p1".to_string()),
         (p("bob"), "p2".to_string()),
         (p("carol"), "p3".to_string()),
-    ]);
+    ]).into();
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 

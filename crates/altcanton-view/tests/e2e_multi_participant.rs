@@ -7,7 +7,7 @@
 
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::{
     codec, Envelope, SequencedMessage, SequencerClient, SequencerServer, SubmitRequest,
     SubscribeRequest,
@@ -27,7 +27,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let svc = SequencerService::new(handle, Topology::parse("alice=alice-node,bob=bob-node").unwrap());
+    let svc = SequencerService::new(handle);
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -142,10 +142,10 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
     let mut ca = SequencerClient::connect(addr.clone()).await.unwrap();
     let mut cb = SequencerClient::connect(addr.clone()).await.unwrap();
     let mut alice_stream = ca
-        .subscribe(SubscribeRequest { subscriber: "alice-node".into(), parties: vec!["alice".into()] })
+        .subscribe(SubscribeRequest { subscriber: "alice-node".into() })
         .await.unwrap().into_inner();
     let mut bob_stream = cb
-        .subscribe(SubscribeRequest { subscriber: "bob-node".into(), parties: vec!["bob".into()] })
+        .subscribe(SubscribeRequest { subscriber: "bob-node".into() })
         .await.unwrap().into_inner();
 
     // A third client submits four transactions. c0 is shared: alice signs it and

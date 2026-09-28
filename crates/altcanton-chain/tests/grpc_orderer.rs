@@ -1,7 +1,6 @@
 //! `Orderer` for the synchronizer's gRPC client, against a real synchronizer.
 
 use altcanton_chain::{OrderError, Orderer};
-use altcanton_model::Topology;
 use altcanton_proto::{Envelope, SequencerClient, SequencerServer};
 use altcanton_sync::{SequencerHandle, SequencerService};
 use tokio::net::TcpListener;
@@ -14,7 +13,7 @@ async fn start_synchronizer() -> (String, SequencerHandle) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(64);
-    let svc = SequencerService::new(handle.clone(), Topology::parse("alice=p1").unwrap());
+    let svc = SequencerService::new(handle.clone());
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))

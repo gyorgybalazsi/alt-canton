@@ -3,7 +3,10 @@ use altcanton_chain::reader::{self, Start};
 use altcanton_chain::solana;
 use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::{SequencedMessage, SequencerServer};
-use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SyncConfig, SYNCHRONIZER};
+use altcanton_model::Topology;
+use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
+use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SharedTopology, SyncConfig,
+    TopologyAdminService, SYNCHRONIZER};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tonic::transport::Server;
@@ -71,23 +74,33 @@ async fn main() -> Result<(), BoxError> {
 /// `--ordering grpc`: the in-memory sequencer serves `--listen`, and the mediator subscribes to it.
 async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let addr = cfg.listen.parse()?;
+    let path = cfg.topology_keypair.as_ref().expect("--ordering grpc requires it");
+    let topology_keypair = Arc::new(solana_keypair::read_keypair_file(path)
+        .map_err(|e| format!("--topology-keypair {}: {e}", path.display()))?);
+    // Piece 3: the domain starts empty, and every member and hosting arrives as a
+    // topology transaction this process orders and folds.
+    let topology = SharedTopology::new(Topology::genesis(false));
     let handle = SequencerHandle::spawn_on(cfg.domain.clone(), INBOX);
     // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
     // inside its own spawned future could miss a tree submitted meanwhile: the
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
     // sits between the two, so a line saying the mediator subscribed is written
     // only once it has.
-    let mediator_cfg = cfg.mediator_config();
+    let mediator_cfg = cfg.mediator_config(topology.clone(),
+        solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes());
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
     let mut mediator =
         tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
-    let svc = SequencerService::new(handle, cfg.parties.clone());
+    let svc = SequencerService::new(handle.clone());
+    let admin = TopologyAdminService { orderer: handle, sender: SYNCHRONIZER.to_string(),
+        signer: topology_keypair, domain: cfg.domain.clone(), state: topology };
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
         "sequencer listening");
-    let serving = Server::builder().add_service(SequencerServer::new(svc)).serve(addr);
+    let serving = Server::builder().add_service(SequencerServer::new(svc))
+        .add_service(TopologyAdminServer::new(admin)).serve(addr);
     // **A stopped mediator stops the binary.** It returns when a verdict fails to
     // order, which can strand every recipient's locks, or when its inbox closes. The
     // inbox closes when the sequencer drops the mediator as a slow subscriber (§7),
@@ -135,17 +148,29 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     let orderer = chain.orderer(&cfg.mediator)?;
     let stream = reader::read(chain.reader(&cfg.mediator, cfg.domain.as_str()), Start::Live).await?;
     let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
+    // T6: on the chain the synchronizer's own `--keypair` is the topology key, and
+    // the mediator's member entry is implied by genesis, so the reader can
+    // attribute the first topology transaction.
+    let topology_keypair = Arc::new(chain.keypair.insecure_clone());
+    let topology_key = solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes();
+    let topology = SharedTopology::new(Topology::genesis_with_members(true,
+        [(cfg.mediator.clone(), Some(topology_key))]));
+    let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator)?,
+        sender: cfg.mediator.clone(), signer: topology_keypair, domain: cfg.domain.clone(),
+        state: topology.clone() };
     // The pump is `altcanton_sync::pump`, a function rather than a block, so that a test can
     // drive it. Nothing in this repository runs a binary.
     let mut reading = tokio::spawn(altcanton_sync::pump(stream, tx));
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator reading the chain");
     let mut mediator =
-        tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(), inbox));
+        tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(topology, topology_key),
+            inbox));
 
     let svc = RelayService::new(relay_keypair, chain.members.clone(), batch_dir);
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
         "relay listening");
-    let serving = Server::builder().add_service(RelayServer::new(svc)).serve(addr);
+    let serving = Server::builder().add_service(RelayServer::new(svc))
+        .add_service(TopologyAdminServer::new(admin)).serve(addr);
     tokio::select! {
         served = serving => served?,
         stopped = &mut mediator => {

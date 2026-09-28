@@ -1,9 +1,8 @@
-use altcanton_model::PartyId;
-use altcanton_sync::SyncConfig;
+use altcanton_sync::{SharedTopology, SyncConfig};
 
 #[test]
 fn parses_listen() {
-    let c = SyncConfig::parse(["--listen", "127.0.0.1:50051", "--party-map", "alice=p1"]
+    let c = SyncConfig::parse(["--listen", "127.0.0.1:50051", "--topology-keypair", "t.json"]
         .into_iter().map(String::from)).unwrap();
     assert_eq!(c.listen, "127.0.0.1:50051");
 }
@@ -21,12 +20,12 @@ fn unknown_arg_errors() {
 
 #[test]
 fn the_four_settings_parse_with_their_defaults() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1,bob=p2"]
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.deadline_offset, 20);
     assert_eq!(cfg.deadline_backstop_ms, 30_000);
     assert_eq!(cfg.mediator, "mediator");
-    assert_eq!(cfg.parties.hosts(&PartyId("alice".into()), 0), Some("p1"));
+    assert_eq!(cfg.topology_keypair, Some(std::path::PathBuf::from("t.json")));
 }
 
 /// **Every setting carries a value that is not its default, and no two are
@@ -37,7 +36,7 @@ fn the_four_settings_parse_with_their_defaults() {
 /// values are what tell the two flags apart.
 #[test]
 fn each_setting_takes_the_value_its_own_flag_carries() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.deadline_offset, 7);
@@ -51,26 +50,38 @@ fn each_setting_takes_the_value_its_own_flag_carries() {
 /// above would still pass, because none of them reads it.
 #[test]
 fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
-    let m = cfg.mediator_config();
+    let m = cfg.mediator_config(SharedTopology::default(), [7; 32]);
     assert_eq!(m.deadline_offset, 7);
     assert_eq!(m.deadline_backstop_ms, 1234);
     assert_eq!(m.mediator, "m0");
-    assert_eq!(m.parties.hosts(&PartyId("alice".into()), 0), Some("p1"));
+    let key = m.topology_key.expect("the mediator checks topology against the key");
+    assert_eq!((key.domain.as_str(), key.key), ("default", [7; 32]));
 }
 
+/// T6: the gRPC path's topology key signs every topology transaction, and nothing else can.
 #[test]
-fn a_mediator_name_colliding_with_a_participant_is_refused() {
-    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
-        "--mediator", "p1"].map(String::from)).unwrap_err();
-    assert!(err.contains("p1"), "{err}");
-}
-
-#[test]
-fn the_party_map_is_required() {
+fn the_topology_keypair_is_required_under_grpc() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000"].map(String::from)).unwrap_err();
+    assert!(err.contains("--topology-keypair"), "{err}");
+}
+
+/// T6: on the chain the synchronizer's `--keypair` is the topology key, so a second one is
+/// refused rather than ignored.
+#[test]
+fn the_topology_keypair_is_refused_under_solana() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--ordering", "solana"].map(String::from)).unwrap_err();
+    assert!(err.contains("--topology-keypair") && err.contains("--keypair"), "{err}");
+}
+
+/// T7: members and hostings reach the synchronizer as topology transactions.
+#[test]
+fn the_party_map_flag_is_gone() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--party-map", "alice=p1"].map(String::from)).unwrap_err();
     assert!(err.contains("--party-map"), "{err}");
 }
 
@@ -81,7 +92,7 @@ fn the_party_map_is_required() {
 /// event stream and not about delivery.
 #[test]
 fn the_reserved_synchronizer_identifier_is_refused() {
-    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--mediator", "synchronizer"].map(String::from)).unwrap_err();
     assert!(err.contains("synchronizer"), "{err}");
 }
@@ -89,7 +100,7 @@ fn the_reserved_synchronizer_identifier_is_refused() {
 /// The batch commitment keys its broadcast leaf by the empty string.
 #[test]
 fn an_empty_mediator_identifier_is_refused() {
-    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--party-map", "alice=p1",
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--mediator", ""].map(String::from)).unwrap_err();
     assert!(err.contains("--mediator") && err.contains("empty"), "{err}");
 }
@@ -114,9 +125,14 @@ fn write_keypair(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     path
 }
 
+/// `--topology-keypair` rides along only under grpc, where it is required; under solana the
+/// chain `--keypair` is the topology key and the flag is refused.
 fn sync_args(extra: &[&str]) -> Vec<String> {
-    let mut v: Vec<String> =
-        ["--listen", "127.0.0.1:50051", "--party-map", "alice=p1"].iter().map(|s| s.to_string()).collect();
+    let mut v: Vec<String> = if extra.contains(&"solana") {
+        vec!["--listen".into(), "127.0.0.1:50051".into()]
+    } else {
+        ["--listen", "127.0.0.1:50051", "--topology-keypair", "t.json"].iter().map(|s| s.to_string()).collect()
+    };
     v.extend(extra.iter().map(|s| s.to_string()));
     v
 }
@@ -202,7 +218,7 @@ fn a_batch_dir_without_ordering_solana_is_refused() {
 /// Piece 2a, D1: one domain per synchronizer, `default` unless named.
 #[test]
 fn the_domain_defaults_to_default() {
-    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:1", "--party-map", "alice=p1"].map(String::from))
+    let cfg = SyncConfig::parse(["--listen", "127.0.0.1:1", "--topology-keypair", "t.json"].map(String::from))
         .unwrap();
     assert_eq!(cfg.domain.as_str(), "default");
 }
@@ -210,7 +226,7 @@ fn the_domain_defaults_to_default() {
 #[test]
 fn the_domain_takes_the_value_its_flag_carries() {
     let cfg = SyncConfig::parse(
-        ["--listen", "127.0.0.1:1", "--party-map", "alice=p1", "--domain", "domain-a"].map(String::from))
+        ["--listen", "127.0.0.1:1", "--topology-keypair", "t.json", "--domain", "domain-a"].map(String::from))
         .unwrap();
     assert_eq!(cfg.domain.as_str(), "domain-a");
 }
@@ -218,7 +234,7 @@ fn the_domain_takes_the_value_its_flag_carries() {
 #[test]
 fn a_domain_name_with_whitespace_is_refused() {
     let e = SyncConfig::parse(
-        ["--listen", "127.0.0.1:1", "--party-map", "alice=p1", "--domain", "a b"].map(String::from))
+        ["--listen", "127.0.0.1:1", "--topology-keypair", "t.json", "--domain", "a b"].map(String::from))
         .unwrap_err();
     assert!(e.starts_with("--domain: "), "{e}");
 }

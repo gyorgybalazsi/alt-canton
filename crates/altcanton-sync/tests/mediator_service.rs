@@ -46,9 +46,10 @@ fn one_party_view() -> View {
 fn test_config() -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
-        parties: Topology::from_pairs([(p("alice"), "p1".to_string())]),
+        parties: Topology::from_pairs([(p("alice"), "p1".to_string())]).into(),
         deadline_offset: 1_000,
         deadline_backstop_ms: 30_000,
+        topology_key: None,
     }
 }
 
@@ -607,9 +608,10 @@ fn two_party_config() -> MediatorConfig {
         parties: Topology::from_pairs([
             (p("alice"), "p1".to_string()),
             (p("bob"), "p2".to_string()),
-        ]),
+        ]).into(),
         deadline_offset: 1_000,
         deadline_backstop_ms: 30_000,
+        topology_key: None,
     }
 }
 

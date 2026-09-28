@@ -1,6 +1,10 @@
-//! CLI config for the synchronizer binary: `--listen <addr>` (spec §5) and
-//! `--party-map <alice=p1,...>`, plus §13's four settings for the mediator this
-//! process now also runs.
+//! CLI config for the synchronizer binary: `--listen <addr>` (spec §5), the
+//! domain's topology key, and §13's settings for the mediator this process also
+//! runs. **No party map** (piece 3): members and hostings reach this process as
+//! topology transactions on its own stream.
+//! `--topology-keypair <path>` is the gRPC path's topology key, a Solana keypair
+//! file. On the chain path the synchronizer's `--keypair` is the topology key
+//! (T6), so the flag is refused there.
 //! `<addr>` is a bare `host:port` (parsed as a `SocketAddr` by the binary).
 //! Note the asymmetry with the participant's `--synchronizer`, which is an
 //! `http://host:port` URI (a tonic client endpoint).
@@ -9,7 +13,8 @@
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
-use altcanton_model::{DomainId, Topology};
+use crate::topology::{SharedTopology, TopologyKey};
+use altcanton_model::DomainId;
 use std::path::PathBuf;
 
 /// §13's four settings, beside 3a's `--listen`.
@@ -21,7 +26,9 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub struct SyncConfig {
     pub listen: String,
-    pub parties: Topology,
+    /// The topology key's keypair file under `--ordering grpc`. `None` under
+    /// `--ordering solana`, where the chain `--keypair` is the topology key.
+    pub topology_keypair: Option<PathBuf>,
     pub deadline_offset: u64,
     pub deadline_backstop_ms: u64,
     pub mediator: String,
@@ -46,16 +53,21 @@ pub struct SyncConfig {
 #[derive(Debug)]
 pub struct MediatorConfig {
     pub mediator: String,
-    pub parties: Topology,
+    /// The domain's topology, which the mediator folds from its own stream and
+    /// judges every request against. Piece 3.
+    pub parties: SharedTopology,
     pub deadline_offset: u64,
     pub deadline_backstop_ms: u64,
+    /// The domain and its topology key. `None` folds nothing, and the mediator
+    /// keeps whatever `parties` was built with.
+    pub topology_key: Option<TopologyKey>,
 }
 
 impl SyncConfig {
     /// Parse args (excluding argv[0]). Returns a human-readable error string.
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
-        let mut party_pairs: Option<String> = None;
+        let mut topology_keypair: Option<PathBuf> = None;
         let mut deadline_offset = 20;
         let mut deadline_backstop_ms = 30_000;
         let mut mediator = "mediator".to_string();
@@ -67,7 +79,10 @@ impl SyncConfig {
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
-                "--party-map" => party_pairs = Some(it.next().ok_or("--party-map needs a value")?),
+                "--topology-keypair" => {
+                    topology_keypair =
+                        Some(PathBuf::from(it.next().ok_or("--topology-keypair needs a value")?));
+                }
                 "--deadline-offset" => {
                     let v = it.next().ok_or("--deadline-offset needs a value")?;
                     deadline_offset = v.parse().map_err(|_| format!("--deadline-offset: not a number: {v}"))?;
@@ -98,14 +113,6 @@ impl SyncConfig {
             }
         }
         let listen = listen.ok_or("--listen is required")?;
-        let spec = party_pairs.ok_or("--party-map is required")?;
-        let parties = Topology::parse(&spec).map_err(|e| format!("--party-map: {e}"))?;
-        // The mediator's name must equal no participant in the map. `hosts`
-        // looks a participant up by party and the mediator is neither, so the
-        // question is whether the map assigns it anything at all.
-        if !parties.parties_of(&mediator, 0).is_empty() {
-            return Err(format!("--mediator {mediator} collides with a participant name"));
-        }
         // A batch keys its broadcast leaf by the empty string, so the mediator may not take it.
         if mediator.is_empty() {
             return Err("--mediator must not be empty: a batch reserves the empty name for its broadcasts".into());
@@ -120,7 +127,13 @@ impl SyncConfig {
         //
         // This process runs the relay under `--ordering solana`, and the relay cannot sign a
         // receipt without its key or store a batch without a directory.
+        if ordering == Ordering::Grpc && topology_keypair.is_none() {
+            return Err("--topology-keypair is required: it signs every topology transaction this domain orders".into());
+        }
         if ordering == Ordering::Solana {
+            if topology_keypair.is_some() {
+                return Err("--topology-keypair is not supported with --ordering solana: the chain --keypair is the topology key".into());
+            }
             if relay_keypair.is_none() {
                 return Err("--ordering solana requires --relay-keypair: this process runs the relay".into());
             }
@@ -145,17 +158,20 @@ impl SyncConfig {
             }
         }
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, parties, deadline_offset, deadline_backstop_ms, mediator, ordering,
+        Ok(SyncConfig { listen, topology_keypair, deadline_offset, deadline_backstop_ms, mediator, ordering,
             chain, relay_keypair, batch_dir, domain })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.
-    pub fn mediator_config(&self) -> MediatorConfig {
+    /// `topology` is the state the mediator folds into, and `key` the topology
+    /// key's public half.
+    pub fn mediator_config(&self, topology: SharedTopology, key: [u8; 32]) -> MediatorConfig {
         MediatorConfig {
             mediator: self.mediator.clone(),
-            parties: self.parties.clone(),
+            parties: topology,
             deadline_offset: self.deadline_offset,
             deadline_backstop_ms: self.deadline_backstop_ms,
+            topology_key: Some(TopologyKey { domain: self.domain.clone(), key }),
         }
     }
 }

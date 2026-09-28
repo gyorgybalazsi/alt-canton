@@ -55,7 +55,6 @@ async fn main() -> Result<(), BoxError> {
     // `Debug` on a `Vec<String>` puts escaped Rust syntax into the JSON.
     tracing::info!(
         node = %cfg.id,
-        parties = %cfg.parties.join(","),
         domains = %cfg.domains.iter().map(|d| d.id.as_str()).collect::<Vec<_>>().join(","),
         "participant starting"
     );
@@ -87,7 +86,7 @@ async fn main() -> Result<(), BoxError> {
             // Subscribe first (live-only), so the node observes its own submission in the
             // ordered stream, then report what arrives.
             let stream = c
-                .subscribe(SubscribeRequest { subscriber: cfg.id.clone(), parties: domain.parties.clone() })
+                .subscribe(SubscribeRequest { subscriber: cfg.id.clone() })
                 .await?
                 .into_inner();
             report(cfg, &domain.id, stream, c).await
@@ -129,7 +128,7 @@ impl Orderer for AnyOrderer {
 /// One domain, prepared but not yet subscribed on the gRPC path.
 enum Opened {
     Chain { stream: Deliveries, orderer: AnyOrderer, wait: Duration },
-    Grpc { client: SequencerClient<Channel>, parties: Vec<String> },
+    Grpc { client: SequencerClient<Channel> },
 }
 
 /// Prepare one domain: a chain domain's reader starts, a gRPC domain's client connects.
@@ -158,7 +157,7 @@ async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig) -> Resu
         }
         None => {
             let synchronizer = domain.synchronizer.clone().expect("--ordering grpc requires --synchronizer");
-            Opened::Grpc { client: client::connect(synchronizer).await?, parties: domain.parties.clone() }
+            Opened::Grpc { client: client::connect(synchronizer).await? }
         }
     })
 }
@@ -187,6 +186,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // **The longest domain's bound.** It bounds how long a delivery with a cursor waits for
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
+    let mut genesis = Vec::new();
     let domains = std::mem::take(&mut cfg.domains);
     let mut opened = Vec::with_capacity(domains.len());
     for domain in &domains {
@@ -196,11 +196,11 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         let name = domain.id.clone();
         let (stream, orderer, wait): (Deliveries, AnyOrderer, Duration) = match opened {
             Opened::Chain { stream, orderer, wait } => (stream, orderer, wait),
-            Opened::Grpc { mut client, parties } => {
+            Opened::Grpc { mut client } => {
                 // Delivery is live-only. A submission sequenced before this participant
                 // subscribes never reaches it, and the request then waits for an outcome
                 // that cannot arrive. So register first, and bind the listener only after.
-                let stream = run::subscribe(&mut client, &cfg.id, &parties)
+                let stream = run::subscribe(&mut client, &cfg.id)
                     .await
                     .map_err(|e| -> BoxError { e })?;
                 // The gRPC stream carries no cursor, so no delivery ever reads this bound.
@@ -213,13 +213,15 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         submit_routes.insert(name.clone(), SubmitRoute {
             orderer: orderer.clone(),
             mediator: domain.mediator.clone(),
-            party_map: domain.party_map.clone(),
         });
-        routes.insert(name, Route { mediator: domain.mediator, orderer, party_map: domain.party_map });
+        // A chain domain needs a key on every member, because the reader attributes an
+        // order by it (the topology ledger design, section 4, check 6).
+        genesis.push((name.clone(), altcanton_model::Topology::genesis(domain.chain.is_some())));
+        routes.insert(name, Route { mediator: domain.mediator, orderer,
+            topology_key: domain.topology_key });
     }
 
-    let parties: Vec<altcanton_model::PartyId> =
-        cfg.parties.iter().cloned().map(altcanton_model::PartyId).collect();
+    let topologies = altcanton_participant::topology::Topologies::from_genesis(genesis);
 
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a
@@ -238,11 +240,11 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         streams,
         store,
         cfg.id.clone(),
-        parties,
         routes,
         cfg.components.clone(),
         outcomes,
         queue_wait,
+        topologies.clone(),
     ));
 
     let Some(listen) = cfg.listen.clone() else {
@@ -251,11 +253,11 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
 
     let svc = SubmissionService::new(
         cfg.id.clone(),
-        cfg.parties.clone(),
         submit_routes,
         submission_store,
         cfg.components.clone(),
         submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
+        topologies,
     );
     // Worded as a start, not a success: the bind that could still fail happens
     // inside the spawned `serve` below, after this reports.

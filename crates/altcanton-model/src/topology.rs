@@ -162,6 +162,21 @@ impl Topology {
         Topology { requires_keys, ..Topology::default() }
     }
 
+    /// A domain whose genesis admits `members`, from sequence 0. A chain
+    /// domain's synchronizer is one: its own key is the topology key, so its
+    /// mediator's member entry is implied rather than ordered (T6).
+    pub fn genesis_with_members(requires_keys: bool,
+        members: impl IntoIterator<Item = (String, Option<[u8; 32]>)>) -> Topology
+    {
+        let mut t = Topology::genesis(requires_keys);
+        for (id, key) in members {
+            t.history.insert(MappingKey::Member(id.clone()), vec![Entry { from: 0,
+                tx: TopologyTransaction { op: Op::Replace, serial: 1,
+                    mapping: Mapping::Member { id, key } } }]);
+        }
+        t
+    }
+
     /// A topology that holds `pairs` from sequence 0, with every participant
     /// they name admitted as a keyless member. The constructor tests and the
     /// Layer 1 path use, and the one every caller used before the ledger.
@@ -234,10 +249,15 @@ impl Topology {
             .collect()
     }
 
-    /// Whether no party has ever been hosted here. `--party-map` is optional,
-    /// and a node that serves submissions needs a real one.
+    /// Whether no party has ever been hosted here, as of any sequence.
     pub fn is_empty(&self) -> bool {
         !self.history.keys().any(|k| matches!(k, MappingKey::Hosting(_)))
+    }
+
+    /// The serial of the last transaction folded for `key`, active or removed.
+    /// The next one for that key must carry this plus one.
+    pub fn last_serial(&self, key: &MappingKey) -> Option<u32> {
+        self.history.get(key)?.last().map(|e| e.tx.serial)
     }
 
     /// The highest sequence folded, or `None` when only genesis is held.
@@ -254,7 +274,7 @@ impl Topology {
         self.check(seq, &tx)?;
         self.last = Some(seq);
         self.history.entry(tx.mapping.key()).or_default()
-            .push(Entry { from: seq + 1, tx });
+            .push(Entry { from: seq.saturating_add(1), tx });
         Ok(())
     }
 
