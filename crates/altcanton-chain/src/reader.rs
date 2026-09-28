@@ -66,8 +66,10 @@ pub enum ReadError {
     /// The relay signed a receipt for this root and did not serve it within the fetch timeout.
     #[error("the relay at {relay} did not serve sequence {sequence}, root {root}, within the fetch timeout: {last}")]
     Unserved { relay: String, sequence: u64, root: Hash, last: String },
-    /// `getSignaturesForAddress` no longer knows the signature this node stopped at. A validator
-    /// whose ledger was reset answers this way.
+    /// `getSignaturesForAddress` no longer knows the signature this node stopped at, and the
+    /// counter has moved away from where this node stopped. A validator whose ledger was reset
+    /// answers this way. A cursor pruned while nothing was ordered is not this error: the reader
+    /// reads on without it.
     #[error("the chain no longer holds transaction {signature}, where this node stopped reading; a validator reset causes this")]
     LedgerGone { signature: String },
     /// The chain could not be read within the fetch timeout.
@@ -278,6 +280,17 @@ impl Reader {
         counter_now(&self.rpc, &self.counter, &self.config).await
     }
 
+    /// **A cursor the ledger no longer holds is harmless while the counter still reads `next`.**
+    /// The cursor is the last entry this node listed, and the RPC can stop holding it: a
+    /// validator that limits its ledger (`solana-test-validator` keeps 10000 shreds by default)
+    /// prunes it, and on 2026-09-28 one also answered so within a second of the last order, for a
+    /// reason not established. Every order this node has not read is then at or above
+    /// `next`, and none exists yet. A counter below `next` is a ledger that was reset, and one
+    /// above it may have pruned an order this node never read: both still stop the reader.
+    async fn idle_and_pruned(&self, next: u64) -> Result<bool, ReadError> {
+        Ok(self.counter_now().await? == next)
+    }
+
     async fn run(self, mut next: u64, mut cursor: Option<Signature>, tx: mpsc::Sender<Result<Delivery, ReadError>>) {
         let id = self.config.id.clone();
         let mut unreadable_since: Option<Instant> = None;
@@ -285,6 +298,18 @@ impl Reader {
         loop {
             let outcome = match self.pass(cursor, next).await {
                 Ok(pass) => self.deliver(pass, &mut next, &mut cursor, &mut gap_since, &tx).await,
+                Err(Fault::Stop(ReadError::LedgerGone { signature })) => match self.idle_and_pruned(next).await {
+                    // Nothing was lost: the counter has not moved past what this node delivered.
+                    // Page from the newest entry again; the first order found fixes a new cursor.
+                    Ok(true) => {
+                        tracing::info!(node = %id, next, %signature,
+                            "the ledger pruned this reader's cursor while nothing was ordered; reading on without it");
+                        cursor = None;
+                        Ok(true)
+                    }
+                    Ok(false) => Err(Fault::Stop(ReadError::LedgerGone { signature })),
+                    Err(e) => Err(Fault::Stop(e)),
+                },
                 Err(fault) => Err(fault),
             };
             let stop = match outcome {
