@@ -382,6 +382,25 @@ async fn a_cursor_the_ledger_does_not_hold_stops_the_reader() {
     assert!(r2.next().await.is_none(), "a stop ends the stream");
 }
 
+/// **A cursor pruned while the chain was idle is not a reset.** A validator that limits its
+/// ledger prunes the last order a node read once nothing has been ordered for long enough; the
+/// counter still reads the node's `next`, so nothing was lost, and the reader reads on. Measured
+/// on the Mac on 2026-09-28: the Solana demo's three readers stopped together with `LedgerGone`
+/// about four minutes after its last order. A signature the ledger never held stands in for the
+/// pruned one here.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_cursor_pruned_while_nothing_was_ordered_is_read_past() {
+    let net = net().await;
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "before")]).await.unwrap(), 0);
+    let pruned = Signature::from([9; 64]);
+    let mut r2 = reading(&net, "p2", &net.p2, Start::After { next: 1, signature: pruned }).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "after")]).await.unwrap(), 1);
+    let d = delivery(&mut r2).await;
+    assert_eq!((d.message.sequence, payloads(&d)), (1, vec!["after".to_string()]));
+}
+
 /// What the RPC proxy changes. Each field is read on every call, so a test can change one while a
 /// reader runs.
 #[derive(Default)]
