@@ -114,3 +114,83 @@ fn a_leaf_with_a_short_salt_or_sibling_does_not_decode() {
     assert_eq!(relay::leaf_from_wire(leaf(vec![7; 31], vec![8; 32])).unwrap_err(), WireError::SaltLength(31));
     assert_eq!(relay::leaf_from_wire(leaf(vec![7; 32], vec![8; 33])).unwrap_err(), WireError::HashLength(33));
 }
+
+// ---- Piece 3: a member list read off the topology ----
+
+use altcanton_chain::relay::{MemberHistory, MemberView};
+use std::sync::{Arc, Mutex};
+
+/// p1 alone before sequence 3, p1 and p2 from it, folded as far as the test says.
+struct Staged(Arc<Mutex<Option<u64>>>, MemberKeys, MemberKeys);
+
+impl MemberHistory for Staged {
+    fn members_at(&self, seq: u64) -> MemberKeys { if seq < 3 { self.1.clone() } else { self.2.clone() } }
+    fn folded(&self) -> Option<u64> { *self.0.lock().unwrap() }
+}
+
+fn staged(folded: Option<u64>) -> (MemberView, Arc<Mutex<Option<u64>>>) {
+    let p1 = Keypair::new().pubkey();
+    let before = MemberKeys::new([("p1", p1)]).unwrap();
+    let after = MemberKeys::new([("p1", p1), ("p2", Keypair::new().pubkey())]).unwrap();
+    let folded = Arc::new(Mutex::new(folded));
+    (MemberView::new(Staged(folded.clone(), before, after)), folded)
+}
+
+/// **The state at `s` is final once `s - 1` is folded** (T2): a transaction ordered at `s - 1`
+/// takes effect at `s`, and nothing ordered at `s` does. The boundary is tested on both sides.
+#[test]
+fn the_state_at_a_sequence_is_ready_once_the_one_before_is_folded() {
+    let (view, _) = staged(Some(3));
+    assert!(view.ready(4), "3 is folded, so the state at 4 is final");
+    assert!(!view.ready(5), "4 is not folded, so the state at 5 may still move");
+    assert_eq!(view.members_at(4).map(|k| k.ids().count()), Some(2));
+    assert!(view.members_at(5).is_none());
+}
+
+/// Nothing folded yet: only the genesis state, at 0, is final.
+#[test]
+fn before_any_fold_only_the_genesis_state_is_ready() {
+    let (view, _) = staged(None);
+    assert!(view.ready(0));
+    assert!(!view.ready(1));
+    assert_eq!(view.head().0, 0);
+}
+
+/// **A submitter builds over the freshest final state** (T8), the one after the last folded.
+#[test]
+fn the_head_is_the_sequence_after_the_last_folded() {
+    let (view, _) = staged(Some(2));
+    let (seq, keys) = view.head();
+    assert_eq!(seq, 3);
+    assert_eq!(keys.ids().collect::<Vec<_>>(), vec!["p1", "p2"], "the state at 3 holds p2");
+}
+
+/// A fixed list reads the same members everywhere, and its head is 0.
+#[test]
+fn a_fixed_list_is_ready_everywhere_and_heads_at_zero() {
+    let keys = MemberKeys::new([("p1", Keypair::new().pubkey())]).unwrap();
+    let view = MemberView::fixed(keys.clone());
+    assert!(view.ready(u64::MAX));
+    assert_eq!(view.head(), (0, keys));
+}
+
+/// `wait` returns once the fold catches up, and names the last folded sequence when it does not.
+#[tokio::test]
+async fn waiting_for_a_state_ends_when_the_fold_reaches_it_or_times_out() {
+    let (view, folded) = staged(Some(1));
+    let err = view.wait(5, std::time::Duration::from_millis(50)).await.unwrap_err();
+    assert!(err.contains("through sequence 4") && err.contains("Some(1)"), "{err}");
+    let waiting = tokio::spawn({
+        let view = view.clone();
+        async move { view.wait(5, std::time::Duration::from_secs(5)).await }
+    });
+    *folded.lock().unwrap() = Some(4);
+    assert_eq!(waiting.await.unwrap().unwrap().ids().count(), 2);
+}
+
+/// **A keyless member is left out of the chain's list**: it cannot sign an order.
+#[test]
+fn a_keyless_member_is_no_chain_member() {
+    let keys = MemberKeys::keyed([("p1".to_string(), Some([1; 32])), ("p2".to_string(), None)]);
+    assert_eq!(keys.ids().collect::<Vec<_>>(), vec!["p1"]);
+}

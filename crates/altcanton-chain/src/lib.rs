@@ -69,6 +69,10 @@ pub enum OrderError {
     /// The envelopes name a recipient the member-key map does not, so no batch commits to them.
     #[error("the envelopes do not form a batch: {0}")]
     Batch(BatchError),
+    /// This node is not a member, with this keypair's key, at the topology it builds a batch
+    /// over (piece 3). Nothing was ordered.
+    #[error("this node cannot order: {0}")]
+    NotAMember(String),
     /// The relay's `Store` call failed. Nothing was ordered.
     #[error("the relay's store call failed: {0}")]
     Relay(tonic::Status),

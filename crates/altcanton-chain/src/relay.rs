@@ -92,6 +92,98 @@ impl MemberKeys {
     }
 }
 
+impl MemberKeys {
+    /// No member at all: the list before genesis, and what a node that knows none reads.
+    pub fn empty() -> MemberKeys { MemberKeys { by_id: BTreeMap::new() } }
+
+    /// Every id, in order.
+    pub fn ids(&self) -> impl Iterator<Item = &str> { self.by_id.keys().map(String::as_str) }
+
+    /// The keyed members of a topology state, as `Topology::members` lists them. A member with no
+    /// key cannot sign an order, so it is left out; a chain domain's fold refuses one anyway (T3).
+    ///
+    /// **It cannot fail on a state the fold built**, which refuses a key two active members share.
+    pub fn keyed(members: impl IntoIterator<Item = (String, Option<[u8; 32]>)>) -> MemberKeys {
+        MemberKeys::new(members.into_iter().filter_map(|(id, key)| Some((id, Address::from(key?)))))
+            .expect("the fold keeps member keys distinct")
+    }
+}
+
+/// Where a chain node's member lists come from (piece 3). The topology ledger's owner implements
+/// it: the participant's apply worker and the synchronizer's mediator each fold their own stream.
+///
+/// **Its answers are only good once folded far enough.** `members_at(seq)` is the state at
+/// `seq`, which holds every topology transaction ordered before `seq` (T2), so it is final once
+/// `folded()` has reached `seq - 1`. [`MemberView::wait`] is what waits for that.
+pub trait MemberHistory: Send + Sync + 'static {
+    /// The members as of `seq`.
+    fn members_at(&self, seq: u64) -> MemberKeys;
+    /// The last sequence this history has folded, if any.
+    fn folded(&self) -> Option<u64>;
+}
+
+/// A fixed list: every sequence reads the same members, and every sequence is folded. A test, and
+/// a tool that orders nothing but its own batches, use it.
+struct Fixed(MemberKeys);
+
+impl MemberHistory for Fixed {
+    fn members_at(&self, _: u64) -> MemberKeys { self.0.clone() }
+    fn folded(&self) -> Option<u64> { Some(u64::MAX) }
+}
+
+/// A shared handle on a [`MemberHistory`], which the reader, the submitter and the relay each
+/// hold.
+#[derive(Clone)]
+pub struct MemberView(std::sync::Arc<dyn MemberHistory>);
+
+impl std::fmt::Debug for MemberView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemberView").field("folded", &self.0.folded()).finish()
+    }
+}
+
+impl MemberView {
+    pub fn new(history: impl MemberHistory) -> MemberView { MemberView(std::sync::Arc::new(history)) }
+
+    /// A list that never changes, read at topology sequence 0.
+    pub fn fixed(keys: MemberKeys) -> MemberView { MemberView::new(Fixed(keys)) }
+
+    /// Whether the state at `seq` is final: every sequence before it is folded.
+    pub fn ready(&self, seq: u64) -> bool {
+        seq == 0 || self.0.folded().is_some_and(|f| f >= seq - 1)
+    }
+
+    /// The members as of `seq`, or `None` while a sequence before it is still unfolded.
+    pub fn members_at(&self, seq: u64) -> Option<MemberKeys> {
+        self.ready(seq).then(|| self.0.members_at(seq))
+    }
+
+    /// The members as of `seq`, once the history has folded far enough, waiting at most `wait`.
+    /// The error names the last sequence folded.
+    pub async fn wait(&self, seq: u64, wait: std::time::Duration) -> Result<MemberKeys, String> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(keys) = self.members_at(seq) { return Ok(keys); }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("the topology has not folded through sequence {} within {wait:?}; \
+                    the last it folded is {:?}", seq.saturating_sub(1), self.0.folded()));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The freshest sequence a submitter can build a batch over, and its members (T8). It is the
+    /// sequence after the last folded one, whose state is already final, and it is at most the
+    /// batch's own sequence, which the chain assigns after it. A fixed list answers 0.
+    pub fn head(&self) -> (u64, MemberKeys) {
+        let seq = match self.0.folded() {
+            Some(u64::MAX) | None => 0,
+            Some(f) => f + 1,
+        };
+        (seq, self.0.members_at(seq))
+    }
+}
+
 /// A wire value that does not decode into the batch commitment's types.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WireError {

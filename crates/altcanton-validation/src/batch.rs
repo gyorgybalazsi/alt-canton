@@ -19,7 +19,7 @@
 //! member receives, and it says nothing about any other member's envelopes.
 
 use crate::hash::{hash_with, Hash, BATCH_DS, BATCH_LEAF_DS, BATCH_NODE_DS};
-use altcanton_model::canon::{put_bytes, put_str, put_u32};
+use altcanton_model::canon::{put_bytes, put_str, put_u32, put_u64};
 
 /// The broadcast leaf's key. An envelope with no recipients is a broadcast, as `SequencedMessage`
 /// already defines it, and every broadcast envelope sits in this leaf.
@@ -78,9 +78,15 @@ pub enum ProofError {
 
 /// The configured members, sorted, with the broadcast key first. The root commits to the whole
 /// list, so a node holding any other list fails every delivery rather than accepting one.
+///
+/// **The root also commits to the topology sequence the list was read at** (piece 3, T8). A batch
+/// is built before the chain assigns its sequence, so its member list is the one of an earlier
+/// state, and every verifier needs to know which. `new` reads at 0, which is also what every
+/// fixed list reads at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Members {
     leaves: Vec<String>,
+    topology_seq: u64,
 }
 
 impl Members {
@@ -93,8 +99,16 @@ impl Members {
         if sorted.first().is_some_and(|m| m == BROADCAST) { return Err(BatchError::EmptyMember); }
         let mut leaves = vec![BROADCAST.to_string()];
         leaves.extend(sorted);
-        Ok(Members { leaves })
+        Ok(Members { leaves, topology_seq: 0 })
     }
+
+    /// The same list, read at topology sequence `seq`.
+    pub fn at(mut self, seq: u64) -> Members {
+        self.topology_seq = seq;
+        self
+    }
+
+    pub fn topology_seq(&self) -> u64 { self.topology_seq }
 
     /// The number of leaves: every member, plus the broadcast leaf.
     pub fn leaf_count(&self) -> usize { self.leaves.len() }
@@ -303,6 +317,7 @@ fn root_hash(members: &Members, tree: Hash) -> Hash {
     // key list the verifier supplies already fixes it.
     put_u32(&mut out, members.leaves.len() as u32);
     for key in &members.leaves { put_str(&mut out, key); }
+    put_u64(&mut out, members.topology_seq);
     put_bytes(&mut out, &tree.0);
     hash_with(BATCH_DS, &out)
 }
@@ -375,6 +390,17 @@ mod tests {
         let m = members();
         let b = batch_of(&m, &[(s(&["p1", "p1"]), b"x".to_vec())]);
         assert_eq!(before(&verify(&b.root(), &m, "p1", &proof(&b, "p1")).unwrap()), vec![0]);
+    }
+
+    /// T8: the root commits to the topology sequence its list was read at, so a verifier that
+    /// reads the same list at another sequence fails, rather than proving a delivery.
+    #[test]
+    fn the_root_commits_to_the_topology_sequence_of_its_member_list() {
+        let at_7 = members().at(7);
+        let b = batch_of(&at_7, &fixture());
+        assert_eq!(verify(&b.root(), &at_7, "p1", &proof(&b, "p1")).map(|d| d.len()), Ok(2));
+        assert_eq!(verify(&b.root(), &members().at(8), "p1", &proof(&b, "p1")), Err(ProofError::RootMismatch));
+        assert_eq!(verify(&b.root(), &members(), "p1", &proof(&b, "p1")), Err(ProofError::RootMismatch));
     }
 
     #[test]

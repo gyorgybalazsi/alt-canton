@@ -1,10 +1,11 @@
-use altcanton_chain::reader::{self, Start};
+use altcanton_chain::reader;
 use altcanton_chain::solana::SolanaOrderer;
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_participant::client;
 use altcanton_participant::config::{DomainConfig, ParticipantConfig};
 use altcanton_participant::run::{self, Route};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::topology::Topologies;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_store::Neo4jStore;
@@ -75,11 +76,7 @@ async fn main() -> Result<(), BoxError> {
     // The 3a transport path. `ParticipantConfig::parse` refuses a second domain without a store.
     let domain = cfg.domains.pop().expect("parse gives at least one domain");
     match domain.chain {
-        Some(chain) => {
-            let orderer = chain.orderer(&cfg.id)?;
-            let stream = reader::read(chain.reader(&cfg.id, domain.id.as_str()), Start::Live).await?;
-            report(cfg, &domain.id, stream, orderer).await
-        }
+        Some(_) => unreachable!("ParticipantConfig::parse refuses --ordering solana without --store-uri"),
         None => {
             let synchronizer = domain.synchronizer.expect("--ordering grpc requires --synchronizer");
             let mut c = client::connect(synchronizer).await?;
@@ -140,15 +137,18 @@ enum Opened {
 /// **A gRPC domain is not subscribed here.** Its sequencer drops a subscriber whose channel
 /// fills (§7), and nothing drains it until the apply loop starts, so `serve` subscribes every
 /// gRPC domain only after every domain is prepared. A chain reader waits for its reader instead.
-async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig) -> Result<Opened, BoxError> {
+async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topologies: &Topologies)
+    -> Result<Opened, BoxError>
+{
     let name = &domain.id;
     Ok(match &domain.chain {
         Some(chain) => {
-            let orderer = chain.orderer(id)?;
+            let members = topologies.members(name);
+            let orderer = chain.orderer(id, &members)?;
             let start = reader::start_from(
                 store.applied_seq(name).await?, store.last_signature(name).await?.as_deref())?;
             tracing::info!(node = %id, domain = %name, start = ?start, "reading the chain");
-            let stream = reader::read(chain.reader(id, name.as_str()), start).await?;
+            let stream = reader::read(chain.reader(id, name.as_str(), &members), start).await?;
             Opened::Chain {
                 stream: Box::pin(stream.map(|item| item.map_err(SendError::from))),
                 orderer: AnyOrderer::Chain(orderer),
@@ -186,11 +186,22 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // **The longest domain's bound.** It bounds how long a delivery with a cursor waits for
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
-    let mut genesis = Vec::new();
     let domains = std::mem::take(&mut cfg.domains);
+    // Each domain's genesis. A chain domain needs a key on every member, because the reader
+    // attributes an order by it (the topology ledger design, section 4, check 6), and its genesis
+    // admits the mediator under the topology key, which is what the synchronizer signs its
+    // topology orders with (T6). Built before the readers start, which read their members here.
+    let topologies = Topologies::from_genesis(domains.iter().map(|d| {
+        let genesis = match (&d.chain, d.topology_key) {
+            (Some(_), key) => altcanton_model::Topology::genesis_with_members(true,
+                [(d.mediator.clone(), key)]),
+            (None, _) => altcanton_model::Topology::genesis(false),
+        };
+        (d.id.clone(), genesis)
+    }));
     let mut opened = Vec::with_capacity(domains.len());
     for domain in &domains {
-        opened.push(open(&cfg.id, &store, domain).await?);
+        opened.push(open(&cfg.id, &store, domain, &topologies).await?);
     }
     for (domain, opened) in domains.into_iter().zip(opened) {
         let name = domain.id.clone();
@@ -214,14 +225,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             orderer: orderer.clone(),
             mediator: domain.mediator.clone(),
         });
-        // A chain domain needs a key on every member, because the reader attributes an
-        // order by it (the topology ledger design, section 4, check 6).
-        genesis.push((name.clone(), altcanton_model::Topology::genesis(domain.chain.is_some())));
         routes.insert(name, Route { mediator: domain.mediator, orderer,
             topology_key: domain.topology_key });
     }
-
-    let topologies = altcanton_participant::topology::Topologies::from_genesis(genesis);
 
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a

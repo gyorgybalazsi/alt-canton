@@ -73,7 +73,7 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 /// **A hosting takes effect from the sequence after its own (T2), a refused transaction moves
 /// nothing and is stored nowhere (T11), and a restarted node rebuilds the rest (T10).**
 ///
-/// Five deliveries. Two are accepted: p1 as a member at 0, and alice on p1 at 1. Three are
+/// Five topology deliveries, then one with nothing in it. Two are accepted: p1 as a member at 0, and alice on p1 at 1. Three are
 /// refused, each by a different rule: bob's hosting is signed by another key, carol's is
 /// addressed rather than broadcast, and removing p1 would orphan alice.
 #[tokio::test(flavor = "multi_thread")]
@@ -95,18 +95,30 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     ] {
         feed.send(d).await.unwrap();
     }
+    // And one delivery with no topology in it, which still moves `seen` below.
+    for d in [Ok(Delivery { message: SequencedMessage { sequence: 5, sender: "synchronizer".into(),
+        envelopes: vec![], domain: "default".into() }, cursor: None })]
+    {
+        feed.send(d).await.unwrap();
+    }
     let reader = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
     for _ in 0..600 {
-        if reader.applied_seq(&dom()).await.unwrap() >= 4 { break; }
+        if reader.applied_seq(&dom()).await.unwrap() >= 5 { break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 4, "every refusal still moves the watermark");
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 5, "every refusal still moves the watermark");
 
     assert_eq!(topologies.hosts(&dom(), &alice(), 1), None, "ordered at 1, so not yet at 1");
     assert_eq!(topologies.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
     assert_eq!(topologies.hosts(&dom(), &PartyId("bob".into()), LATEST), None, "another key signed it");
     assert_eq!(topologies.hosts(&dom(), &PartyId("carol".into()), LATEST), None, "it was not broadcast");
     assert!(topologies.read()[&dom()].members(LATEST).contains_key("p1"), "p1 hosts alice, so it stays");
+
+    // Piece 3's chain half waits on this: every delivery moves it, topology or not, refused or
+    // not, so the state at 6 is final and the state at 7 is not yet.
+    assert_eq!(topologies.seen(&dom()), Some(5));
+    let members = topologies.members(&dom());
+    assert!(members.ready(6) && !members.ready(7));
 
     let stored = stored_topology(&reader, &dom()).await.unwrap();
     assert_eq!(stored.len(), 2, "only the two accepted transactions are stored: {stored:?}");
@@ -119,4 +131,6 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
         || restarted.hosts(&dom(), &alice(), LATEST).is_some()).await;
     assert_eq!(restarted.hosts(&dom(), &alice(), 1), None, "the rebuild keeps the sequence it took effect");
     assert_eq!(restarted.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
+    // The rebuild resumes the watermark, so a resumed reader waits for nothing.
+    wait_until("the restarted node resumes its watermark", || restarted.seen(&dom()) == Some(5)).await;
 }

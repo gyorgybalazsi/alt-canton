@@ -13,6 +13,7 @@ use crate::fieldmap::{canonical_bytes, FieldMap};
 use crate::{CodeRef, PartyId, Seed};
 
 pub fn put_u32(out: &mut Vec<u8>, n: u32) { out.extend_from_slice(&n.to_be_bytes()); }
+pub fn put_u64(out: &mut Vec<u8>, n: u64) { out.extend_from_slice(&n.to_be_bytes()); }
 
 /// Length-prefixed, so the boundary between two adjacent fields is committed to.
 pub fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {

@@ -4,7 +4,7 @@
 //! history like any other, and each check is what keeps one shape of it from forging a sequence.
 
 use altcanton_chain::reader::{self, parse_order, start_from, Ordered, ReadError, ReaderConfig, Start};
-use altcanton_chain::relay::MemberKeys;
+use altcanton_chain::relay::{MemberKeys, MemberView};
 use altcanton_chain::solana::{self, counter_address};
 use altcanton_chain::Delivery;
 use altcanton_validation::Hash;
@@ -137,23 +137,9 @@ fn a_sequenced_message_becomes_a_delivery_with_no_cursor() {
 const NOWHERE: &str = "http://127.0.0.1:9";
 
 fn config(id: &str, keypair: Keypair, keys: MemberKeys, relay_uri: &str) -> ReaderConfig {
-    ReaderConfig { id: id.into(), keypair, relay_key: Address::new_unique(), members: keys,
+    ReaderConfig { id: id.into(), keypair, relay_key: Address::new_unique(), members: MemberView::fixed(keys),
         relay_uri: relay_uri.into(), rpc_url: NOWHERE.into(), poll_interval: Duration::from_millis(50),
         fetch_timeout: Duration::from_millis(300), domain: "default".into() }
-}
-
-#[tokio::test]
-async fn a_reader_whose_id_the_map_does_not_name_is_refused() {
-    let keys = MemberKeys::new([("p2", Keypair::new().pubkey())]).unwrap();
-    let err = reader::read(config("p1", Keypair::new(), keys, NOWHERE), Start::Live).await.err().unwrap();
-    assert!(matches!(&err, ReadError::Config(m) if m.contains("does not name p1")), "{err}");
-}
-
-#[tokio::test]
-async fn a_reader_whose_keypair_is_not_its_ids_key_is_refused() {
-    let keys = MemberKeys::new([("p1", Keypair::new().pubkey())]).unwrap();
-    let err = reader::read(config("p1", Keypair::new(), keys, NOWHERE), Start::Live).await.err().unwrap();
-    assert!(matches!(&err, ReadError::Config(m) if m.contains("not this keypair's")), "{err}");
 }
 
 #[tokio::test]
@@ -317,8 +303,8 @@ async fn a_missing_counter_warns_once_and_names_the_address_it_derived() {
 /// **Where a store's watermark says the reader begins.** `on_chain` in the participant binary
 /// reads it, and no test runs a binary, so the decision lives here where one can.
 #[test]
-fn a_fresh_store_starts_live() {
-    assert_eq!(start_from(-1, None).unwrap(), Start::Live);
+fn a_fresh_store_starts_at_genesis() {
+    assert_eq!(start_from(-1, None).unwrap(), Start::Genesis);
 }
 
 #[test]

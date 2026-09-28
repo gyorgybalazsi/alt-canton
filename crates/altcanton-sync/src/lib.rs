@@ -32,15 +32,35 @@ pub use topology::{SharedTopology, TopologyAdminService, TopologyKey};
 ///
 /// **A function rather than a block inside `main`**, because nothing in this repository runs a
 /// binary, and an invariant no test can reach is an invariant held up by reading alone.
-pub async fn pump<S, E>(mut stream: S, tx: mpsc::Sender<SequencedMessage>) -> Result<(), E>
+pub async fn pump<S, E>(mut stream: S, tx: mpsc::Sender<SequencedMessage>, catch_up: Option<CatchUp>)
+    -> Result<(), E>
 where
     S: Stream<Item = Result<altcanton_chain::Delivery, E>> + Unpin,
 {
     while let Some(item) = stream.next().await {
+        let message = item?.message;
+        // T9: history before the live head is folded for its topology, and never settled.
+        if let Some(c) = &catch_up
+            && message.sequence < c.below
+        {
+            c.topology.fold_message(&c.node, Some(&c.key), &message);
+            continue;
+        }
         // The mediator stopped; its own error is the one that matters, so this ends quietly.
-        if tx.send(item?.message).await.is_err() {
+        if tx.send(message).await.is_err() {
             return Ok(());
         }
     }
     Ok(())
+}
+
+/// **What a synchronizer reading the chain from 0 does with the history before it started**
+/// (piece 3, T9). Every sequence below `below` is folded into `topology` and never reaches the
+/// mediator: those requests were settled, or timed out, before this process ran, and a verdict
+/// ordered for one now would reach nobody waiting on it.
+pub struct CatchUp {
+    pub below: u64,
+    pub topology: SharedTopology,
+    pub key: TopologyKey,
+    pub node: String,
 }

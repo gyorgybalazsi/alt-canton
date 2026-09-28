@@ -20,23 +20,46 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub const LATEST: u64 = u64::MAX;
 
 /// A `std` lock, never held across an `.await`.
+///
+/// **`seen` is each domain's last sequence the worker has read**, folded or not. A chain reader
+/// waits on it before it attributes an order (piece 3, T8), because the state at `s` is final
+/// once every sequence before `s` has been read.
 #[derive(Clone, Debug, Default)]
-pub struct Topologies(Arc<RwLock<BTreeMap<DomainId, Topology>>>);
+pub struct Topologies {
+    states: Arc<RwLock<BTreeMap<DomainId, Topology>>>,
+    seen: Arc<RwLock<BTreeMap<DomainId, u64>>>,
+}
 
 impl Topologies {
     /// Each domain's genesis. The apply loop folds the store's history on top
     /// of it before it reads a delivery, so a restarted node starts where it
     /// stopped. A domain named nowhere here starts from an empty genesis.
     pub fn from_genesis(domains: impl IntoIterator<Item = (DomainId, Topology)>) -> Topologies {
-        Topologies(Arc::new(RwLock::new(domains.into_iter().collect())))
+        Topologies { states: Arc::new(RwLock::new(domains.into_iter().collect())), seen: Arc::default() }
     }
 
     pub fn read(&self) -> RwLockReadGuard<'_, BTreeMap<DomainId, Topology>> {
-        self.0.read().unwrap_or_else(|e| e.into_inner())
+        self.states.read().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn write(&self) -> RwLockWriteGuard<'_, BTreeMap<DomainId, Topology>> {
-        self.0.write().unwrap_or_else(|e| e.into_inner())
+        self.states.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record that the worker has read `seq` on `domain`. Called once per delivery, after its
+    /// topology is folded, and once after a rebuild with the store's watermark.
+    pub(crate) fn mark_seen(&self, domain: &DomainId, seq: u64) {
+        self.seen.write().unwrap_or_else(|e| e.into_inner()).insert(domain.clone(), seq);
+    }
+
+    /// The last sequence the worker has read on `domain`.
+    pub fn seen(&self, domain: &DomainId) -> Option<u64> {
+        self.seen.read().unwrap_or_else(|e| e.into_inner()).get(domain).copied()
+    }
+
+    /// `domain`'s member lists, for its chain reader and submitter.
+    pub fn members(&self, domain: &DomainId) -> altcanton_chain::relay::MemberView {
+        altcanton_chain::relay::MemberView::new(DomainMembers { all: self.clone(), domain: domain.clone() })
     }
 
     /// The participant hosting `party` on `domain`, as of `seq`.
@@ -59,4 +82,18 @@ impl Topologies {
     pub fn snapshot(&self, domain: &DomainId) -> Topology {
         self.read().get(domain).cloned().unwrap_or_default()
     }
+}
+
+/// One domain's member history, read off [`Topologies`].
+struct DomainMembers {
+    all: Topologies,
+    domain: DomainId,
+}
+
+impl altcanton_chain::relay::MemberHistory for DomainMembers {
+    fn members_at(&self, seq: u64) -> altcanton_chain::relay::MemberKeys {
+        altcanton_chain::relay::MemberKeys::keyed(
+            self.all.read().get(&self.domain).map(|t| t.members(seq)).unwrap_or_default())
+    }
+    fn folded(&self) -> Option<u64> { self.all.seen(&self.domain) }
 }

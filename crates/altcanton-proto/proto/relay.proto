@@ -20,11 +20,15 @@ message StoreRequest {
   repeated altcanton.sequencer.Envelope envelopes = 2;
   repeated bytes salts = 3;
   bytes signature = 4;
+  // Piece 3, T8: the topology sequence the batch's member list was read at. The root binds it.
+  uint64 topology_seq = 5;
 }
 message StoreResponse { bytes root = 1; bytes receipt = 2; }
 
 // `signature` is the member's over "altcanton-relay-fetch-v1" ‖ root ‖ member.
 message FetchRequest { bytes root = 1; string member = 2; bytes signature = 3; }
-message FetchResponse { Leaf own = 1; Leaf broadcast = 2; }
+// `own` is absent for a node that is not a member at `topology_seq`, which receives the
+// broadcast leaf alone. `topology_seq` is the relay's claim; the root it is checked against binds it.
+message FetchResponse { Leaf own = 1; Leaf broadcast = 2; uint64 topology_seq = 3; }
 message Leaf { bytes salt = 1; repeated Delivered envelopes = 2; repeated bytes siblings = 3; }
 message Delivered { uint32 broadcasts_before = 1; repeated string recipients = 2; bytes payload = 3; }

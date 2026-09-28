@@ -17,7 +17,7 @@ async fn a_full_inbox_holds_the_pump_rather_than_losing_a_sequence() {
     let (tx, mut inbox) = mpsc::channel::<SequencedMessage>(2);
     let deliveries: Vec<Result<Delivery, ReadError>> =
         (0..5).map(|sequence| Ok(delivery(sequence))).collect();
-    let mut pumping = tokio::spawn(pump(tokio_stream::iter(deliveries), tx));
+    let mut pumping = tokio::spawn(pump(tokio_stream::iter(deliveries), tx, None));
 
     // The inbox holds two. The pump must still be running, because three have nowhere to go.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -38,7 +38,7 @@ async fn a_read_error_ends_the_pump_and_is_returned() {
     let (tx, _inbox) = mpsc::channel::<SequencedMessage>(8);
     let deliveries: Vec<Result<Delivery, ReadError>> =
         vec![Ok(delivery(0)), Err(ReadError::Unreadable { last: "no rpc".into() })];
-    let e = pump(tokio_stream::iter(deliveries), tx).await.unwrap_err();
+    let e = pump(tokio_stream::iter(deliveries), tx, None).await.unwrap_err();
     assert!(matches!(e, ReadError::Unreadable { .. }), "{e}");
 }
 
@@ -48,4 +48,43 @@ fn delivery(sequence: u64) -> Delivery {
             domain: "default".into() },
         cursor: Some(format!("sig{sequence}")),
     }
+}
+
+/// **T9: history below the live head is folded, never settled.** A synchronizer reading the chain
+/// from 0 folds every topology transaction before its start into its state, and the mediator
+/// receives only what was ordered from the live head on.
+#[tokio::test]
+async fn history_below_the_live_head_is_folded_and_never_reaches_the_mediator() {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    use altcanton_model::{DomainId, Topology};
+    use altcanton_proto::topology::encode_topology_transaction_bytes;
+    use altcanton_proto::Envelope;
+    use altcanton_sync::{CatchUp, SharedTopology, TopologyKey};
+    use altcanton_validation::topology::{signing_hash, SignedTopologyTransaction};
+    use solana_signer::Signer;
+
+    let signer = solana_keypair::Keypair::new();
+    let member = |seq: u64, id: &str| {
+        let tx = TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Member { id: id.into(), key: Some([seq as u8 + 1; 32]) } };
+        let signature = signer.sign_message(&signing_hash(&DomainId::default_domain(), &tx).0).into();
+        let mut d = delivery(seq);
+        d.message.envelopes = vec![Envelope::broadcast(encode_topology_transaction_bytes(
+            &SignedTopologyTransaction { tx, signature }))];
+        Ok(d)
+    };
+    let topology = SharedTopology::new(Topology::genesis(true));
+    let catch_up = CatchUp { below: 2, topology: topology.clone(), node: "synchronizer".into(),
+        key: TopologyKey { domain: DomainId::default_domain(), key: signer.pubkey().to_bytes() } };
+    let deliveries: Vec<Result<Delivery, ReadError>> =
+        vec![member(0, "p1"), member(1, "p2"), Ok(delivery(2)), Ok(delivery(3))];
+    let (tx, mut inbox) = mpsc::channel::<SequencedMessage>(8);
+    pump(tokio_stream::iter(deliveries), tx, Some(catch_up)).await.unwrap();
+
+    let mut forwarded = Vec::new();
+    while let Ok(m) = inbox.try_recv() { forwarded.push(m.sequence); }
+    assert_eq!(forwarded, vec![2, 3], "only the live sequences reach the mediator");
+    let state = topology.read();
+    assert_eq!(state.seen, Some(1), "the pump read both sequences below the head");
+    assert_eq!(state.topology.members(2).keys().cloned().collect::<Vec<_>>(), vec!["p1", "p2"]);
 }

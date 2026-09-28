@@ -80,6 +80,15 @@ impl SharedTopology {
     }
 }
 
+/// The chain's member lists, read off this synchronizer's topology (piece 3). The relay and the
+/// mediator's reader and submitter each hold one.
+impl altcanton_chain::relay::MemberHistory for SharedTopology {
+    fn members_at(&self, seq: u64) -> altcanton_chain::relay::MemberKeys {
+        altcanton_chain::relay::MemberKeys::keyed(self.read().topology.members(seq))
+    }
+    fn folded(&self) -> Option<u64> { self.read().seen }
+}
+
 impl From<Topology> for SharedTopology {
     fn from(t: Topology) -> SharedTopology { SharedTopology::new(t) }
 }
