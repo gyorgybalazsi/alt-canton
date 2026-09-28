@@ -384,10 +384,10 @@ async fn a_cursor_the_ledger_does_not_hold_stops_the_reader() {
 
 /// **A cursor pruned while the chain was idle is not a reset.** A validator that limits its
 /// ledger prunes the last order a node read once nothing has been ordered for long enough; the
-/// counter still reads the node's `next`, so nothing was lost, and the reader reads on. Measured
-/// on the Mac on 2026-09-28: the Solana demo's three readers stopped together with `LedgerGone`
-/// about four minutes after its last order. A signature the ledger never held stands in for the
-/// pruned one here.
+/// counter still reads the node's `next`, so nothing was lost, and the reader reads on. Seen on
+/// the Mac on 2026-09-28: the Solana demo's three readers stopped together with `LedgerGone`
+/// about four minutes after its last order, on a validator that was not reset. A signature the
+/// ledger never held stands in for the forgotten one here.
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_cursor_pruned_while_nothing_was_ordered_is_read_past() {

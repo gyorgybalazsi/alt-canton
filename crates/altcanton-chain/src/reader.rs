@@ -281,9 +281,10 @@ impl Reader {
     }
 
     /// **A cursor the ledger no longer holds is harmless while the counter still reads `next`.**
-    /// The cursor is the last order this node delivered, and a validator that limits its ledger
-    /// (`solana-test-validator` keeps a bounded number of shreds by default) prunes it once the
-    /// chain has been idle long enough. Every order this node has not read is then at or above
+    /// The cursor is the last entry this node listed, and the RPC can stop holding it: a
+    /// validator that limits its ledger (`solana-test-validator` keeps 10000 shreds by default)
+    /// prunes it, and on 2026-09-28 one also answered so within a second of the last order, for a
+    /// reason not established. Every order this node has not read is then at or above
     /// `next`, and none exists yet. A counter below `next` is a ledger that was reset, and one
     /// above it may have pruned an order this node never read: both still stop the reader.
     async fn idle_and_pruned(&self, next: u64) -> Result<bool, ReadError> {
