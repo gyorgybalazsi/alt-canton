@@ -7,7 +7,7 @@
 use altcanton_chain::testing as common;
 
 use altcanton_chain::reader::{self, ReadError, ReaderConfig, Start};
-use altcanton_chain::relay::{self, MemberKeys};
+use altcanton_chain::relay::{self, MemberKeys, MemberView};
 use altcanton_chain::solana::{self, counter_address, SolanaOrderer, Timing};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
@@ -71,7 +71,7 @@ async fn net_with(initialized: bool) -> Net {
     let keys = MemberKeys::new([("p1", p1.pubkey()), ("p2", p2.pubkey())]).unwrap();
     let dir = std::env::temp_dir().join(format!("altcanton-relay-{}", relay.pubkey()));
     std::fs::create_dir(&dir).unwrap();
-    let relay_url = serve(RelayService::new(relay.clone(), keys.clone(), dir.clone())).await;
+    let relay_url = serve(RelayService::new(relay.clone(), MemberView::fixed(keys.clone()), dir.clone())).await;
     Net { relay, p1, p2, keys, relay_url, dir }
 }
 
@@ -81,14 +81,14 @@ const POLL: Duration = Duration::from_millis(50);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn orderer(net: &Net, id: &str, key: &Keypair) -> SolanaOrderer {
-    SolanaOrderer::new(id.to_string(), key.insecure_clone(), net.relay.pubkey(), net.keys.clone(),
+    SolanaOrderer::new(id.to_string(), key.insecure_clone(), net.relay.pubkey(), MemberView::fixed(net.keys.clone()),
         RelayClient::connect(net.relay_url.clone()).await.unwrap(),
         solana_client::nonblocking::rpc_client::RpcClient::new(validator().await.rpc_url.clone()), TIMING).unwrap()
 }
 
 fn config(net: &Net, id: &str, key: &Keypair, relay_url: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair: key.insecure_clone(), relay_key: net.relay.pubkey(),
-        members: net.keys.clone(), relay_uri: relay_url.into(), rpc_url: String::new(),
+        members: MemberView::fixed(net.keys.clone()), relay_uri: relay_url.into(), rpc_url: String::new(),
         poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT, domain: "domain-a".into() }
 }
 
@@ -702,6 +702,8 @@ enum Attack {
     WithholdOwn,
     /// Serves this node's leaf with a salt one byte short.
     ShortSalt,
+    /// Serves both leaves honestly and names a topology sequence after the order's own (T8).
+    FutureTopology,
 }
 
 /// An adversarial relay, in the way `adversarial-guests/` supplies adversarial guests. `Store`
@@ -762,7 +764,11 @@ impl Relay for Adversary {
             Attack::WithholdOwn => None,
             _ => Some(own),
         };
-        Ok(tonic::Response::new(FetchResponse { own, broadcast }))
+        let topology_seq = match self.attack {
+            Attack::FutureTopology => u64::MAX,
+            _ => 0,
+        };
+        Ok(tonic::Response::new(FetchResponse { own, broadcast, topology_seq }))
     }
 }
 
@@ -775,7 +781,7 @@ struct Served {
 
 async fn adversary(net: &Net, attack: Attack) -> Served {
     let (batches, fetches) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicUsize::new(0)));
-    let url = serve(Adversary { honest: RelayService::new(net.relay.clone(), net.keys.clone(), net.dir.clone()),
+    let url = serve(Adversary { honest: RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone()),
         members: net.keys.members(), batches: batches.clone(), attack, refused: AtomicBool::new(false),
         fetches: fetches.clone() }).await;
     Served { url, batches, fetches }
@@ -803,7 +809,7 @@ async fn attacked(attack: Attack) -> Attacked {
     let mut config = config(&net, "p2", &net.p2, &url);
     config.rpc_url = validator().await.rpc_url.clone();
     let mut r2 = reader::read(config, Start::Live).await.unwrap();
-    let o1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), net.relay.pubkey(), net.keys.clone(),
+    let o1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), net.relay.pubkey(), MemberView::fixed(net.keys.clone()),
         RelayClient::connect(url.clone()).await.unwrap(),
         solana_client::nonblocking::rpc_client::RpcClient::new(validator().await.rpc_url.clone()), TIMING).unwrap();
     let batch = vec![to(&["p2"], "to p2"), to(&["p1", "p2"], "to both"), all("to all")];
@@ -840,7 +846,7 @@ async fn an_honest_adversary_is_believed() {
     let mut config = config(&net, "p2", &net.p2, &url);
     config.rpc_url = validator().await.rpc_url.clone();
     let mut r2 = reader::read(config, Start::Live).await.unwrap();
-    let o1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), net.relay.pubkey(), net.keys.clone(),
+    let o1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), net.relay.pubkey(), MemberView::fixed(net.keys.clone()),
         RelayClient::connect(url).await.unwrap(),
         solana_client::nonblocking::rpc_client::RpcClient::new(validator().await.rpc_url.clone()), TIMING).unwrap();
     o1.submit("p1".into(), vec![to(&["p2"], "to p2"), all("to all")]).await.unwrap();
@@ -935,6 +941,14 @@ async fn a_relay_that_withholds_this_nodes_leaf_stops_the_reader() {
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_relay_that_serves_a_malformed_leaf_stops_the_reader() {
     lied(&attacked(Attack::ShortSalt).await.err, "a salt must be 32 bytes, and one was 31");
+}
+
+/// **A batch cannot claim a topology later than its own sequence** (T8): the state there is not
+/// final when the batch is ordered, so no honest submitter could have built over it.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_relay_naming_a_topology_after_the_order_is_believed_by_nobody() {
+    lied(&attacked(Attack::FutureTopology).await.err, "after its own sequence");
 }
 
 /// A relay nobody listens at does not serve either. The reader retries to the fetch timeout, then

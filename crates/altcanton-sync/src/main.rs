@@ -5,8 +5,9 @@ use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::{SequencedMessage, SequencerServer};
 use altcanton_model::Topology;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
-use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SharedTopology, SyncConfig,
-    TopologyAdminService, SYNCHRONIZER};
+use altcanton_chain::relay::MemberView;
+use altcanton_sync::{CatchUp, RelayService, SequencerHandle, SequencerService, SharedTopology, SyncConfig,
+    TopologyAdminService, TopologyKey, SYNCHRONIZER};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tonic::transport::Server;
@@ -143,11 +144,6 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
         "the ordering counter is ready");
 
-    // The mediator's own submitter and its own view of the chain. It reads at `Live`: this piece
-    // persists no mediator state, so a restart settles only what the chain orders after it.
-    let orderer = chain.orderer(&cfg.mediator)?;
-    let stream = reader::read(chain.reader(&cfg.mediator, cfg.domain.as_str()), Start::Live).await?;
-    let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
     // T6: on the chain the synchronizer's own `--keypair` is the topology key, and
     // the mediator's member entry is implied by genesis, so the reader can
     // attribute the first topology transaction.
@@ -155,18 +151,32 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     let topology_key = solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes();
     let topology = SharedTopology::new(Topology::genesis_with_members(true,
         [(cfg.mediator.clone(), Some(topology_key))]));
-    let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator)?,
+    // Piece 3: the relay, the mediator's submitter and its reader all read the member list off
+    // this one topology, which the pump and the mediator fold.
+    let members = MemberView::new(topology.clone());
+    // The mediator's own submitter and its own view of the chain. **It reads from genesis**
+    // (T9), because every member and hosting is in that history, and it settles only what the
+    // chain orders from the live head on: this piece persists no mediator state.
+    let orderer = chain.orderer(&cfg.mediator, &members)?;
+    let reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
+    let below = reader::live_head(&reading_config).await?;
+    let stream = reader::read(reading_config, Start::Genesis).await?;
+    let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
+    let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
         sender: cfg.mediator.clone(), signer: topology_keypair, domain: cfg.domain.clone(),
         state: topology.clone() };
+    let catch_up = CatchUp { below, topology: topology.clone(),
+        key: TopologyKey { domain: cfg.domain.clone(), key: topology_key }, node: SYNCHRONIZER.to_string() };
     // The pump is `altcanton_sync::pump`, a function rather than a block, so that a test can
     // drive it. Nothing in this repository runs a binary.
-    let mut reading = tokio::spawn(altcanton_sync::pump(stream, tx));
-    tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator reading the chain");
+    let mut reading = tokio::spawn(altcanton_sync::pump(stream, tx, Some(catch_up)));
+    tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, live_head = below,
+        "mediator reading the chain from genesis");
     let mut mediator =
         tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(topology, topology_key),
             inbox));
 
-    let svc = RelayService::new(relay_keypair, chain.members.clone(), batch_dir);
+    let svc = RelayService::new(relay_keypair, members, batch_dir);
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
         "relay listening");
     let serving = Server::builder().add_service(RelayServer::new(svc))

@@ -197,9 +197,6 @@ fn an_empty_mediator_identifier_is_refused() {
 
 use altcanton_chain::config::Ordering;
 
-const KEYS: &str =
-    "p1=11111111111111111111111111111112,mediator=11111111111111111111111111111113";
-
 fn chain_args(extra: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = ["--id", "p1"].iter().map(|s| s.to_string()).collect();
     v.extend(extra.iter().map(|s| s.to_string()));
@@ -225,9 +222,18 @@ fn ordering_solana_refuses_a_synchronizer() {
     assert!(e.contains("--synchronizer is not supported with --ordering solana"), "{e}");
 }
 
+/// Piece 3: the reader attributes each order by the topology the apply loop folds, and a node
+/// with no store has no apply loop.
+#[test]
+fn ordering_solana_requires_a_store() {
+    let e = ParticipantConfig::parse(chain_args(&["--ordering", "solana"])).unwrap_err();
+    assert!(e.starts_with("--ordering solana requires --store-uri"), "{e}");
+}
+
 #[test]
 fn ordering_solana_requires_a_keypair() {
-    let e = ParticipantConfig::parse(chain_args(&["--ordering", "solana"])).unwrap_err();
+    let e = ParticipantConfig::parse(chain_args(&["--ordering", "solana", "--store-uri", "bolt://x",
+        "--component", "c=/a.wasm", "--topology-key", KEY])).unwrap_err();
     assert_eq!(e, "--ordering solana requires --keypair");
 }
 
@@ -246,27 +252,20 @@ fn a_timeout_that_is_not_a_number_names_its_flag() {
 /// **A chain flag under `--ordering grpc` is refused, not ignored.** A code review on 2026-09-20
 /// found that `resolve` drops every one of them under grpc, so a command line carrying the whole
 /// chain configuration and no `--ordering solana` would start a gRPC node in silence.
-///
-/// A malformed map still reports its own error, because `parse_arg` parses it as it reads it and
-/// fails there, before this guard runs. `a_member_key_that_is_not_an_address_names_the_member`
-/// pins that, and it passes no `--ordering`.
 #[test]
 fn a_chain_flag_without_ordering_solana_is_refused() {
-    let e = ParticipantConfig::parse(chain_args(&["--synchronizer", "http://x", "--member-keys", KEYS]))
+    let e = ParticipantConfig::parse(chain_args(&["--synchronizer", "http://x",
+        "--relay-key", "11111111111111111111111111111114"])).unwrap_err();
+    assert_eq!(e, "--relay-key needs --ordering solana; under grpc it is ignored");
+}
+
+/// Piece 3: the chain's members come from the topology ledger, so the flag that named them is
+/// gone rather than ignored.
+#[test]
+fn the_member_keys_flag_is_gone() {
+    let e = ParticipantConfig::parse(chain_args(&["--member-keys", "p1=11111111111111111111111111111112"]))
         .unwrap_err();
-    assert_eq!(e, "--member-keys needs --ordering solana; under grpc it is ignored");
-}
-
-#[test]
-fn a_member_key_that_is_not_an_address_names_the_member() {
-    let e = ParticipantConfig::parse(chain_args(&["--member-keys", "p1=nonsense"])).unwrap_err();
-    assert!(e.starts_with("--member-keys: p1's key is not an address"), "{e}");
-}
-
-#[test]
-fn a_member_entry_without_an_equals_sign_is_refused() {
-    let e = ParticipantConfig::parse(chain_args(&["--member-keys", "p1"])).unwrap_err();
-    assert_eq!(e, "--member-keys: not <id>=<pubkey>: p1");
+    assert_eq!(e, "unexpected arg: --member-keys");
 }
 
 /// The participant does not run the relay, so the synchronizer's two flags stay unknown here.
@@ -309,22 +308,17 @@ fn write_keypair(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     path
 }
 
-/// The minimum `--ordering solana` command line, plus whatever `extra` adds.
-///
-/// **`--member-keys` names this node's own id with this keypair's own key.** Without that,
-/// `resolve` still succeeds and `SolanaOrderer::new` fails later instead, so a test of `resolve`
-/// would be reading a command line no node could run.
+/// The minimum `--ordering solana` command line, plus whatever `extra` adds. It carries a store,
+/// which a chain domain needs since piece 3.
 fn solana_args(key: &std::path::Path, extra: &[&str]) -> Vec<String> {
-    use solana_keypair::Signer;
-    let mine = solana_keypair::read_keypair_file(key).unwrap().pubkey().to_string();
     let mut v: Vec<String> = [
         "--id", "p1",
+        "--store-uri", "bolt://x", "--component", "c=/a.wasm", "--topology-key", KEY,
         "--ordering", "solana",
         "--rpc-url", "http://127.0.0.1:8899",
         "--relay", "http://127.0.0.1:50051",
         "--relay-key", "11111111111111111111111111111114",
         "--keypair", key.to_str().unwrap(),
-        "--member-keys", &format!("p1={mine}"),
     ]
     .iter()
     .map(|s| s.to_string())
@@ -467,17 +461,14 @@ fn two_domains_without_a_store_are_refused() {
 /// key would read one counter twice.
 #[test]
 fn two_chain_domains_sharing_a_relay_key_are_refused() {
-    use solana_keypair::Signer;
     let dir = tempdir("participant-config-two");
     let key = write_keypair(&dir, "p1.json");
-    let mine = solana_keypair::read_keypair_file(&key).unwrap().pubkey().to_string();
     let block = |d: &'static str, m: &'static str| -> Vec<String> {
         [
             "--domain", d, "--mediator", m, "--ordering", "solana",
             "--rpc-url", "http://127.0.0.1:8899", "--relay", "http://127.0.0.1:50051",
             "--relay-key", "11111111111111111111111111111114",
-            "--keypair", key.to_str().unwrap(), "--member-keys", &format!("p1={mine}"),
-            "--topology-key", KEY,
+            "--keypair", key.to_str().unwrap(), "--topology-key", KEY,
         ].iter().map(|s| s.to_string()).collect()
     };
     let mut v = args(&["--id", "p1", "--store-uri", "bolt://x",

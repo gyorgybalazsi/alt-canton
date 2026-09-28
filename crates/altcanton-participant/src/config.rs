@@ -158,6 +158,12 @@ impl Block {
         {
             return Err(format!("{flag} needs --ordering solana; under grpc it is ignored"));
         }
+        // Piece 3: the reader attributes each order by the members as of its sequence, which only
+        // the apply loop folds. The transport-only path has none.
+        if ordering == Ordering::Solana && !store {
+            return Err("--ordering solana requires --store-uri: the chain's members come from the \
+                topology the apply loop folds".into());
+        }
         let chain = chain.resolve()?;
         Ok(DomainConfig {
             id: self.id.unwrap_or_else(DomainId::default_domain),

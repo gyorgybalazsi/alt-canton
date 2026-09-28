@@ -257,6 +257,15 @@ where
                 })?;
                 tracing::info!(node = %id, %domain, head = ?rebuilt.head(), "topology rebuilt from the store");
                 topologies.write().insert(domain.clone(), rebuilt);
+                // Everything up to the watermark was read before the restart, so its topology is
+                // in the rebuild.
+                let applied = store.applied_seq(domain).await.map_err(|e| {
+                    tracing::error!(node = %id, %domain, error = ?e, "store error");
+                    format!("[{id}] store error on domain {domain} reading its watermark: {e:?}")
+                })?;
+                if let Ok(applied) = u64::try_from(applied) {
+                    topologies.mark_seen(domain, applied);
+                }
             }
             while let Some((domain, Delivery { message: msg, cursor })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
@@ -301,6 +310,8 @@ where
                             }
                         }
                     }
+                    // Folded in memory, so this node's chain reader can attribute the next order.
+                    topologies.mark_seen(domain, msg.sequence);
                     apply_topology(&store, domain, msg.sequence, &accepted, cursor).await
                         .map_err(|e| {
                             tracing::error!(node = %id, %domain, seq = msg.sequence, error = ?e, "store error");
@@ -308,6 +319,7 @@ where
                         })?;
                     continue;
                 }
+                topologies.mark_seen(domain, msg.sequence);
                 // T7: the parties this node hosts here, as of this sequence.
                 let hosted: BTreeSet<PartyId> = topologies.parties_of(domain, &id, msg.sequence);
                 // §7.1 delivers every sequence to every subscriber, carrying

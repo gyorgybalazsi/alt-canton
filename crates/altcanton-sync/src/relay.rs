@@ -4,16 +4,25 @@
 //! batch to disk and only then signs `root ‖ submitter`, the receipt the ordering program demands.
 //! A member that later cannot fetch an ordered batch therefore knows the fault is the relay's.
 //!
+//! **The member list is the topology ledger's, as of the batch's own topology sequence** (piece
+//! 3, T8). A store is refused as `FailedPrecondition` until this synchronizer has folded that far, and a
+//! fetch rebuilds the batch at the sequence its stored request names.
+//!
+//! **Anyone may read a batch's broadcast leaf.** A node admitted after a batch was ordered has to
+//! read the topology transactions in it to learn it was admitted, and those are broadcasts. A
+//! member at the batch's sequence, proving its key, also receives its own leaf.
+//!
 //! **Nothing prunes the batch directory.** The pilot accepted that on 2026-09-12, and issue #128
 //! carries the retention rule.
 //!
 //! **Every file operation runs on tokio's blocking pool.** `sync_all` is `F_FULLFSYNC` on macOS,
 //! and the synchronizer's sequencer and mediator share this runtime.
 
-use altcanton_chain::relay::{self, MemberKeys};
+use altcanton_chain::relay::{self, MemberView};
 use altcanton_proto::relay_proto::relay_server::Relay;
 use altcanton_proto::relay_proto::{FetchRequest, FetchResponse, StoreRequest, StoreResponse};
 use altcanton_validation::batch::{Batch, BatchError, Members, BROADCAST};
+use std::time::Duration;
 use altcanton_validation::Hash;
 use prost::Message;
 use solana_keypair::Keypair;
@@ -27,18 +36,28 @@ use crate::sequencer::SYNCHRONIZER;
 
 pub struct RelayService {
     keypair: Arc<Keypair>,
-    keys: MemberKeys,
-    members: Members,
+    members: MemberView,
     dir: PathBuf,
 }
 
 impl RelayService {
     /// `dir` must exist. The service writes one file per root into it.
-    pub fn new(keypair: Arc<Keypair>, keys: MemberKeys, dir: PathBuf) -> RelayService {
-        let members = keys.members();
-        RelayService { keypair, keys, members, dir }
+    pub fn new(keypair: Arc<Keypair>, members: MemberView, dir: PathBuf) -> RelayService {
+        RelayService { keypair, members, dir }
+    }
+
+    /// The member list at `seq`, waiting briefly for this synchronizer to fold that far.
+    /// `FailedPrecondition` otherwise, which a submitter retries. **Not `Unavailable`**, which is
+    /// what tonic answers for a relay nobody can reach, and which a submitter must not retry.
+    async fn members_at(&self, seq: u64) -> Result<relay::MemberKeys, Status> {
+        self.members.wait(seq, FOLD_WAIT).await.map_err(Status::failed_precondition)
     }
 }
+
+/// How long a store or a fetch waits for this synchronizer's topology to reach the batch's
+/// sequence before it answers `FailedPrecondition`. Short: the caller retries, and a handler holding a
+/// request open for longer only delays that.
+const FOLD_WAIT: Duration = Duration::from_millis(500);
 
 fn path_of(dir: &Path, root: &Hash) -> PathBuf { dir.join(format!("{root}.batch")) }
 
@@ -46,10 +65,10 @@ fn path_of(dir: &Path, root: &Hash) -> PathBuf { dir.join(format!("{root}.batch"
 fn sync_dir(dir: &Path) -> std::io::Result<()> { std::fs::File::open(dir)?.sync_all() }
 
 /// The batch a stored request commits to, rebuilt from its envelopes and salts.
-fn batch_of(members: &Members, stored: &StoreRequest) -> Result<Batch, String> {
+fn batch_of(members: Members, stored: &StoreRequest) -> Result<Batch, String> {
     let salts = stored.salts.iter().map(|s| relay::salt_of(s)).collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    Batch::new(members, &salts,
+    Batch::new(&members.at(stored.topology_seq), &salts,
         stored.envelopes.iter().map(|e| (e.recipients.as_slice(), e.payload.as_slice())))
         .map_err(|e: BatchError| e.to_string())
 }
@@ -92,12 +111,14 @@ impl Relay for RelayService {
     async fn store(&self, request: Request<StoreRequest>) -> Result<Response<StoreResponse>, Status> {
         let stored = request.into_inner();
         let submitter = relay::key_of(&stored.submitter).map_err(|e| Status::invalid_argument(e.to_string()))?;
-        // Only a member may store. A stranger would otherwise fill the directory, and holding a
-        // receipt would let it order.
-        let Some(id) = self.keys.id_of(&submitter).map(str::to_string) else {
-            return Err(Status::permission_denied(format!("{submitter} is not a member's key")));
+        // Only a member may store, at the sequence its batch names. A stranger would otherwise
+        // fill the directory, and holding a receipt would let it order.
+        let keys = self.members_at(stored.topology_seq).await?;
+        let Some(id) = keys.id_of(&submitter).map(str::to_string) else {
+            return Err(Status::permission_denied(format!("{submitter} is not a member's key at topology \
+                sequence {}", stored.topology_seq)));
         };
-        let root = batch_of(&self.members, &stored).map_err(Status::invalid_argument)?.root();
+        let root = batch_of(keys.members(), &stored).map_err(Status::invalid_argument)?.root();
         let signature = relay::signature_of(&stored.signature)
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
         if !signature.verify(submitter.as_ref(), &relay::store_message(&root)) {
@@ -119,15 +140,8 @@ impl Relay for RelayService {
     async fn fetch(&self, request: Request<FetchRequest>) -> Result<Response<FetchResponse>, Status> {
         let req = request.into_inner();
         let root = relay::hash_of(&req.root).map_err(|e| Status::invalid_argument(e.to_string()))?;
-        let Some(key) = self.keys.key_of(&req.member) else {
-            return Err(Status::permission_denied(format!("{} is not a member", req.member)));
-        };
         let signature = relay::signature_of(&req.signature)
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
-        if !signature.verify(key.as_ref(), &relay::fetch_message(&root, &req.member)) {
-            return Err(Status::unauthenticated(format!("the fetch signature does not verify under {}'s key",
-                req.member)));
-        }
         let path = path_of(&self.dir, &root);
         let read = tokio::task::spawn_blocking(move || std::fs::read(path)).await
             .map_err(|e| Status::internal(format!("reading batch {root}: {e}")))?;
@@ -143,21 +157,30 @@ impl Relay for RelayService {
         // member map, or no longer hashes to its name answers `Internal`.
         let stored = StoreRequest::decode(bytes.as_slice())
             .map_err(|e| Status::internal(format!("batch {root} does not decode: {e}")))?;
-        // The message names the member list, because that is the likeliest cause and it reads as
-        // corruption otherwise. The root commits to the list, so a batch stored under one list
-        // cannot be rebuilt under another, and every batch stored before a membership change
-        // becomes unservable. Issue #151 carries the durable fix.
-        let batch = batch_of(&self.members, &stored).map_err(|e| Status::internal(format!(
-            "batch {root} no longer forms a batch under this relay's member list, which is the \
-             likeliest cause if that list changed after the batch was stored: {e}")))?;
+        // Piece 3 closes issue #151: the batch is rebuilt under the list at its own topology
+        // sequence, which the root binds, so a later membership change leaves it servable.
+        let keys = self.members_at(stored.topology_seq).await?;
+        let batch = batch_of(keys.members(), &stored).map_err(|e| Status::internal(format!(
+            "batch {root} no longer forms a batch at topology sequence {}: {e}", stored.topology_seq)))?;
         if batch.root() != root {
             return Err(Status::internal(format!("batch {root} on disk hashes to {}", batch.root())));
         }
-        let own = batch.prove(&req.member).expect("a member of the map is a member of the batch");
+        // A caller that proves a member's key at that sequence gets its own leaf too. Any other
+        // caller that names no member there gets the broadcast leaf alone:
+        // it is what every member receives, so it discloses nothing addressed.
+        let own = match keys.key_of(&req.member) {
+            Some(key) if signature.verify(key.as_ref(), &relay::fetch_message(&root, &req.member)) =>
+                Some(relay::leaf_to_wire(&batch.prove(&req.member)
+                    .expect("a member of the map is a member of the batch"))),
+            Some(_) => return Err(Status::unauthenticated(format!(
+                "the fetch signature does not verify under {}'s key", req.member))),
+            None => None,
+        };
         let broadcast = batch.prove(BROADCAST).expect("every batch has a broadcast leaf");
         Ok(Response::new(FetchResponse {
-            own: Some(relay::leaf_to_wire(&own)),
+            own,
             broadcast: Some(relay::leaf_to_wire(&broadcast)),
+            topology_seq: stored.topology_seq,
         }))
     }
 }

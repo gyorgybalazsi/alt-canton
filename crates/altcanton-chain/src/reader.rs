@@ -11,13 +11,13 @@
 //! be read within it, a gap in the sequences, and a ledger that no longer holds the signature this
 //! node stopped at each end the stream with one `Err`.
 
-use crate::relay::{self, MemberKeys};
+use crate::relay::{self, MemberView};
 use crate::solana::{counter_address, discriminator, program_id, sequence_from_return_data};
 use crate::Delivery;
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::{FetchRequest, FetchResponse};
 use altcanton_proto::{Envelope, SequencedMessage};
-use altcanton_validation::batch::{self, Members, BROADCAST};
+use altcanton_validation::batch::{self, BROADCAST};
 use altcanton_validation::Hash;
 use solana_address::Address;
 use solana_client::client_error::{ClientError, ClientErrorKind};
@@ -82,9 +82,12 @@ pub enum ReadError {
 /// Where the reader starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
-    /// At the counter's current value, which reproduces the synchronizer's live-only delivery. A
-    /// fresh store and the mediator start here.
+    /// At the counter's current value, which reproduces the synchronizer's live-only delivery.
     Live,
+    /// At sequence 0, the whole history (piece 3, T9). A fresh store and the synchronizer start
+    /// here, because the topology ordered before they started is in that history, and a member's
+    /// admission is how it learns it may read its own leaf.
+    Genesis,
     /// After `signature`, the transaction that ordered `next - 1`. A participant with a persisted
     /// store resumes here, from its watermark and the signature stored beside it.
     After { next: u64, signature: Signature },
@@ -95,6 +98,9 @@ pub enum Start {
 /// **A watermark with no signature beside it moved off the chain**, under `--ordering grpc`.
 /// The reader pages by signature, so it has nothing to resume from, and starting at `Live`
 /// would skip every sequence between and stop the node with a gap that names the wrong cause.
+///
+/// **A fresh store reads from genesis** (piece 3, T9), so it folds every topology transaction
+/// ordered before it started.
 pub fn start_from(applied: i64, signature: Option<&str>) -> Result<Start, String> {
     match (applied, signature) {
         (applied, Some(s)) if applied >= 0 => Ok(Start::After {
@@ -105,7 +111,7 @@ pub fn start_from(applied: i64, signature: Option<&str>) -> Result<Start, String
             "this store's watermark is at {applied} with no chain signature beside it, so it \
              was written under --ordering grpc; the chain reader has nothing to resume from"
         )),
-        _ => Ok(Start::Live),
+        _ => Ok(Start::Genesis),
     }
 }
 
@@ -157,7 +163,9 @@ pub struct ReaderConfig {
     pub keypair: Keypair,
     /// The relay's key, from which the counter's address derives.
     pub relay_key: Address,
-    pub members: MemberKeys,
+    /// The domain's members as the topology ledger has them (piece 3). The node's own apply
+    /// worker folds them, so the reader waits for it before it attributes an order.
+    pub members: MemberView,
     /// The relay's gRPC endpoint. The reader names it in every error it blames on the relay.
     pub relay_uri: String,
     pub rpc_url: String,
@@ -174,17 +182,10 @@ pub struct ReaderConfig {
 pub async fn read(config: ReaderConfig, start: Start)
     -> Result<ReceiverStream<Result<Delivery, ReadError>>, ReadError>
 {
-    match config.members.key_of(&config.id) {
-        Some(key) if *key == config.keypair.pubkey() => {}
-        Some(key) => return Err(ReadError::Config(format!(
-            "--member-keys gives {} the key {key}, not this keypair's", config.id))),
-        None => return Err(ReadError::Config(format!("--member-keys does not name {}", config.id))),
-    }
     let channel = Endpoint::from_shared(config.relay_uri.clone())
         .map_err(|e| ReadError::Config(format!("--relay {}: {e}", config.relay_uri)))?
         .connect_lazy();
     let reader = Reader {
-        members: config.members.members(),
         counter: counter_address(&config.relay_key),
         relay: RelayClient::new(channel),
         rpc: RpcClient::new_with_commitment(config.rpc_url.clone(), CommitmentConfig::finalized()),
@@ -192,10 +193,11 @@ pub async fn read(config: ReaderConfig, start: Start)
     };
     let next = match &start {
         Start::Live => reader.counter_now().await?,
+        Start::Genesis => 0,
         Start::After { next, .. } => *next,
     };
     let cursor = match start {
-        Start::Live => None,
+        Start::Live | Start::Genesis => None,
         Start::After { signature, .. } => Some(signature),
     };
     let (tx, rx) = mpsc::channel(QUEUE);
@@ -205,7 +207,6 @@ pub async fn read(config: ReaderConfig, start: Start)
 
 struct Reader {
     config: ReaderConfig,
-    members: Members,
     counter: Address,
     relay: RelayClient<Channel>,
     rpc: RpcClient,
@@ -216,6 +217,50 @@ enum Fault {
     /// Transient: the pass is retried after the poll interval, and the fetch timeout bounds it.
     Retry(String),
     Stop(ReadError),
+}
+
+/// The counter's next sequence at finalized: the live head. A synchronizer reading from genesis
+/// settles nothing below it (piece 3, T9).
+pub async fn live_head(config: &ReaderConfig) -> Result<u64, ReadError> {
+    let rpc = RpcClient::new_with_commitment(config.rpc_url.clone(), CommitmentConfig::finalized());
+    counter_now(&rpc, &counter_address(&config.relay_key), config).await
+}
+
+/// The counter's next sequence at finalized, retried within the fetch timeout. An account that
+/// does not exist yet reads as 0, which is what `initialize` will write.
+async fn counter_now(rpc: &RpcClient, counter: &Address, config: &ReaderConfig) -> Result<u64, ReadError> {
+    let deadline = Instant::now() + config.fetch_timeout;
+    loop {
+        let last = match rpc.get_account_with_commitment(counter, CommitmentConfig::finalized()).await {
+            // The account is Anchor's eight-byte discriminator, the relay's key, then `next`.
+            Ok(response) => match response.value {
+                None => {
+                    // **The design's accepted gap, made visible** (the pilot, 2026-09-19). A
+                    // participant may start before the synchronizer calls `initialize`, and a
+                    // `--relay-key` naming another relay derives an address no counter will
+                    // ever hold. The two read the same, and the address is the only thing
+                    // that tells an operator them apart. Refusing the second would need the
+                    // relay to report its key, which changes `relay.proto`.
+                    //
+                    // **Once, not once per poll.** This arm returns, so the loop runs at most
+                    // one iteration past it.
+                    tracing::warn!(node = %config.id, counter = %counter,
+                        "no ordering counter at this address yet");
+                    return Ok(0);
+                }
+                Some(account) => match account.data.get(40..48) {
+                    Some(bytes) => return Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
+                    None => format!("the counter holds {} bytes, too few for its sequence", account.data.len()),
+                },
+            },
+            Err(e) => e.to_string(),
+        };
+        if Instant::now() + config.poll_interval >= deadline {
+            return Err(ReadError::Unreadable { last });
+        }
+        tracing::warn!(node = %config.id, error = %last, "reading the counter failed; retrying");
+        tokio::time::sleep(config.poll_interval).await;
+    }
 }
 
 /// What one pass over the history found.
@@ -230,38 +275,7 @@ impl Reader {
     /// The counter's next sequence at finalized, retried within the fetch timeout. An account that
     /// does not exist yet reads as 0, which is what `initialize` will write.
     async fn counter_now(&self) -> Result<u64, ReadError> {
-        let deadline = Instant::now() + self.config.fetch_timeout;
-        loop {
-            let last = match self.rpc.get_account_with_commitment(&self.counter, CommitmentConfig::finalized()).await {
-                // The account is Anchor's eight-byte discriminator, the relay's key, then `next`.
-                Ok(response) => match response.value {
-                    None => {
-                        // **The design's accepted gap, made visible** (the pilot, 2026-09-19). A
-                        // participant may start before the synchronizer calls `initialize`, and a
-                        // `--relay-key` naming another relay derives an address no counter will
-                        // ever hold. The two read the same, and the address is the only thing
-                        // that tells an operator them apart. Refusing the second would need the
-                        // relay to report its key, which changes `relay.proto`.
-                        //
-                        // **Once, not once per poll.** This arm returns, so the loop runs at most
-                        // one iteration past it.
-                        tracing::warn!(node = %self.config.id, counter = %self.counter,
-                            "no ordering counter at this address yet");
-                        return Ok(0);
-                    }
-                    Some(account) => match account.data.get(40..48) {
-                        Some(bytes) => return Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
-                        None => format!("the counter holds {} bytes, too few for its sequence", account.data.len()),
-                    },
-                },
-                Err(e) => e.to_string(),
-            };
-            if Instant::now() + self.config.poll_interval >= deadline {
-                return Err(ReadError::Unreadable { last });
-            }
-            tracing::warn!(node = %self.config.id, error = %last, "reading the counter failed; retrying");
-            tokio::time::sleep(self.config.poll_interval).await;
-        }
+        counter_now(&self.rpc, &self.counter, &self.config).await
     }
 
     async fn run(self, mut next: u64, mut cursor: Option<Signature>, tx: mpsc::Sender<Result<Delivery, ReadError>>) {
@@ -421,7 +435,13 @@ impl Reader {
     }
 
     async fn delivery(&self, order: &Ordered, signature: &Signature) -> Result<Delivery, Fault> {
-        let (sender, envelopes) = match self.config.members.id_of(&order.submitter) {
+        // **The members as of the order's own sequence** (piece 3). They are final once this
+        // node's apply worker has folded every sequence before it, which this reader has already
+        // delivered, so the wait is the worker's to end. One that does not end stops the reader
+        // at the fetch timeout, as a chain that cannot be read does.
+        let members = self.config.members.wait(order.sequence, self.config.fetch_timeout).await
+            .map_err(|last| Fault::Stop(ReadError::Unreadable { last }))?;
+        let (sender, envelopes) = match members.id_of(&order.submitter) {
             Some(id) => (id.to_string(), self.fetch(order).await?),
             // §5A's ninth rule keeps a sender opaque, and nothing parses this one. The mediator's
             // deadline counts the sequence as it counts every sequence.
@@ -471,14 +491,37 @@ impl Reader {
         }
     }
 
+    /// **The relay names the topology sequence the batch was built at**, and the root binds it, so
+    /// a relay that names another fails the proof. It is at most the order's own sequence (T8),
+    /// whose state this reader already holds, so its members are known without waiting.
     fn proven(&self, order: &Ordered, response: FetchResponse) -> Result<Vec<Envelope>, String> {
-        let own = response.own.ok_or("the relay served no leaf for this node")?;
+        let h = response.topology_seq;
+        if h > order.sequence {
+            return Err(format!("the batch names topology sequence {h}, after its own sequence {}",
+                order.sequence));
+        }
+        let keys = self.config.members.members_at(h)
+            .ok_or_else(|| format!("topology sequence {h} is not folded yet"))?;
+        let members = keys.members().at(h);
+        // **A node that was no member at `h` has no leaf in this batch**, and receives its
+        // broadcasts alone. That is how a participant admitted later reads the topology ordered
+        // before it, its own admission included.
+        let own = match (keys.key_of(&self.config.id), response.own) {
+            (Some(_), Some(own)) => {
+                let own = relay::leaf_from_wire(own).map_err(|e| e.to_string())?;
+                batch::verify(&order.root, &members, &self.config.id, &own)
+                    .map_err(|e| format!("this node's leaf: {e}"))?
+            }
+            (Some(_), None) => return Err("the relay served no leaf for this node".into()),
+            (None, Some(_)) => return Err(format!(
+                "the relay served a leaf for this node, which is no member at topology sequence {h}")),
+            (None, None) => vec![],
+        };
+        // After this node's own leaf, as before piece 3, so a relay serving another batch is named
+        // by the leaf this node relies on first.
         let broadcast = response.broadcast.ok_or("the relay served no broadcast leaf")?;
-        let own = relay::leaf_from_wire(own).map_err(|e| e.to_string())?;
         let broadcast = relay::leaf_from_wire(broadcast).map_err(|e| e.to_string())?;
-        let own = batch::verify(&order.root, &self.members, &self.config.id, &own)
-            .map_err(|e| format!("this node's leaf: {e}"))?;
-        let broadcasts = batch::verify(&order.root, &self.members, BROADCAST, &broadcast)
+        let broadcasts = batch::verify(&order.root, &members, BROADCAST, &broadcast)
             .map_err(|e| format!("the broadcast leaf: {e}"))?;
         let merged = batch::interleave(&own, &broadcasts).map_err(|e| e.to_string())?;
         Ok(merged.into_iter().map(|d| Envelope { recipients: d.recipients, payload: d.payload }).collect())

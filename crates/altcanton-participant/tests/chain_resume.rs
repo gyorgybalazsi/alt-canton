@@ -9,7 +9,7 @@
 
 use altcanton_chain::config::ChainConfig;
 use altcanton_chain::reader::{self, Start};
-use altcanton_chain::relay::MemberKeys;
+use altcanton_chain::relay::{MemberKeys, MemberView};
 use altcanton_chain::solana;
 use altcanton_chain::testing::{fund, rpc, validator};
 use altcanton_chain::Orderer;
@@ -34,9 +34,9 @@ use tonic::transport::Server;
 /// node these tests start.
 fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
 
-/// **`Net` cannot hold one `ChainConfig`.** That type holds exactly one `keypair`, and
-/// `reader::read` refuses a config whose `members` entry for `id` is not that keypair's key. Each
-/// node orders under its own key, so one config cannot serve them all, and `ChainConfig` is not
+/// **`Net` cannot hold one `ChainConfig`.** That type holds exactly one `keypair`, and a submit
+/// is refused unless the member list gives that keypair's key to the submitter's `id`. Each node
+/// orders under its own key, so one config cannot serve them all, and `ChainConfig` is not
 /// `Clone` either because `Keypair` is not. So `Net` holds the parts and builds a config per call.
 struct Net {
     relay: Arc<Keypair>,
@@ -68,12 +68,15 @@ impl Net {
             relay: self.relay_url.clone(),
             relay_key: self.relay.pubkey(),
             keypair: self.keys[id].insecure_clone(),
-            members: self.members.clone(),
             fetch_timeout: Duration::from_secs(30),
             finality_timeout: Duration::from_secs(60),
             poll_interval: Duration::from_millis(50),
         }
     }
+
+    /// **A fixed member list**, read at topology sequence 0. These tests order bare broadcasts and
+    /// no topology, so the list piece 3 folds from the ledger would be this one throughout.
+    fn members(&self) -> MemberView { MemberView::fixed(self.members.clone()) }
 
     fn store(&self, id: &str) -> &ParticipantStore { &self.stores[id] }
 
@@ -97,7 +100,7 @@ impl Net {
 
     /// One broadcast envelope, ordered under `id`'s own key, and the sequence it took.
     async fn submit_one(&self, id: &str) -> u64 {
-        let orderer = self.chain(id).orderer(id).unwrap();
+        let orderer = self.chain(id).orderer(id, &self.members()).unwrap();
         orderer.submit(id.to_string(), vec![Envelope::broadcast(b"x".to_vec())]).await.unwrap()
     }
 
@@ -107,9 +110,9 @@ impl Net {
     /// sabotage row F2 took 674 s to fail and said only "watermark stuck at 0". With it
     /// surfaced, it fails in 88 s and names `ReadError::Gap`.
     async fn run_apply_loop(&self, id: &str, start: Start) -> tokio::task::JoinHandle<String> {
-        let stream = reader::read(self.chain(id).reader(id, altcanton_model::DomainId::DEFAULT), start).await.unwrap();
+        let stream = reader::read(self.chain(id).reader(id, altcanton_model::DomainId::DEFAULT, &self.members()), start).await.unwrap();
         let store = self.connect(id).await;
-        let orderer = self.chain(id).orderer(id).unwrap();
+        let orderer = self.chain(id).orderer(id, &self.members()).unwrap();
         let outcomes = self.outcomes(id);
         let id = id.to_string();
         tokio::spawn(async move {
@@ -156,7 +159,7 @@ async fn net(ids: &[&str]) -> Net {
         MemberKeys::new(keys.iter().map(|(id, k)| (id.clone(), k.pubkey()))).unwrap();
     let dir = std::env::temp_dir().join(format!("altcanton-resume-{}", relay.pubkey()));
     std::fs::create_dir(&dir).unwrap();
-    let relay_url = serve(RelayService::new(relay.clone(), members.clone(), dir.clone())).await;
+    let relay_url = serve(RelayService::new(relay.clone(), MemberView::fixed(members.clone()), dir.clone())).await;
 
     let mut stores = BTreeMap::new();
     let mut uris = BTreeMap::new();
@@ -256,7 +259,7 @@ async fn a_participant_resumes_past_one_history_page() {
     //    task opened 200 connects at once, past macOS's listen backlog of 128, and the relay
     //    reset the excess.
     let started = Instant::now();
-    let shared = net.chain("alice").orderer("alice").unwrap();
+    let shared = net.chain("alice").orderer("alice", &net.members()).unwrap();
     for _ in 0..5 {
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..200 {

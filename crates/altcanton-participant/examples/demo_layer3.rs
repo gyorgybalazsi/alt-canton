@@ -49,7 +49,7 @@
 
 use altcanton_chain::config::{ChainConfig, Ordering};
 use altcanton_chain::reader::{self, Start};
-use altcanton_chain::relay::MemberKeys;
+use altcanton_chain::relay::MemberView;
 use altcanton_chain::{solana, Delivery, Orderer};
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_model::topology::{Mapping, Op};
@@ -556,6 +556,23 @@ async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
 struct Chain {
     alice: ChainConfig,
     bob: ChainConfig,
+    /// The admin call on the relay's port, the topology key, and each participant's Solana key,
+    /// which its member transaction carries (a chain domain needs one on every member).
+    admin: Admin,
+}
+
+/// What the demo orders its topology through: the admin call's address, the topology key's
+/// public half, and the Solana key each member transaction names, which only a chain needs.
+struct Admin {
+    url: String,
+    key: [u8; 32],
+    member_keys: std::collections::BTreeMap<String, [u8; 32]>,
+}
+
+/// A chain domain's genesis: the mediator, admitted under the topology key (T6), which is what
+/// lets every reader attribute the first topology transaction.
+fn chain_genesis(key: [u8; 32]) -> Topology {
+    Topology::genesis_with_members(true, [(MEDIATOR.to_string(), Some(key))])
 }
 
 /// The chain path's start-up: `start_sequencer`'s counterpart under `--ordering solana`.
@@ -567,20 +584,20 @@ struct Chain {
 ///
 /// The relay and the mediator run in this process, as the sequencer and the mediator do on the
 /// gRPC path. Only the process boundary is simulated; the chain is real.
-async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
+async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     let relay_keypair = Arc::new(Keypair::new());
     let relay_key = relay_keypair.pubkey();
     let alice_key = Keypair::new();
     let bob_key = Keypair::new();
     let mediator_key = Keypair::new();
-    // The three members the envelopes name. A request addresses its informee tree to the
-    // mediator and each view envelope to a participant, and a batch carries a leaf per member,
-    // so a recipient this map misses is a batch that cannot be built at all.
-    let members = MemberKeys::new(vec![
-        ("alice-node", alice_key.pubkey()),
-        ("bob-node", bob_key.pubkey()),
-        (MEDIATOR, mediator_key.pubkey()),
-    ])?;
+    // Piece 3: the domain starts with the mediator alone, and the participants join as
+    // topology transactions the demo orders through the admin call. The mediator's key is the
+    // topology key, as `altcanton-sync`'s own `--keypair` is on the chain.
+    let topology_key = mediator_key.pubkey().to_bytes();
+    let member_keys = [("alice-node".to_string(), alice_key.pubkey().to_bytes()),
+        ("bob-node".to_string(), bob_key.pubkey().to_bytes())].into();
+    let topology = SharedTopology::new(chain_genesis(topology_key));
+    let members = MemberView::new(topology.clone());
     let funded = [relay_key, alice_key.pubkey(), bob_key.pubkey(), mediator_key.pubkey()];
 
     // The relay, on an ephemeral port, following `start_sequencer`'s bind-then-serve pattern
@@ -593,13 +610,6 @@ async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
         std::env::temp_dir().join(format!("altcanton-demo-batches-{}", std::process::id()));
     std::fs::create_dir_all(&batch_dir)?;
     let relay = RelayService::new(relay_keypair.clone(), members.clone(), batch_dir.clone());
-    tokio::spawn(async move {
-        Server::builder()
-            .add_service(RelayServer::new(relay))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-            .unwrap();
-    });
 
     // One configuration per node, differing only in the keypair. `ChainConfig` builds both the
     // submitter and the reader, so neither this demo nor either binary names `solana-client` or
@@ -609,7 +619,6 @@ async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
         relay: relay_uri.clone(),
         relay_key,
         keypair,
-        members: members.clone(),
         fetch_timeout: reader::DEFAULT_FETCH_TIMEOUT,
         finality_timeout: altcanton_chain::config::DEFAULT_FINALITY_TIMEOUT,
         poll_interval: reader::DEFAULT_POLL_INTERVAL,
@@ -639,25 +648,42 @@ async fn start_chain(rpc_url: &str, map: &Topology) -> Result<Chain, BoxError> {
         if created { "created by this run" } else { "already on the chain" }
     );
 
+    // The relay and the admin call on one port, as `altcanton-sync`'s `on_chain` serves them.
+    let admin = TopologyAdminService { orderer: mediator.orderer(MEDIATOR, &members)?,
+        sender: MEDIATOR.to_string(), signer: Arc::new(mediator.keypair.insecure_clone()),
+        domain: DomainId::default_domain(), state: topology.clone() };
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(RelayServer::new(relay))
+            .add_service(TopologyAdminServer::new(admin))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+
     // The mediator's own submitter and its own view of the chain, exactly as
-    // `altcanton-sync`'s `on_chain` builds them. It reads at `Live`: nothing here persists
-    // mediator state, so a restart would settle only what the chain orders after it. Started
-    // before this returns, so that it is already reading when the first request is ordered.
-    let orderer = mediator.orderer(MEDIATOR)?;
-    let stream = reader::read(mediator.reader(MEDIATOR, altcanton_model::DomainId::DEFAULT), Start::Live).await?;
+    // `altcanton-sync`'s `on_chain` builds them: from genesis, settling only from the live
+    // head (T9). Started before this returns, so that it is already reading when the first
+    // request is ordered.
+    let orderer = mediator.orderer(MEDIATOR, &members)?;
+    let reading = mediator.reader(MEDIATOR, altcanton_model::DomainId::DEFAULT, &members);
+    let below = reader::live_head(&reading).await?;
+    let stream = reader::read(reading, Start::Genesis).await?;
     // The depth `altcanton-sync`'s binary gives the same inbox. The pump waits on a full inbox
     // rather than dropping, which holds the reader rather than losing a sequence.
     let (tx, inbox) = mpsc::channel(1024);
-    tokio::spawn(altcanton_sync::pump(stream, tx));
+    let key = TopologyKey { domain: DomainId::default_domain(), key: topology_key };
+    tokio::spawn(altcanton_sync::pump(stream, tx, Some(altcanton_sync::CatchUp { below,
+        topology: topology.clone(), key: key.clone(), node: MEDIATOR.to_string() })));
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
-        parties: map.clone().into(),
+        parties: topology,
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
-        topology_key: None,
+        topology_key: Some(key),
     };
     tokio::spawn(altcanton_sync::mediator::run(orderer, cfg, inbox));
-    Ok(Chain { alice, bob })
+    Ok(Chain { alice, bob, admin: Admin { url: relay_uri, key: topology_key, member_keys } })
 }
 
 /// Wait until the chain has finalized a slot. A preflight at finalized needs a finalized bank
@@ -721,12 +747,13 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 /// Order every member and hosting `map` holds through the admin call at `url`, then wait until
 /// every node in `nodes` has folded the last of them. The admin call returns once the mediator
 /// has folded a transaction; each participant folds on its own stream, in its own time.
-async fn order_topology(url: &str, map: &Topology, nodes: &[&Topologies]) -> Result<(), BoxError> {
+async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies]) -> Result<(), BoxError> {
+    let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
     println!("topology: the domain starts empty, so order its members and hostings.");
     let mut mappings: Vec<Mapping> = members.iter()
-        .map(|id| Mapping::Member { id: id.clone(), key: None }).collect();
+        .map(|id| Mapping::Member { id: id.clone(), key: admin.member_keys.get(id).copied() }).collect();
     for id in &members {
         for party in map.parties_of(id, 0) {
             mappings.push(Mapping::Hosting { party, participant: id.clone() });
@@ -862,9 +889,8 @@ async fn main() -> Result<(), BoxError> {
     alice_store.bootstrap().await?;
     bob_store.bootstrap().await?;
 
-    // §13: the map is one source of truth. On the gRPC path it is what the demo orders as
-    // topology transactions; on the chain path, until the chain carries topology, it is every
-    // node's genesis.
+    // §13: the map is one source of truth: on either path it is what the demo orders as
+    // topology transactions.
     let map = Topology::parse(PARTY_MAP)?;
     let demo = Demo {
         alice_uri,
@@ -884,7 +910,7 @@ async fn main() -> Result<(), BoxError> {
         Ordering::Grpc => {
             let (addr, key) = start_sequencer().await?;
             println!("sequencer:     {addr}\n");
-            let admin = addr.clone();
+            let admin = Admin { url: addr.clone(), key, member_keys: Default::default() };
 
             // Each participant runs the same loop the binary runs. Subscribe here rather
             // than inside the spawned task: the sequencer registers before it answers,
@@ -908,29 +934,34 @@ async fn main() -> Result<(), BoxError> {
                 reader::DEFAULT_FETCH_TIMEOUT,
                 Topologies::from_genesis([(DomainId::default_domain(), topology.clone())]),
                 Topologies::from_genesis([(DomainId::default_domain(), topology)]),
-                Some((admin, key)),
+                Some(admin),
             )
             .await
         }
         Ordering::Solana => {
-            let chain = start_chain(&rpc_url, &demo.map).await?;
+            let chain = start_chain(&rpc_url).await?;
+            let genesis = || Topologies::from_genesis([(DomainId::default_domain(),
+                chain_genesis(chain.admin.key))]);
+            let (alice_topologies, bob_topologies) = (genesis(), genesis());
+            let alice_members = alice_topologies.members(&DomainId::default_domain());
+            let bob_members = bob_topologies.members(&DomainId::default_domain());
             // The same order as the gRPC arm: fix each reader's start position before the
             // scenario submits anything. `reader::read` returns once it is fixed, so an order
             // placed afterwards is delivered.
-            let alice_orderer = chain.alice.orderer("alice-node")?;
-            let bob_orderer = chain.bob.orderer("bob-node")?;
+            let alice_orderer = chain.alice.orderer("alice-node", &alice_members)?;
+            let bob_orderer = chain.bob.orderer("bob-node", &bob_members)?;
             let fetch_timeout = chain.alice.fetch_timeout;
             // Both stores are fresh every run — `cargo xtask neo4j-layer3` recreates the two
-            // containers — so both readers start at the counter's current value rather than
-            // resuming from a watermark. The binary is what resumes; `reader::start_from` holds
-            // that decision.
-            let alice_stream = reader::read(chain.alice.reader("alice-node", altcanton_model::DomainId::DEFAULT), Start::Live).await?;
-            let bob_stream = reader::read(chain.bob.reader("bob-node", altcanton_model::DomainId::DEFAULT), Start::Live).await?;
+            // containers — so both readers start from genesis, as a fresh store in the binary
+            // does (T9). The binary is what resumes; `reader::start_from` holds that decision.
+            let alice_stream = reader::read(chain.alice.reader("alice-node", altcanton_model::DomainId::DEFAULT,
+                &alice_members), Start::Genesis).await?;
+            let bob_stream = reader::read(chain.bob.reader("bob-node", altcanton_model::DomainId::DEFAULT,
+                &bob_members), Start::Genesis).await?;
             println!();
-            let alice_topologies = Topologies::from_genesis([(DomainId::default_domain(), demo.map.clone())]);
-            let bob_topologies = Topologies::from_genesis([(DomainId::default_domain(), demo.map.clone())]);
+            let admin = chain.admin;
             run_demo(demo, alice_stream, bob_stream, alice_orderer, bob_orderer, fetch_timeout,
-                alice_topologies, bob_topologies, None)
+                alice_topologies, bob_topologies, Some(admin))
                 .await
         }
     }
@@ -955,8 +986,9 @@ struct Demo {
 /// `serve` is. The alternative duplicates the whole two-participant block per ordering, and the
 /// two copies then drift.
 ///
-/// `admin` is the gRPC path's admin call and topology key. With it, the demo orders `map` as
-/// topology transactions before the scenario; without it, the nodes' genesis already holds `map`.
+/// `admin` is the synchronizer's admin call, the topology key and, on the chain, each member's
+/// key. With it, the demo orders `map` as topology transactions before the scenario; without it,
+/// the nodes' genesis already holds `map`.
 #[allow(clippy::too_many_arguments)]
 async fn run_demo<S, M, E, O>(
     demo: Demo,
@@ -967,7 +999,7 @@ async fn run_demo<S, M, E, O>(
     fetch_timeout: Duration,
     alice_topologies: Topologies,
     bob_topologies: Topologies,
-    admin: Option<(String, [u8; 32])>,
+    admin: Option<Admin>,
 ) -> Result<(), BoxError>
 where
     // `Send + 'static` on `M` and `E` as well as on `S`: `apply_stream` needs neither, and
@@ -987,7 +1019,7 @@ where
         alice_store,
         bob_store,
     } = demo;
-    let key = admin.as_ref().map(|(_, key)| *key);
+    let key = admin.as_ref().map(|a| a.key);
     let route = |orderer: O| {
         let mut routes = run::default_route(MEDIATOR.to_string(), orderer);
         routes.values_mut().for_each(|r| r.topology_key = key);
@@ -1034,8 +1066,8 @@ where
         fetch_timeout,
         bob_topologies.clone()));
 
-    if let Some((url, _)) = &admin {
-        order_topology(url, &map, &[&alice_topologies, &bob_topologies]).await?;
+    if let Some(admin) = &admin {
+        order_topology(admin, &map, &[&alice_topologies, &bob_topologies]).await?;
     }
 
     let alice_submission_addr = start_submission(

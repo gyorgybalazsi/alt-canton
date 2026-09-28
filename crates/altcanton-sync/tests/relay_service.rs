@@ -4,7 +4,7 @@
 //! **Every fixture value differs from what a dropped field decodes to.** The salts are distinct and
 //! non-zero, one envelope has two recipients, and the broadcasts-before counts are not all zero.
 
-use altcanton_chain::relay::{self, MemberKeys};
+use altcanton_chain::relay::{self, MemberHistory, MemberKeys, MemberView};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::relay_proto::{FetchRequest, StoreRequest};
@@ -15,7 +15,7 @@ use altcanton_validation::Hash;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tonic::transport::{Channel, Server};
 use tonic::Code;
 
@@ -40,7 +40,7 @@ impl Net {
 
     /// A relay on a fresh port over this net's directory, and the task serving it.
     async fn serve(&self) -> (RelayClient<Channel>, tokio::task::JoinHandle<()>) {
-        serve_at(RelayService::new(self.relay.clone(), self.keys.clone(), self.dir.clone())).await
+        serve_at(RelayService::new(self.relay.clone(), MemberView::fixed(self.keys.clone()), self.dir.clone())).await
     }
 }
 
@@ -86,6 +86,7 @@ fn store_request(submitter: &Keypair, signer: &Keypair, root: &Hash, envelopes: 
         envelopes,
         salts: salts.iter().map(|s| s.to_vec()).collect(),
         signature: signer.sign_message(&relay::store_message(root)).as_ref().to_vec(),
+        topology_seq: 0,
     }
 }
 
@@ -222,7 +223,7 @@ async fn a_store_naming_a_recipient_outside_the_map_is_refused() {
 async fn a_relay_that_cannot_write_the_batch_issues_no_receipt() {
     let net = Net::new();
     let missing = net.dir.join("absent");
-    let (mut client, _serving) = serve_at(RelayService::new(net.relay.clone(), net.keys.clone(), missing)).await;
+    let (mut client, _serving) = serve_at(RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), missing)).await;
     let root = root_of(&net, &envelopes(), &salts());
     let err = client.store(store_request(&net.alice, &net.alice, &root, envelopes(), &salts())).await.unwrap_err();
     assert_eq!(err.code(), Code::Internal, "{err}");
@@ -258,14 +259,20 @@ async fn a_fetch_whose_signature_covers_another_root_is_refused() {
     assert_eq!(err.code(), Code::Unauthenticated, "{err}");
 }
 
+/// **Anyone may read a batch's broadcasts** (piece 3): a node admitted later reads its own
+/// admission there. A caller naming no member, or the broadcast leaf itself, receives the
+/// broadcast leaf and no other.
 #[tokio::test]
-async fn a_fetch_for_a_non_member_or_the_broadcast_key_is_refused() {
+async fn a_fetch_for_a_non_member_or_the_broadcast_key_serves_the_broadcasts_alone() {
     let net = Net::new();
     let (mut client, _serving) = net.serve().await;
     let root = store_fixture(&net, &mut client).await;
     for member in ["p9", BROADCAST] {
-        let err = client.fetch(fetch_request(&net.alice, &root, member)).await.unwrap_err();
-        assert_eq!(err.code(), Code::PermissionDenied, "{member:?}: {err}");
+        let fetched = client.fetch(fetch_request(&Keypair::new(), &root, member)).await.unwrap().into_inner();
+        assert!(fetched.own.is_none(), "{member:?} is no member, so it has no leaf");
+        let broadcasts = batch::verify(&root, &net.keys.members(), BROADCAST,
+            &relay::leaf_from_wire(fetched.broadcast.unwrap()).unwrap()).unwrap();
+        assert_eq!(broadcasts.len(), 2, "{member:?}");
     }
 }
 
@@ -344,18 +351,103 @@ async fn a_stored_file_that_no_longer_decodes_is_the_relays_fault() {
     assert!(err.message().contains("does not decode"), "{err}");
 }
 
+/// A member list that gains `p3` from topology sequence 5, folded as far as the test says.
+struct Growing {
+    before: MemberKeys,
+    after: MemberKeys,
+    folded: Arc<Mutex<Option<u64>>>,
+}
+
+impl MemberHistory for Growing {
+    fn members_at(&self, seq: u64) -> MemberKeys { if seq < 5 { self.before.clone() } else { self.after.clone() } }
+    fn folded(&self) -> Option<u64> { *self.folded.lock().unwrap() }
+}
+
+impl Net {
+    /// The net's members, then `p3` from sequence 5, and the handle that moves the fold.
+    fn growing(&self, p3: &Keypair, folded: Option<u64>) -> (MemberView, Arc<Mutex<Option<u64>>>) {
+        let after = MemberKeys::new([("p1", self.alice.pubkey()), ("p2", self.bob.pubkey()),
+            ("mediator", self.mediator.pubkey()), ("p3", p3.pubkey())]).unwrap();
+        let folded = Arc::new(Mutex::new(folded));
+        (MemberView::new(Growing { before: self.keys.clone(), after, folded: folded.clone() }), folded)
+    }
+}
+
+/// **A batch stays servable after the member list changes** (piece 3, which closes issue #151).
+/// It is rebuilt under the list at its own topology sequence, which its stored request names.
 #[tokio::test]
-async fn a_batch_stored_under_another_member_map_is_the_relays_fault() {
+async fn a_batch_stored_before_a_member_joined_is_still_served() {
     let net = Net::new();
     let (mut client, _serving) = net.serve().await;
     let root = store_fixture(&net, &mut client).await;
-    // The same directory under a map with a fourth member: the stored salts no longer fit.
-    let keys = MemberKeys::new([("p1", net.alice.pubkey()), ("p2", net.bob.pubkey()),
-        ("mediator", net.mediator.pubkey()), ("p3", Keypair::new().pubkey())]).unwrap();
-    let (mut grown, _grown) = serve_at(RelayService::new(net.relay.clone(), keys, net.dir.clone())).await;
-    let err = grown.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap_err();
-    assert_eq!(err.code(), Code::Internal, "{err}");
-    assert!(err.message().contains("no longer forms a batch"), "{err}");
+    let p3 = Keypair::new();
+    let (members, _) = net.growing(&p3, Some(9));
+    let (mut grown, _grown) = serve_at(RelayService::new(net.relay.clone(), members, net.dir.clone())).await;
+    let fetched = grown.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
+    assert_eq!(fetched.topology_seq, 0);
+    batch::verify(&root, &net.keys.members(), "p1", &relay::leaf_from_wire(fetched.own.unwrap()).unwrap()).unwrap();
+    // p3 joined after this batch, so it has no leaf in it.
+    let fetched = grown.fetch(fetch_request(&p3, &root, "p3")).await.unwrap().into_inner();
+    assert!(fetched.own.is_none());
+}
+
+/// **The root binds the topology sequence** (T8). A batch built over the list at 5 has a leaf
+/// for p3, and its root is not the root of the same envelopes and salts at 0; the relay rebuilds
+/// it at the sequence the request names and serves p3 its leaf.
+#[tokio::test]
+async fn a_batch_is_built_over_the_list_at_its_own_topology_sequence() {
+    let net = Net::new();
+    let p3 = Keypair::new();
+    let (members, _) = net.growing(&p3, Some(9));
+    let (mut client, _serving) = serve_at(RelayService::new(net.relay.clone(), members.clone(), net.dir.clone())).await;
+    let keys = members.members_at(5).unwrap();
+    let salts: Vec<Salt> = (0..5).map(|i| [i as u8 + 7; 32]).collect();
+    let mut envelopes = envelopes();
+    envelopes.push(Envelope::to(s(&["p3"]), b"to p3".to_vec()));
+    let batch = |at: u64| Batch::new(&keys.members().at(at), &salts,
+        envelopes.iter().map(|e| (e.recipients.as_slice(), e.payload.as_slice()))).unwrap().root();
+    let root = batch(5);
+    assert_ne!(root, batch(0), "the sequence is part of the root");
+
+    // Signed over the root at 0, stored at 5: the relay's root differs, so the signature fails.
+    let mut stale = store_request(&p3, &p3, &batch(0), envelopes.clone(), &salts);
+    stale.topology_seq = 5;
+    assert_eq!(client.store(stale).await.unwrap_err().code(), Code::Unauthenticated);
+
+    let mut request = store_request(&p3, &p3, &root, envelopes.clone(), &salts);
+    request.topology_seq = 5;
+    client.store(request).await.unwrap();
+    let fetched = client.fetch(fetch_request(&p3, &root, "p3")).await.unwrap().into_inner();
+    assert_eq!(fetched.topology_seq, 5);
+    let own = batch::verify(&root, &keys.members().at(5), "p3",
+        &relay::leaf_from_wire(fetched.own.unwrap()).unwrap()).unwrap();
+    assert_eq!(own, vec![delivered(2, &["p3"], b"to p3")]);
+}
+
+/// **A relay that has not folded a batch's topology says so**, as `FailedPrecondition`, which a
+/// submitter retries, and it stores the batch once it has. A member admitted at 5 is no member
+/// of a batch at 4, whatever it signs.
+#[tokio::test]
+async fn a_store_at_a_topology_the_relay_has_not_folded_is_refused_until_it_has() {
+    let net = Net::new();
+    let p3 = Keypair::new();
+    let (members, folded) = net.growing(&p3, Some(3));
+    let (mut client, _serving) = serve_at(RelayService::new(net.relay.clone(), members.clone(), net.dir.clone())).await;
+    let keys = members.members_at(4).unwrap();
+    let root_at = |at: u64| Batch::new(&keys.members().at(at), &salts(),
+        envelopes().iter().map(|e| (e.recipients.as_slice(), e.payload.as_slice()))).unwrap().root();
+
+    let mut request = store_request(&net.alice, &net.alice, &root_at(5), envelopes(), &salts());
+    request.topology_seq = 5;
+    let err = client.store(request.clone()).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err}");
+    *folded.lock().unwrap() = Some(4);
+    let err = client.store(request.clone()).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument, "p3 is a member at 5, so four salts no longer fit: {err}");
+
+    let mut early = store_request(&p3, &p3, &root_at(4), envelopes(), &salts());
+    early.topology_seq = 4;
+    assert_eq!(client.store(early).await.unwrap_err().code(), Code::PermissionDenied);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

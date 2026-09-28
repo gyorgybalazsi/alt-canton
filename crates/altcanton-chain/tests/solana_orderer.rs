@@ -8,7 +8,7 @@
 
 use altcanton_chain::testing as common;
 
-use altcanton_chain::relay::{self, MemberKeys};
+use altcanton_chain::relay::{self, MemberKeys, MemberView};
 use altcanton_chain::solana::{self, SolanaOrderer, Timing};
 use altcanton_chain::{OrderError, Orderer};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
@@ -58,7 +58,7 @@ async fn net() -> Net {
     let keys = MemberKeys::new([("p1", p1.pubkey()), ("p2", p2.pubkey())]).unwrap();
     let dir = std::env::temp_dir().join(format!("altcanton-relay-{}", relay.pubkey()));
     std::fs::create_dir(&dir).unwrap();
-    let relay_url = serve(RelayService::new(relay.clone(), keys.clone(), dir.clone())).await;
+    let relay_url = serve(RelayService::new(relay.clone(), MemberView::fixed(keys.clone()), dir.clone())).await;
     Net { relay, p1, p2, keys, relay_url, dir }
 }
 
@@ -67,7 +67,7 @@ const TIMING: Timing = Timing { finality_timeout: Duration::from_secs(60), poll_
 async fn orderer(net: &Net, id: &str, key: &Keypair, relay_url: &str, rpc_url: &str, timing: Timing)
     -> SolanaOrderer
 {
-    SolanaOrderer::new(id.to_string(), key.insecure_clone(), net.relay.pubkey(), net.keys.clone(),
+    SolanaOrderer::new(id.to_string(), key.insecure_clone(), net.relay.pubkey(), MemberView::fixed(net.keys.clone()),
         RelayClient::connect(relay_url.to_string()).await.unwrap(),
         solana_client::nonblocking::rpc_client::RpcClient::new(rpc_url.to_string()), timing).unwrap()
 }
@@ -144,7 +144,7 @@ impl Relay for LyingRelay {
 }
 
 async fn lying_relay_url(net: &Net, lie: Lie) -> String {
-    serve(LyingRelay { honest: RelayService::new(net.relay.clone(), net.keys.clone(), net.dir.clone()),
+    serve(LyingRelay { honest: RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone()),
         key: net.relay.clone(), lie }).await
 }
 
@@ -192,8 +192,8 @@ async fn an_order_against_a_counter_never_initialized_fails_with_the_programs_er
     let net = net().await;
     let url = validator().await.rpc_url.clone();
     let uninitialized = Arc::new(Keypair::new());
-    let relay_url = serve(RelayService::new(uninitialized.clone(), net.keys.clone(), net.dir.clone())).await;
-    let p1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), uninitialized.pubkey(), net.keys.clone(),
+    let relay_url = serve(RelayService::new(uninitialized.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())).await;
+    let p1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), uninitialized.pubkey(), MemberView::fixed(net.keys.clone()),
         RelayClient::connect(relay_url).await.unwrap(),
         solana_client::nonblocking::rpc_client::RpcClient::new(url), TIMING).unwrap();
     let err = p1.submit("p1".into(), batch()).await.unwrap_err();
@@ -327,8 +327,8 @@ async fn an_order_that_fails_on_chain_after_preflight_reports_the_programs_error
     let url = proxy(v.rpc_url.clone(),
         rules(|m| if m == "sendTransaction" { Rule::ForwardSkippingPreflight } else { Rule::Forward })).await;
     let uninitialized = Arc::new(Keypair::new());
-    let relay_url = serve(RelayService::new(uninitialized.clone(), net.keys.clone(), net.dir.clone())).await;
-    let p1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), uninitialized.pubkey(), net.keys.clone(),
+    let relay_url = serve(RelayService::new(uninitialized.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())).await;
+    let p1 = SolanaOrderer::new("p1".into(), net.p1.insecure_clone(), uninitialized.pubkey(), MemberView::fixed(net.keys.clone()),
         RelayClient::connect(relay_url).await.unwrap(),
         solana_client::nonblocking::rpc_client::RpcClient::new(url), TIMING).unwrap();
     let err = p1.submit("p1".into(), batch()).await.unwrap_err();

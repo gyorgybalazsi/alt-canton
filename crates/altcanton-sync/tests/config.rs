@@ -179,7 +179,6 @@ fn the_synchronizer_takes_the_shared_flags_too() {
         "--relay", "http://127.0.0.1:50051",
         "--relay-key", "11111111111111111111111111111114",
         "--keypair", key.to_str().unwrap(),
-        "--member-keys", "mediator=11111111111111111111111111111113",
         // The three this test is about. Each differs from its default, so a flag that went
         // unread would fail the assertion below.
         "--poll-interval-ms", "50",

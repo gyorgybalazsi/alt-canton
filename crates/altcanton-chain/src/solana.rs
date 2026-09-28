@@ -5,7 +5,7 @@
 //! `anchor-lang`, so the discriminators and account lists below mirror the program's
 //! `#[derive(Accounts)]` structs, and `tests/program.rs` runs the same bytes on LiteSVM.
 
-use crate::relay::{self, MemberKeys};
+use crate::relay::{self, MemberView};
 use crate::{OrderError, Orderer, ORDERING_PROGRAM_ID};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::StoreRequest;
@@ -159,7 +159,7 @@ struct Inner {
     id: String,
     keypair: Keypair,
     relay_key: Address,
-    members: MemberKeys,
+    members: MemberView,
     relay: RelayClient<Channel>,
     rpc: RpcClient,
     timing: Timing,
@@ -173,16 +173,11 @@ pub struct SolanaOrderer {
 }
 
 impl SolanaOrderer {
-    /// `id` must be this keypair's id in `members`, or every submit would be attributed to
-    /// another member.
-    pub fn new(id: String, keypair: Keypair, relay_key: Address, members: MemberKeys,
+    /// **Membership is checked at each submit, not here** (piece 3). A node is admitted by a
+    /// topology transaction, so it may start before it is a member, and its key may change.
+    pub fn new(id: String, keypair: Keypair, relay_key: Address, members: MemberView,
         relay: RelayClient<Channel>, rpc: RpcClient, timing: Timing) -> Result<SolanaOrderer, String>
     {
-        match members.key_of(&id) {
-            Some(key) if *key == keypair.pubkey() => {}
-            Some(key) => return Err(format!("--member-keys gives {id} the key {key}, not this keypair's")),
-            None => return Err(format!("--member-keys does not name {id}")),
-        }
         Ok(SolanaOrderer { inner: Arc::new(Inner { id, keypair, relay_key, members, relay, rpc, timing }) })
     }
 }
@@ -217,7 +212,16 @@ impl Inner {
 
     /// Store the batch, check the receipt, and sign the order transaction.
     async fn prepare(&self, envelopes: Vec<Envelope>) -> Result<(Transaction, u64), OrderError> {
-        let members = self.members.members();
+        // T8: the batch is built over the freshest state this node has folded, and binds it.
+        let (topology_seq, keys) = self.members.head();
+        match keys.key_of(&self.id) {
+            Some(key) if *key == self.keypair.pubkey() => {}
+            Some(key) => return Err(OrderError::NotAMember(format!(
+                "the topology at sequence {topology_seq} gives {} the key {key}, not this keypair's", self.id))),
+            None => return Err(OrderError::NotAMember(format!(
+                "{} is not a member at topology sequence {topology_seq}", self.id))),
+        }
+        let members = keys.members().at(topology_seq);
         let salts = fresh_salts(members.leaf_count());
         let root = Batch::new(&members, &salts,
             envelopes.iter().map(|e| (e.recipients.as_slice(), e.payload.as_slice())))
@@ -225,12 +229,27 @@ impl Inner {
             .root();
 
         let submitter = self.keypair.pubkey();
-        let response = self.relay.clone().store(StoreRequest {
+        let request = StoreRequest {
             submitter: submitter.to_bytes().to_vec(),
             envelopes,
             salts: salts.iter().map(|s| s.to_vec()).collect(),
             signature: self.keypair.sign_message(&relay::store_message(&root)).as_ref().to_vec(),
-        }).await.map_err(OrderError::Relay)?.into_inner();
+            topology_seq,
+        };
+        // **`FailedPrecondition` is the relay behind this node's topology**, which it says rather than
+        // judge a batch against a list it has not folded yet. It catches up by reading the chain,
+        // so the store is retried; the order's deadline bounds the wait.
+        let response = loop {
+            match self.relay.clone().store(request.clone()).await {
+                Ok(response) => break response.into_inner(),
+                Err(status) if status.code() == tonic::Code::FailedPrecondition => {
+                    tracing::warn!(node = %self.id, topology_seq, error = %status,
+                        "the relay has not folded this batch's topology yet; retrying");
+                    tokio::time::sleep(self.timing.poll_interval).await;
+                }
+                Err(status) => return Err(OrderError::Relay(status)),
+            }
+        };
 
         // The relay recomputed the root. A different one is a relay that stored another batch.
         let relay_root = relay::hash_of(&response.root)
