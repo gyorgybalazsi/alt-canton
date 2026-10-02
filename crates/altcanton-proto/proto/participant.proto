@@ -19,6 +19,21 @@ service Submission {
   // orders the request. SubmitCommands refuses an external submitter.
   rpc Prepare(SubmitCommandsRequest) returns (PrepareResponse);
   rpc Execute(ExecuteRequest) returns (SubmitCommandsResponse);
+  // K13. The same for a reassignment: the party signs its unassignment, and
+  // the participant orders the assignment that follows on its own.
+  rpc PrepareReassign(ReassignRequest) returns (PrepareReassignResponse);
+  rpc ExecuteReassign(ExecuteRequest) returns (ReassignResponse);
+}
+
+// The prepared unassignment. root_hash is H(its one view, its submitter), which
+// a wallet recomputes from envelope before it signs; domain is the source.
+message PrepareReassignResponse {
+  bytes root_hash = 1;
+  string domain = 2;
+  // The unsigned envelope, encoded as the recipients receive it. Bytes rather
+  // than the message, because the generated code would name the message where
+  // the codec's model type of the same name already sits.
+  bytes envelope = 3;
 }
 
 // The prepared request. root_hash is H(root views, submitters) (spec 6.6), and a

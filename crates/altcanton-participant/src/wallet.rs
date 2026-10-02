@@ -13,8 +13,9 @@
 use altcanton_model::{DomainId, PartyId};
 use altcanton_proto::confirmation::{decode_full_view, encode_party_signature};
 use altcanton_proto::participant::submission_client::SubmissionClient;
-use altcanton_proto::participant::{ExecuteRequest, PrepareResponse, SubmitCommandsRequest,
-    SubmitCommandsResponse};
+use altcanton_proto::participant::{ExecuteRequest, PrepareReassignResponse, PrepareResponse,
+    ReassignRequest, ReassignResponse, SubmitCommandsRequest, SubmitCommandsResponse};
+use altcanton_validation::reassignment::{root_hash_of, ReassignmentEnvelope};
 use altcanton_validation::hash::{root_hash, view_hash};
 use altcanton_validation::signature::{party_hash, sign};
 use altcanton_validation::topology::SigningKey;
@@ -122,5 +123,60 @@ pub async fn submit(client: &mut SubmissionClient<Channel>, request: SubmitComma
     let reviewed = review(&prepared)?;
     let execute = execute_request(&reviewed, party, key)?;
     let response = client.execute(execute).await.map_err(WalletError::Refused)?.into_inner();
+    Ok((reviewed, response))
+}
+
+/// A prepared unassignment the wallet has checked (K13). Its root hash is
+/// recomputed from the envelope, which is what the recipients receive.
+#[derive(Debug)]
+pub struct ReviewedReassign {
+    pub domain: DomainId,
+    pub root_hash: Hash,
+    pub envelope: ReassignmentEnvelope,
+}
+
+/// Decode a `PrepareReassign` answer and recompute its root hash. The domain must be the
+/// unassignment's source, since that is where it is ordered and where its signature binds.
+pub fn review_reassign(response: &PrepareReassignResponse) -> Result<ReviewedReassign, WalletError> {
+    let domain = DomainId::new(&response.domain)
+        .map_err(|e| WalletError::Malformed(format!("domain: {e}")))?;
+    let claimed = Hash(response.root_hash.as_slice().try_into().map_err(|_| WalletError::Malformed(
+        format!("root_hash must be 32 bytes, got {}", response.root_hash.len())))?);
+    let envelope = altcanton_proto::confirmation::decode_reassignment_envelope_bytes(&response.envelope)
+        .map_err(|e| WalletError::Malformed(format!("{e:?}")))?;
+    if !envelope.view.is_unassign() || envelope.view.source != domain {
+        return Err(WalletError::Malformed(format!(
+            "not an unassignment ordered on its source {domain}")));
+    }
+    let recomputed = root_hash_of(&envelope);
+    if recomputed != claimed {
+        return Err(WalletError::RootMismatch { claimed, recomputed });
+    }
+    Ok(ReviewedReassign { domain, root_hash: recomputed, envelope })
+}
+
+/// The `ExecuteReassign` call for a reviewed unassignment, signed by `party`'s own key.
+pub fn execute_reassign_request(reviewed: &ReviewedReassign, party: &PartyId, key: &SigningKey)
+    -> Result<ExecuteRequest, WalletError>
+{
+    if reviewed.envelope.submitter != *party {
+        return Err(WalletError::NotSubmitter(party.clone()));
+    }
+    let signature = sign(key, &party_hash(&reviewed.domain, &reviewed.root_hash));
+    Ok(ExecuteRequest {
+        root_hash: reviewed.root_hash.0.to_vec(),
+        domain: reviewed.domain.as_str().to_string(),
+        party_signatures: vec![encode_party_signature(party, &signature)],
+    })
+}
+
+/// `PrepareReassign`, review, sign and `ExecuteReassign`: one external party's reassignment.
+pub async fn reassign(client: &mut SubmissionClient<Channel>, request: ReassignRequest,
+    party: &PartyId, key: &SigningKey) -> Result<(ReviewedReassign, ReassignResponse), WalletError>
+{
+    let prepared = client.prepare_reassign(request).await.map_err(WalletError::Refused)?.into_inner();
+    let reviewed = review_reassign(&prepared)?;
+    let execute = execute_reassign_request(&reviewed, party, key)?;
+    let response = client.execute_reassign(execute).await.map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
 }

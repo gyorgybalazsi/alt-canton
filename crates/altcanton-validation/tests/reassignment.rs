@@ -39,6 +39,7 @@ fn unassign(counter: u64) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
+        request_signature: [0; 64], party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([3; 32]),
@@ -300,4 +301,79 @@ fn the_reassignment_id_moves_with_each_of_its_inputs() {
     assert_ne!(base, reassignment_id(&dom("a"), &dom("b"), 6, &c, 1));
     assert_ne!(base, reassignment_id(&dom("a"), &dom("b"), 5, &ContractId("c2".into()), 1));
     assert_ne!(base, reassignment_id(&dom("a"), &dom("b"), 5, &c, 2));
+}
+
+mod signatures {
+    //! Piece 5-3, K13: who signed a reassignment half.
+    use super::*;
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    use altcanton_validation::reassignment::check_reassignment_signatures;
+    use altcanton_validation::signature::{party_hash, request_hash, sign};
+    use altcanton_validation::topology::SigningKey;
+
+    fn key(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
+    fn p1() -> SigningKey { key(1) }
+    fn carol_key() -> SigningKey { key(3) }
+    fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
+
+    /// p1, keyed, hosts alice (local) and carol (external), from 1.
+    fn topo() -> Topology {
+        let mut t = Topology::parse("alice=p1").unwrap().with_member_keys(|_| p1().verifying_key().to_bytes());
+        for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+            Mapping::Hosting { party: carol(), participant: "p1".into() }]
+        {
+            t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
+        }
+        t
+    }
+
+    /// `env` from `submitter`, signed by p1 for `domain` and, when `party` names a key, by it.
+    fn signed(mut env: ReassignmentEnvelope, submitter: PartyId, domain: &DomainId,
+        party: Option<&SigningKey>) -> (ReassignmentEnvelope, Hash)
+    {
+        env.submitter = submitter;
+        let root = root_hash_of(&env);
+        env.request_signature = sign(&p1(), &request_hash(domain, &root));
+        env.party_signature = party.map(|k| sign(k, &party_hash(domain, &root)));
+        (env, root)
+    }
+
+    fn check(env: &ReassignmentEnvelope, root: Hash, domain: &DomainId) -> Result<(), String> {
+        check_reassignment_signatures(env, root, "p1", domain, &topo(), 9).map_err(|r| {
+            assert_eq!(r.code, ReasonCode::SubmitterAuthentication, "{r}");
+            r.detail
+        })
+    }
+
+    #[test]
+    fn an_external_submitters_unassignment_passes_with_its_own_signature() {
+        let (env, root) = signed(unassign(1), carol(), &dom("a"), Some(&carol_key()));
+        check(&env, root, &dom("a")).unwrap();
+        // A local submitter's needs only the participant's.
+        let (env, root) = signed(unassign(1), p("alice"), &dom("a"), None);
+        check(&env, root, &dom("a")).unwrap();
+    }
+
+    /// Each way K13's conditions fail, each with its own detail.
+    #[test]
+    fn a_reassignment_half_signed_by_the_wrong_keys_is_refused() {
+        let a = dom("a");
+        let cases = [
+            ("did not sign the unassignment", signed(unassign(1), carol(), &a, None)),
+            ("does not verify against its key", signed(unassign(1), carol(), &a, Some(&p1()))),
+            ("only an external submitter's", signed(unassign(1), p("alice"), &a, Some(&p1()))),
+            ("only an external submitter's", signed(assign(1, 4), carol(), &a, Some(&carol_key()))),
+        ];
+        for (why, (env, root)) in cases {
+            let detail = check(&env, root, &a).unwrap_err();
+            assert!(detail.contains(why), "{why}: {detail}");
+        }
+        // Both signatures bind the domain: signed for `b`, delivered on `a`.
+        let (env, root) = signed(unassign(1), carol(), &dom("b"), Some(&carol_key()));
+        assert!(check(&env, root, &a).unwrap_err().contains("request signature does not verify"));
+        // The request signature is the participant's, and another key's fails.
+        let (mut env, root) = signed(unassign(1), carol(), &a, Some(&carol_key()));
+        env.request_signature = sign(&key(7), &request_hash(&a, &root));
+        assert!(check(&env, root, &a).unwrap_err().contains("request signature does not verify"));
+    }
 }

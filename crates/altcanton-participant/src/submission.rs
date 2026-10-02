@@ -64,7 +64,7 @@ use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
     submission_server::Submission, Arguments, Command as ProtoCommand, HalfOutcome, Outcome,
-    ExecuteRequest, PrepareResponse, ReassignRequest, ReassignResponse, SubmitCommandsRequest,
+    ExecuteRequest, PrepareReassignResponse, PrepareResponse, ReassignRequest, ReassignResponse, SubmitCommandsRequest,
     SubmitCommandsResponse,
 };
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_reassignment_envelope_bytes};
@@ -296,6 +296,9 @@ pub struct SubmissionService<O> {
     /// `Prepare`'s requests, by domain and root hash, until `Execute` orders
     /// them (piece 5-3, K5).
     prepared: std::sync::Mutex<BTreeMap<(DomainId, Hash), Prepared>>,
+    /// `PrepareReassign`'s unassignments, by source and root hash, until
+    /// `ExecuteReassign` orders them (K13). `PREPARED_CAPACITY` bounds each map.
+    prepared_reassign: std::sync::Mutex<BTreeMap<(DomainId, Hash), ReassignmentEnvelope>>,
 }
 
 impl<O> SubmissionService<O> {
@@ -310,7 +313,8 @@ impl<O> SubmissionService<O> {
         topologies: Topologies,
     ) -> Self {
         assert!(!routes.is_empty(), "a submission service needs at least one route");
-        Self { id, topologies, routes, store, components, outcomes, prepared: Default::default() }
+        Self { id, topologies, routes, store, components, outcomes, prepared: Default::default(),
+            prepared_reassign: Default::default() }
     }
 }
 
@@ -359,9 +363,11 @@ where
         let mut tree = altcanton_validation::reassignment::informee_tree(env);
         let root_hash = tree.root_hash;
         // Piece 5-2: the mediator verifies the tree's signature before anything
-        // else. The reassignment envelope's own signature is K13's, in 5-3.
-        tree.request_signature = altcanton_validation::signature::sign(&route.signer,
+        // else. Piece 5-3, K13: every recipient verifies the envelope's.
+        let request_signature = altcanton_validation::signature::sign(&route.signer,
             &altcanton_validation::signature::request_hash(domain, &root_hash));
+        tree.request_signature = request_signature;
+        let env = &ReassignmentEnvelope { request_signature, ..env.clone() };
         let envelopes = vec![
             Envelope::to(vec![route.mediator.clone()], encode_informee_tree_bytes(&tree)),
             Envelope::to(hosts.into_iter().collect(), encode_reassignment_envelope_bytes(env)),
@@ -383,6 +389,19 @@ where
     /// succeeds leaves the contract in transit, and sending one again is the
     /// remedy.
     async fn reassign_inner(&self, req: ReassignRequest) -> Result<ReassignResponse, Status> {
+        let env = self.unassignment(req).await?;
+        // Piece 5-3 (K13): an external submitter signs its unassignment, and
+        // its key never reaches this node.
+        if self.topologies.snapshot(&env.view.source).party_key(&env.submitter, LATEST).is_some() {
+            return Err(Status::failed_precondition(format!(
+                "party {} is external on domain {}: reassign through PrepareReassign and \
+                 ExecuteReassign, where its own key signs", env.submitter.0, env.view.source)));
+        }
+        self.run_reassignment(env).await
+    }
+
+    /// `Reassign`'s first half, built and not ordered: the unassignment, unsigned.
+    async fn unassignment(&self, req: ReassignRequest) -> Result<ReassignmentEnvelope, Status> {
         let submitter = PartyId(req.submitter);
         let seed: [u8; 32] = req.seed.as_slice().try_into().map_err(|_| {
             Status::invalid_argument(format!("seed must be 32 bytes, got {}", req.seed.len()))
@@ -426,7 +445,68 @@ where
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },
             contract, counter, source: source.clone(), target: target.clone(), informees, threshold,
         };
-        let env = ReassignmentEnvelope { submitter, view };
+        Ok(ReassignmentEnvelope { submitter, view, request_signature: [0; 64], party_signature: None })
+    }
+
+    /// `PrepareReassign` (K13): the unassignment kept, and what its wallet signs over.
+    async fn prepare_reassign_inner(&self, req: ReassignRequest) -> Result<PrepareReassignResponse, Status> {
+        let env = self.unassignment(req).await?;
+        let root = altcanton_validation::reassignment::root_hash_of(&env);
+        let source = env.view.source.clone();
+        let response = PrepareReassignResponse { root_hash: root.0.to_vec(),
+            domain: source.as_str().to_string(), envelope: encode_reassignment_envelope_bytes(&env) };
+        let mut prepared = self.prepared_reassign.lock().expect("not poisoned");
+        if prepared.len() >= PREPARED_CAPACITY {
+            return Err(Status::resource_exhausted(format!(
+                "this participant holds {PREPARED_CAPACITY} prepared reassignments; execute one first")));
+        }
+        tracing::info!(node = %self.id, domain = %source, root_hash = %root,
+            contract = %env.view.contract.contract_id.0, "prepared a reassignment");
+        prepared.insert((source, root), env);
+        Ok(response)
+    }
+
+    /// `ExecuteReassign` (K13): a prepared unassignment, signed by its submitter
+    /// when that submitter is external on the source and by nothing otherwise,
+    /// then reassigned as `Reassign` does. A refused attempt stays prepared.
+    async fn execute_reassign_inner(&self, request: ExecuteRequest) -> Result<ReassignResponse, Status> {
+        let domain = DomainId::new(&request.domain)
+            .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
+        let root_hash = Hash(request.root_hash.as_slice().try_into().map_err(|_| Status::invalid_argument(
+            format!("root_hash must be 32 bytes, got {}", request.root_hash.len())))?);
+        let signatures = request.party_signatures.iter()
+            .map(altcanton_proto::confirmation::decode_party_signature)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| Status::invalid_argument(format!("bad party signature: {e:?}")))?;
+        let mut env = self.prepared_reassign.lock().expect("not poisoned").remove(&(domain.clone(), root_hash))
+            .ok_or_else(|| Status::not_found(format!(
+                "no prepared reassignment with root hash {root_hash} on domain {domain}")))?;
+        let key = self.topologies.snapshot(&domain).party_key(&env.submitter, LATEST);
+        let hash = altcanton_validation::signature::party_hash(&domain, &root_hash);
+        let signed = match (key, signatures.as_slice()) {
+            (None, []) => Ok(None),
+            (Some(key), [(party, sig)]) if *party == env.submitter
+                && altcanton_validation::signature::verify(&key, &hash, sig) => Ok(Some(*sig)),
+            (key, _) => Err(format!("{} party signatures, and the unassignment takes {}: its submitter's \
+                own, verifying, when it is external", signatures.len(), key.map_or(0, |_| 1))),
+        };
+        match signed {
+            Ok(signature) => {
+                env.party_signature = signature;
+                self.run_reassignment(env).await
+            }
+            Err(why) => {
+                self.prepared_reassign.lock().expect("not poisoned").insert((domain, root_hash), env);
+                Err(Status::invalid_argument(why))
+            }
+        }
+    }
+
+    /// Order `env`'s unassignment, as signed, then assign until the target
+    /// accepts or `ASSIGN_ATTEMPTS` run out.
+    async fn run_reassignment(&self, env: ReassignmentEnvelope) -> Result<ReassignResponse, Status> {
+        let (source, target) = (env.view.source.clone(), env.view.target.clone());
+        let (cid, counter, seed) = (env.view.contract.contract_id.clone(), env.view.counter, env.view.seed);
         let unassign = self.order_half(&env, &source).await?;
         if unassign.outcome != ApplyOutcome::Applied {
             return Ok(ReassignResponse { unassign: Some(unassign.to_wire(&source)), assign: None,
@@ -437,10 +517,12 @@ where
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let mut assign = env.clone();
+            // K13: the assignment carries no party signature. `reassignment_id`
+            // binds it to the unassignment the party signed.
+            let mut assign = ReassignmentEnvelope { party_signature: None, ..env.clone() };
             // A fresh seed per attempt, or the mediator answers a retry with the
             // first attempt's reject: one root draws one verdict.
-            assign.view.seed = altcanton_model::ids::derive_node_seed(&Seed(seed), attempt);
+            assign.view.seed = altcanton_model::ids::derive_node_seed(&seed, attempt);
             assign.view.kind = ReassignmentKind::Assign {
                 unassignment_seq: unassign.sequence, reassignment_id };
             let half = self.order_half(&assign, &target).await?;
@@ -643,6 +725,32 @@ where
         if let Err(status) = &result {
             tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
                 "reassignment failed");
+        }
+        result.map(Response::new)
+    }
+
+    async fn prepare_reassign(&self, request: Request<ReassignRequest>)
+        -> Result<Response<PrepareReassignResponse>, Status>
+    {
+        let request = request.into_inner();
+        let span = tracing::error_span!("prepare_reassign", node = %self.id, act_as = %request.submitter);
+        let result = self.prepare_reassign_inner(request).instrument(span).await;
+        if let Err(status) = &result {
+            tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
+                "prepare reassign failed");
+        }
+        result.map(Response::new)
+    }
+
+    async fn execute_reassign(&self, request: Request<ExecuteRequest>)
+        -> Result<Response<ReassignResponse>, Status>
+    {
+        let request = request.into_inner();
+        let span = tracing::error_span!("execute_reassign", node = %self.id, domain = %request.domain);
+        let result = self.execute_reassign_inner(request).instrument(span).await;
+        if let Err(status) = &result {
+            tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
+                "execute reassign failed");
         }
         result.map(Response::new)
     }

@@ -25,11 +25,20 @@ fn contract() -> InputContract {
     }
 }
 
-/// An assignment to `b` of an unassignment ordered at 1 on `a`.
+/// An assignment to `b` of an unassignment ordered at 1 on `a`, signed by alice-node (K13).
 fn assign(counter: u64) -> ReassignmentEnvelope {
+    let mut env = unsigned(counter);
+    env.request_signature = altcanton_validation::signature::sign(
+        &altcanton_validation::testing::member_key("alice-node"),
+        &altcanton_validation::signature::request_hash(&dom("b"), &root_hash_of(&env)));
+    env
+}
+
+fn unsigned(counter: u64) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
+        request_signature: [0; 64], party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([2; 32]),
@@ -106,4 +115,22 @@ fn an_undeclared_reassignment_is_rejected_under_its_own_code() {
     s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), &env, &hosted,
         &ReassignmentState::unknown(), Some(&declared));
     assert_eq!(s.pending(&dom("b"), &root_hash_of(&env)).unwrap().reassignment, Some((env.clone(), 0)));
+}
+
+/// Piece 5-3, K13. A half its sender did not sign is discarded under check 0's code, before
+/// anything it says is judged: the same half signed is kept
+/// (`an_abstaining_observer_participant_keeps_the_half_to_apply`).
+#[test]
+fn a_half_its_sender_did_not_sign_is_refused_before_it_is_judged() {
+    let forged = ReassignmentEnvelope { request_signature: altcanton_validation::signature::sign(
+        &altcanton_validation::testing::member_key("bob-node"),
+        &altcanton_validation::signature::request_hash(&dom("b"), &root_hash_of(&unsigned(1)))),
+        ..unsigned(1) };
+    for env in [unsigned(1), forged] {
+        let (s, _) = judge(&env, &ReassignmentState::unknown());
+        let pending = s.pending(&dom("b"), &root_hash_of(&env)).expect("a pending entry");
+        assert_eq!(pending.reassignment, None);
+        assert_eq!(pending.discarded[0].code, altcanton_validation::ReasonCode::SubmitterAuthentication,
+            "{:?}", pending.discarded[0]);
+    }
 }

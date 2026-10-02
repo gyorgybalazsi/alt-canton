@@ -6,6 +6,7 @@
 //! altcanton-wallet id <name> <keypair-file>
 //! altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field=value]...
 //! altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field=value]...
+//! altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
 //! ```
 //!
 //! `cargo xtask party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
@@ -17,7 +18,7 @@ use altcanton_model::PartyId;
 use altcanton_participant::wallet;
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::{command, Arguments, Command, CreateCommand, ExerciseCommand,
-    SubmitCommandsRequest};
+    ReassignRequest, SubmitCommandsRequest};
 use altcanton_proto::transaction as tx;
 use altcanton_validation::topology::SigningKey;
 use solana_keypair::Keypair;
@@ -30,7 +31,8 @@ const USAGE: &str = "usage: altcanton-wallet keygen <keypair-file>\n       \
     altcanton-wallet pubkey <keypair-file>\n       \
     altcanton-wallet id <name> <keypair-file>\n       \
     altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field=value]...\n       \
-    altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field=value]...";
+    altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field=value]...\n       \
+    altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>";
 
 fn read(path: &str) -> Result<Keypair, BoxError> {
     solana_keypair::read_keypair_file(path).map_err(|e| format!("{path}: {e}").into())
@@ -107,6 +109,21 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
             println!("signed as {}; outcome {:?} at sequence {}{}", party.0, response.outcome(),
                 response.sequence,
                 if response.reason.is_empty() { String::new() } else { format!(": {}", response.reason) });
+        }
+        [cmd, url, path, name, contract, target] if cmd == "reassign" => {
+            let keypair = read(path)?;
+            let party = party_of(name, &keypair);
+            let key = SigningKey::from_bytes(keypair.secret_bytes());
+            let request = ReassignRequest { submitter: party.0.clone(), contract_id: contract.clone(),
+                target: target.clone(), seed: Keypair::new().secret_bytes().to_vec() };
+            let mut client = SubmissionClient::connect(url.clone()).await?;
+            let (reviewed, response) = wallet::reassign(&mut client, request, &party, &key).await?;
+            println!("prepared the unassignment of {} from {} to {}, root hash {} (recomputed)",
+                contract, reviewed.domain, target, reviewed.root_hash);
+            let half = |h: Option<altcanton_proto::participant::HalfOutcome>| h.map_or("not sent".to_string(),
+                |h| format!("{:?} on {} at sequence {}", h.outcome(), h.domain, h.sequence));
+            println!("signed as {}; unassign {}, assign {}", party.0, half(response.unassign),
+                half(response.assign));
         }
         _ => return Err(USAGE.into()),
     }

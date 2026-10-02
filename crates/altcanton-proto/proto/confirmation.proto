@@ -125,7 +125,10 @@ message RejectReason         { string code = 1; string detail = 2; }
 // ViewEnvelope**, whose field 1 is its 32-byte root hash: the reason
 // SettlementNotice.kind gives. There is no root hash field: a recipient
 // computes it from the view and the submitter.
-message ReassignmentEnvelope { string kind = 1; string submitter = 2; ReassignmentView view = 3; }
+message ReassignmentEnvelope { string kind = 1; string submitter = 2; ReassignmentView view = 3;
+                               // Piece 5-3, K13: the participant's, on both halves, and an
+                               // external submitter's own, on the unassignment only.
+                               bytes request_signature = 4; optional bytes party_signature = 5; }
 message ReassignmentView     { bytes seed = 1; uint64 counter = 2; string source = 3; string target = 4;
                                InputContract contract = 5; repeated Informee informees = 6;
                                uint32 threshold = 7;

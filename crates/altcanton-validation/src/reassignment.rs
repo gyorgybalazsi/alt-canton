@@ -64,6 +64,13 @@ pub struct ReassignmentView {
 pub struct ReassignmentEnvelope {
     pub submitter: PartyId,
     pub view: ReassignmentView,
+    /// Piece 5-3, K13: the submitting participant's signature over the request
+    /// hash, on both halves, as a `ViewEnvelope` carries one.
+    pub request_signature: crate::signature::Signature,
+    /// K13: an external submitter's own signature over the party hash, on the
+    /// unassignment only. The assignment is bound to it by `reassignment_id`,
+    /// so a second party signature would add nothing.
+    pub party_signature: Option<crate::signature::Signature>,
 }
 
 impl ReassignmentView {
@@ -228,6 +235,39 @@ fn same_contract(a: &InputContract, b: &InputContract) -> bool {
     let set = |v: &[PartyId]| v.iter().cloned().collect::<BTreeSet<_>>();
     a.contract_id == b.contract_id && a.code_ref == b.code_ref && a.arguments == b.arguments
         && set(&a.signatories) == set(&b.signatories) && set(&a.observers) == set(&b.observers)
+}
+
+/// Piece 5-3, K13: check 0 for one reassignment half, delivered on `domain` at
+/// `seq` by `sender`, whose map there is `topo`.
+///
+/// The participant's signature is checked on both halves. An external
+/// submitter's own signature is checked on the unassignment only, against its
+/// key on the source at the unassignment's sequence, and a party signature
+/// anywhere else is refused, so nothing is kept that nobody checked. The
+/// sender hosting the submitter stays `check_reassignment`'s.
+pub fn check_reassignment_signatures(env: &ReassignmentEnvelope, root: Hash, sender: &str,
+    domain: &DomainId, topo: &Topology, seq: u64) -> Result<(), ViewRejection>
+{
+    use crate::signature::{party_hash, request_hash, verify};
+    let reject = |detail: String| Err(ViewRejection::new(ReasonCode::SubmitterAuthentication, detail));
+    let Some(key) = topo.member_key(sender, seq) else {
+        return reject(format!("sender {sender} has no member key at sequence {seq}"));
+    };
+    if !verify(&key, &request_hash(domain, &root), &env.request_signature) {
+        return reject(format!("the request signature does not verify against {sender}'s key \
+            at sequence {seq}"));
+    }
+    let party_key = if env.view.is_unassign() { topo.party_key(&env.submitter, seq) } else { None };
+    match (party_key, &env.party_signature) {
+        (None, None) => Ok(()),
+        (Some(_), None) => reject(format!("external submitter {} did not sign the unassignment",
+            env.submitter.0)),
+        (None, Some(_)) => reject(format!("party {} signed, and only an external submitter's \
+            unassignment carries a party signature", env.submitter.0)),
+        (Some(k), Some(signature)) if verify(&k, &party_hash(domain, &root), signature) => Ok(()),
+        (Some(_), Some(_)) => reject(format!("external submitter {}'s signature does not verify \
+            against its key at sequence {seq}", env.submitter.0)),
+    }
 }
 
 /// The design's §6, over one delivered reassignment. `Ok` approves; an `Err`
