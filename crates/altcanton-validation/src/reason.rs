@@ -161,9 +161,9 @@ mod tests {
     /// skips one. The compiler cannot check an array against an enum, so the
     /// count is the guard.
     #[test]
-    fn the_all_array_holds_twenty_distinct_variants() {
+    fn the_all_array_holds_twenty_one_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
-        assert_eq!(distinct.len(), 20);
+        assert_eq!(distinct.len(), 21);
     }
 
     /// Exactly two codes abstain. A third would let a participant that judged a
