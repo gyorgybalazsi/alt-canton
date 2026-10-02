@@ -111,7 +111,7 @@ struct NoDomainStore;
 impl LedgerStore for NoDomainStore {
     fn contract_info(&self, _id: &ContractId) -> Result<ContractInfo, StoreError> {
         Ok(ContractInfo { status: ContractStatus::Active, signatories: vec![p("alice")], observers: vec![],
-            domain: None })
+            domain: None, counter: 0 })
     }
 }
 

@@ -9,6 +9,7 @@ pub mod grounding;
 pub mod hash;
 pub mod informee;
 pub mod locks;
+pub mod nullifier;
 pub mod partial;
 pub mod projection;
 pub mod reason;
@@ -33,6 +34,7 @@ pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, sub
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
 pub use informee::{informee_tree, InformeeTree, InformeeView};
 pub use locks::{check_view_conflict, consumed_and_held, LockRegistry};
+pub use nullifier::{check_view_coverage, nullifier};
 pub use partial::check_root_authorization;
 pub use reason::{ReasonCode, ViewRejection};
 pub use seeds::{check_seeds_and_ids, SeedError};

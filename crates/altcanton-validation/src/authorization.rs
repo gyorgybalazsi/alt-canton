@@ -110,6 +110,7 @@ mod tests {
                 signatories: sigs.into_iter().map(|s| PartyId(s.into())).collect(),
                 observers: vec![],
                 domain: None,
+                counter: 0,
             })
         }
     }

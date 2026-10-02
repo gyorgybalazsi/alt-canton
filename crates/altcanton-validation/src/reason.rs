@@ -44,6 +44,11 @@ pub enum ReasonCode {
     /// assignment whose unassignment it has not applied, which one domain
     /// running ahead of the other produces on honest traffic.
     UnassignmentUnknown,
+    /// Piece 4, N7. A view consumes a contract this participant holds, and the
+    /// ordered item declared no nullifier for it, so the order-time lock set
+    /// never saw the consume. Distinct from `Conflict`, so a client can tell a
+    /// race it lost from a request its own node built wrong.
+    UndeclaredConsumption,
 }
 
 impl ReasonCode {
@@ -70,12 +75,13 @@ impl ReasonCode {
             ReasonCode::Reassignment => "reassignment",
             ReasonCode::NotReassigning => "not_reassigning",
             ReasonCode::UnassignmentUnknown => "unassignment_unknown",
+            ReasonCode::UndeclaredConsumption => "undeclared_consumption",
         }
     }
 
     /// Every variant, so a test can quantify over the set without a second list
     /// that drifts from the enum.
-    pub const ALL: [ReasonCode; 20] = [
+    pub const ALL: [ReasonCode; 21] = [
         ReasonCode::ViewHash, ReasonCode::ContractId, ReasonCode::Conformance,
         ReasonCode::Consistency, ReasonCode::RootAuthorization, ReasonCode::Grounding,
         ReasonCode::Informees, ReasonCode::Conflict, ReasonCode::Payload,
@@ -83,6 +89,7 @@ impl ReasonCode {
         ReasonCode::Timeout, ReasonCode::VerdictEvidence, ReasonCode::DuplicateRequest,
         ReasonCode::Reassembly, ReasonCode::WrongDomain, ReasonCode::Reassignment,
         ReasonCode::NotReassigning, ReasonCode::UnassignmentUnknown,
+        ReasonCode::UndeclaredConsumption,
     ];
 
     /// Whether this code is an abstain: the participant did not judge the view,
@@ -136,7 +143,7 @@ mod tests {
         assert_eq!(spellings.len(), ReasonCode::ALL.len());
     }
 
-    /// The twenty rows of §7.2's table, written out. If somebody renames a
+    /// The twenty-one rows of §7.2's table, written out. If somebody renames a
     /// variant's string without editing the design, this is what says so.
     #[test]
     fn the_spellings_are_the_ones_the_design_table_gives() {
@@ -146,7 +153,7 @@ mod tests {
             "grounding", "informees", "conflict", "payload", "duplicate_contract",
             "malformed_tree", "unanswerable_view", "timeout", "verdict_evidence",
             "duplicate_request", "reassembly", "wrong_domain", "reassignment",
-            "not_reassigning", "unassignment_unknown",
+            "not_reassigning", "unassignment_unknown", "undeclared_consumption",
         ]);
     }
 

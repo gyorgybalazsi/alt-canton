@@ -160,6 +160,8 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
         let resp = submitter.submit(SubmitRequest {
             sender: "submitter".into(),
             envelopes: vec![Envelope::broadcast(codec::encode_bytes(&tx))],
+            nullifiers: vec![],
+            release: None,
         }).await.unwrap().into_inner();
         assert_eq!(resp.sequence, expected);
     }

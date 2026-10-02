@@ -478,7 +478,7 @@ impl Reader {
         };
         Ok(Delivery {
             message: SequencedMessage { sequence: order.sequence, sender, envelopes,
-                domain: self.config.domain.clone() },
+                domain: self.config.domain.clone(), nullifiers: Vec::new(), release: None },
             cursor: Some(signature.to_string()),
         })
     }

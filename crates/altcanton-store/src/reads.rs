@@ -14,6 +14,7 @@ impl LedgerStore for SnapshotStore {
     fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
         Ok(self.map.get(&id.0).cloned().unwrap_or(ContractInfo {
             status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None,
+            counter: 0,
         }))
     }
 }
@@ -35,11 +36,11 @@ impl Neo4jStore {
 
         let row = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))?;
         let Some(row) = row else {
-            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None });
+            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None, counter: 0 });
         };
         let exists: bool = row.get("exists").unwrap_or(false);
         if !exists {
-            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None });
+            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None, counter: 0 });
         }
         let archived: bool = row.get("archived").unwrap_or(false);
         let sigs: Vec<String> = row.get("sigs").unwrap_or_default();
@@ -74,6 +75,7 @@ impl Neo4jStore {
             signatories: sigs.into_iter().map(PartyId).collect(),
             observers: obs.into_iter().map(PartyId).collect(),
             domain,
+            counter: counter as u64,
         })
     }
 

@@ -134,7 +134,8 @@ impl Orderer for SequencerClient<Channel> {
             // **The path form, not `client.submit(...)`.** With this trait in scope, method syntax
             // on an owned client finds `Orderer::submit(&self)` at the `&` autoref step, before the
             // generated `submit(&mut self)` at the `&mut` step, and the call no longer compiles.
-            let response = SequencerClient::submit(&mut client, SubmitRequest { sender, envelopes })
+            let response = SequencerClient::submit(&mut client, SubmitRequest { sender, envelopes,
+                nullifiers: Vec::new(), release: None })
                 .await
                 .map_err(OrderError::Rpc)?;
             Ok(response.into_inner().sequence)

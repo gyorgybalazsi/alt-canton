@@ -91,6 +91,11 @@ async fn a_contract_moves_through_transit_to_its_target() {
     let after = reassignment_state(&store, &cid()).await.unwrap();
     assert_eq!((after.status, after.domain, after.counter),
         (ContractStatus::Active, Some(dom("b")), 1));
+    // Piece 4. `contract_info` carries the counter an active contract holds, which
+    // its nullifier binds. A fixture at 0 would hide a dropped field, so this
+    // reads it at 1.
+    let snap = store.snapshot_for(&[cid()]).await.unwrap();
+    assert_eq!(snap.contract_info(&cid()).unwrap().counter, 1);
     assert!(store.inner.resolve_contract(&cid()).await.unwrap().unwrap().active);
     assert_eq!(store.applied_seq(&dom("a")).await.unwrap(), 2);
     assert_eq!(store.applied_seq(&dom("b")).await.unwrap(), 0);

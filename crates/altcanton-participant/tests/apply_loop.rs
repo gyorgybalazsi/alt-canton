@@ -151,6 +151,8 @@ async fn a_store_failure_stops_the_loop() {
     submitter.submit(SubmitRequest {
         sender: "s".into(),
         envelopes: vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
+        nullifiers: vec![],
+        release: None,
     }).await.unwrap();
 
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), loop_handle)
@@ -871,7 +873,7 @@ fn delivered(sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery 
 /// [`delivered`] stamped with a named domain, as that domain's sequencer stamps it.
 fn delivered_on(domain: &str, sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery {
     Delivery { message: SequencedMessage { sequence, sender: "p2".into(), envelopes,
-        domain: domain.into() },
+        domain: domain.into(), nullifiers: vec![], release: None },
         cursor: Some(cursor.to_string()) }
 }
 
@@ -945,7 +947,7 @@ async fn an_error_from_the_stream_stops_the_loop_with_it() {
 fn backlog(cursor: bool) -> Vec<Result<Delivery, tonic::Status>> {
     (0..4 * run::QUEUE as u64).map(|sequence| Ok(Delivery {
         message: SequencedMessage { sequence, sender: "p2".into(), envelopes: vec![],
-            domain: "default".into() },
+            domain: "default".into(), nullifiers: vec![], release: None },
         cursor: cursor.then(|| format!("sig-{sequence}")),
     })).collect()
 }

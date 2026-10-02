@@ -49,7 +49,8 @@ async fn two_subscribers_observe_identical_order_over_grpc() {
     let mut cs = SequencerClient::connect(addr.clone()).await.unwrap();
     for i in 0..6u8 {
         let resp = cs
-            .submit(SubmitRequest { sender: "S".into(), envelopes: vec![Envelope::broadcast(vec![i])] })
+            .submit(SubmitRequest { sender: "S".into(), envelopes: vec![Envelope::broadcast(vec![i])],
+                nullifiers: vec![], release: None })
             .await
             .unwrap()
             .into_inner();
@@ -128,6 +129,8 @@ fn a_stopped_sequencer_answers_submit_with_unavailable() {
         .block_on(svc.submit(tonic::Request::new(SubmitRequest {
             sender: "p1".into(),
             envelopes: vec![Envelope::broadcast(vec![1])],
+            nullifiers: vec![],
+            release: None,
         })))
         .expect_err("a stopped sequencer assigns nothing");
 
