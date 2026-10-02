@@ -663,6 +663,17 @@ where
     }
 }
 
+/// A refused order, as the client sees it. **A conflict is `ABORTED` and its
+/// message starts with §7.2's `conflict` code** (N4): the request lost a race to
+/// another in flight, and nothing was ordered, so the client may retry once that
+/// one settles. Every other failure keeps `UNAVAILABLE`.
+fn order_status(e: OrderError) -> Status {
+    match e {
+        OrderError::Conflict { .. } => Status::aborted(format!("{}: {e}", ReasonCode::Conflict)),
+        e => Status::unavailable(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,16 +853,5 @@ mod tests {
         let e = named_domain(Some("a b".into()), &routes(&["domain-a"])).unwrap_err();
         assert_eq!(e.code(), tonic::Code::InvalidArgument);
         assert_eq!(named_domain(None, &routes(&["domain-a"])).unwrap(), None);
-    }
-}
-
-/// A refused order, as the client sees it. **A conflict is `ABORTED` and its
-/// message starts with §7.2's `conflict` code** (N4): the request lost a race to
-/// another in flight, and nothing was ordered, so the client may retry once that
-/// one settles. Every other failure keeps `UNAVAILABLE`.
-fn order_status(e: OrderError) -> Status {
-    match e {
-        OrderError::Conflict { .. } => Status::aborted(format!("{}: {e}", ReasonCode::Conflict)),
-        e => Status::unavailable(e.to_string()),
     }
 }

@@ -122,6 +122,7 @@ impl ApplyState {
     ///
     /// `domain` is the domain that delivered the envelope. The domain check
     /// reads it, and the pending entry is filed under it.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_envelope(
         &mut self,
         node: &str,

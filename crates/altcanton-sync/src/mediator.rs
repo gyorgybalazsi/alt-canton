@@ -677,7 +677,10 @@ where
 /// The verdicts still ordering. Each task answers for one root.
 /// A task answers `Some` when its verdict fell back to a reject (N8's stale
 /// release), and the root is then remembered as rejected with that batch.
-type InFlight = JoinSet<Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>>;
+type InFlight = JoinSet<Ordered>;
+
+/// What one ordering task answers: `Some` names a root that fell back to a reject.
+type Ordered = Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>;
 
 /// Piece 4's bookkeeping in the mediator.
 #[derive(Default)]
@@ -830,8 +833,7 @@ pub struct VerdictNotOrdered {
 
 /// One finished ordering task. A panic inside the task is raised again here
 /// rather than read as a failed order, because it is a bug, not a refusal.
-fn ordered(joined: Result<Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>, JoinError>)
-    -> Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>
+fn ordered(joined: Result<Ordered, JoinError>) -> Ordered
 {
     match joined {
         Ok(result) => result,
