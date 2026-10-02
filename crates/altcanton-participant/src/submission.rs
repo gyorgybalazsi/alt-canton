@@ -76,6 +76,8 @@ use altcanton_proto::{codec, transaction as tx};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
 use tracing::Instrument;
 
@@ -183,17 +185,21 @@ fn response_of(domain: &DomainId, sequence: u64, root_hash: Hash, verdict_sequen
 /// the mediator its informee trees are addressed to (piece 2a). **The map a
 /// request is addressed by is the domain's topology** (piece 3), which the
 /// service reads from its [`Topologies`] at this node's applied head.
+///
+/// **`signer` is this node's member key on the domain** (piece 5-2, K2), and it
+/// signs every request this node orders there.
 #[derive(Clone)]
 pub struct SubmitRoute<O> {
     pub orderer: O,
     pub mediator: String,
+    pub signer: Arc<SigningKey>,
 }
 
 /// The routes of a node that submits on one domain.
-pub fn one_route<O>(domain: DomainId, mediator: String, orderer: O)
+pub fn one_route<O>(domain: DomainId, mediator: String, orderer: O, signer: Arc<SigningKey>)
     -> BTreeMap<DomainId, SubmitRoute<O>>
 {
-    BTreeMap::from([(domain, SubmitRoute { orderer, mediator })])
+    BTreeMap::from([(domain, SubmitRoute { orderer, mediator, signer })])
 }
 
 /// A client's named domain, read before anything runs. A name this node does
@@ -346,8 +352,12 @@ where
                     i.party.0)))?;
             hosts.insert(host);
         }
-        let tree = altcanton_validation::reassignment::informee_tree(env);
+        let mut tree = altcanton_validation::reassignment::informee_tree(env);
         let root_hash = tree.root_hash;
+        // Piece 5-2: the mediator verifies the tree's signature before anything
+        // else. The reassignment envelope's own signature is K13's, in 5-3.
+        tree.request_signature = altcanton_validation::signature::sign(&route.signer,
+            &altcanton_validation::signature::request_hash(domain, &root_hash));
         let envelopes = vec![
             Envelope::to(vec![route.mediator.clone()], encode_informee_tree_bytes(&tree)),
             Envelope::to(hosts.into_iter().collect(), encode_reassignment_envelope_bytes(env)),
@@ -572,6 +582,8 @@ where
                 &self.topologies.snapshot(&domain),
                 LATEST,
                 &route.mediator,
+                &domain,
+                &route.signer,
             )
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
 
@@ -769,7 +781,8 @@ mod tests {
     }
 
     fn routes(names: &[&str]) -> BTreeMap<DomainId, SubmitRoute<()>> {
-        names.iter().map(|n| (dom(n), SubmitRoute { orderer: (), mediator: format!("m-{n}") }))
+        names.iter().map(|n| (dom(n), SubmitRoute { orderer: (), mediator: format!("m-{n}"),
+            signer: std::sync::Arc::new(SigningKey::from_bytes(&[1; 32])) }))
             .collect()
     }
 

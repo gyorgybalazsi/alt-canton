@@ -16,6 +16,7 @@ use altcanton_sync::SequencerHandle;
 use altcanton_validation::informee::{informee_tree, InformeeTree};
 use altcanton_validation::reason::ReasonCode;
 use altcanton_validation::view::{CoreAction, CoreExercise, CoreKind, Informee, Role, View};
+use altcanton_validation::testing::{keyed, signed_response, signed_tree, topology_key};
 use altcanton_validation::Hash;
 use altcanton_model::DomainId;
 use std::time::Duration;
@@ -35,16 +36,18 @@ fn tree(node: u8) -> InformeeTree {
         threshold: 1,
         subviews: vec![],
     };
-    informee_tree(&[view], &[p("alice")])
+    signed_tree(informee_tree(&[view], &[p("alice")]), "p1", &DomainId::default_domain())
 }
 
 fn config(offset: u64, backstop_ms: u64) -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
-        parties: Topology::from_pairs([(p("alice"), "p1".to_string())]).into(),
+        parties: keyed(Topology::from_pairs([(p("alice"), "p1".to_string())])).into(),
         deadline_offset: offset,
         deadline_backstop_ms: backstop_ms,
         topology_key: None,
+        domain: DomainId::default_domain(),
+        signer: topology_key(),
     }
 }
 
@@ -60,9 +63,9 @@ fn take_x() -> OrderItem {
 }
 
 async fn approve(handle: &SequencerHandle, t: &InformeeTree) {
-    let response = ConfirmationResponse { sender: "p1".into(), root_hash: t.root_hash,
-        views: vec![ViewResponse { view_hash: t.views[0].view_hash, parties: vec![p("alice")],
-            approve: true, reason: None }] };
+    let response = signed_response(ConfirmationResponse { signature: [0; 64], sender: "p1".into(),
+        root_hash: t.root_hash, views: vec![ViewResponse { view_hash: t.views[0].view_hash,
+            parties: vec![p("alice")], approve: true, reason: None }] }, &DomainId::default_domain());
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_confirmation_response_bytes(&response))]).await.unwrap();
 }

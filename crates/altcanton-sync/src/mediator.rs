@@ -6,7 +6,7 @@
 
 use crate::config::MediatorConfig;
 use altcanton_chain::{OrderError, OrderItem, Orderer, Release};
-use altcanton_model::{PartyId, Topology};
+use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
     decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
 use altcanton_proto::order::nullifiers_from_wire;
@@ -15,6 +15,8 @@ use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_
     FieldHashes, Hash};
 use altcanton_validation::informee::{InformeeTree, InformeeView};
 use altcanton_validation::reason::{ReasonCode, ViewRejection};
+use altcanton_validation::signature::{request_hash, response_hash, sign_notice, sign_verdict,
+    verify};
 use altcanton_validation::view::Role;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -311,6 +313,10 @@ pub enum Ignored {
     /// entry's other parties may still have counted.
     NotHosted { sender: String, view_hash: Hash },
     Duplicate { sender: String, view_hash: Hash, party: PartyId },
+    /// Piece 5-2: the response's signature does not verify against its
+    /// sender's member key at the request's sequence, so none of its entries
+    /// counts. A response under another member's key arrives here.
+    BadSignature { sender: String },
 }
 
 /// §10's aggregation for one transaction.
@@ -320,6 +326,8 @@ pub enum Ignored {
 /// move the expected set by waiting.
 pub struct Aggregator {
     node: String,
+    /// The domain every response's signature binds (K9).
+    domain: DomainId,
     root_hash: Hash,
     seq: u64,
     deadline_seq: u64,
@@ -360,8 +368,9 @@ impl Aggregator {
     /// guard it runs — parent commitments, root membership, answerability —
     /// never ran either. Answerability includes the hosting check, so skipping
     /// it also admits an `awaited` party no response can ever remove.
-    pub fn start(node: impl Into<String>, tree: &InformeeTree, topo: &Topology, seq: u64,
-        offset: u64, now: u64, backstop: u64) -> Aggregator
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(node: impl Into<String>, domain: &DomainId, tree: &InformeeTree, topo: &Topology,
+        seq: u64, offset: u64, now: u64, backstop: u64) -> Aggregator
     {
         let node = node.into();
         let mut confirming = BTreeMap::new();
@@ -374,6 +383,7 @@ impl Aggregator {
         let recipients = recipient_views(tree, topo, seq, &node);
         Aggregator {
             node,
+            domain: domain.clone(),
             root_hash: tree.root_hash,
             seq,
             deadline_seq: seq.saturating_add(offset),
@@ -403,6 +413,16 @@ impl Aggregator {
     pub fn on_response(&mut self, r: &ConfirmationResponse, topo: &Topology) -> Vec<Ignored> {
         let mut ignored = Vec::new();
         if self.verdict.is_some() { return ignored; }
+        // Piece 5-2 (K10): judged against the sender's key at the request's own
+        // sequence, as hosting is, so a member that rotates its key mid-request
+        // still answers under the key it held when the request was ordered.
+        let signed = topo.member_key(&r.sender, self.seq)
+            .is_some_and(|key| verify(&key, &response_hash(&self.domain, r), &r.signature));
+        if !signed {
+            ignored.push(Ignored::BadSignature { sender: r.sender.clone() });
+            self.warn(&ignored[0]);
+            return ignored;
+        }
         if r.root_hash != self.root_hash {
             ignored.push(Ignored::WrongRoot { sender: r.sender.clone(), root_hash: r.root_hash });
             self.warn(&ignored[0]);
@@ -515,7 +535,7 @@ impl Aggregator {
         reject_view_hash: Option<Hash>)
     {
         self.verdict = Some(Verdict { root_hash: self.root_hash, approve, reason,
-            counted: self.counted.clone(), reject_view_hash });
+            counted: self.counted.clone(), reject_view_hash, signature: [0; 64] });
     }
 
     /// Every event carries `node` as a field of its own, at every level. A span
@@ -534,6 +554,9 @@ impl Aggregator {
             Ignored::Duplicate { sender, view_hash, party } => tracing::warn!(
                 node = %self.node, sender = %sender, view_hash = %view_hash, party = %party.0,
                 "duplicate response entry"),
+            Ignored::BadSignature { sender } => tracing::warn!(
+                node = %self.node, sender = %sender,
+                "response signature does not verify against the sender's key"),
         }
     }
 }
@@ -978,7 +1001,21 @@ where
             }
             None => {}
         }
-        if let Err(rejection) = check_tree(&tree, &cfg.parties.read().topology, msg.sequence) {
+        // Piece 5-2 (K10): the request's signature, against its sender's member key
+        // at the request's own sequence, before any shape check. A failure is a
+        // reject like `check_tree`'s, broadcast for the same reason, and its detail
+        // names a member and a sequence, never a party.
+        let signed = cfg.parties.read().topology.member_key(&msg.sender, msg.sequence)
+            .is_some_and(|key| verify(&key, &request_hash(&cfg.domain, &tree.root_hash),
+                &tree.request_signature));
+        let checked = if signed {
+            check_tree(&tree, &cfg.parties.read().topology, msg.sequence)
+        } else {
+            Err(ViewRejection::new(ReasonCode::SubmitterAuthentication, format!(
+                "the request signature does not verify against the sender's key at sequence {}",
+                msg.sequence)))
+        };
+        if let Err(rejection) = checked {
             tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                 root_hash = %tree.root_hash, code = rejection.code.as_str(),
                 detail = %rejection.detail, "rejecting a tree");
@@ -987,7 +1024,7 @@ where
             *claimed |= release.is_some();
             submit_verdict(orderer, cfg, in_flight, settled, &Verdict { root_hash: tree.root_hash,
                 approve: false, reason: Some(rejection), counted: Vec::new(),
-                reject_view_hash: None }, release);
+                reject_view_hash: None, signature: [0; 64] }, release);
             return;
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
@@ -996,7 +1033,7 @@ where
             *claimed = true;
             releases.by_root.insert(tree.root_hash, release);
         }
-        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree,
+        live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &cfg.domain, &tree,
             &cfg.parties.read().topology, msg.sequence, cfg.deadline_offset, now_ms(),
             cfg.deadline_backstop_ms));
         return;
@@ -1050,7 +1087,18 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
         // through ungated would name which withheld sibling failed. Nothing on
         // the recipient side reads the field, so gating it costs nothing.
         reject_view_hash: v.reject_view_hash.filter(|h| views.contains(h)),
+        // Signed after narrowing, by `verdict_bytes`, so each copy's signature
+        // covers exactly what its recipient reads.
+        signature: [0; 64],
     }
+}
+
+/// A verdict's bytes, signed with the domain's topology key (K11). Every verdict
+/// leaves through here, so none goes out unsigned.
+fn verdict_bytes(cfg: &MediatorConfig, verdict: &Verdict) -> Vec<u8> {
+    let mut verdict = verdict.clone();
+    sign_verdict(&cfg.signer, &cfg.domain, &mut verdict);
+    encode_verdict_bytes(&verdict)
 }
 
 /// **Addressed, one body per recipient.** Issue #105: a broadcast verdict told
@@ -1079,23 +1127,23 @@ where
         tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
             "a settled verdict addresses nobody");
     }
-    let envelopes = addressed_batch(verdict, recipients);
+    let envelopes = addressed_batch(verdict, cfg, recipients);
     // N8's fallback for a stale release: the same recipients, a `timeout` reject.
     let fallback = (verdict.approve && release.is_some()).then(|| addressed_batch(&Verdict {
         root_hash: verdict.root_hash, approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout,
             "the request's locks expired before its verdict")),
-        counted: Vec::new(), reject_view_hash: None }, recipients));
+        counted: Vec::new(), reject_view_hash: None, signature: [0; 64] }, cfg, recipients));
     send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve, envelopes,
         release, fallback);
 }
 
 /// One verdict's batch: a body per recipient, then the settlement notice.
-fn addressed_batch(verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
-    -> Vec<Envelope>
+fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
+    recipients: &BTreeMap<String, BTreeSet<Hash>>) -> Vec<Envelope>
 {
     let mut envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
-        Envelope::to(vec![participant.clone()], encode_verdict_bytes(&narrow(verdict, views)))
+        Envelope::to(vec![participant.clone()], verdict_bytes(cfg, &narrow(verdict, views)))
     }).collect();
     // **The settlement notice, broadcast in this same batch.** Issue #117,
     // measured: a participant can receive a view envelope this mediator's map
@@ -1115,13 +1163,16 @@ fn addressed_batch(verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Has
     // are what let an unaddressed submitter answer its own client**:
     // `wait_for_outcome` has no timeout, so a node with nothing to report hangs
     // that RPC for ever.
-    envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&SettlementNotice {
+    let mut notice = SettlementNotice {
         root_hash: verdict.root_hash,
         // The code and never the detail. §7.2's set is closed and names no
         // party, which is the same split `narrow` makes for a recipient that
         // did not receive the rejecting view.
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
-    })));
+        signature: [0; 64],
+    };
+    sign_notice(&cfg.signer, &cfg.domain, &mut notice);
+    envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&notice)));
     envelopes
 }
 
@@ -1140,7 +1191,7 @@ where
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
     send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve,
-        vec![Envelope::broadcast(encode_verdict_bytes(verdict))], release, None);
+        vec![Envelope::broadcast(verdict_bytes(cfg, verdict))], release, None);
 }
 
 /// Every aggregation that has settled: its verdict goes out and it stops being

@@ -12,6 +12,7 @@
 
 use crate::hash::{field_hashes, root_hash, subview_hashes, view_hash, view_hash_from_parts,
     FieldHashes, Hash};
+use crate::signature::Signature;
 use crate::view::View;
 use altcanton_model::PartyId;
 use std::collections::BTreeSet;
@@ -49,6 +50,10 @@ pub struct ViewEnvelope {
     pub submitters: Vec<PartyId>,
     pub root_view_hashes: Vec<Hash>,
     pub tops: Vec<TopView>,
+    /// Piece 5-2: the submitting participant's signature over
+    /// `signature::request_hash`, the same one its informee tree carries.
+    /// [`envelope_for`] leaves it zero; check 0 verifies it.
+    pub request_signature: Signature,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -86,6 +91,7 @@ pub fn envelope_for(root_views: &[View], submitters: &[PartyId], parties: &BTree
         submitters: submitters.to_vec(),
         root_view_hashes,
         tops,
+        request_signature: [0; 64],
     }
 }
 

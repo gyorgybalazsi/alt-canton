@@ -1,0 +1,250 @@
+//! Piece 5-2's signed protocol messages (K3, K9): what each signer signs, and
+//! the one check every verifier runs.
+//!
+//! **Each signer signs a hash under its own separator**, built with `canon`
+//! and never from protobuf bytes, which are not canonical:
+//!
+//! - the submitting participant: `H(request-sig ‖ domain ‖ root_hash)`. The
+//!   root hash covers the submitters and every view (§6.6), so one signature
+//!   covers the informee tree and every view envelope of one request;
+//! - a confirming participant: `H(response-sig ‖ domain ‖ sender ‖ response)`.
+//!   The sender joins the hash because §7.2 keeps it out of the encoded
+//!   response;
+//! - the mediator, with its domain's topology key (K11):
+//!   `H(verdict-sig ‖ domain ‖ tag ‖ body)`, where the tag tells a verdict from
+//!   a settlement notice.
+//!
+//! **The domain is signed every time**, because a root hash names none, so a
+//! signature made for one domain never verifies on another.
+//!
+//! **Every check is `verify_strict`**, as every co-signature's is, so a small
+//! order key or a non-canonical signature fails rather than verifying.
+
+use crate::confirmation::{ConfirmationResponse, SettlementNotice, Verdict};
+use crate::hash::{hash_with, Hash, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
+use crate::reason::ViewRejection;
+use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32};
+use altcanton_model::DomainId;
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+
+/// An ed25519 signature's 64 bytes.
+pub type Signature = [u8; 64];
+
+/// What the submitting participant signs for one request.
+pub fn request_hash(domain: &DomainId, root_hash: &Hash) -> Hash {
+    let mut out = Vec::new();
+    put_str(&mut out, domain.as_str());
+    out.extend_from_slice(&root_hash.0);
+    hash_with(REQUEST_SIG_DS, &out)
+}
+
+fn put_reason(out: &mut Vec<u8>, reason: &Option<ViewRejection>) {
+    match reason {
+        None => put_bool(out, false),
+        Some(r) => { put_bool(out, true); put_str(out, r.code.as_str()); put_str(out, &r.detail); }
+    }
+}
+
+/// What a confirming participant signs: every field of its response, the
+/// sender's identifier among them. The signature field itself is not hashed.
+pub fn response_hash(domain: &DomainId, response: &ConfirmationResponse) -> Hash {
+    let mut out = Vec::new();
+    put_str(&mut out, domain.as_str());
+    put_str(&mut out, &response.sender);
+    out.extend_from_slice(&response.root_hash.0);
+    put_u32(&mut out, response.views.len() as u32);
+    for v in &response.views {
+        out.extend_from_slice(&v.view_hash.0);
+        put_parties(&mut out, &v.parties);
+        put_bool(&mut out, v.approve);
+        put_reason(&mut out, &v.reason);
+    }
+    hash_with(RESPONSE_SIG_DS, &out)
+}
+
+/// What the mediator signs on a verdict: every field but the signature. A
+/// narrowed verdict is signed after narrowing, so each recipient's copy carries
+/// a signature over exactly what it receives.
+pub fn verdict_hash(domain: &DomainId, verdict: &Verdict) -> Hash {
+    let mut out = Vec::new();
+    put_str(&mut out, domain.as_str());
+    out.push(0x01);
+    out.extend_from_slice(&verdict.root_hash.0);
+    put_bool(&mut out, verdict.approve);
+    put_reason(&mut out, &verdict.reason);
+    put_u32(&mut out, verdict.counted.len() as u32);
+    for c in &verdict.counted {
+        out.extend_from_slice(&c.view_hash.0);
+        put_str(&mut out, &c.party.0);
+        put_bool(&mut out, c.approve);
+    }
+    match &verdict.reject_view_hash {
+        None => put_bool(&mut out, false),
+        Some(h) => { put_bool(&mut out, true); out.extend_from_slice(&h.0); }
+    }
+    hash_with(VERDICT_SIG_DS, &out)
+}
+
+/// What the mediator signs on a settlement notice. Its tag differs from a
+/// verdict's, so neither signature verifies as the other.
+pub fn notice_hash(domain: &DomainId, notice: &SettlementNotice) -> Hash {
+    let mut out = Vec::new();
+    put_str(&mut out, domain.as_str());
+    out.push(0x02);
+    out.extend_from_slice(&notice.root_hash.0);
+    match notice.rejected {
+        None => put_bool(&mut out, false),
+        Some(c) => { put_bool(&mut out, true); put_bytes(&mut out, c.as_str().as_bytes()); }
+    }
+    hash_with(VERDICT_SIG_DS, &out)
+}
+
+/// Sign `hash` with `key`.
+pub fn sign(key: &SigningKey, hash: &Hash) -> Signature {
+    key.sign(&hash.0).to_bytes()
+}
+
+/// Whether `signature` is `key`'s over `hash`. A key that is not a curve point
+/// fails, as a signature that does not verify does.
+pub fn verify(key: &[u8; 32], hash: &Hash, signature: &Signature) -> bool {
+    VerifyingKey::from_bytes(key).is_ok_and(|k|
+        k.verify_strict(&hash.0, &ed25519_dalek::Signature::from_bytes(signature)).is_ok())
+}
+
+/// Sign every field of `verdict` but its signature, in place.
+pub fn sign_verdict(key: &SigningKey, domain: &DomainId, verdict: &mut Verdict) {
+    verdict.signature = sign(key, &verdict_hash(domain, verdict));
+}
+
+/// Sign every field of `notice` but its signature, in place.
+pub fn sign_notice(key: &SigningKey, domain: &DomainId, notice: &mut SettlementNotice) {
+    notice.signature = sign(key, &notice_hash(domain, notice));
+}
+
+/// Sign every field of `response` but its signature, in place.
+pub fn sign_response(key: &SigningKey, domain: &DomainId, response: &mut ConfirmationResponse) {
+    response.signature = sign(key, &response_hash(domain, response));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::confirmation::{CountedResponse, ViewResponse};
+    use crate::reason::ReasonCode;
+    use altcanton_model::PartyId;
+
+    fn d(s: &str) -> DomainId { DomainId::new(s).unwrap() }
+    fn key(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
+    fn public(seed: u8) -> [u8; 32] { key(seed).verifying_key().to_bytes() }
+
+    fn response() -> ConfirmationResponse {
+        ConfirmationResponse { sender: "p1".into(), root_hash: Hash([1; 32]), signature: [0; 64],
+            views: vec![ViewResponse { view_hash: Hash([2; 32]), parties: vec![PartyId("alice".into())],
+                approve: false, reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")) }] }
+    }
+
+    fn verdict() -> Verdict {
+        Verdict { root_hash: Hash([1; 32]), approve: false, signature: [0; 64],
+            reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")),
+            counted: vec![CountedResponse { view_hash: Hash([2; 32]), party: PartyId("alice".into()),
+                approve: false }],
+            reject_view_hash: Some(Hash([2; 32])) }
+    }
+
+    fn notice() -> SettlementNotice {
+        SettlementNotice { root_hash: Hash([1; 32]), rejected: Some(ReasonCode::Conflict), signature: [0; 64] }
+    }
+
+    /// Section 10: a signature replayed on another domain fails, for each of
+    /// the four kinds, because each hash binds its domain.
+    #[test]
+    fn every_signature_kind_fails_on_another_domain() {
+        let (a, b) = (d("domain-a"), d("domain-b"));
+        let k = key(3);
+        let root = Hash([9; 32]);
+        let s = sign(&k, &request_hash(&a, &root));
+        assert!(verify(&public(3), &request_hash(&a, &root), &s));
+        assert!(!verify(&public(3), &request_hash(&b, &root), &s));
+
+        let mut r = response();
+        sign_response(&k, &a, &mut r);
+        assert!(verify(&public(3), &response_hash(&a, &r), &r.signature));
+        assert!(!verify(&public(3), &response_hash(&b, &r), &r.signature));
+
+        let mut v = verdict();
+        sign_verdict(&k, &a, &mut v);
+        assert!(verify(&public(3), &verdict_hash(&a, &v), &v.signature));
+        assert!(!verify(&public(3), &verdict_hash(&b, &v), &v.signature));
+
+        let mut n = notice();
+        sign_notice(&k, &a, &mut n);
+        assert!(verify(&public(3), &notice_hash(&a, &n), &n.signature));
+        assert!(!verify(&public(3), &notice_hash(&b, &n), &n.signature));
+    }
+
+    /// Every field the signer hashes moves the hash, so no field can be edited
+    /// under a signature. One edit per field.
+    #[test]
+    fn every_signed_field_moves_its_hash() {
+        let a = d("domain-a");
+        let base = response_hash(&a, &response());
+        let edits: [fn(&mut ConfirmationResponse); 6] = [
+            |r| r.sender = "p2".into(),
+            |r| r.root_hash = Hash([3; 32]),
+            |r| r.views[0].view_hash = Hash([4; 32]),
+            |r| r.views[0].parties = vec![PartyId("bob".into())],
+            |r| r.views[0].approve = true,
+            |r| r.views[0].reason = Some(ViewRejection::new(ReasonCode::Conflict, "y")),
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut r = response();
+            edit(&mut r);
+            assert_ne!(response_hash(&a, &r), base, "response edit {i}");
+        }
+        let base = verdict_hash(&a, &verdict());
+        let edits: [fn(&mut Verdict); 6] = [
+            |v| v.root_hash = Hash([3; 32]),
+            |v| v.approve = true,
+            |v| v.reason = Some(ViewRejection::new(ReasonCode::Timeout, "x")),
+            |v| v.counted[0].approve = true,
+            |v| v.counted[0].party = PartyId("bob".into()),
+            |v| v.reject_view_hash = None,
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut v = verdict();
+            edit(&mut v);
+            assert_ne!(verdict_hash(&a, &v), base, "verdict edit {i}");
+        }
+        let mut n = notice();
+        n.rejected = None;
+        assert_ne!(notice_hash(&a, &n), notice_hash(&a, &notice()));
+        // The signature itself is outside the hash, so signing does not move it.
+        let mut v = verdict();
+        sign_verdict(&key(3), &a, &mut v);
+        assert_eq!(verdict_hash(&a, &v), base);
+    }
+
+    /// A verdict's signature never verifies as a notice's, though one key signs
+    /// both under one separator.
+    #[test]
+    fn a_verdict_and_a_notice_never_share_a_hash() {
+        let a = d("domain-a");
+        let v = Verdict { root_hash: Hash([1; 32]), approve: true, reason: None, counted: Vec::new(),
+            reject_view_hash: None, signature: [0; 64] };
+        let n = SettlementNotice { root_hash: Hash([1; 32]), rejected: None, signature: [0; 64] };
+        assert_ne!(verdict_hash(&a, &v), notice_hash(&a, &n));
+    }
+
+    #[test]
+    fn another_key_or_a_key_off_the_curve_fails() {
+        let a = d("domain-a");
+        let h = request_hash(&a, &Hash([9; 32]));
+        let s = sign(&key(3), &h);
+        assert!(!verify(&public(4), &h, &s));
+        // y = 2 is not on the curve.
+        let mut off = [0u8; 32];
+        off[0] = 2;
+        assert!(VerifyingKey::from_bytes(&off).is_err());
+        assert!(!verify(&off, &h, &s));
+    }
+}

@@ -15,6 +15,7 @@ use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
 use crate::topology::{SharedTopology, TopologyKey};
 use altcanton_model::DomainId;
+use altcanton_validation::topology::SigningKey;
 use std::path::PathBuf;
 
 /// §13's four settings, beside 3a's `--listen`.
@@ -65,6 +66,13 @@ pub struct MediatorConfig {
     /// The domain and its topology key. `None` folds nothing, and the mediator
     /// keeps whatever `parties` was built with.
     pub topology_key: Option<TopologyKey>,
+    /// The domain this mediator serves. Every signature it checks or makes
+    /// binds it (piece 5-2, K9).
+    pub domain: DomainId,
+    /// The key the mediator signs verdicts and settlement notices with: the
+    /// domain's topology key (K11). A participant verifies each against the
+    /// topology key it is configured with.
+    pub signer: SigningKey,
 }
 
 impl SyncConfig {
@@ -175,15 +183,18 @@ impl SyncConfig {
     }
 
     /// The mediator's own view of this config, with the listen address dropped.
-    /// `topology` is the state the mediator folds into, and `key` the topology
-    /// key's public half.
-    pub fn mediator_config(&self, topology: SharedTopology, key: [u8; 32]) -> MediatorConfig {
+    /// `topology` is the state the mediator folds into, and `signer` the
+    /// topology key, which signs every verdict (K11).
+    pub fn mediator_config(&self, topology: SharedTopology, signer: SigningKey) -> MediatorConfig {
+        let key = signer.verifying_key().to_bytes();
         MediatorConfig {
             mediator: self.mediator.clone(),
             parties: topology,
             deadline_offset: self.deadline_offset,
             deadline_backstop_ms: self.deadline_backstop_ms,
             topology_key: Some(TopologyKey { domain: self.domain.clone(), key }),
+            domain: self.domain.clone(),
+            signer,
         }
     }
 }

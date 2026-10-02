@@ -20,6 +20,8 @@ altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
 # Piece 3: `--topology-key` is a base58 public key, parsed as `altcanton-chain` parses one.
 solana-address = { version = "2.6.1", features = ["curve25519"] }
+# Piece 5-2: `--signing-keypair` is a Solana keypair file, read as `altcanton-chain` reads one.
+solana-keypair = "3.1.2"
 tokio = { workspace = true }
 # `apply_stream` drains any stream of deliveries: the synchronizer's subscription, and from the
 # Solana ordering design the chain reader.
@@ -36,6 +38,8 @@ altcanton-contract = { path = "../altcanton-contract" }
 # A fake `LedgerStore` for `tests/confirm.rs`, the way `altcanton-validation`'s
 # own `tests/view_checks.rs` and `tests/grounding.rs` use it.
 altcanton-testkit = { path = "../altcanton-testkit" }
+# Piece 5-2: deterministic member keys, because every request and response is signed.
+altcanton-validation = { path = "../altcanton-validation", features = ["testing"] }
 # For constructing an ExErr::Trap in the submission service's status-mapping tests.
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
@@ -48,16 +52,13 @@ neo4rs = { workspace = true }
 # altcanton-execution, and tracing-subscriber's `json` feature pulls it in to emit
 # the very stream these tests read.
 serde_json = { workspace = true }
-# `ChainOptions::resolve` reads a keypair file, so a test of its success arm writes one.
-# The version is the one `altcanton-chain` names.
-solana-keypair = "3.1.2"
 # The resume test runs against a `solana-test-validator`, and this feature carries the one
 # harness that starts it. `altcanton-chain` is a normal dependency above; this line only adds
 # the feature, and cargo builds one copy of the crate with it on for the test profile.
 altcanton-chain = { path = "../altcanton-chain", features = ["testing"] }
-# The resume test reads each node's address and signs with its key. Task 2 already added
-# `solana-keypair` to this table, so these are the two that are missing. The versions are the
-# ones `altcanton-chain` names.
+# The resume test reads each node's address and signs with its key. `solana-keypair` is a
+# normal dependency, so this is the one that is missing. The version is the
+# one `altcanton-chain` names.
 solana-signer = "3.0.1"
 
 [[bin]]

@@ -61,8 +61,8 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = SequencerHandle::spawn_on(domain, mediator.unwrap_or("mediator"), 1024);
-    let parties = Topology::parse("alice=p1").unwrap();
+    let handle = SequencerHandle::spawn_on(domain.clone(), mediator.unwrap_or("mediator"), 1024);
+    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
     if let Some(name) = mediator {
         // Subscribe, then spawn. Delivery is live-only, so a mediator that
         // subscribed inside its own spawned future could miss a tree submitted
@@ -73,6 +73,8 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
             deadline_offset: 20,
             deadline_backstop_ms: 30_000,
             topology_key: None,
+            domain,
+            signer: altcanton_validation::testing::topology_key(),
         };
         let inbox = handle.subscribe(name.to_string()).await;
         tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
@@ -138,7 +140,7 @@ async fn a_store_failure_stops_the_loop() {
         vec![(dom(), stream)],
         store,
         "p1".to_string(),
-        run::default_route("mediator".to_string(), subscriber.clone()),
+        run::default_route("mediator".to_string(), subscriber.clone(), altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1")),
         vec![("counter".to_string(), COUNTER_WASM.into())],
         outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
@@ -315,13 +317,13 @@ where
     let topologies = alice_on_p1(&["default"]);
     let apply = tokio::spawn(run::apply_stream(
         vec![(dom(), stream)], store, "p1".to_string(),
-        run::default_route("mediator".to_string(), responder), components.clone(), outcomes,
+        run::default_route("mediator".to_string(), responder, altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1")), components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
         topologies.clone()));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         altcanton_participant::submission::one_route(dom(),
-            "mediator".to_string(), submitter),
+            "mediator".to_string(), submitter, altcanton_validation::testing::signer("p1")),
         inner,
         components,
         submission_outcomes,
@@ -806,14 +808,19 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     // A verdict crediting nothing satisfies check 2 vacuously, so an empty
     // response would make the assertions below hold for the wrong reason.
     assert!(!counted.is_empty(), "the participant confirmed at least one view");
-    let verdict = Verdict {
+    let verdict = Verdict { signature: [6; 64],
         root_hash: response.root_hash,
         approve: true,
         reason: None,
         counted,
         reject_view_hash: None,
     };
-    let notice = SettlementNotice { root_hash: response.root_hash, rejected: None };
+    let mut verdict = verdict;
+    altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(),
+        &altcanton_model::DomainId::default_domain(), &mut verdict);
+    let mut notice = SettlementNotice { signature: [0; 64], root_hash: response.root_hash, rejected: None };
+    altcanton_validation::signature::sign_notice(&altcanton_validation::testing::topology_key(),
+        &altcanton_model::DomainId::default_domain(), &mut notice);
 
     // **The notice first.** `addressed_to` filters this list and preserves its
     // order, so this is the order p1 reads. Swap these two lines and the test
@@ -936,7 +943,9 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
     assert_eq!(response.len(), 1, "{response:?}");
     assert_eq!(response[0].recipients, vec!["mediator".to_string()]);
 
-    let notice = SettlementNotice { root_hash: tree.root_hash, rejected: None };
+    let mut notice = SettlementNotice { signature: [0; 64], root_hash: tree.root_hash, rejected: None };
+    altcanton_validation::signature::sign_notice(&altcanton_validation::testing::topology_key(),
+        &altcanton_model::DomainId::default_domain(), &mut notice);
     handle
         .submit("mediator".to_string(),
             vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))])
@@ -969,7 +978,7 @@ where
     let topologies = alice_on_p1(&["default"]);
     tokio::time::timeout(std::time::Duration::from_secs(60), run::apply_stream(
         vec![(dom(), tokio_stream::iter(items))], store, "p1".to_string(),
-        run::default_route("mediator".to_string(), responder),
+        run::default_route("mediator".to_string(), responder, altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1")),
         vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
         topologies.clone())).await.expect("the loop must return once its stream ends")
@@ -1096,7 +1105,7 @@ async fn apply_backlog(store: ParticipantStore, items: Vec<Result<Delivery, toni
     let topologies = alice_on_p1(&["default"]);
     let returned = tokio::time::timeout(within, run::apply_stream(
         vec![(dom(), tokio_stream::iter(items))], store, "p1".to_string(),
-        run::default_route("mediator".to_string(), responder),
+        run::default_route("mediator".to_string(), responder, altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1")),
         vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
         queue_wait,
         topologies.clone())).await.expect("the loop must return within the test's bound");
@@ -1197,8 +1206,8 @@ async fn two_routes() -> std::collections::BTreeMap<altcanton_model::DomainId,
     let a = client::connect(start_sequencer().await).await.unwrap();
     let b = client::connect(start_sequencer().await).await.unwrap();
     std::collections::BTreeMap::from([
-        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: a, topology_key: None }),
-        (named("domain-b"), run::Route { mediator: "mediator-b".to_string(), orderer: b, topology_key: None }),
+        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: a, topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") }),
+        (named("domain-b"), run::Route { mediator: "mediator-b".to_string(), orderer: b, topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") }),
     ])
 }
 
@@ -1316,8 +1325,8 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
         (named("domain-b"), Box::pin(b_stream)),
     ];
     let routes = std::collections::BTreeMap::from([
-        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: b.clone(), topology_key: None }),
-        (named("domain-b"), run::Route { mediator: "mediator".to_string(), orderer: b.clone(), topology_key: None }),
+        (named("domain-a"), run::Route { mediator: "mediator-a".to_string(), orderer: b.clone(), topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") }),
+        (named("domain-b"), run::Route { mediator: "mediator".to_string(), orderer: b.clone(), topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") }),
     ]);
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
@@ -1327,7 +1336,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
         topologies.clone()));
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
-        altcanton_participant::submission::one_route(named("domain-b"), "mediator".to_string(), b),
+        altcanton_participant::submission::one_route(named("domain-b"), "mediator".to_string(), b, altcanton_validation::testing::signer("p1")),
         reader.inner.clone(), components, submission_outcomes,
         topologies.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1354,7 +1363,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
     assert!(response.views.iter().all(|v| v.approve), "{:?}", response.views);
 
     // The forgery: a reject carrying a reason, under domain A's mediator name, on B.
-    let forged = Verdict {
+    let forged = Verdict { signature: [6; 64],
         root_hash: response.root_hash,
         approve: false,
         reason: Some(altcanton_validation::ViewRejection::new(
@@ -1362,6 +1371,10 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
         counted: vec![],
         reject_view_hash: None,
     };
+    // Signed by B's own topology key, so only the mediator name can refuse it.
+    let mut forged = forged;
+    altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(),
+        &named("domain-b"), &mut forged);
     handle.submit("mediator-a".to_string(),
         vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&forged))]).await.unwrap();
 
@@ -1369,8 +1382,11 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
         v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
     }).collect();
-    let honest = Verdict { root_hash: response.root_hash, approve: true, reason: None, counted,
+    let honest = Verdict { signature: [6; 64], root_hash: response.root_hash, approve: true, reason: None, counted,
         reject_view_hash: None };
+    let mut honest = honest;
+    altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(),
+        &named("domain-b"), &mut honest);
     handle.submit("mediator".to_string(),
         vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&honest))]).await.unwrap();
 
@@ -1394,7 +1410,7 @@ async fn a_stream_delivering_another_domains_messages_stops_the_node() {
         .map(|item| item.map(Delivery::from));
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     let routes = std::collections::BTreeMap::from([(named("domain-b"),
-        run::Route { mediator: "mediator".to_string(), orderer: c.clone(), topology_key: None })]);
+        run::Route { mediator: "mediator".to_string(), orderer: c.clone(), topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") })]);
     let topologies = alice_on_p1(&["domain-b"]);
     let apply = tokio::spawn(run::apply_stream(vec![(named("domain-b"), stream)], store,
         "p1".to_string(), routes,
@@ -1431,20 +1447,22 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     let streams: Vec<(altcanton_model::DomainId, Boxed)> =
         vec![(named("domain-a"), Box::pin(sa)), (named("domain-b"), Box::pin(sb))];
     let routes = std::collections::BTreeMap::from([
-        (named("domain-a"), run::Route { mediator: "med-a".to_string(), orderer: a.clone(), topology_key: None }),
-        (named("domain-b"), run::Route { mediator: "med-b".to_string(), orderer: b.clone(), topology_key: None }),
+        (named("domain-a"), run::Route { mediator: "med-a".to_string(), orderer: a.clone(), topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") }),
+        (named("domain-b"), run::Route { mediator: "med-b".to_string(), orderer: b.clone(), topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer("p1") }),
     ]);
     let submit_routes = std::collections::BTreeMap::from([
-        (named("domain-a"), SubmitRoute { orderer: a, mediator: "med-a".to_string() }),
-        (named("domain-b"), SubmitRoute { orderer: b, mediator: "med-b".to_string() }),
+        (named("domain-a"), SubmitRoute { orderer: a, mediator: "med-a".to_string(),
+            signer: altcanton_validation::testing::signer("p1") }),
+        (named("domain-b"), SubmitRoute { orderer: b, mediator: "med-b".to_string(),
+            signer: altcanton_validation::testing::signer("p1") }),
     ]);
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
     // bob sits on p1 on domain-b only, so a request acting for him on domain-a
     // passes the node-wide check and meets the per-domain one.
     let topologies = altcanton_participant::topology::Topologies::from_genesis([
-        (named("domain-a"), altcanton_model::Topology::parse("alice=p1").unwrap()),
-        (named("domain-b"), altcanton_model::Topology::parse("alice=p1,bob=p1").unwrap()),
+        (named("domain-a"), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())),
+        (named("domain-b"), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1,bob=p1").unwrap())),
     ]);
     let apply = tokio::spawn(run::apply_stream(streams, store, "p1".to_string(), routes, components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
@@ -1517,5 +1535,111 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
 /// the store's own topology history on top, and here there is none.
 fn alice_on_p1(domains: &[&str]) -> altcanton_participant::topology::Topologies {
     altcanton_participant::topology::Topologies::from_genesis(domains.iter().map(|d|
-        (named(d), altcanton_model::Topology::parse("alice=p1").unwrap())))
+        (named(d), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))))
+}
+
+/// Piece 5-2, check 0 (K10), in the apply loop. Two requests fail it, each for
+/// one reason: p2 signs its own request and hosts no submitter, and p2 sends a
+/// request p1's key signed. Each is refused under `submitter_authentication`,
+/// and the third, p1's own, passes check 0 and is judged on what it carries.
+///
+/// **Every request names a submitter p1 hosts**, so p1 answers all three, and
+/// the control is what proves check 0 is what refused the first two. The views
+/// name a template no component provides, so the control's answer is some other
+/// reject, which is all the control needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_failing_check_0_is_refused_before_it_is_interpreted() {
+    use altcanton_validation::testing::member_key;
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
+    let mut c = client::connect(addr.clone()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap().map(|item| item.map(Delivery::from));
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let _apply = tokio::spawn(run::apply_stream(vec![(dom(), Box::pin(stream) as Boxed)], store,
+        "p1".to_string(),
+        run::default_route("mediator".to_string(), c.clone(), altcanton_validation::testing::topology_public(),
+            altcanton_validation::testing::signer("p1")),
+        vec![], outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
+
+    let mut roots = vec![];
+    for (n, signer, sender) in [(1u8, "p2", "p2"), (2, "p1", "p2"), (3, "p1", "p1")] {
+        let mut tx = a_create(&format!("c{n}"));
+        tx.seed = Seed([n; 32]);
+        let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
+        let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters,
+            &topo, u64::MAX, "mediator", &dom(), &member_key(signer)).unwrap();
+        handle.submit(sender.to_string(), envelopes).await.unwrap();
+        roots.push(root);
+    }
+    let mut codes = vec![];
+    for root in roots {
+        let response = tokio::time::timeout(std::time::Duration::from_secs(60),
+            next_confirmation_response(&mut inbox)).await.expect("p1 answers every request");
+        assert_eq!(response.root_hash, root, "p1 answers in the order the requests were sequenced");
+        assert!(response.views.iter().all(|v| !v.approve), "{:?}", response.views);
+        codes.push(response.views[0].reason.as_ref().unwrap().code);
+    }
+    use altcanton_validation::ReasonCode::SubmitterAuthentication as Auth;
+    assert_eq!(&codes[..2], &[Auth, Auth], "{codes:?}");
+    assert_ne!(codes[2], Auth, "p1's own request passes check 0");
+}
+
+/// Piece 5-2 (K10, K11): a verdict or notice whose signature does not verify
+/// against the domain's topology key is not the mediator's. A reject and a
+/// notice signed by p2's member key, under the mediator's own name, are not
+/// applied, and the client goes on waiting until the mediator's own approve
+/// settles the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+    let mut submitted = tokio::spawn(async move {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None, act_as: vec!["alice".into()], seed: vec![13u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        }).await
+    });
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            response = next_confirmation_response(&mut inbox) => response,
+            ended = &mut submitted => panic!("the submission ended before it was answered: {ended:?}"),
+        }
+    }).await.expect("the participant answers its own request");
+    assert!(response.views.iter().all(|v| v.approve), "{:?}", response.views);
+
+    let mut forged = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: false,
+        reason: Some(altcanton_validation::ViewRejection::new(
+            altcanton_validation::ReasonCode::Timeout, "forged")),
+        counted: vec![], reject_view_hash: None };
+    altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::member_key("p2"), &dom(),
+        &mut forged);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&forged))]).await.unwrap();
+    // And a forged notice, which would answer the pending request `Skipped`.
+    let mut notice = SettlementNotice { signature: [0; 64], root_hash: response.root_hash, rejected: None };
+    altcanton_validation::signature::sign_notice(&altcanton_validation::testing::member_key("p2"), &dom(),
+        &mut notice);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))]).await.unwrap();
+
+    let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+    }).collect();
+    let mut honest = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: true, reason: None,
+        counted, reject_view_hash: None };
+    altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(), &dom(),
+        &mut honest);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&honest))]).await.unwrap();
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
+        .await.expect("the honest verdict settles it").unwrap().unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "only the topology key's verdict settles the request: {}", resp.reason);
 }

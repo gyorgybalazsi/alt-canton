@@ -29,6 +29,12 @@ fn hash_of(b: &[u8]) -> Result<Hash, CodecError> {
     Ok(Hash(a))
 }
 
+/// Piece 5-2: every singular signature is exactly 64 bytes, so a dropped one
+/// fails to decode, as a dropped hash does.
+fn sig_of(b: &[u8], field: &'static str) -> Result<[u8; 64], CodecError> {
+    b.try_into().map_err(|_| CodecError::BadLength { field, len: b.len() })
+}
+
 fn seed_of(b: &[u8]) -> Result<Seed, CodecError> {
     let a: [u8; 32] = b.try_into().map_err(|_| CodecError::BadSeedLength(b.len()))?;
     Ok(Seed(a))
@@ -246,6 +252,7 @@ pub fn encode_view_envelope(e: &ViewEnvelope) -> conf::ViewEnvelope {
         submitters: ps(&e.submitters),
         root_view_hashes: e.root_view_hashes.iter().map(|x| h(*x)).collect(),
         tops: e.tops.iter().map(top_view).collect(),
+        request_signature: e.request_signature.to_vec(),
     }
 }
 
@@ -255,6 +262,7 @@ pub fn decode_view_envelope(p: &conf::ViewEnvelope) -> Result<ViewEnvelope, Code
         submitters: sp(&p.submitters),
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
         tops: p.tops.iter().map(top_view_of).collect::<Result<_, _>>()?,
+        request_signature: sig_of(&p.request_signature, "ViewEnvelope.request_signature")?,
     })
 }
 
@@ -298,6 +306,7 @@ pub fn encode_informee_tree(t: &InformeeTree) -> conf::InformeeTree {
         submitters_hash: h(t.submitters_hash),
         root_view_hashes: t.root_view_hashes.iter().map(|x| h(*x)).collect(),
         views: t.views.iter().map(informee_view).collect(),
+        request_signature: t.request_signature.to_vec(),
     }
 }
 
@@ -307,6 +316,7 @@ pub fn decode_informee_tree(p: &conf::InformeeTree) -> Result<InformeeTree, Code
         submitters_hash: hash_of(&p.submitters_hash)?,
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
         views: p.views.iter().map(informee_view_of).collect::<Result<_, _>>()?,
+        request_signature: sig_of(&p.request_signature, "InformeeTree.request_signature")?,
     })
 }
 
@@ -355,6 +365,7 @@ pub fn encode_confirmation_response(r: &ConfirmationResponse) -> conf::Confirmat
     conf::ConfirmationResponse {
         root_hash: h(r.root_hash),
         views: r.views.iter().map(view_response).collect(),
+        signature: r.signature.to_vec(),
     }
 }
 
@@ -368,6 +379,7 @@ pub fn decode_confirmation_response(
         sender: sender.to_string(),
         root_hash: hash_of(&p.root_hash)?,
         views: p.views.iter().map(view_response_of).collect::<Result<_, _>>()?,
+        signature: sig_of(&p.signature, "ConfirmationResponse.signature")?,
     })
 }
 
@@ -403,6 +415,7 @@ pub fn encode_verdict(v: &Verdict) -> conf::Verdict {
         reason: v.reason.as_ref().map(reject_reason),
         counted: v.counted.iter().map(counted_response).collect(),
         reject_view_hash: v.reject_view_hash.map(h),
+        signature: v.signature.to_vec(),
     }
 }
 
@@ -413,6 +426,7 @@ pub fn decode_verdict(p: &conf::Verdict) -> Result<Verdict, CodecError> {
         reason: p.reason.as_ref().map(reject_reason_of).transpose()?,
         counted: p.counted.iter().map(counted_response_of).collect::<Result<_, _>>()?,
         reject_view_hash: p.reject_view_hash.as_ref().map(|b| hash_of(b)).transpose()?,
+        signature: sig_of(&p.signature, "Verdict.signature")?,
     })
 }
 
@@ -430,6 +444,7 @@ pub fn encode_settlement_notice_bytes(n: &SettlementNotice) -> Vec<u8> {
         root_hash: h(n.root_hash),
         approve: n.rejected.is_none(),
         reason_code: n.rejected.map(|c| c.as_str().to_string()).unwrap_or_default(),
+        signature: n.signature.to_vec(),
     }.encode_to_vec()
 }
 
@@ -452,7 +467,8 @@ pub fn decode_settlement_notice_bytes(b: &[u8]) -> Result<SettlementNotice, Code
         Some(ReasonCode::from_wire(&n.reason_code)
             .ok_or_else(|| CodecError::UnknownReasonCode(n.reason_code.clone()))?)
     };
-    Ok(SettlementNotice { root_hash: hash_of(&n.root_hash)?, rejected })
+    Ok(SettlementNotice { root_hash: hash_of(&n.root_hash)?, rejected,
+        signature: sig_of(&n.signature, "SettlementNotice.signature")? })
 }
 
 pub fn encode_verdict_bytes(v: &Verdict) -> Vec<u8> {

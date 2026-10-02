@@ -1,0 +1,59 @@
+//! Deterministic member keys, for tests in other crates (piece 5-2). Behind the
+//! `testing` feature, because a key derived from a public name signs for
+//! whoever knows the name.
+//!
+//! Every request and response is signed by its sender's member key and checked
+//! against the topology, so a test topology needs keyed members, and a test
+//! needs the private half of each.
+
+use altcanton_model::Topology;
+use ed25519_dalek::SigningKey;
+use sha2::{Digest, Sha256};
+
+/// `id`'s member key: the same for the same id, in every test and every crate.
+pub fn member_key(id: &str) -> SigningKey {
+    let mut h = Sha256::new();
+    h.update(b"altcanton-testing-member-key");
+    h.update(id.as_bytes());
+    SigningKey::from_bytes(&h.finalize().into())
+}
+
+/// `topology` with every member keyed by [`member_key`].
+pub fn keyed(topology: Topology) -> Topology {
+    topology.with_member_keys(|id| member_key(id).verifying_key().to_bytes())
+}
+
+/// `tree`, signed by `sender`'s [`member_key`] for `domain`.
+pub fn signed_tree(mut tree: crate::InformeeTree, sender: &str, domain: &altcanton_model::DomainId)
+    -> crate::InformeeTree
+{
+    use crate::signature::{request_hash, sign};
+    tree.request_signature = sign(&member_key(sender), &request_hash(domain, &tree.root_hash));
+    tree
+}
+
+/// `envelope`, signed by `sender`'s [`member_key`] for `domain`.
+pub fn signed_envelope(mut envelope: crate::ViewEnvelope, sender: &str,
+    domain: &altcanton_model::DomainId) -> crate::ViewEnvelope
+{
+    use crate::signature::{request_hash, sign};
+    envelope.request_signature = sign(&member_key(sender), &request_hash(domain, &envelope.root_hash));
+    envelope
+}
+
+/// `response`, signed by its sender's [`member_key`] for `domain`.
+pub fn signed_response(mut response: crate::ConfirmationResponse, domain: &altcanton_model::DomainId)
+    -> crate::ConfirmationResponse
+{
+    crate::signature::sign_response(&member_key(&response.sender), domain, &mut response);
+    response
+}
+
+/// The mediator's key in a test: its topology key, by K11.
+pub fn topology_key() -> SigningKey { member_key("topology") }
+
+/// [`topology_key`]'s public half, which a participant checks verdicts against.
+pub fn topology_public() -> [u8; 32] { topology_key().verifying_key().to_bytes() }
+
+/// `id`'s [`member_key`], shared, as a participant's route holds it.
+pub fn signer(id: &str) -> std::sync::Arc<SigningKey> { std::sync::Arc::new(member_key(id)) }

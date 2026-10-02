@@ -490,7 +490,7 @@ fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
 }
 
 fn approve_verdict(root: Hash, counted: Vec<CountedResponse>) -> Verdict {
-    Verdict { root_hash: root, approve: true, reason: None, counted, reject_view_hash: None }
+    Verdict { signature: [6; 64], root_hash: root, approve: true, reason: None, counted, reject_view_hash: None }
 }
 
 /// §18.4's fourth item, and check 3. A response that never reached the mediator,
@@ -617,7 +617,7 @@ fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() {
         party: p("alice"),
         approve: false,
     }];
-    let verdict = Verdict {
+    let verdict = Verdict { signature: [6; 64],
         root_hash: env.root_hash,
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::ContractId, "a view failed its checks")),
@@ -732,7 +732,7 @@ fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
     // two verdicts, in the same order.
     let approve = approve_verdict(winner.root_hash,
         honest_counted(&first_node, &winner.root_hash));
-    let reject = Verdict {
+    let reject = Verdict { signature: [6; 64],
         root_hash: loser.root_hash,
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "a participant reported a conflict")),
@@ -958,7 +958,7 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
         (p("bob"), "p2".to_string()),
         (p("carol"), "skewed-node".to_string()),
     ]);
-    let agg = Aggregator::start("mediator", &tree, &topo, 10, 5, 1_000, 500);
+    let agg = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &tree, &topo, 10, 5, 1_000, 500);
     assert!(agg.recipients().contains_key("p1") && agg.recipients().contains_key("p2"),
         "the honest recipients are addressed, or this fixture proves nothing");
     assert!(!agg.recipients().contains_key("skewed-node"),
@@ -966,7 +966,7 @@ fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for() {
 
     // **The fix, on the same fixture.** The notice broadcasts beside those
     // addressed verdicts, so this node drops the entry and frees a#0.
-    let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
+    let notice = SettlementNotice { signature: [6; 64], root_hash: env.root_hash, rejected: None };
     assert!(state.on_settlement_notice(&dom(), &notice),
         "the notice must find the entry it is for, or it released nothing");
     assert!(state.pending(&dom(), &env.root_hash).is_none(), "and the entry is gone");
@@ -1000,7 +1000,7 @@ fn a_settlement_notice_does_not_decode_as_a_verdict() {
     // fixture is what a dropped field decodes to, so it would prove nothing
     // about the outcome travelling.
     for rejected in [None, Some(ReasonCode::Conflict)] {
-        let n = SettlementNotice { root_hash: root, rejected };
+        let n = SettlementNotice { signature: [6; 64], root_hash: root, rejected };
         let bytes = codec::encode_settlement_notice_bytes(&n);
         assert!(codec::decode_verdict_bytes(&bytes).is_err(),
             "a notice's 7-byte `kind` sits where a verdict's 32-byte root hash goes");
@@ -1035,7 +1035,7 @@ fn a_notice_after_its_verdict_changes_nothing() {
     // nothing, which is not the case this test is about.
     assert!(!settled.subtrees.is_empty(), "the verdict applied this transaction");
 
-    let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
+    let notice = SettlementNotice { signature: [6; 64], root_hash: env.root_hash, rejected: None };
     assert!(!state.on_settlement_notice(&dom(), &notice),
         "the verdict already took this root, so the notice reports no release");
     assert!(state.pending(&dom(), &env.root_hash).is_none(), "and there is nothing left to take");
@@ -1112,7 +1112,7 @@ fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
         .expect("alice confirms the transfer view");
 
     let settled = state
-        .on_verdict(&dom(), &Verdict {
+        .on_verdict(&dom(), &Verdict { signature: [6; 64],
             root_hash: env.root_hash,
             approve: false,
             reason: Some(ViewRejection::new(ReasonCode::Conflict, "the network rejected it")),
@@ -1192,7 +1192,7 @@ fn a_verdict_delivered_on_another_domain_does_not_settle_a_request_pending_here(
 #[test]
 fn a_settlement_notice_from_another_domain_releases_nothing_here() {
     let (mut state, env) = answered(&two_top_views(), &["alice", "bob"]);
-    let notice = SettlementNotice { root_hash: env.root_hash, rejected: None };
+    let notice = SettlementNotice { signature: [6; 64], root_hash: env.root_hash, rejected: None };
     assert!(!state.on_settlement_notice(&named("domain-b"), &notice));
     assert!(state.pending(&dom(), &env.root_hash).is_some());
 

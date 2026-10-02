@@ -4,13 +4,14 @@
 
 use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
-use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes,
-    encode_confirmation_response_bytes, encode_informee_tree_bytes};
+use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdict_bytes};
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::mediator::{self, ConfirmationResponse, Verdict, ViewResponse};
 use altcanton_sync::SequencerHandle;
-use altcanton_validation::informee::informee_tree;
+use altcanton_model::DomainId;
+use altcanton_validation::informee::{informee_tree, InformeeTree};
+use altcanton_validation::testing::{keyed, signed_response, signed_tree, topology_key};
 use altcanton_validation::reason::{ReasonCode, ViewRejection};
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
     Subview, View};
@@ -19,6 +20,19 @@ use tokio::sync::mpsc;
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
+fn dom() -> DomainId { DomainId::default_domain() }
+
+/// Piece 5-2: every tree here is p1's, signed with p1's member key, because the
+/// mediator verifies a tree's signature before anything else. A tree another
+/// sender submits fails that check, which is what every such test wants.
+fn encode_informee_tree_bytes(t: &InformeeTree) -> Vec<u8> {
+    altcanton_proto::confirmation::encode_informee_tree_bytes(&signed_tree(t.clone(), "p1", &dom()))
+}
+
+/// Piece 5-2: every response here is signed by its own sender's member key.
+fn encode_confirmation_response_bytes(r: &ConfirmationResponse) -> Vec<u8> {
+    altcanton_proto::confirmation::encode_confirmation_response_bytes(&signed_response(r.clone(), &dom()))
+}
 
 /// One root view alice confirms, and nothing below it. The loop is what this
 /// file tests, so the tree is the smallest shape `check_tree` accepts —
@@ -46,10 +60,12 @@ fn one_party_view() -> View {
 fn test_config() -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
-        parties: Topology::from_pairs([(p("alice"), "p1".to_string())]).into(),
+        parties: keyed(Topology::from_pairs([(p("alice"), "p1".to_string())])).into(),
         deadline_offset: 1_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
+        domain: dom(),
+        signer: topology_key(),
     }
 }
 
@@ -86,7 +102,7 @@ async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
 
-    let response = ConfirmationResponse {
+    let response = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -165,7 +181,7 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
     handle.submit("mallory".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&forged))]).await.unwrap();
 
-    let response = ConfirmationResponse {
+    let response = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -205,7 +221,9 @@ async fn a_valid_tree_after_a_malformed_one_for_its_root_draws_the_same_verdict(
     forged.views.clear();
     forged.root_view_hashes.clear();
     forged.root_hash = tree.root_hash;
-    handle.submit("mallory".into(), vec![Envelope::to(vec!["mediator".into()],
+    // From p1, because piece 5-2 checks a tree's signature before its shape, and
+    // a sender that is no member never reaches the shape check this test is about.
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&forged))]).await.unwrap();
     let first = read_verdict(&mut alice).await;
     assert!(!first.approve, "{first:?}");
@@ -213,7 +231,7 @@ async fn a_valid_tree_after_a_malformed_one_for_its_root_draws_the_same_verdict(
 
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
-    let response = ConfirmationResponse {
+    let response = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -246,7 +264,7 @@ async fn next_from_mediator(rx: &mut mpsc::Receiver<SequencedMessage>) -> Sequen
 /// One response for `tree`'s single view, from p1 answering for alice. `reject`
 /// makes it a rejection under `Conflict`, a code only a participant sends.
 fn answer(tree: &altcanton_validation::informee::InformeeTree, reject: bool) -> Vec<Envelope> {
-    let response = ConfirmationResponse {
+    let response = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -387,7 +405,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
     other.threshold = 1;
     other.informees = vec![Informee { party: p("bob"), role: Role::Confirming }];
     let unknown = informee_tree(&[other], &[p("bob")]);
-    let orphan = ConfirmationResponse {
+    let orphan = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: unknown.root_hash,
         views: vec![ViewResponse {
@@ -407,7 +425,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
     let tree = informee_tree(&[one_party_view()], &[p("alice")]);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
-    let response = ConfirmationResponse {
+    let response = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -605,13 +623,15 @@ fn nested_views() -> Vec<View> {
 fn two_party_config() -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
-        parties: Topology::from_pairs([
+        parties: keyed(Topology::from_pairs([
             (p("alice"), "p1".to_string()),
             (p("bob"), "p2".to_string()),
-        ]).into(),
+        ])).into(),
         deadline_offset: 1_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
+        domain: dom(),
+        signer: topology_key(),
     }
 }
 
@@ -669,7 +689,7 @@ async fn run_transaction(handle: &SequencerHandle, views: &[View], rejecting: Op
             .find(|i| i.role == Role::Confirming).expect("every view here has one").party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
         let approve = rejecting.as_ref() != Some(&party);
-        let response = ConfirmationResponse {
+        let response = ConfirmationResponse { signature: [6; 64],
             sender: sender.into(),
             root_hash: tree.root_hash,
             views: vec![ViewResponse {

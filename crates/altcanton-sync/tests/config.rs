@@ -53,12 +53,16 @@ fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
-    let m = cfg.mediator_config(SharedTopology::default(), [7; 32]);
+    let signer = altcanton_validation::topology::SigningKey::from_bytes(&[7; 32]);
+    let public = signer.verifying_key().to_bytes();
+    let m = cfg.mediator_config(SharedTopology::default(), signer);
     assert_eq!(m.deadline_offset, 7);
     assert_eq!(m.deadline_backstop_ms, 1234);
     assert_eq!(m.mediator, "m0");
     let key = m.topology_key.expect("the mediator checks topology against the key");
-    assert_eq!((key.domain.as_str(), key.key), ("default", [7; 32]));
+    assert_eq!((key.domain.as_str(), key.key), ("default", public));
+    // K11: the key that signs the domain's topology signs its verdicts too.
+    assert_eq!((m.domain.as_str(), m.signer.verifying_key().to_bytes()), ("default", public));
 }
 
 /// T6: the gRPC path's topology key signs every topology transaction, and nothing else can.

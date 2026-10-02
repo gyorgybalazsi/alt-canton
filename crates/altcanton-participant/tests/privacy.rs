@@ -141,6 +141,7 @@ async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
 
     let (_root, envelopes) = altcanton_participant::request::confirmation_request(
         &views, &submitters, &topo, u64::MAX, MEDIATOR,
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node"),
     )
     .unwrap();
     handle.submit("alice-node".to_string(), envelopes).await.unwrap();

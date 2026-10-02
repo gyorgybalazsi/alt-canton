@@ -36,6 +36,8 @@ async fn start() -> Domain {
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: signer.pubkey().to_bytes() }),
+        domain: DomainId::default_domain(),
+        signer: altcanton_validation::topology::SigningKey::from_bytes(signer.secret_bytes()),
     };
     let inbox = handle.subscribe("mediator".into()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));

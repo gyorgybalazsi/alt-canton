@@ -225,6 +225,21 @@ impl Topology {
         t
     }
 
+    /// Every member this topology holds, given the key `key_of` names for it,
+    /// in every transaction that admitted it. Piece 5-2's tests use it: a
+    /// request is signed by its sender's member key, so a topology of keyless
+    /// members verifies nothing.
+    pub fn with_member_keys(mut self, key_of: impl Fn(&str) -> [u8; 32]) -> Topology {
+        for entries in self.history.values_mut() {
+            for e in entries {
+                if let Mapping::Member { id, key } = &mut e.tx.mapping {
+                    *key = Some(key_of(id));
+                }
+            }
+        }
+        self
+    }
+
     /// The transaction active for `key` at `seq`: the last one that took effect
     /// at or before `seq`, unless that one is a removal.
     fn active_at(&self, key: &MappingKey, seq: u64) -> Option<&TopologyTransaction> {
@@ -254,6 +269,16 @@ impl Topology {
     pub fn party_key(&self, party: &PartyId, seq: u64) -> Option<[u8; 32]> {
         match self.active_at(&MappingKey::PartyKey(party.clone()), seq)?.mapping {
             Mapping::PartyKey { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
+    /// `member`'s key, as of `seq`. `None` for a member that is not active
+    /// then, and for one admitted without a key. Piece 5-2 verifies every
+    /// request and response signature against it.
+    pub fn member_key(&self, member: &str, seq: u64) -> Option<[u8; 32]> {
+        match self.active_at(&MappingKey::Member(member.to_string()), seq)?.mapping {
+            Mapping::Member { key, .. } => key,
             _ => None,
         }
     }
@@ -622,6 +647,31 @@ mod tests {
         assert!(t.members(0).is_empty());
         assert_eq!(t.members(1), BTreeMap::from([("p1".to_string(), Some([7; 32]))]));
         assert_eq!(t.members(4).len(), 2);
+    }
+
+    /// Piece 5-2 judges a request at its own sequence, so a rotation answers
+    /// the old key through its own sequence and the new one after it.
+    #[test]
+    fn member_key_reads_a_rotation_from_the_sequence_after_it() {
+        let mut t = Topology::genesis();
+        t.fold(0, member(1, "p1", Some([7; 32]))).unwrap();
+        t.fold(3, member(2, "p1", Some([8; 32]))).unwrap();
+        assert_eq!(t.member_key("p1", 0), None);
+        assert_eq!(t.member_key("p1", 3), Some([7; 32]));
+        assert_eq!(t.member_key("p1", 4), Some([8; 32]));
+        assert_eq!(t.member_key("p2", 4), None);
+        t.fold(5, remove(member(3, "p1", Some([8; 32])), 3)).unwrap();
+        assert_eq!(t.member_key("p1", 6), None);
+    }
+
+    #[test]
+    fn with_member_keys_keys_every_member_and_nothing_else() {
+        let t = Topology::parse("alice=p1,bob=p2").unwrap()
+            .with_member_keys(|id| [id.len() as u8 + id.as_bytes()[1]; 32]);
+        assert_eq!(t.member_key("p1", 0), Some([b'1' + 2; 32]));
+        assert_eq!(t.member_key("p2", 0), Some([b'2' + 2; 32]));
+        assert_eq!(t.hosts(&p("bob"), 0), Some("p2"));
+        assert_eq!(t.party_key(&p("bob"), 0), None);
     }
 
     /// The serial boundary: exactly the last serial plus one, from 1. A replay

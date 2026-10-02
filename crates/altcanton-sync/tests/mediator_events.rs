@@ -4,6 +4,7 @@
 //! process, and an integration-test file compiles to its own binary. A second
 //! test here would write into the same buffer and break these counts.
 
+use altcanton_validation::testing::{keyed, signed_response};
 use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_sync::mediator::{Aggregator, ConfirmationResponse, ViewResponse};
@@ -29,6 +30,14 @@ impl Write for Buffer {
     }
 }
 
+
+/// Piece 5-2: `a.on_response(r, t)` with `r` signed by its sender's member key
+/// and `t` keyed, so a test of the aggregation reaches the aggregation. The
+/// signature check itself has tests of its own.
+fn respond(a: &mut Aggregator, r: &ConfirmationResponse, t: &Topology) -> Vec<altcanton_sync::mediator::Ignored> {
+    a.on_response(&signed_response(r.clone(), &altcanton_model::DomainId::default_domain()),
+        &keyed(t.clone()))
+}
 fn events(buffer: &Buffer) -> Vec<serde_json::Value> {
     let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     captured
@@ -93,7 +102,7 @@ fn topo() -> Topology {
 fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
     -> ConfirmationResponse
 {
-    ConfirmationResponse {
+    ConfirmationResponse { signature: [6; 64],
         sender: sender.to_string(), root_hash: root,
         views: vec![ViewResponse {
             view_hash: view, parties: vec![p(party)], approve,
@@ -126,12 +135,12 @@ fn every_ignored_entry_writes_a_warning_naming_the_mediator() {
 
     let t = tree();
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
-    let mut a = Aggregator::start("mediator", &t, &topo(), 10, 5, 0, 500);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    a.on_response(&answer("participant-a", root, Hash([9u8; 32]), "alice", true), &topo());
-    a.on_response(&answer("participant-b", root, v0, "alice", true), &topo());
-    a.on_response(&answer("participant-a", Hash([8u8; 32]), v0, "alice", true), &topo());
+    let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo(), 10, 5, 0, 500);
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-a", root, Hash([9u8; 32]), "alice", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-a", Hash([8u8; 32]), v0, "alice", true), &topo());
 
     let captured = events(&buffer);
     for message in ["duplicate response entry",

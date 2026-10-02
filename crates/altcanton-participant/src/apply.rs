@@ -29,6 +29,7 @@ use altcanton_validation::{consumed_and_held, ConfirmationResponse, Hash, Ledger
 use altcanton_validation::reassignment::{self, check_reassignment, confirming_hosted,
     root_hash_of, Judge, ReassignmentEnvelope, ReassignmentState};
 use altcanton_validation::ContractStatus;
+use altcanton_validation::signature::Signature;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One top's contribution to §19 point 5's set.
@@ -61,6 +62,10 @@ pub struct PassedTop {
 pub struct Pending {
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
+    /// Piece 5-2, K14: the submitting participant's request signature, which
+    /// check 0 verified and the store keeps as evidence. Zero for a
+    /// reassignment half until 5-3 signs its envelope (K13).
+    pub request_signature: Signature,
     /// The tops that passed every check, reassembled. Written on an approve.
     pub passed: Vec<PassedTop>,
     /// One entry per view this participant's own checks rejected, carrying the
@@ -223,6 +228,7 @@ impl ApplyState {
         self.pending.insert((domain.clone(), env.root_hash), Pending {
             root_hash: env.root_hash,
             submitters: env.submitters.clone(),
+            request_signature: env.request_signature,
             passed,
             discarded,
             sent: sent.clone(),
@@ -297,6 +303,7 @@ impl ApplyState {
         self.pending.insert((domain.clone(), root), Pending {
             root_hash: root,
             submitters: vec![env.submitter.clone()],
+            request_signature: [0; 64],
             passed: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
             sent: answer(&outcome).map(|r| r.views).unwrap_or_default(),
@@ -423,6 +430,8 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
 pub struct Settled {
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
+    /// The request signature its `Pending` held, for the `Transaction` node.
+    pub request_signature: Signature,
     pub subtrees: Vec<Action>,
     /// One per view this participant's own checks rejected, carrying its gate.
     /// The caller writes one warning each, per §11.
@@ -532,6 +541,7 @@ impl ApplyState {
         Some(Settled {
             root_hash: v.root_hash,
             submitters: p.submitters,
+            request_signature: p.request_signature,
             subtrees,
             discarded: p.discarded,
             tolerated,
@@ -550,14 +560,16 @@ fn response(node: &str, root_hash: Hash, views: Vec<ViewResponse>)
     -> Option<ConfirmationResponse>
 {
     if views.is_empty() { return None; }
-    Some(ConfirmationResponse { sender: node.to_string(), root_hash, views })
+    // Signed by `run::respond`, which holds this node's key for the domain.
+    Some(ConfirmationResponse { sender: node.to_string(), root_hash, views, signature: [0; 64] })
 }
 
-/// Every view refused under one rejection, for the two paths that reject an
-/// envelope whole. **It records no `Pending`**: both callers are refusing
-/// before any state exists for this root, and the duplicate path would
-/// otherwise overwrite a live entry.
-fn refusal(node: &str, env: &ViewEnvelope, hosted: &BTreeSet<PartyId>, r: &ViewRejection)
+/// Every view refused under one rejection, for the three paths that reject an
+/// envelope whole: a duplicate root, a failed lock, and check 0, which the
+/// apply loop runs before `on_envelope`. **It records no `Pending`**: every
+/// caller is refusing before any state exists for this root, and the duplicate
+/// path would otherwise overwrite a live entry.
+pub fn refusal(node: &str, env: &ViewEnvelope, hosted: &BTreeSet<PartyId>, r: &ViewRejection)
     -> Option<ConfirmationResponse>
 {
     let mut views = Vec::new();

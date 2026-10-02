@@ -14,8 +14,10 @@ use altcanton_model::{ContractId, DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
 use altcanton_proto::Envelope;
 use altcanton_store::Neo4jStore;
+use altcanton_validation::signature::{request_hash, sign};
+use altcanton_validation::topology::SigningKey;
 use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
-    StoreError, View};
+    StoreError, View, ViewEnvelope};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a submitter cannot build its index.
@@ -215,12 +217,19 @@ impl std::error::Error for RequestError {}
 /// (`topology::LATEST`): the sequencer has not assigned this request a sequence
 /// yet. The request is judged at its own, so a stale read is a race the
 /// mediator settles (the topology ledger design, section 5).
+///
+/// **One signature covers the whole request** (piece 5-2, K9): `signer`, this
+/// node's member key on `domain`, signs the root hash, which covers every view
+/// and the submitters, and the tree and every envelope carry that signature.
+#[allow(clippy::too_many_arguments)]
 pub fn confirmation_request(
     views: &[View],
     submitters: &[PartyId],
     topo: &Topology,
     seq: u64,
     mediator: &str,
+    domain: &DomainId,
+    signer: &SigningKey,
 ) -> Result<(Hash, Vec<Envelope>), RequestError> {
     // The parties each participant hosts, over every view in the transaction.
     // A `BTreeMap` of `BTreeSet`s, so the envelope order is the participants'
@@ -235,8 +244,10 @@ pub fn confirmation_request(
         }
     }
 
-    let tree = informee_tree(views, submitters);
+    let mut tree = informee_tree(views, submitters);
     let root_hash = tree.root_hash;
+    let request_signature = sign(signer, &request_hash(domain, &root_hash));
+    tree.request_signature = request_signature;
     let mut envelopes = vec![Envelope::to(
         vec![mediator.to_string()],
         encode_informee_tree_bytes(&tree),
@@ -245,7 +256,7 @@ pub fn confirmation_request(
         // §6.5's addressing: the maximal views whose informees meet this
         // participant's parties, each with its own spine. The subviews travel
         // inside them, so no view is sent twice.
-        let env = envelope_for(views, submitters, &parties);
+        let env = ViewEnvelope { request_signature, ..envelope_for(views, submitters, &parties) };
         envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
     }
     Ok((root_hash, envelopes))

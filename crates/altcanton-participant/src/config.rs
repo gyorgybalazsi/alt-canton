@@ -18,6 +18,10 @@
 //! re-interprets every view it receives, so a store-backed node with no
 //! component would reject every transaction it received.
 //! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
+//! `--signing-keypair <path>` is this node's member key on its gRPC domains, a
+//! Solana keypair file (piece 5-2, K2). It signs every request and response the
+//! node sends there, and a node with a store and a gRPC domain needs it. On a
+//! chain domain the domain's own `--keypair` is that key.
 //!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
 //! belong to that domain: `--synchronizer` or the chain flags, `--mediator` and `--topology-key`.
@@ -43,6 +47,9 @@ pub struct ParticipantConfig {
     pub components: Vec<(String, std::path::PathBuf)>,
     /// The ordering authorities this node reads, in command-line order, never empty.
     pub domains: Vec<DomainConfig>,
+    /// This node's member key on its gRPC domains (piece 5-2, K2). Required with
+    /// `--store-uri` when any domain orders over gRPC.
+    pub signing_keypair: Option<std::path::PathBuf>,
 }
 
 /// One `--domain` block: one ordering authority and what this node needs to use it.
@@ -186,6 +193,7 @@ impl ParticipantConfig {
         let mut store_pass = None;
         let mut listen = None;
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut signing_keypair = None;
         let mut blocks = vec![Block::new(None)];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
@@ -196,6 +204,8 @@ impl ParticipantConfig {
                 "--store-user" => store_user = Some(it.next().ok_or("--store-user needs a value")?),
                 "--store-pass" => store_pass = Some(it.next().ok_or("--store-pass needs a value")?),
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
+                "--signing-keypair" => signing_keypair = Some(std::path::PathBuf::from(
+                    it.next().ok_or("--signing-keypair needs a value")?)),
                 "--component" => {
                     let raw = it.next().ok_or("--component needs a value")?;
                     let (pkg, path) = raw
@@ -286,6 +296,14 @@ impl ParticipantConfig {
             domains.push(domain);
         }
         check_across_domains(&domains)?;
+        // Piece 5-2: every request and response is signed by this node's member key, and a
+        // gRPC domain has no other place to find one. Without it the node could answer nothing.
+        if store_uri.is_some() && signing_keypair.is_none()
+            && domains.iter().any(|d| d.ordering == Ordering::Grpc)
+        {
+            return Err("--store-uri requires --signing-keypair on a gRPC domain: every request and \
+                response this node sends is signed by its member key".into());
+        }
         Ok(ParticipantConfig {
             id,
             submit,
@@ -295,6 +313,7 @@ impl ParticipantConfig {
             listen,
             components,
             domains,
+            signing_keypair,
         })
     }
 }
