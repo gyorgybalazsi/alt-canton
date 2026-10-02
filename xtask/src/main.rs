@@ -436,13 +436,17 @@ fn build_contracts(sh: &Shell) -> Result<()> {
 // The PATH prefix is there because avm's `anchor` proxy calls `agave-install`, and a shell without
 // Agave's bin directory fails the build. `--ignore-keys` silences a warning about the deploy keypair
 // `anchor build` writes to `target/deploy`. Nothing deploys these programs: a test loads the `.so`.
+//
+// `RUSTUP_TOOLCHAIN` is removed because rustup sets it for every process `cargo xtask` starts, and
+// anchor-lang-idl 0.1.4's IDL build then runs `cargo` with the literal argument `+{toolchain}`, a
+// missing `format!` (`build.rs`, `fn build`). Without it the IDL build reads `rust-toolchain.toml`.
 fn build_program(sh: &Shell) -> Result<()> {
     let home = std::env::var("HOME")?;
     let path = std::env::var("PATH")?;
     let path = format!("{home}/.local/share/solana/install/active_release/bin:{path}");
     {
         let _dir = sh.push_dir("solana-programs/ordering");
-        cmd!(sh, "anchor build --ignore-keys").env("PATH", path).run()?;
+        cmd!(sh, "anchor build --ignore-keys").env("PATH", path).env_remove("RUSTUP_TOOLCHAIN").run()?;
     }
     let fixtures = "crates/altcanton-chain/tests/fixtures";
     sh.create_dir(fixtures)?;

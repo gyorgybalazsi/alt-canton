@@ -118,13 +118,6 @@ impl Orderer for AnyOrderer {
             }
         }
     }
-
-    fn takes_nullifiers(&self) -> bool {
-        match self {
-            AnyOrderer::Grpc(c) => c.takes_nullifiers(),
-            AnyOrderer::Chain(o) => o.takes_nullifiers(),
-        }
-    }
 }
 
 /// One domain, prepared but not yet subscribed on the gRPC path.

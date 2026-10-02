@@ -142,7 +142,11 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     std::fs::create_dir_all(&batch_dir)
         .map_err(|e| format!("--batch-dir {}: {e}", batch_dir.display()))?;
 
-    let created = solana::initialize_if_absent(&chain.rpc(), &relay_keypair).await?;
+    // Piece 4: the mediator orders with this process's `--keypair`, so that key alone may release
+    // locks, and `--lock-ttl` is N9's `D`. Both are fixed when the counter is created.
+    let mediator_key = solana_signer::Signer::pubkey(&chain.keypair);
+    let created = solana::initialize_if_absent(&chain.rpc(), &relay_keypair, &mediator_key, cfg.lock_ttl)
+        .await?;
     tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
         "the ordering counter is ready");
 

@@ -40,8 +40,8 @@ pub struct ViewVerdict {
 /// it, beside check 4.
 ///
 /// `declared` is the nullifier list the ordered item carried (piece 4, N7), and
-/// `None` skips the coverage check: a chain domain orders no nullifiers until the
-/// program takes them (4-3).
+/// `None` skips the coverage check. The apply loop always passes `Some`; the tests of
+/// the other checks pass `None`, so that each isolates its own.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_envelope(
     env: &ViewEnvelope,

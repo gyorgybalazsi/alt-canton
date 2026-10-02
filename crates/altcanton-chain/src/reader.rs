@@ -16,6 +16,7 @@ use crate::solana::{counter_address, discriminator, program_id, sequence_from_re
 use crate::Delivery;
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::{FetchRequest, FetchResponse};
+use altcanton_proto::order::nullifiers_to_wire;
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::batch::{self, BROADCAST};
 use altcanton_validation::Hash;
@@ -123,26 +124,36 @@ pub struct Ordered {
     pub sequence: u64,
     pub root: Hash,
     pub submitter: Address,
+    /// Piece 4: the nullifiers the order took locks for, and the request it released.
+    pub nullifiers: Vec<Hash>,
+    pub release: Option<u64>,
 }
 
 /// Parse one of the counter's transactions. `None` unless it is a successful `order` against
 /// `counter`, which is what keeps a stranger's transaction from forging a sequence.
 ///
 /// **Five checks, and each has a test.** The transaction succeeded; a top-level instruction runs
-/// the ordering program; its data is `order`'s discriminator and a 32-byte root; its second
+/// the ordering program; its data is `order`'s discriminator and its arguments, exactly; its second
 /// account is this counter and its first signed the transaction; and the return data is the
 /// ordering program's eight bytes. The program's rule 3 bans CPI, so a successful order is always
 /// top level, and its rule 4 keeps its return data last.
+///
+/// **The arguments are a 32-byte root, a nullifier vector and an optional release** (piece 4), in
+/// Borsh: a `u32` count and 32 bytes per nullifier, then a tag byte and, for `Some`, eight bytes.
+/// Data with any byte past them is not an order this reader reads.
 pub fn parse_order(tx: &VersionedTransaction, failed: bool, return_data: Option<&UiTransactionReturnData>,
     counter: &Address) -> Option<Ordered>
 {
     if failed { return None; }
     let keys = tx.message.static_account_keys();
     let program = program_id();
-    let order = tx.message.instructions().iter().find(|ix| {
-        keys.get(ix.program_id_index as usize) == Some(&program)
-            && ix.data.len() == 40
-            && ix.data[..8] == discriminator("order")
+    let (order, (root, nullifiers, release)) = tx.message.instructions().iter().find_map(|ix| {
+        if keys.get(ix.program_id_index as usize) != Some(&program)
+            || ix.data.get(..8) != Some(&discriminator("order")[..])
+        {
+            return None;
+        }
+        Some((ix, order_arguments(&ix.data[8..])?))
     })?;
     let submitter_index = *order.accounts.first()? as usize;
     let counter_index = *order.accounts.get(1)? as usize;
@@ -150,11 +161,22 @@ pub fn parse_order(tx: &VersionedTransaction, failed: bool, return_data: Option<
         return None;
     }
     let sequence = sequence_from_return_data(return_data?)?;
-    Some(Ordered {
-        sequence,
-        root: Hash(order.data[8..40].try_into().expect("the length was checked")),
-        submitter: *keys.get(submitter_index)?,
-    })
+    Some(Ordered { sequence, root, submitter: *keys.get(submitter_index)?, nullifiers, release })
+}
+
+/// `order`'s Borsh arguments, all of them and nothing after.
+fn order_arguments(data: &[u8]) -> Option<(Hash, Vec<Hash>, Option<u64>)> {
+    let root = Hash(data.get(..32)?.try_into().ok()?);
+    let count = u32::from_le_bytes(data.get(32..36)?.try_into().ok()?) as usize;
+    let end = 36usize.checked_add(count.checked_mul(32)?)?;
+    let nullifiers = data.get(36..end)?.chunks(32)
+        .map(|c| Hash(c.try_into().expect("chunks of 32"))).collect();
+    let release = match (data.get(end), data.len() - end.min(data.len())) {
+        (Some(0), 1) => None,
+        (Some(1), 9) => Some(u64::from_le_bytes(data[end + 1..].try_into().ok()?)),
+        _ => return None,
+    };
+    Some((root, nullifiers, release))
 }
 
 /// What a reader needs, all of it the node's own configuration.
@@ -478,7 +500,10 @@ impl Reader {
         };
         Ok(Delivery {
             message: SequencedMessage { sequence: order.sequence, sender, envelopes,
-                domain: self.config.domain.clone(), nullifiers: Vec::new(), release: None },
+                domain: self.config.domain.clone(),
+                // Every order's, an unattributed one's too: its locks are held on the chain
+                // whatever its sender, and the mediator releases what no verdict will (N15).
+                nullifiers: nullifiers_to_wire(&order.nullifiers), release: order.release },
             cursor: Some(signature.to_string()),
         })
     }

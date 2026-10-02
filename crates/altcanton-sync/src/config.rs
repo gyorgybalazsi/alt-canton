@@ -32,7 +32,8 @@ pub struct SyncConfig {
     pub deadline_offset: u64,
     pub deadline_backstop_ms: u64,
     /// Piece 4, N9's `D`: a lock its holder has held this many sequences may be
-    /// taken over. `--lock-ttl`, default 40. The gRPC sequencer reads it.
+    /// taken over. `--lock-ttl`, default 40. The gRPC sequencer reads it, and under `--ordering solana` it is fixed in
+    /// the counter when the counter is created.
     pub lock_ttl: u64,
     pub mediator: String,
     /// Which ordering path this synchronizer runs. `grpc` is the default.

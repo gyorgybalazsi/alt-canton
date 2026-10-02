@@ -10,7 +10,7 @@ use altcanton_proto::{
 use tokio_stream::{wrappers::ReceiverStream, Stream, StreamExt};
 use tonic::{Request, Response, Status};
 
-use altcanton_chain::{status_of_refusal, OrderItem};
+use altcanton_chain::{status_of_refusal, OrderItem, Release};
 use altcanton_proto::order::nullifiers_from_wire;
 
 use crate::sequencer::SequencerHandle;
@@ -37,7 +37,7 @@ impl Sequencer for SequencerService {
         let nullifiers = nullifiers_from_wire(&req.nullifiers)
             .map_err(|e| Status::invalid_argument(format!("nullifiers: {e}")))?;
         let item = OrderItem { sender: req.sender, envelopes: req.envelopes, nullifiers,
-            release: req.release };
+            release: req.release.map(|holder| Release { holder, nullifiers: Vec::new() }) };
         // Piece 4: a refusal travels as the status `altcanton_chain` reads back into
         // the same `OrderError`, so a gRPC submitter sees what an in-process one does.
         let sequence = self

@@ -66,7 +66,8 @@ async fn net_with(initialized: bool) -> Net {
     let (r, a, b) = (relay.pubkey(), p1.pubkey(), p2.pubkey());
     tokio::join!(fund(v, &r), fund(v, &a), fund(v, &b));
     if initialized {
-        solana::initialize(&rpc(v), &relay).await.unwrap();
+        // p2 is the mediator, the one key that may release (piece 4).
+        solana::initialize(&rpc(v), &relay, &p2.pubkey(), LOCK_TTL).await.unwrap();
     }
     let keys = MemberKeys::new([("p1", p1.pubkey()), ("p2", p2.pubkey())]).unwrap();
     let dir = std::env::temp_dir().join(format!("altcanton-relay-{}", relay.pubkey()));
@@ -74,6 +75,9 @@ async fn net_with(initialized: bool) -> Net {
     let relay_url = serve(RelayService::new(relay.clone(), MemberView::fixed(keys.clone()), dir.clone())).await;
     Net { relay, p1, p2, keys, relay_url, dir }
 }
+
+/// N9's `D` at its default.
+const LOCK_TTL: u64 = 40;
 
 const TIMING: Timing = Timing { finality_timeout: Duration::from_secs(60), poll_interval: Duration::from_millis(50) };
 /// The design's seventh group, this repository's sixth, passes `--poll-interval-ms 50`.
@@ -176,7 +180,7 @@ async fn a_live_reader_starts_at_the_counter_and_skips_what_came_before() {
 async fn a_live_reader_started_before_initialize_reads_from_zero() {
     let net = net_with(false).await;
     let mut r2 = reading(&net, "p2", &net.p2, Start::Live).await;
-    solana::initialize(&rpc(validator().await), &net.relay).await.unwrap();
+    solana::initialize(&rpc(validator().await), &net.relay, &net.p2.pubkey(), LOCK_TTL).await.unwrap();
     let o1 = orderer(&net, "p1", &net.p1).await;
     assert_eq!(o1.submit("p1".into(), vec![to(&["p2"], "first")]).await.unwrap(), 0);
     let first = delivery(&mut r2).await;
@@ -269,7 +273,7 @@ fn order_with_receipt(relay: &Keypair, submitter: &solana_address::Address, root
     let receipt = relay::receipt_message(root, submitter);
     let signature = relay.sign_message(&receipt);
     vec![solana::receipt_instruction(&relay.pubkey(), &receipt, &signature),
-        solana::order_instruction(submitter, &relay.pubkey(), root)]
+        solana::order_instruction(submitter, &relay.pubkey(), root, &[], None)]
 }
 
 /// §5A's ninth rule keeps a sender opaque: an order signed by a key no member holds is delivered
@@ -334,7 +338,7 @@ async fn a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped() {
 async fn a_failed_order_in_the_history_is_skipped() {
     let net = net().await;
     let mut r2 = reading(&net, "p2", &net.p2, Start::Live).await;
-    let failed = send_raw(&net.p1, &[solana::order_instruction(&net.p1.pubkey(), &net.relay.pubkey(), &Hash([4; 32]))])
+    let failed = send_raw(&net.p1, &[solana::order_instruction(&net.p1.pubkey(), &net.relay.pubkey(), &Hash([4; 32]), &[], None)])
         .await;
     assert!(history(&net).await.contains(&failed.to_string()), "the failed order must be in the counter's history");
     let o1 = orderer(&net, "p1", &net.p1).await;

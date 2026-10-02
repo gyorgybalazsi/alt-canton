@@ -278,6 +278,26 @@ async fn start_participant_responding_through<O>(
 where
     O: altcanton_chain::Orderer + Clone + Send + Sync + 'static,
 {
+    let submitter = client::connect(seq_addr.to_string()).await.unwrap();
+    start_participant_with(seq_addr, store, components, responder, submitter, cursors).await
+}
+
+/// The same participant, with its client requests ordered through `submitter`.
+async fn start_participant_with<O, S>(
+    seq_addr: &str,
+    store: ParticipantStore,
+    components: Vec<(String, std::path::PathBuf)>,
+    responder: O,
+    submitter: S,
+    cursors: bool,
+) -> (
+    altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+)
+where
+    O: altcanton_chain::Orderer + Clone + Send + Sync + 'static,
+    S: altcanton_chain::Orderer + Clone + Send + Sync + 'static,
+{
     use altcanton_proto::participant::submission_server::SubmissionServer;
     // Task 3's `Clone` is what makes this possible: one pool, two handles.
     let inner = store.inner.clone();
@@ -301,7 +321,7 @@ where
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         altcanton_participant::submission::one_route(dom(),
-            "mediator".to_string(), c),
+            "mediator".to_string(), submitter),
         inner,
         components,
         submission_outcomes,
@@ -470,6 +490,48 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
         .expect_err("the rival holds the contract, so nothing is ordered");
     assert_eq!(err.code(), tonic::Code::Aborted, "{}", err.message());
     assert!(err.message().starts_with("conflict"), "{}", err.message());
+}
+
+/// The synchronizer's client, ordering every item with its nullifiers dropped: a
+/// submitter that declares nothing.
+#[derive(Clone)]
+struct Undeclaring(altcanton_proto::SequencerClient<tonic::transport::Channel>);
+
+impl altcanton_chain::Orderer for Undeclaring {
+    fn order(&self, mut item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        item.nullifiers.clear();
+        let client = self.0.clone();
+        async move { altcanton_chain::Orderer::order(&client, item).await }
+    }
+}
+
+/// Piece 4, N7, through the apply loop. A consume ordered without its nullifier
+/// takes no lock, so the ordering authority cannot refuse a rival; the node that
+/// holds the contract is what rejects it, under `undeclared_consumption`. Without
+/// the loop handing each item's nullifiers to the check, it applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let submitter = Undeclaring(client::connect(addr.clone()).await.unwrap());
+    let (mut client, _apply) =
+        start_participant_with(&addr, store, components, responder, submitter, false).await;
+
+    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest {
+        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+    let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "a create consumes nothing, so it declares nothing and applies");
+    let id = active_contract_id(&reader, "counter", "Counter").await;
+
+    let resp = client.submit_commands(req(2, exercise_increment(&id))).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32);
+    assert!(resp.reason.contains("undeclared_consumption"), "{}", resp.reason);
 }
 
 /// `Increment` is consuming, so the second command targets an archived contract.

@@ -2,6 +2,11 @@
 //!
 //! `order` assigns the counter's current value to a batch root and returns it through
 //! return data. Its four rules are the Solana ordering design's, in the order it lists them.
+//!
+//! **Piece 4 adds three rules after rule 2** (its design, section 4): a release by the mediator
+//! closes a settled request's lock accounts (5), each declared nullifier takes a lock account or
+//! is refused while another request holds it (6), and the sequence is assigned last (7), so a
+//! refusal leaves `next` where it was. One account per held nullifier: its existence is the check.
 
 use anchor_lang::prelude::*;
 use solana_instruction::{syscalls::get_stack_height, TRANSACTION_LEVEL_STACK_HEIGHT};
@@ -23,15 +28,23 @@ const RECEIPT_LEN: usize = 64;
 pub mod altcanton_ordering {
     use super::*;
 
-    pub fn initialize(ctx: Context<Initialize>, relay: Pubkey) -> Result<()> {
+    pub fn initialize(ctx: Context<Initialize>, relay: Pubkey, mediator: Pubkey, lock_ttl: u64)
+        -> Result<()>
+    {
         let counter = &mut ctx.accounts.counter;
         counter.relay = relay;
         counter.next = 0;
         counter.bump = ctx.bumps.counter;
+        counter.mediator = mediator;
+        counter.lock_ttl = lock_ttl;
         Ok(())
     }
 
-    pub fn order(ctx: Context<Order>, batch_root: [u8; 32]) -> Result<u64> {
+    /// The remaining accounts are the release's `(lock, payer)` pairs first, then one lock
+    /// account per nullifier, in the order `nullifiers` lists them.
+    pub fn order<'info>(ctx: Context<'info, Order<'info>>, batch_root: [u8; 32],
+        nullifiers: Vec<[u8; 32]>, release: Option<u64>) -> Result<u64>
+    {
         // Rule 3: at the transaction level, never through CPI.
         require!(get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT, OrderingError::CalledThroughCpi);
 
@@ -56,11 +69,104 @@ pub mod altcanton_ordering {
         check_receipt(&receipt.data, &ctx.accounts.counter.relay, &batch_root,
             &ctx.accounts.submitter.key())?;
 
+        let remaining = ctx.remaining_accounts;
+        let taken = nullifiers.len();
+        let pairs = remaining.len().checked_sub(taken).ok_or(OrderingError::WrongLockAccount)?;
+        require!(pairs % 2 == 0, OrderingError::WrongLockAccount);
+        let (released, to_take) = remaining.split_at(pairs);
+        let next = ctx.accounts.counter.next;
+
+        // Rule 5: release. Only the mediator, and only locks the named request still holds.
+        match release {
+            Some(holder) => {
+                require_keys_eq!(ctx.accounts.submitter.key(), ctx.accounts.counter.mediator,
+                    OrderingError::NotTheMediator);
+                require!(!released.is_empty(), OrderingError::StaleRelease);
+                for pair in released.chunks(2) {
+                    release_lock(&pair[0], &pair[1], holder)?;
+                }
+            }
+            None => require!(released.is_empty(), OrderingError::WrongLockAccount),
+        }
+
+        // Rule 6: take. A duplicate in the list, or a lock another request holds and has held for
+        // fewer than `lock_ttl` sequences, refuses the whole order.
+        let counter_key = ctx.accounts.counter.key();
+        let ttl = ctx.accounts.counter.lock_ttl;
+        for (i, (nullifier, lock)) in nullifiers.iter().zip(to_take).enumerate() {
+            require!(!nullifiers[..i].contains(nullifier), OrderingError::DuplicateNullifier);
+            let (address, bump) =
+                Pubkey::find_program_address(&[b"lock", counter_key.as_ref(), nullifier], &crate::ID);
+            require_keys_eq!(lock.key(), address, OrderingError::WrongLockAccount);
+            if lock.owner == &crate::ID && !lock.data_is_empty() {
+                let mut held = Lock::try_deserialize(&mut &lock.try_borrow_data()?[..])?;
+                require!(held.holder.saturating_add(ttl) <= next, OrderingError::NullifierHeld);
+                // Taken over. The rent stays with the payer that put it up, which a release refunds.
+                held.holder = next;
+                held.try_serialize(&mut &mut lock.try_borrow_mut_data()?[..])?;
+            } else {
+                let seeds: &[&[u8]] = &[b"lock", counter_key.as_ref(), nullifier, &[bump]];
+                create_lock(lock, &ctx.accounts.submitter.to_account_info(),
+                    &ctx.accounts.system_program.to_account_info(), seeds)?;
+                let fresh = Lock { holder: next, payer: ctx.accounts.submitter.key(), bump };
+                fresh.try_serialize(&mut &mut lock.try_borrow_mut_data()?[..])?;
+            }
+        }
+
+        // Rule 7: the sequence, last.
         let counter = &mut ctx.accounts.counter;
         let sequence = counter.next;
         counter.next = sequence.checked_add(1).ok_or(OrderingError::CounterExhausted)?;
         Ok(sequence)
     }
+}
+
+/// Close one lock its request still holds, and refund its rent to the payer that put it up. A lock
+/// another request took over, or one already closed, makes the release stale.
+fn release_lock<'info>(lock: &AccountInfo<'info>, payer: &AccountInfo<'info>, holder: u64)
+    -> Result<()>
+{
+    require!(lock.owner == &crate::ID && !lock.data_is_empty(), OrderingError::StaleRelease);
+    let held = Lock::try_deserialize(&mut &lock.try_borrow_data()?[..])?;
+    require!(held.holder == holder, OrderingError::StaleRelease);
+    require_keys_eq!(payer.key(), held.payer, OrderingError::WrongLockAccount);
+    let rent = lock.lamports();
+    **payer.try_borrow_mut_lamports()? = payer.lamports().checked_add(rent)
+        .ok_or(OrderingError::WrongLockAccount)?;
+    **lock.try_borrow_mut_lamports()? = 0;
+    lock.assign(&anchor_lang::system_program::ID);
+    lock.resize(0)?;
+    Ok(())
+}
+
+/// Create a lock account at its address, paid by the submitter. **An address someone has already
+/// funded is not refused**: `create_account` would fail on it, which would let anyone who sends a
+/// lamport to a nullifier's address block that contract for ever. It is topped up, allocated and
+/// assigned instead.
+fn create_lock<'info>(lock: &AccountInfo<'info>, payer: &AccountInfo<'info>,
+    system_program: &AccountInfo<'info>, seeds: &[&[u8]]) -> Result<()>
+{
+    use anchor_lang::system_program::{allocate, assign, create_account, transfer, Allocate, Assign,
+        CreateAccount, Transfer};
+    let space = 8 + Lock::INIT_SPACE;
+    let needed = Rent::get()?.minimum_balance(space);
+    let signer: &[&[&[u8]]] = &[seeds];
+    if lock.lamports() == 0 {
+        create_account(CpiContext::new_with_signer(system_program.key(),
+            CreateAccount { from: payer.clone(), to: lock.clone() }, signer),
+            needed, space as u64, &crate::ID)?;
+    } else {
+        let short = needed.saturating_sub(lock.lamports());
+        if short > 0 {
+            transfer(CpiContext::new(system_program.key(),
+                Transfer { from: payer.clone(), to: lock.clone() }), short)?;
+        }
+        allocate(CpiContext::new_with_signer(system_program.key(),
+            Allocate { account_to_allocate: lock.clone() }, signer), space as u64)?;
+        assign(CpiContext::new_with_signer(system_program.key(),
+            Assign { account_to_assign: lock.clone() }, signer), &crate::ID)?;
+    }
+    Ok(())
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16> {
@@ -95,6 +201,22 @@ pub struct Counter {
     pub relay: Pubkey,
     pub next: u64,
     pub bump: u8,
+    /// Piece 4. The one key that may release, the synchronizer's chain keypair under T6.
+    pub mediator: Pubkey,
+    /// Piece 4, N9's `D`: a lock held this many sequences may be taken over.
+    pub lock_ttl: u64,
+}
+
+/// One held nullifier (piece 4, N10). Its address is `[b"lock", counter, nullifier]`, so the
+/// account's existence is the check and nothing scans.
+#[account]
+#[derive(InitSpace)]
+pub struct Lock {
+    /// The sequence of the request holding it.
+    pub holder: u64,
+    /// Who paid its rent, and gets it back at release.
+    pub payer: Pubkey,
+    pub bump: u8,
 }
 
 #[derive(Accounts)]
@@ -110,12 +232,15 @@ pub struct Initialize<'info> {
 
 #[derive(Accounts)]
 pub struct Order<'info> {
+    /// Writable, because it pays the rent of every lock account it creates.
+    #[account(mut)]
     pub submitter: Signer<'info>,
     #[account(mut, seeds = [b"counter", counter.relay.as_ref()], bump = counter.bump)]
     pub counter: Account<'info, Counter>,
     /// CHECK: the address pin is the whole check; rule 4 reads it through the sysvar crate.
     #[account(address = solana_instructions_sysvar::ID)]
     pub instructions: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 /// **Declared whole, in the order the tests pin.** Anchor numbers a program's errors from 6000 in
@@ -146,4 +271,14 @@ pub enum OrderingError {
     CounterExhausted,
     #[msg("only the relay may create its counter")]
     InitializerIsNotTheRelay,
+    #[msg("a request in flight holds this nullifier")]
+    NullifierHeld,
+    #[msg("one order declares this nullifier twice")]
+    DuplicateNullifier,
+    #[msg("only the counter's mediator may release locks")]
+    NotTheMediator,
+    #[msg("the released request no longer holds this lock")]
+    StaleRelease,
+    #[msg("a lock account is not at its nullifier's address, or names another payer")]
+    WrongLockAccount,
 }
