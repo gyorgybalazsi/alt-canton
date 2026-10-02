@@ -13,6 +13,7 @@
 
 use crate::hash::Hash;
 use crate::reason::{ReasonCode, ViewRejection};
+use crate::signature::Signature;
 use altcanton_model::PartyId;
 
 /// One participant's answer about one view. §7.2 batches a participant's
@@ -30,6 +31,9 @@ pub struct ConfirmationResponse {
     pub sender: String,
     pub root_hash: Hash,
     pub views: Vec<ViewResponse>,
+    /// Piece 5-2: the sender's member key over `signature::response_hash`.
+    /// The mediator ignores a response whose signature does not verify.
+    pub signature: Signature,
 }
 
 /// One answer the aggregation used. A participant recomputes §10's rule over
@@ -53,6 +57,9 @@ pub struct SettlementNotice {
     pub root_hash: Hash,
     /// `None` when the transaction approved.
     pub rejected: Option<ReasonCode>,
+    /// Piece 5-2: the domain's topology key over `signature::notice_hash`
+    /// (K11).
+    pub signature: Signature,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -67,4 +74,7 @@ pub struct Verdict {
     /// narrowing gates the reason's detail on it: a recipient that did not
     /// receive this view reads the reason code with an empty detail.
     pub reject_view_hash: Option<Hash>,
+    /// Piece 5-2: the domain's topology key over `signature::verdict_hash`
+    /// (K11). A participant applies no verdict whose signature fails.
+    pub signature: Signature,
 }

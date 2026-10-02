@@ -193,7 +193,8 @@ fn root_view() -> View {
 
 fn envelope_fixture() -> ViewEnvelope {
     let bob: BTreeSet<PartyId> = [p("bob")].into_iter().collect();
-    envelope_for(&[root_view()], &[p("alice")], &bob)
+    // A signature of no zero byte, so a dropped field cannot pass for it.
+    ViewEnvelope { request_signature: [6; 64], ..envelope_for(&[root_view()], &[p("alice")], &bob) }
 }
 
 // A round trip must be the identity on the whole envelope, not on a summary of
@@ -261,7 +262,7 @@ fn an_exercise_with_no_actors_is_rejected() {
 // The tree fixture reuses Task 8's views, so the two halves of the codec are
 // tested against one shape.
 fn tree_fixture() -> InformeeTree {
-    informee_tree(&[root_view()], &[p("alice")])
+    InformeeTree { request_signature: [6; 64], ..informee_tree(&[root_view()], &[p("alice")]) }
 }
 
 #[test]
@@ -275,7 +276,7 @@ fn an_informee_tree_round_trips_whole() {
 // `SequencedMessage.sender`, so a decode has to be handed it.
 #[test]
 fn a_response_takes_its_sender_from_the_sequenced_message() {
-    let r = ConfirmationResponse {
+    let r = ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(),
         root_hash: Hash([7; 32]),
         views: vec![
@@ -314,7 +315,7 @@ fn a_response_takes_its_sender_from_the_sequenced_message() {
 
 #[test]
 fn a_verdict_round_trips_with_its_evidence() {
-    let v = Verdict {
+    let v = Verdict { signature: [6; 64],
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
@@ -344,7 +345,7 @@ fn a_verdict_round_trips_with_its_evidence() {
 // malformed message rather than one to pass along.
 #[test]
 fn a_reject_reason_outside_the_closed_set_is_rejected() {
-    let mut wire = encode_verdict(&Verdict {
+    let mut wire = encode_verdict(&Verdict { signature: [6; 64],
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout, "no answer")),
@@ -362,7 +363,7 @@ fn a_reject_reason_outside_the_closed_set_is_rejected() {
 // message field is how that travels.
 #[test]
 fn an_approving_verdict_carries_no_reason() {
-    let v = Verdict { root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![],
+    let v = Verdict { signature: [6; 64], root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![],
         reject_view_hash: None };
     let wire = encode_verdict(&v);
     assert!(wire.reason.is_none());
@@ -377,7 +378,7 @@ fn an_approving_verdict_carries_no_reason() {
 // already follows for `CountedResponse.approve`.
 #[test]
 fn a_verdict_carries_the_view_whose_rejection_settled_it() {
-    let v = Verdict {
+    let v = Verdict { signature: [6; 64],
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Grounding, "core action 0 needs authority")),
@@ -399,7 +400,7 @@ fn a_verdict_carries_the_view_whose_rejection_settled_it() {
 // string, because `hash_of` refuses anything that is not 32 bytes.
 #[test]
 fn a_mediator_authored_rejection_carries_no_view_hash() {
-    let v = Verdict {
+    let v = Verdict { signature: [6; 64],
         root_hash: Hash([3; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout, "no verdict by sequence 15")),
@@ -409,4 +410,44 @@ fn a_mediator_authored_rejection_carries_no_view_hash() {
     let wire = encode_verdict(&v);
     assert!(wire.reject_view_hash.is_none());
     assert_eq!(decode_verdict(&wire).unwrap(), v);
+}
+
+/// Piece 5-2: every signature field is exactly 64 bytes on decode, so a dropped
+/// signature (zero bytes) or a cut one fails before any check reads it. One
+/// case per message.
+#[test]
+fn a_signature_of_any_other_width_is_refused() {
+    use altcanton_proto::confirmation::{decode_informee_tree, decode_settlement_notice_bytes,
+        encode_informee_tree, encode_settlement_notice_bytes};
+    use altcanton_validation::confirmation::SettlementNotice;
+    use prost::Message;
+    let bad = |field: &'static str, len: usize| Err::<(), _>(CodecError::BadLength { field, len });
+
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.request_signature.clear();
+    assert_eq!(decode_view_envelope(&wire).map(|_| ()), bad("ViewEnvelope.request_signature", 0));
+
+    let mut wire = encode_informee_tree(&tree_fixture());
+    wire.request_signature.pop();
+    assert_eq!(decode_informee_tree(&wire).map(|_| ()), bad("InformeeTree.request_signature", 63));
+
+    let r = ConfirmationResponse { signature: [6; 64], sender: "p1".into(), root_hash: Hash([7; 32]),
+        views: Vec::new() };
+    let mut wire = conf::ConfirmationResponse::decode(encode_confirmation_response_bytes(&r).as_slice()).unwrap();
+    wire.signature.push(0);
+    assert_eq!(decode_confirmation_response_bytes(&wire.encode_to_vec(), "p1").map(|_| ()),
+        bad("ConfirmationResponse.signature", 65));
+
+    let mut wire = encode_verdict(&Verdict { signature: [6; 64], root_hash: Hash([3; 32]), approve: true,
+        reason: None, counted: vec![], reject_view_hash: None });
+    wire.signature.clear();
+    assert_eq!(decode_verdict(&wire).map(|_| ()), bad("Verdict.signature", 0));
+
+    let n = SettlementNotice { signature: [6; 64], root_hash: Hash([3; 32]), rejected: None };
+    let mut wire = conf::SettlementNotice::decode(encode_settlement_notice_bytes(&n).as_slice()).unwrap();
+    wire.signature.clear();
+    assert_eq!(decode_settlement_notice_bytes(&wire.encode_to_vec()).map(|_| ()),
+        bad("SettlementNotice.signature", 0));
+    // And the whole notice, signature included, round trips.
+    assert_eq!(decode_settlement_notice_bytes(&encode_settlement_notice_bytes(&n)).unwrap(), n);
 }

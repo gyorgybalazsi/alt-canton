@@ -114,12 +114,14 @@ impl Net {
         let store = self.connect(id).await;
         let orderer = self.chain(id).orderer(id, &self.members()).unwrap();
         let outcomes = self.outcomes(id);
+        // The node signs with its chain key, the one the member list holds, as `main` does.
+        let signer = Arc::new(altcanton_validation::topology::SigningKey::from_bytes(self.keys[id].secret_bytes()));
         let id = id.to_string();
         tokio::spawn(async move {
             // Hosts nothing: every delivery here is a bare broadcast.
             let topologies = Topologies::from_genesis([(dom(), altcanton_model::Topology::genesis())]);
             match run::apply_stream(vec![(dom(), stream)],
-                store, id, run::default_route("mediator".to_string(), orderer), vec![],
+                store, id, run::default_route("mediator".to_string(), orderer, altcanton_validation::testing::topology_public(), signer), vec![],
                 outcomes, Duration::from_secs(30), topologies).await
             {
                 Ok(()) => "the apply loop ended cleanly".to_string(),

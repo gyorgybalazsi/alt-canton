@@ -31,12 +31,13 @@ fn two_party_views() -> (Vec<altcanton_validation::View>, Vec<PartyId>) {
     (views, tx.submitters.clone())
 }
 
-fn map() -> Topology { Topology::parse("alice=alice-node,bob=bob-node").unwrap() }
+fn map() -> Topology { altcanton_validation::testing::keyed(Topology::parse("alice=alice-node,bob=bob-node").unwrap()) }
 
 #[tokio::test]
 async fn the_tree_goes_to_the_mediator_and_one_envelope_goes_to_each_recipient() {
     let (views, submitters) = two_party_views();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator").unwrap();
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator",
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
 
     let recipients: Vec<Vec<String>> =
         envelopes.iter().map(|e| e.recipients.clone()).collect();
@@ -56,7 +57,8 @@ async fn the_tree_goes_to_the_mediator_and_one_envelope_goes_to_each_recipient()
 #[tokio::test]
 async fn the_mediators_envelope_decodes_as_a_tree_and_a_recipients_as_an_envelope() {
     let (views, submitters) = two_party_views();
-    let (root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator").unwrap();
+    let (root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator",
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
 
     let tree = decode_informee_tree_bytes(&envelopes[0].payload).unwrap();
     assert_eq!(tree.root_hash, root);
@@ -75,8 +77,9 @@ async fn the_mediators_envelope_decodes_as_a_tree_and_a_recipients_as_an_envelop
 async fn a_plain_informee_the_map_cannot_place_is_refused_before_submitting() {
     let (views, submitters) = two_party_views();
     // bob is an observer of the create, so he is a plain informee of the view.
-    let partial = Topology::parse("alice=alice-node").unwrap();
-    let err = confirmation_request(&views, &submitters, &partial, u64::MAX, "mediator").unwrap_err();
+    let partial = altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap());
+    let err = confirmation_request(&views, &submitters, &partial, u64::MAX, "mediator",
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap_err();
     assert!(matches!(&err, RequestError::Unplaceable(party) if party.0 == "bob"), "{err:?}");
     assert!(err.to_string().contains("bob"), "{err}");
 }
@@ -86,8 +89,9 @@ async fn a_plain_informee_the_map_cannot_place_is_refused_before_submitting() {
 #[tokio::test]
 async fn two_parties_on_one_participant_share_one_envelope() {
     let (views, submitters) = two_party_views();
-    let together = Topology::parse("alice=one-node,bob=one-node").unwrap();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &together, u64::MAX, "mediator").unwrap();
+    let together = altcanton_validation::testing::keyed(Topology::parse("alice=one-node,bob=one-node").unwrap());
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &together, u64::MAX, "mediator",
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
     assert_eq!(envelopes.len(), 2, "the mediator's, and one shared recipient's");
     assert_eq!(envelopes[1].recipients, vec!["one-node".to_string()]);
 }
@@ -107,8 +111,9 @@ async fn a_wrong_row_for_another_participant_misroutes_its_view() {
     // alice=p1 is right, and p1 is the node doing the addressing. bob=p1 is
     // wrong — the synchronizer's own map puts bob on bob-node — and the
     // subscribe check never reads bob's row from p1.
-    let wrong = Topology::parse("alice=p1,bob=p1").unwrap();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &wrong, u64::MAX, "mediator").unwrap();
+    let wrong = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p1").unwrap());
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &wrong, u64::MAX, "mediator",
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
 
     let recipients: Vec<Vec<String>> = envelopes.iter().map(|e| e.recipients.clone()).collect();
     assert_eq!(

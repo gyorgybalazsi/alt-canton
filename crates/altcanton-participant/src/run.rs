@@ -13,7 +13,7 @@
 //! is not queued for this node. Issue #62 carries the fix, a non-blocking writer,
 //! and covers the sequencer and the submission service for the same reason.
 
-use crate::apply::ApplyState;
+use crate::apply::{refusal, ApplyState};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
 use crate::topology::Topologies;
@@ -24,7 +24,10 @@ use altcanton_proto::confirmation::{decode_settlement_notice_bytes, decode_verdi
     encode_confirmation_response_bytes};
 use altcanton_proto::topology::decode_topology_transaction_bytes;
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
-use altcanton_validation::topology::check_and_fold;
+use altcanton_validation::check_submitters;
+use altcanton_validation::signature::{notice_hash, sign_response, verdict_hash, verify};
+use altcanton_validation::topology::{check_and_fold, SigningKey};
+use std::sync::Arc;
 use altcanton_view::{apply_topology, rebuild_topology, record_skipped, reassignment_state,
     snapshot_for_subtrees, ApplyOutcome, ParticipantStore};
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,20 +98,27 @@ async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, c
 ///
 /// **`topology_key` is the domain's topology key** (piece 3, T6), the only
 /// topology a configuration names. Every topology transaction on this domain
-/// must carry its signature. `None` folds nothing, and the domain keeps the
-/// genesis its [`Topologies`] entry was built with.
+/// must carry its signature, and since piece 5-2 every verdict and settlement
+/// notice too (K11): a message from the mediator whose signature fails is not
+/// the mediator's.
+///
+/// **`signer` is this node's member key on the domain** (K2). It signs every
+/// confirmation response this node sends there.
 #[derive(Clone)]
 pub struct Route<O> {
     pub mediator: String,
     pub orderer: O,
-    pub topology_key: Option<[u8; 32]>,
+    pub topology_key: [u8; 32],
+    pub signer: Arc<SigningKey>,
 }
 
 /// The routes of a node that reads one domain, [`DomainId::DEFAULT`] — every
-/// node whose configuration names no domain — with no topology key.
-pub fn default_route<O>(mediator: String, orderer: O) -> BTreeMap<DomainId, Route<O>> {
+/// node whose configuration names no domain.
+pub fn default_route<O>(mediator: String, orderer: O, topology_key: [u8; 32], signer: Arc<SigningKey>)
+    -> BTreeMap<DomainId, Route<O>>
+{
     BTreeMap::from([(DomainId::default_domain(),
-        Route { mediator, orderer, topology_key: None })])
+        Route { mediator, orderer, topology_key, signer })])
 }
 
 /// §8's eighth step: a response, through the sequencer, to the mediator.
@@ -121,16 +131,21 @@ pub fn default_route<O>(mediator: String, orderer: O) -> BTreeMap<DomainId, Rout
 /// overruns for a delivery with no cursor, and a delivery with one stops the
 /// node once the wait bound passes with no progress. The Solana ordering
 /// design, decision 9.
-fn respond<O>(orderer: &O, mediator: &str, id: &str, seq: u64,
+///
+/// **Signed here, and every response leaves through here** (piece 5-2, K9), so
+/// none goes out unsigned. The signature binds `domain` and this node's id.
+fn respond<O>(route: &Route<O>, domain: &DomainId, id: &str, seq: u64,
     response: &altcanton_validation::ConfirmationResponse)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    let orderer = orderer.clone();
+    let mut response = response.clone();
+    sign_response(&route.signer, domain, &mut response);
+    let orderer = route.orderer.clone();
     let id = id.to_string();
     let envelopes = vec![Envelope::to(
-        vec![mediator.to_string()],
-        encode_confirmation_response_bytes(response),
+        vec![route.mediator.clone()],
+        encode_confirmation_response_bytes(&response),
     )];
     tokio::spawn(
         async move {
@@ -271,7 +286,8 @@ where
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
-                let Route { mediator, orderer, topology_key } = &routes[domain];
+                let route = &routes[domain];
+                let Route { mediator, topology_key, .. } = route;
                 // Piece 3. A delivery carrying topology transactions is folded and
                 // stored in one step, and carries nothing else this node reads:
                 // the synchronizer orders each one in a batch of its own.
@@ -290,12 +306,7 @@ where
                         let mut all = topologies.write();
                         let t = all.entry(domain.clone()).or_default();
                         for (signed, broadcast) in topology {
-                            let Some(key) = topology_key else {
-                                tracing::warn!(node = %id, %domain, seq = msg.sequence,
-                                    "a topology transaction, and no topology key is configured for this domain");
-                                continue;
-                            };
-                            match check_and_fold(t, domain, key, msg.sequence, &signed, broadcast) {
+                            match check_and_fold(t, domain, topology_key, msg.sequence, &signed, broadcast) {
                                 Ok(()) => {
                                     tracing::info!(node = %id, %domain, seq = msg.sequence,
                                         op = signed.tx.op.as_str(), serial = signed.tx.serial,
@@ -363,6 +374,15 @@ where
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {
+                            // Piece 5-2 (K10): the topology key's signature, or this
+                            // is not the mediator's verdict. Not applied, and this
+                            // node's own client goes on waiting: no outcome is sent.
+                            Ok(verdict) if !verify(topology_key,
+                                &verdict_hash(domain, &verdict), &verdict.signature) => {
+                                tracing::warn!(node = %id, seq = msg.sequence,
+                                    root_hash = %verdict.root_hash,
+                                    "a verdict whose signature does not verify against the topology key; not applied");
+                            }
                             Ok(verdict) => {
                                 tracing::info!(node = %id, seq = msg.sequence,
                                     root_hash = %verdict.root_hash, approve = verdict.approve,
@@ -465,6 +485,7 @@ where
                                             domain,
                                             msg.sequence,
                                             settled.root_hash,
+                                            settled.request_signature,
                                             &settled.submitters,
                                             settled.subtrees,
                                             // **Both, or a node that dropped a
@@ -507,7 +528,12 @@ where
                             // `a_settlement_notice_does_not_decode_as_a_verdict`
                             // measures both directions.
                             Err(e) => match decode_settlement_notice_bytes(&env.payload) {
-                                Ok(notice) => notices.push(notice),
+                                Ok(notice) if verify(topology_key,
+                                    &notice_hash(domain, &notice), &notice.signature) =>
+                                    notices.push(notice),
+                                Ok(notice) => tracing::warn!(node = %id, seq = msg.sequence,
+                                    root_hash = %notice.root_hash,
+                                    "a settlement notice whose signature does not verify against the topology key; ignored"),
                                 Err(_) => tracing::warn!(node = %id, seq = msg.sequence,
                                     error = ?e, "undecodable verdict"),
                             },
@@ -531,7 +557,7 @@ where
                             source = %r.view.source, target = %r.view.target,
                             answered = answered.is_some(), "reassignment request");
                         if let Some(response) = answered {
-                            respond(orderer, mediator, &id, msg.sequence, &response);
+                            respond(route, domain, &id, msg.sequence, &response);
                         }
                         continue;
                     }
@@ -546,6 +572,21 @@ where
                             continue;
                         }
                     };
+                    // Piece 5-2, check 0 (K10): the request's signature against
+                    // its sender's member key, and the sender hosting every
+                    // submitter, at the request's own sequence. A failure refuses
+                    // every view and records nothing, as a duplicate root does.
+                    let authenticated = check_submitters(&decoded, &msg.sender, domain,
+                        &topologies.snapshot(domain), msg.sequence);
+                    if let Err(r) = authenticated {
+                        tracing::warn!(node = %id, seq = msg.sequence, sender = %msg.sender,
+                            root_hash = %decoded.root_hash, gate = r.code.as_str(), reason = %r.detail,
+                            "refused a request");
+                        if let Some(response) = refusal(&id, &decoded, &hosted, &r) {
+                            respond(route, domain, &id, msg.sequence, &response);
+                        }
+                        continue;
+                    }
                     // The subtrees this envelope references, prefetched. §9's
                     // checks read a `&dyn LedgerStore`, and `SnapshotStore` is
                     // what implements it. A top that does not reassemble
@@ -574,7 +615,7 @@ where
                                 msg.sequence))
                     })?;
                     if let Some(response) = answered {
-                        respond(orderer, mediator, &id, msg.sequence, &response);
+                        respond(route, domain, &id, msg.sequence, &response);
                     }
                 }
                 // §7.1's settlement notice, after every verdict in this batch.

@@ -39,6 +39,7 @@ use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, Topology
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::sync::Arc;
+use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
 use tokio::net::TcpListener;
@@ -71,6 +72,9 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: domain.clone(), key }),
+        domain: domain.clone(),
+        // K11: the topology key signs the mediator's verdicts.
+        signer: SigningKey::from_bytes(signer.secret_bytes()),
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
@@ -176,6 +180,10 @@ async fn main() -> Result<(), BoxError> {
     let mut submit_routes = BTreeMap::new();
     let mut genesis = Vec::new();
     let domains = [("domain-a", a_addr, a_key, "med-a"), ("domain-b", b_addr, b_key, "med-b")];
+    // alice-node's member key: it co-signs its admission on each domain (piece 5-1) and signs
+    // every request and response it sends there (piece 5-2).
+    let node_key = Keypair::new();
+    let signer = Arc::new(SigningKey::from_bytes(node_key.secret_bytes()));
     for (name, addr, key, mediator) in domains.clone() {
         let addr = addr.clone();
         let domain = DomainId::new(name)?;
@@ -184,10 +192,10 @@ async fn main() -> Result<(), BoxError> {
         let stream = run::subscribe(&mut c, NODE).await?.map(|i| i.map(Delivery::from));
         streams.push((domain.clone(), stream));
         routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone(),
-            topology_key: Some(key) });
+            topology_key: key, signer: signer.clone() });
         genesis.push((domain.clone(), Topology::genesis()));
         submit_routes.insert(domain, SubmitRoute {
-            orderer: c, mediator: mediator.to_string() });
+            orderer: c, mediator: mediator.to_string(), signer: signer.clone() });
     }
     let topologies = Topologies::from_genesis(genesis);
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
@@ -209,7 +217,6 @@ async fn main() -> Result<(), BoxError> {
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     let alice = PartyId("alice".to_string());
     // Piece 5: one key per participant process, registered on every domain (K2).
-    let node_key = Keypair::new();
     for (name, addr, _, _) in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
         let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };

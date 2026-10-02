@@ -1,5 +1,6 @@
 //! §10's aggregation, its two deadlines, and the three entries it ignores.
 
+use altcanton_validation::testing::{keyed, signed_response};
 use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_sync::mediator::{Aggregator, ConfirmationResponse, Ignored, ViewResponse};
@@ -13,6 +14,14 @@ use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Inf
 use altcanton_participant::confirm::views_in_order;
 use std::collections::BTreeSet;
 
+
+/// Piece 5-2: `a.on_response(r, t)` with `r` signed by its sender's member key
+/// and `t` keyed, so a test of the aggregation reaches the aggregation. The
+/// signature check itself has tests of its own.
+fn respond(a: &mut Aggregator, r: &ConfirmationResponse, t: &Topology) -> Vec<Ignored> {
+    a.on_response(&signed_response(r.clone(), &altcanton_model::DomainId::default_domain()),
+        &keyed(t.clone()))
+}
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
@@ -63,13 +72,13 @@ fn topo() -> Topology {
 }
 
 fn agg(t: &InformeeTree) -> Aggregator {
-    Aggregator::start("mediator", t, &topo(), 10, 5, 1_000, 500)
+    Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), t, &topo(), 10, 5, 1_000, 500)
 }
 
 fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
     -> ConfirmationResponse
 {
-    ConfirmationResponse {
+    ConfirmationResponse { signature: [6; 64],
         sender: sender.to_string(), root_hash: root,
         views: vec![ViewResponse {
             view_hash: view, parties: vec![p(party)], approve,
@@ -84,9 +93,9 @@ fn a_transaction_approves_when_every_confirming_party_has_approved() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
     assert!(a.verdict().is_none(), "one view of two is not a verdict");
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     let v = a.verdict().expect("both views answered");
     assert!(v.approve);
     assert_eq!(v.counted.len(), 2);
@@ -99,8 +108,8 @@ fn the_verdict_names_every_response_it_counted() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     let counted = &a.verdict().unwrap().counted;
     assert!(counted.iter().any(|c| c.view_hash == v0 && c.party == p("alice") && c.approve));
     assert!(counted.iter().any(|c| c.view_hash == v1 && c.party == p("bob") && c.approve));
@@ -111,7 +120,7 @@ fn one_rejection_settles_the_verdict_at_once() {
     let t = tree();
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", false), &topo());
     let v = a.verdict().expect("a rejection settles it");
     assert!(!v.approve);
     assert_eq!(v.reason.as_ref().unwrap().code, ReasonCode::Conformance);
@@ -136,7 +145,7 @@ fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
         (p("bob"), "participant-a".to_string()),
     ]);
     let mut a = agg(&t);
-    let batch = ConfirmationResponse {
+    let batch = ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: root,
         views: vec![
             ViewResponse { view_hash: v1, parties: vec![p("bob")], approve: false,
@@ -144,7 +153,7 @@ fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
             ViewResponse { view_hash: v0, parties: vec![p("alice")], approve: true, reason: None },
         ],
     };
-    a.on_response(&batch, &one_host);
+    respond(&mut a, &batch, &one_host);
     let v = a.verdict().expect("the rejecting entry settled it");
     assert!(!v.approve);
     assert_eq!(v.counted.len(), 1, "the approving entry after the rejection was never used");
@@ -160,8 +169,8 @@ fn a_settled_verdict_does_not_change() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", false), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     assert!(!a.verdict().unwrap().approve);
 }
 
@@ -192,8 +201,8 @@ fn a_deadline_after_an_approve_does_not_overwrite_the_verdict() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     a.on_sequence(99);
     assert!(a.verdict().unwrap().approve);
 }
@@ -205,8 +214,8 @@ fn a_clock_deadline_after_an_approve_does_not_overwrite_the_verdict() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     a.on_clock(999_999);
     let v = a.verdict().unwrap();
     assert!(v.approve);
@@ -225,10 +234,10 @@ fn a_second_rejection_does_not_overwrite_the_first() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", false), &topo());
     let mut second = answer("participant-b", root, v1, "bob", false);
     second.views[0].reason = Some(ViewRejection::new(ReasonCode::Consistency, "also bad"));
-    a.on_response(&second, &topo());
+    respond(&mut a, &second, &topo());
     let v = a.verdict().expect("the first rejection settled it");
     assert_eq!(v.reason.as_ref().unwrap().code, ReasonCode::Conformance,
         "the first response's reason must survive the second");
@@ -242,8 +251,8 @@ fn a_duplicate_entry_is_ignored_and_leaves_the_verdict_alone() {
     let t = tree();
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    let ignored = a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
+    let ignored = respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
     assert!(matches!(ignored.as_slice(), [Ignored::Duplicate { .. }]));
     assert!(a.verdict().is_none(), "the second view is still unanswered");
 }
@@ -252,7 +261,7 @@ fn a_duplicate_entry_is_ignored_and_leaves_the_verdict_alone() {
 fn an_entry_naming_a_view_the_mediator_does_not_know_is_ignored() {
     let t = tree();
     let mut a = agg(&t);
-    let ignored = a.on_response(
+    let ignored = respond(&mut a, 
         &answer("participant-a", t.root_hash, Hash([9u8; 32]), "alice", true), &topo());
     assert!(matches!(ignored.as_slice(), [Ignored::UnknownView { .. }]));
     assert!(a.verdict().is_none());
@@ -265,7 +274,7 @@ fn an_entry_from_a_participant_hosting_none_of_the_confirming_parties_is_ignored
     let mut a = agg(&t);
     // participant-b sends an answer about alice's view, and topology says
     // participant-a hosts alice.
-    let ignored = a.on_response(&answer("participant-b", root, v0, "alice", true), &topo());
+    let ignored = respond(&mut a, &answer("participant-b", root, v0, "alice", true), &topo());
     assert!(matches!(ignored.as_slice(), [Ignored::NotHosted { .. }]));
     assert!(a.verdict().is_none());
 }
@@ -288,7 +297,7 @@ fn a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts() {
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
 
-    let ignored = a.on_response(&ConfirmationResponse {
+    let ignored = respond(&mut a, &ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: root,
         views: vec![ViewResponse { view_hash: v0, parties: vec![p("alice"), p("bob")],
             approve: true, reason: None }],
@@ -299,8 +308,8 @@ fn a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts() {
 
     // Alice's vote counted despite the report beside it, so bob alone finishes
     // the root view.
-    a.on_response(&answer("participant-b", root, v0, "bob", true), &topo());
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v0, "bob", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     let v = a.verdict().expect("every confirming party of every view has answered");
     assert!(v.approve);
     assert_eq!(v.counted.len(), 3);
@@ -311,7 +320,7 @@ fn a_response_naming_another_transaction_is_ignored() {
     let t = tree();
     let (v0,) = (t.views[0].view_hash,);
     let mut a = agg(&t);
-    let ignored = a.on_response(
+    let ignored = respond(&mut a, 
         &answer("participant-a", Hash([9u8; 32]), v0, "alice", true), &topo());
     assert!(matches!(ignored.as_slice(), [Ignored::WrongRoot { .. }]));
 }
@@ -324,7 +333,7 @@ fn a_batch_with_one_ignorable_entry_keeps_the_valid_ones() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    a.on_response(&ConfirmationResponse {
+    respond(&mut a, &ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: root,
         views: vec![
             ViewResponse { view_hash: Hash([9u8; 32]), parties: vec![p("alice")],
@@ -333,7 +342,7 @@ fn a_batch_with_one_ignorable_entry_keeps_the_valid_ones() {
                 approve: true, reason: None },
         ],
     }, &topo());
-    a.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
     assert!(a.verdict().unwrap().approve, "the valid entry beside the bad one still counted");
 }
 
@@ -348,10 +357,10 @@ fn free_text_naming_a_reason_code_does_not_change_the_aggregation() {
     let mut loaded = agg(&t);
     let mut entry = answer("participant-a", root, v0, "alice", true);
     entry.views[0].reason = Some(ViewRejection::new(ReasonCode::Conformance, "timeout conflict"));
-    plain.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
-    loaded.on_response(&entry, &topo());
-    plain.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
-    loaded.on_response(&answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut plain, &answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut loaded, &entry, &topo());
+    respond(&mut plain, &answer("participant-b", root, v1, "bob", true), &topo());
+    respond(&mut loaded, &answer("participant-b", root, v1, "bob", true), &topo());
     assert_eq!(plain.verdict().unwrap().approve, loaded.verdict().unwrap().approve);
 }
 
@@ -365,7 +374,7 @@ fn the_aggregator_keeps_the_requests_own_sequence() {
     let t = tree();
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", true), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
     a.on_sequence(12);
     assert_eq!(a.request_sequence(), 10);
 }
@@ -383,7 +392,7 @@ fn the_aggregator_keeps_the_requests_own_sequence() {
 fn an_aggregator_with_no_views_never_approves_and_times_out() {
     let t = informee_tree(&[], &[p("alice")]);
     let mut a = agg(&t);
-    let ignored = a.on_response(&ConfirmationResponse {
+    let ignored = respond(&mut a, &ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: t.root_hash, views: vec![],
     }, &topo());
     assert!(ignored.is_empty());
@@ -402,7 +411,7 @@ fn a_rejecting_answer_names_its_view_in_the_verdict() {
     let t = tree();
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
     let mut a = agg(&t);
-    a.on_response(&answer("participant-a", root, v0, "alice", false), &topo());
+    respond(&mut a, &answer("participant-a", root, v0, "alice", false), &topo());
     let v = a.verdict().expect("one rejection settles the verdict");
     assert!(!v.approve, "{v:?}");
     assert_eq!(v.reject_view_hash, Some(v0));
@@ -487,7 +496,7 @@ fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
     let submitters = [p("alice")];
     let t = informee_tree(&views, &submitters);
     let topo = three_party_topo();
-    let a = Aggregator::start("mediator", &t, &topo, 10, 5, 1_000, 500);
+    let a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo, 10, 5, 1_000, 500);
 
     assert_eq!(a.recipients().len(), 4, "each of the four parties is on its own participant");
 

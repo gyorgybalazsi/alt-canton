@@ -15,12 +15,15 @@ pub mod projection;
 pub mod reason;
 pub mod reassignment;
 pub mod seeds;
+pub mod signature;
 pub mod spine;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod topology;
 pub mod view;
 
-pub use checks::{check_envelope_consistency, check_view_consistency, check_view_domain, check_view_informees,
+pub use checks::{check_envelope_consistency, check_submitters, check_view_consistency, check_view_domain, check_view_informees,
     check_view_root_authorization,
     LayeredStore};
 pub use confirmation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict,

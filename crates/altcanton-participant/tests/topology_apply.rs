@@ -56,8 +56,8 @@ async fn start_loop(uri: &str, key: [u8; 32], topologies: Topologies)
 {
     let store = ParticipantStore::connect("p1", uri, "neo4j", "password").await.unwrap();
     let (tx, rx) = mpsc::channel(16);
-    let mut routes = run::default_route("mediator".to_string(), SequencerHandle::spawn(16));
-    routes.values_mut().for_each(|r| r.topology_key = Some(key));
+    let mut routes = run::default_route("mediator".to_string(), SequencerHandle::spawn(16), altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1"));
+    routes.values_mut().for_each(|r| r.topology_key = key);
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     tokio::spawn(run::apply_stream(vec![(dom(), ReceiverStream::new(rx))], store, "p1".to_string(),
         routes, vec![], outcomes, Duration::from_secs(30), topologies));

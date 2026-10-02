@@ -25,7 +25,7 @@ const VIEW_DS: &[u8] = b"altcanton-view-v1";
 const SUBMITTERS_DS: &[u8] = b"altcanton-submitters-v1";
 const ROOT_DS: &[u8] = b"altcanton-root-v1";
 // The batch commitment's three, which `batch.rs` uses. They live here beside the other seven so
-// that one test checks all fourteen against each other.
+// that one test checks all seventeen against each other.
 pub(crate) const BATCH_LEAF_DS: &[u8] = b"altcanton-batch-leaf-v1";
 pub(crate) const BATCH_NODE_DS: &[u8] = b"altcanton-batch-node-v1";
 pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
@@ -37,6 +37,11 @@ pub(crate) const REASSIGNMENT_ID_DS: &[u8] = b"altcanton-reassignment-id-v1";
 pub(crate) const TOPOLOGY_DS: &[u8] = b"altcanton-topology-tx-v1";
 // Piece 4's one, which `nullifier.rs` uses: the value a request declares per contract it consumes.
 pub(crate) const NULLIFIER_DS: &[u8] = b"altcanton-nullifier-v1";
+// Piece 5-2's three, which `signature.rs` uses (K9): what a submitting participant signs, what a
+// confirming participant signs, and what the mediator signs on a verdict or a settlement notice.
+pub(crate) const REQUEST_SIG_DS: &[u8] = b"altcanton-request-sig-v1";
+pub(crate) const RESPONSE_SIG_DS: &[u8] = b"altcanton-response-sig-v1";
+pub(crate) const VERDICT_SIG_DS: &[u8] = b"altcanton-verdict-sig-v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -326,7 +331,8 @@ mod tests {
             ("root", ROOT_DS), ("batch-leaf", BATCH_LEAF_DS), ("batch-node", BATCH_NODE_DS),
             ("batch", BATCH_DS), ("reassign-core", REASSIGN_CORE_DS),
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
-            ("nullifier", NULLIFIER_DS)];
+            ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
+            ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {

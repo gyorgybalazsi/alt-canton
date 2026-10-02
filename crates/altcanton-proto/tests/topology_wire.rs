@@ -124,13 +124,13 @@ fn a_missing_mapping_is_refused() {
 /// order in the apply loop can mistake one for the other.
 #[test]
 fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
-    let view = encode_view_envelope_bytes(&ViewEnvelope { root_hash: Hash([1; 32]),
+    let view = encode_view_envelope_bytes(&ViewEnvelope { request_signature: [6; 64], root_hash: Hash([1; 32]),
         submitters: vec![PartyId("alice".into())], root_view_hashes: vec![Hash([2; 32])],
         tops: Vec::new() });
-    let verdict = encode_verdict_bytes(&Verdict { root_hash: Hash([1; 32]), approve: false,
+    let verdict = encode_verdict_bytes(&Verdict { signature: [6; 64], root_hash: Hash([1; 32]), approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")), counted: Vec::new(),
         reject_view_hash: None });
-    let notice = encode_settlement_notice_bytes(&SettlementNotice { root_hash: Hash([1; 32]),
+    let notice = encode_settlement_notice_bytes(&SettlementNotice { signature: [6; 64], root_hash: Hash([1; 32]),
         rejected: None });
     for other in [&view, &verdict, &notice] {
         assert!(decode_topology_transaction_bytes(other).is_err());

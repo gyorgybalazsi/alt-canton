@@ -6,8 +6,12 @@ import "transaction.proto";
 // What the mediator receives. It holds hashes and the informee data, never
 // content. core_hash, inputs_hash and anchors_hash are opaque to it, and it
 // recomputes view_hash from all six fields (spec 6.6).
+// Piece 5-2: request_signature is the submitting participant's member key over
+// H(request-sig || domain || root_hash), the same signature every ViewEnvelope of
+// the request carries. Every signature field here is exactly 64 bytes on decode.
 message InformeeTree { bytes root_hash = 1; bytes submitters_hash = 2;
-                       repeated bytes root_view_hashes = 3; repeated InformeeView views = 4; }
+                       repeated bytes root_view_hashes = 3; repeated InformeeView views = 4;
+                       bytes request_signature = 5; }
 message InformeeView { bytes view_hash = 1;
                        bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
                        repeated Informee informees = 5; uint32 threshold = 6;
@@ -19,7 +23,8 @@ message Informee     { string party = 1; bool confirming = 2; }
 // submitters and root_view_hashes are the whole preimage of root_hash beside
 // H(submitters), so a recipient recomputes it (spec 6.6).
 message ViewEnvelope { bytes root_hash = 1; repeated string submitters = 2;
-                       repeated bytes root_view_hashes = 3; repeated TopView tops = 4; }
+                       repeated bytes root_view_hashes = 3; repeated TopView tops = 4;
+                       bytes request_signature = 5; }
 message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 
 // One ancestor, root-first. These five fields are the whole preimage of that
@@ -74,13 +79,17 @@ message InputContract { string contract_id = 1; altcanton.transaction.CodeRef co
 
 // A response batches every view a participant answers at once. The sender is not
 // a field: the sequencer's SequencedMessage carries it, and a second copy inside
-// the body could disagree with it.
-message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views = 2; }
+// the body could disagree with it. The signature covers it all the same (piece
+// 5-2, K9): the signed hash takes the sender from the SequencedMessage.
+message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views = 2;
+                               bytes signature = 3; }
 message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
                                bool approve = 3; RejectReason reason = 4; }
 message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
                                repeated CountedResponse counted = 4;
-                               optional bytes reject_view_hash = 5; }
+                               optional bytes reject_view_hash = 5;
+                               // Piece 5-2, K11: the domain's topology key.
+                               bytes signature = 6; }
 message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
 // Broadcast beside a settled verdict, so a participant holding a Pending for
 // this root that the verdict was NOT addressed to still releases its locks.
@@ -99,7 +108,9 @@ message CountedResponse      { bytes view_hash = 1; string party = 2; bool appro
 // is its 32-byte root_hash, and hash_of refuses the 7 bytes of "settled".
 // a_settlement_notice_does_not_decode_as_a_verdict measures both directions.
 message SettlementNotice     { string kind = 1; bytes root_hash = 2;
-                               bool approve = 3; string reason_code = 4; }
+                               bool approve = 3; string reason_code = 4;
+                               // Piece 5-2, K11: the domain's topology key.
+                               bytes signature = 5; }
 // The code is spec 7.2's closed set, so the mediator can aggregate on it. The
 // detail is free text and is never parsed: it is attacker-influenced.
 message RejectReason         { string code = 1; string detail = 2; }

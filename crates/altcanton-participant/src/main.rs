@@ -11,6 +11,8 @@ use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
 use altcanton_store::Neo4jStore;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use altcanton_validation::topology::SigningKey;
 use std::time::Duration;
 use tokio_stream::{Stream, StreamExt};
 use tonic::transport::{Channel, Server};
@@ -197,12 +199,26 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         };
         (d.id.clone(), genesis)
     }));
+    // Piece 5-2, K2: the key this node signs with on its gRPC domains. A chain domain signs
+    // with its own `--keypair`, below.
+    let grpc_signer = match &cfg.signing_keypair {
+        Some(path) => Some(Arc::new(SigningKey::from_bytes(
+            solana_keypair::read_keypair_file(path)
+                .map_err(|e| format!("--signing-keypair {}: {e}", path.display()))?
+                .secret_bytes()))),
+        None => None,
+    };
     let mut opened = Vec::with_capacity(domains.len());
     for domain in &domains {
         opened.push(open(&cfg.id, &store, domain, &topologies).await?);
     }
     for (domain, opened) in domains.into_iter().zip(opened) {
         let name = domain.id.clone();
+        let signer = match &domain.chain {
+            Some(chain) => Arc::new(SigningKey::from_bytes(chain.keypair.secret_bytes())),
+            None => grpc_signer.clone().expect("the config requires --signing-keypair on a gRPC domain"),
+        };
+        let topology_key = domain.topology_key.expect("the config requires --topology-key with a store");
         let (stream, orderer, wait): (Deliveries, AnyOrderer, Duration) = match opened {
             Opened::Chain { stream, orderer, wait } => (stream, orderer, wait),
             Opened::Grpc { mut client } => {
@@ -222,9 +238,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         submit_routes.insert(name.clone(), SubmitRoute {
             orderer: orderer.clone(),
             mediator: domain.mediator.clone(),
+            signer: signer.clone(),
         });
-        routes.insert(name, Route { mediator: domain.mediator, orderer,
-            topology_key: domain.topology_key });
+        routes.insert(name, Route { mediator: domain.mediator, orderer, topology_key, signer });
     }
 
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);

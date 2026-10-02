@@ -8,6 +8,7 @@ use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_chain::relay::MemberView;
 use altcanton_sync::{CatchUp, RelayService, SequencerHandle, SequencerService, SharedTopology, SyncConfig,
     TopologyAdminService, TopologyKey, SYNCHRONIZER};
+use altcanton_validation::topology::SigningKey;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tonic::transport::Server;
@@ -90,7 +91,7 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     // sits between the two, so a line saying the mediator subscribed is written
     // only once it has.
     let mediator_cfg = cfg.mediator_config(topology.clone(),
-        solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes());
+        SigningKey::from_bytes(topology_keypair.secret_bytes()));
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
     let mut mediator =
@@ -155,6 +156,8 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     // attribute the first topology transaction.
     let topology_keypair = Arc::new(chain.keypair.insecure_clone());
     let topology_key = solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes();
+    // K11: the same key signs the mediator's verdicts.
+    let verdict_key = SigningKey::from_bytes(topology_keypair.secret_bytes());
     let topology = SharedTopology::new(Topology::genesis_with_members(
         [(cfg.mediator.clone(), Some(topology_key))]));
     // Piece 3: the relay, the mediator's submitter and its reader all read the member list off
@@ -179,7 +182,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, live_head = below,
         "mediator reading the chain from genesis");
     let mut mediator =
-        tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(topology, topology_key),
+        tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(topology, verdict_key),
             inbox));
 
     let svc = RelayService::new(relay_keypair, members, batch_dir);

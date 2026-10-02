@@ -53,7 +53,7 @@ fn chain(n: usize) -> InformeeTree {
     views.reverse();
     let root = views[0].view_hash;
     let submitters_hash = f(7_000_000);
-    InformeeTree {
+    InformeeTree { request_signature: [6; 64],
         root_hash: root_hash_from_parts(&[root], submitters_hash),
         submitters_hash,
         root_view_hashes: vec![root],
@@ -80,7 +80,7 @@ fn a_deep_chain_does_not_overflow_the_mediators_stack() {
     // test would pin nothing at all.
     check_tree(&tree, &topo, 10).expect("this chain is well formed and answerable");
 
-    let a = Aggregator::start("mediator", &tree, &topo, 10, 5, 0, 500);
+    let a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &tree, &topo, 10, 5, 0, 500);
 
     // The root names alice, so the walk stops there and takes the whole subtree.
     let views = a.recipients().get("p1").expect("alice is hosted on p1");

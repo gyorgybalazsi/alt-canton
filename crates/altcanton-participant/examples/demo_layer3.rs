@@ -73,6 +73,7 @@ use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
 use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SharedTopology, TopologyAdminService,
     TopologyKey};
+use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use altcanton_contract::Template as _;
 use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
@@ -552,6 +553,9 @@ async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key }),
+        domain: DomainId::default_domain(),
+        // K11: the topology key signs the mediator's verdicts.
+        signer: SigningKey::from_bytes(signer.secret_bytes()),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
@@ -612,6 +616,8 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     // topology transactions the demo orders through the admin call. The mediator's key is the
     // topology key, as `altcanton-sync`'s own `--keypair` is on the chain.
     let topology_key = mediator_key.pubkey().to_bytes();
+    // K11: the same key signs the mediator's verdicts.
+    let verdict_key = SigningKey::from_bytes(mediator_key.secret_bytes());
     let member_keys = [("alice-node".to_string(), Arc::new(alice_key.insecure_clone())),
         ("bob-node".to_string(), Arc::new(bob_key.insecure_clone()))].into();
     let topology = SharedTopology::new(chain_genesis(topology_key));
@@ -701,6 +707,8 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
         topology_key: Some(key),
+        domain: DomainId::default_domain(),
+        signer: verdict_key,
     };
     tokio::spawn(altcanton_sync::mediator::run(orderer, cfg, inbox));
     Ok(Chain { alice, bob, admin: Admin { url: relay_uri, key: topology_key, member_keys } })
@@ -746,13 +754,14 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     store: Neo4jStore,
     components: Vec<(String, PathBuf)>,
     orderer: O,
+    signer: Arc<SigningKey>,
     outcomes: tokio::sync::broadcast::Receiver<run::ReportedOutcome>,
 ) -> Result<String, BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let domain = altcanton_model::DomainId::default_domain();
     let svc = SubmissionService::new(
-        id, altcanton_participant::submission::one_route(domain, mediator, orderer),
+        id, altcanton_participant::submission::one_route(domain, mediator, orderer, signer),
         store, components, outcomes, topologies);
     tokio::spawn(async move {
         Server::builder()
@@ -773,8 +782,8 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies]) ->
     let members: Vec<String> = map.members(0).into_keys().collect();
     println!("topology: the domain starts empty, so order its members and hostings. Each is signed");
     println!("by the topology key and co-signed by the participant it names, its consent.");
-    // Piece 5: every member has a key (K2). On the chain it is the participant's Solana key; a
-    // gRPC participant signs nothing yet, so the demo makes one for it here.
+    // Piece 5: every member has a key (K2), and it signs that member's requests and responses.
+    // On the chain it is the participant's Solana key.
     let keys: std::collections::BTreeMap<String, Arc<Keypair>> = members.iter()
         .map(|id| (id.clone(), admin.member_keys.get(id).cloned().unwrap_or_else(|| Arc::new(Keypair::new()))))
         .collect();
@@ -938,7 +947,11 @@ async fn main() -> Result<(), BoxError> {
         Ordering::Grpc => {
             let (addr, key) = start_sequencer().await?;
             println!("sequencer:     {addr}\n");
-            let admin = Admin { url: addr.clone(), key, member_keys: Default::default() };
+            // Piece 5: each gRPC participant's member key, which signs its requests and responses
+            // as `--signing-keypair` does in the binary.
+            let member_keys = [("alice-node".to_string(), Arc::new(Keypair::new())),
+                ("bob-node".to_string(), Arc::new(Keypair::new()))].into();
+            let admin = Admin { url: addr.clone(), key, member_keys };
 
             // Each participant runs the same loop the binary runs. Subscribe here rather
             // than inside the spawned task: the sequencer registers before it answers,
@@ -962,7 +975,7 @@ async fn main() -> Result<(), BoxError> {
                 reader::DEFAULT_FETCH_TIMEOUT,
                 Topologies::from_genesis([(DomainId::default_domain(), topology.clone())]),
                 Topologies::from_genesis([(DomainId::default_domain(), topology)]),
-                Some(admin),
+                admin,
             )
             .await
         }
@@ -989,7 +1002,7 @@ async fn main() -> Result<(), BoxError> {
             println!();
             let admin = chain.admin;
             run_demo(demo, alice_stream, bob_stream, alice_orderer, bob_orderer, fetch_timeout,
-                alice_topologies, bob_topologies, Some(admin))
+                alice_topologies, bob_topologies, admin)
                 .await
         }
     }
@@ -1014,9 +1027,9 @@ struct Demo {
 /// `serve` is. The alternative duplicates the whole two-participant block per ordering, and the
 /// two copies then drift.
 ///
-/// `admin` is the synchronizer's admin call, the topology key and, on the chain, each member's
-/// key. With it, the demo orders `map` as topology transactions before the scenario; without it,
-/// the nodes' genesis already holds `map`.
+/// `admin` is the synchronizer's admin call, the topology key and each member's key. The demo
+/// orders `map` through it as topology transactions before the scenario, and each node signs with
+/// its member key and checks verdicts against the topology key.
 #[allow(clippy::too_many_arguments)]
 async fn run_demo<S, M, E, O>(
     demo: Demo,
@@ -1027,7 +1040,7 @@ async fn run_demo<S, M, E, O>(
     fetch_timeout: Duration,
     alice_topologies: Topologies,
     bob_topologies: Topologies,
-    admin: Option<Admin>,
+    admin: Admin,
 ) -> Result<(), BoxError>
 where
     // `Send + 'static` on `M` and `E` as well as on `S`: `apply_stream` needs neither, and
@@ -1047,12 +1060,9 @@ where
         alice_store,
         bob_store,
     } = demo;
-    let key = admin.as_ref().map(|a| a.key);
-    let route = |orderer: O| {
-        let mut routes = run::default_route(MEDIATOR.to_string(), orderer);
-        routes.values_mut().for_each(|r| r.topology_key = key);
-        routes
-    };
+    // Piece 5-2: each node signs with its member key, and checks verdicts against the topology key.
+    let signer = |id: &str| Arc::new(SigningKey::from_bytes(admin.member_keys[id].secret_bytes()));
+    let route = |orderer: O, id: &str| run::default_route(MEDIATOR.to_string(), orderer, admin.key, signer(id));
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
 
@@ -1079,7 +1089,7 @@ where
         vec![(altcanton_model::DomainId::default_domain(), alice_stream)],
         ParticipantStore::connect("alice-node", &alice_uri, &user, &pass).await?,
         "alice-node".to_string(),
-        route(alice_orderer.clone()),
+        route(alice_orderer.clone(), "alice-node"),
         components.clone(),
         alice_outcomes,
         fetch_timeout,
@@ -1088,15 +1098,13 @@ where
         vec![(altcanton_model::DomainId::default_domain(), bob_stream)],
         ParticipantStore::connect("bob-node", &bob_uri, &user, &pass).await?,
         "bob-node".to_string(),
-        route(bob_orderer.clone()),
+        route(bob_orderer.clone(), "bob-node"),
         components.clone(),
         bob_outcomes,
         fetch_timeout,
         bob_topologies.clone()));
 
-    if let Some(admin) = &admin {
-        order_topology(admin, &map, &[&alice_topologies, &bob_topologies]).await?;
-    }
+    order_topology(&admin, &map, &[&alice_topologies, &bob_topologies]).await?;
 
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
@@ -1105,6 +1113,7 @@ where
         alice_submission_store,
         components.clone(),
         alice_orderer,
+        signer("alice-node"),
         alice_submission_outcomes,
     )
     .await?;
@@ -1115,6 +1124,7 @@ where
         bob_submission_store,
         components,
         bob_orderer,
+        signer("bob-node"),
         bob_submission_outcomes,
     )
     .await?;

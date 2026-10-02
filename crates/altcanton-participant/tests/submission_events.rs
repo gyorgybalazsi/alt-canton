@@ -71,7 +71,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let parties = Topology::parse("alice=p1").unwrap();
+    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
     // Subscribe, then spawn. Delivery is live-only, so a mediator that
     // subscribed inside its own spawned future could miss a tree submitted
     // meanwhile.
@@ -81,6 +81,8 @@ async fn start_sequencer() -> String {
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
         topology_key: None,
+        domain: altcanton_model::DomainId::default_domain(),
+        signer: altcanton_validation::testing::topology_key(),
     };
     let inbox = handle.subscribe("mediator".to_string()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
@@ -116,12 +118,12 @@ async fn start_participant(
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_model::Topology::parse("alice=p1").unwrap())]);
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))]);
     tokio::spawn(run::apply_stream(
         vec![(dom(), stream)],
         store,
         "p1".to_string(),
-        run::default_route("mediator".to_string(), c.clone()),
+        run::default_route("mediator".to_string(), c.clone(), altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1")),
         components.clone(),
         outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
@@ -129,7 +131,7 @@ async fn start_participant(
     let svc = altcanton_participant::submission::SubmissionService::new(
         "p1".to_string(),
         altcanton_participant::submission::one_route(dom(),
-            "mediator".to_string(), c),
+            "mediator".to_string(), c, altcanton_validation::testing::signer("p1")),
         inner,
         components,
         submission_outcomes,

@@ -263,3 +263,97 @@ pub fn check_view_informees(v: &View, subtree: &Action, store: &dyn LedgerStore)
     }
     Ok(Ok(()))
 }
+
+/// Piece 5-2's check 0, submitter authentication (K10), run before §9's eight
+/// and over the whole envelope: its request signature verifies against the
+/// sender's member key, and the sender hosts every submitter, both as of the
+/// request's own sequence `seq`. A failure rejects every view.
+///
+/// **The sequencer's `sender` is what this authenticates.** Checks 5 and 6
+/// read `env.submitters`; the root hash binds that list and the request
+/// signature binds the root hash, so after this check the list is the sender's
+/// own claim, and the hosting rule says the sender may make it.
+pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &DomainId,
+    topo: &altcanton_model::Topology, seq: u64) -> Result<(), ViewRejection>
+{
+    use crate::signature::{request_hash, verify};
+    let reject = |detail: String| Err(ViewRejection::new(ReasonCode::SubmitterAuthentication, detail));
+    let Some(key) = topo.member_key(sender, seq) else {
+        return reject(format!("sender {sender} has no member key at sequence {seq}"));
+    };
+    if !verify(&key, &request_hash(domain, &env.root_hash), &env.request_signature) {
+        return reject(format!("the request signature does not verify against {sender}'s key \
+            at sequence {seq}"));
+    }
+    for s in &env.submitters {
+        if topo.hosts(s, seq) != Some(sender) {
+            return reject(format!("submitter {} is not hosted by the sender {sender} at sequence {seq}",
+                s.0));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_submitters;
+    use crate::hash::Hash;
+    use crate::reason::ReasonCode;
+    use crate::signature::{request_hash, sign};
+    use crate::ViewEnvelope;
+    use altcanton_model::{DomainId, PartyId, Topology};
+    use ed25519_dalek::SigningKey;
+
+    fn key(id: &str) -> SigningKey { SigningKey::from_bytes(&[id.as_bytes()[1]; 32]) }
+    fn dom() -> DomainId { DomainId::new("domain-a").unwrap() }
+    fn topo() -> Topology {
+        Topology::parse("alice=p1,bob=p2").unwrap().with_member_keys(|id| key(id).verifying_key().to_bytes())
+    }
+
+    /// An envelope from `sender`'s point of view, signed by `signer` for `domain`.
+    fn envelope(submitters: &[&str], signer: &str, domain: &DomainId) -> ViewEnvelope {
+        let root_hash = Hash([5; 32]);
+        ViewEnvelope { root_hash, submitters: submitters.iter().map(|s| PartyId(s.to_string())).collect(),
+            root_view_hashes: Vec::new(), tops: Vec::new(),
+            request_signature: sign(&key(signer), &request_hash(domain, &root_hash)) }
+    }
+
+    fn code(r: Result<(), crate::ViewRejection>) -> ReasonCode { r.unwrap_err().code }
+
+    #[test]
+    fn a_request_its_sender_signed_for_parties_it_hosts_passes() {
+        check_submitters(&envelope(&["alice"], "p1", &dom()), "p1", &dom(), &topo(), 0).unwrap();
+    }
+
+    /// Section 10's first condition: the signature is another member's.
+    #[test]
+    fn a_request_signed_by_another_member_is_refused() {
+        let e = envelope(&["alice"], "p2", &dom());
+        assert_eq!(code(check_submitters(&e, "p1", &dom(), &topo(), 0)), ReasonCode::SubmitterAuthentication);
+    }
+
+    /// The domain is signed, so a request replayed on another domain fails.
+    #[test]
+    fn a_request_signed_for_another_domain_is_refused() {
+        let e = envelope(&["alice"], "p1", &DomainId::new("domain-b").unwrap());
+        assert_eq!(code(check_submitters(&e, "p1", &dom(), &topo(), 0)), ReasonCode::SubmitterAuthentication);
+    }
+
+    /// Section 10's second condition: a validly signed request naming a
+    /// submitter its sender does not host. p1 signs honestly for bob.
+    #[test]
+    fn a_sender_that_does_not_host_a_submitter_is_refused() {
+        let e = envelope(&["alice", "bob"], "p1", &dom());
+        let r = check_submitters(&e, "p1", &dom(), &topo(), 0).unwrap_err();
+        assert_eq!(r.code, ReasonCode::SubmitterAuthentication);
+        assert!(r.detail.contains("bob"), "{r}");
+    }
+
+    /// A sender admitted with no key cannot sign, so nothing it sends passes.
+    #[test]
+    fn a_keyless_sender_is_refused() {
+        let e = envelope(&["alice"], "p1", &dom());
+        let keyless = Topology::parse("alice=p1").unwrap();
+        assert_eq!(code(check_submitters(&e, "p1", &dom(), &keyless, 0)), ReasonCode::SubmitterAuthentication);
+    }
+}

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# Deterministic member keys for tests in other crates (piece 5-2). Never enabled by a binary.
+testing = []
+
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
 # Piece 3: a topology transaction is signed by its domain's ed25519 topology key. The version is

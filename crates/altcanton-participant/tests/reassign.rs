@@ -44,6 +44,8 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
         topology_key: None,
+        domain: named(domain),
+        signer: altcanton_validation::testing::topology_key(),
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
@@ -66,7 +68,7 @@ async fn start_node(uri: &str, map_a: &str, map_b: &str)
     let mut submit_routes = BTreeMap::new();
     let mut genesis = Vec::new();
     for (name, mediator, map) in [("a", "med-a", map_a), ("b", "med-b", map_b)] {
-        let map = Topology::parse(map).unwrap();
+        let map = altcanton_validation::testing::keyed(Topology::parse(map).unwrap());
         let addr = start_domain(name, mediator, &map).await;
         let mut c = client::connect(addr).await.unwrap();
         // Subscribe before anything submits: delivery is live-only.
@@ -74,10 +76,10 @@ async fn start_node(uri: &str, map_a: &str, map_b: &str)
             .map(|i| i.map(Delivery::from));
         streams.push((named(name), stream));
         routes.insert(named(name), Route { mediator: mediator.to_string(), orderer: c.clone(),
-            topology_key: None });
+            topology_key: altcanton_validation::testing::topology_public(), signer: altcanton_validation::testing::signer(NODE) });
         genesis.push((named(name), map));
         submit_routes.insert(named(name), SubmitRoute {
-            orderer: c, mediator: mediator.to_string() });
+            orderer: c, mediator: mediator.to_string(), signer: altcanton_validation::testing::signer(NODE) });
     }
     let topologies = Topologies::from_genesis(genesis);
     let components = vec![("counter".to_string(), COUNTER_WASM.into()),

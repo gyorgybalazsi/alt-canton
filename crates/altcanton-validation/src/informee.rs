@@ -8,6 +8,7 @@
 
 use crate::hash::{field_hashes, root_hash_from_parts, submitters_hash, subview_hashes, view_hash,
     Hash};
+use crate::signature::Signature;
 use crate::view::{Informee, View};
 use altcanton_model::PartyId;
 
@@ -34,6 +35,10 @@ pub struct InformeeTree {
     pub submitters_hash: Hash,
     pub root_view_hashes: Vec<Hash>,
     pub views: Vec<InformeeView>,
+    /// Piece 5-2: the submitting participant's member key over
+    /// `signature::request_hash`. [`informee_tree`] leaves it zero, and the
+    /// submitter signs once the domain is chosen.
+    pub request_signature: Signature,
 }
 
 /// Build the tree a submitter sends to the mediator. Every view in the
@@ -48,6 +53,7 @@ pub fn informee_tree(root_views: &[View], submitters: &[PartyId]) -> InformeeTre
         submitters_hash: subs,
         root_view_hashes,
         views,
+        request_signature: [0; 64],
     }
 }
 

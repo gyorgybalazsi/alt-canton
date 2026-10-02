@@ -14,8 +14,7 @@ use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_participant::apply::{audit_verdict, Pending};
 use altcanton_participant::confirm::views_in_order;
-use altcanton_proto::confirmation::{decode_verdict_bytes, encode_confirmation_response_bytes,
-    encode_informee_tree_bytes};
+use altcanton_proto::confirmation::decode_verdict_bytes;
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::mediator::{self, ConfirmationResponse, Verdict, ViewResponse};
@@ -25,13 +24,27 @@ use altcanton_validation::hash::view_hash;
 // **No `Hash` import.** Every use of the type here is inferred — `confirming_by_view`
 // from `BTreeMap::new()`, `root_hash` from `env`. Importing it is an unused_imports
 // warning, and this plan's Global Constraints forbid an eighth clippy location.
-use altcanton_validation::informee::informee_tree;
+use altcanton_model::DomainId;
+use altcanton_validation::informee::{informee_tree, InformeeTree};
+use altcanton_validation::testing::{keyed, signed_response, signed_tree, topology_key};
 use altcanton_validation::view::{Anchor, CoreAction, CoreExercise, CoreKind, Informee, Role,
     Subview, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+
+/// Piece 5-2: every tree here is p1's, signed with p1's member key.
+fn encode_informee_tree_bytes(t: &InformeeTree) -> Vec<u8> {
+    altcanton_proto::confirmation::encode_informee_tree_bytes(
+        &signed_tree(t.clone(), "p1", &DomainId::default_domain()))
+}
+
+/// Piece 5-2: every response here is signed by its own sender's member key.
+fn encode_confirmation_response_bytes(r: &ConfirmationResponse) -> Vec<u8> {
+    altcanton_proto::confirmation::encode_confirmation_response_bytes(
+        &signed_response(r.clone(), &DomainId::default_domain()))
+}
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
@@ -74,13 +87,15 @@ fn nested_views() -> Vec<View> {
 fn config() -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
-        parties: Topology::from_pairs([
+        parties: keyed(Topology::from_pairs([
             (p("alice"), "p1".to_string()),
             (p("bob"), "p2".to_string()),
-        ]).into(),
+        ])).into(),
         deadline_offset: 1_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
+        domain: DomainId::default_domain(),
+        signer: topology_key(),
     }
 }
 
@@ -112,6 +127,7 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
     Pending {
         root_hash: env.root_hash,
         submitters: submitters.to_vec(),
+        request_signature: [0; 64],
         passed: Vec::new(),
         discarded: Vec::new(),
         // **Check 3 reads this, and empty makes check 3 vacuous here.** That is
@@ -147,7 +163,7 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
     for v in &tree.views {
         let party = v.informees[0].party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
-        let response = ConfirmationResponse {
+        let response = ConfirmationResponse { signature: [6; 64],
             sender: sender.into(),
             root_hash: tree.root_hash,
             views: vec![ViewResponse {
@@ -183,11 +199,11 @@ async fn a_plain_informees_participant_receives_the_verdict() {
     let handle = SequencerHandle::spawn(1024);
     let mut p3 = handle.subscribe("p3".into()).await;
     let mut cfg = config();
-    cfg.parties = Topology::from_pairs([
+    cfg.parties = keyed(Topology::from_pairs([
         (p("alice"), "p1".to_string()),
         (p("bob"), "p2".to_string()),
         (p("carol"), "p3".to_string()),
-    ]).into();
+    ])).into();
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
@@ -203,7 +219,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
         let party = v.informees.iter()
             .find(|i| i.role == Role::Confirming).expect("every view has one").party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
-        let response = ConfirmationResponse {
+        let response = ConfirmationResponse { signature: [6; 64],
             sender: sender.into(),
             root_hash: tree.root_hash,
             views: vec![ViewResponse {

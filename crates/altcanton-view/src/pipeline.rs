@@ -283,6 +283,7 @@ pub async fn apply_views(
     domain: &DomainId,
     seq: u64,
     root_hash: altcanton_validation::Hash,
+    request_signature: altcanton_validation::signature::Signature,
     submitters: &[PartyId],
     subtrees: Vec<Action>,
     discarded: usize,
@@ -334,7 +335,8 @@ pub async fn apply_views(
         }
     }
 
-    write_projection(store, domain, seq, &tx, &witnessed, &snapshot, Some(root_hash), cursor).await?;
+    write_projection(store, domain, seq, &tx, &witnessed, &snapshot,
+        Some((root_hash, request_signature)), cursor).await?;
     Ok(outcome)
 }
 
@@ -435,8 +437,9 @@ pub(crate) async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq
 
 /// Materialize the witnessed sub-DAG.
 ///
-/// **`root_hash` selects the `Transaction` node's shape, per §19 point 10.**
-/// `Some` is the participant's B2 node: it carries the transaction's root hash
+/// **`request` selects the `Transaction` node's shape, per §19 point 10.**
+/// `Some` is the participant's B2 node: it carries the transaction's root hash,
+/// the submitting participant's request signature as evidence (piece 5-2, K14),
 /// and no seed, because a `ViewEnvelope` carries no transaction seed and this
 /// path could only write a lie there. `None` is today's shape, and
 /// `apply_sequenced` is its only caller — a test-only entry point the pilot
@@ -449,7 +452,7 @@ async fn write_projection(
     tx: &Transaction,
     witnessed: &BTreeSet<usize>,
     snapshot: &altcanton_store::SnapshotStore,
-    root_hash: Option<altcanton_validation::Hash>,
+    request: Option<(altcanton_validation::Hash, altcanton_validation::signature::Signature)>,
     cursor: Option<&str>,
 ) -> Result<(), StoreError> {
     let s = seq as i64;
@@ -475,14 +478,16 @@ async fn write_projection(
     //    witnessed ones. `offset` is the sequence the delivering domain gave
     //    it, so `(domain, offset)` identifies the transaction in this store: two
     //    domains number from 0 alike.
-    match root_hash {
-        Some(h) => {
+    match request {
+        Some((h, signature)) => {
             txn.run(query(
-                "CREATE (t:Transaction {domain:$d, offset:$s, root_hash:$rh, tmp_offset:$s, tmp_tx:true})",
+                "CREATE (t:Transaction {domain:$d, offset:$s, root_hash:$rh, request_signature:$sig, \
+                 tmp_offset:$s, tmp_tx:true})",
             )
             .param("d", domain.as_str())
             .param("s", s)
-            .param("rh", h.0.to_vec()))
+            .param("rh", h.0.to_vec())
+            .param("sig", signature.to_vec()))
             .await
             .map_err(|e| StoreError::Backend(e.to_string()))?;
         }

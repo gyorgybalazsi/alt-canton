@@ -738,14 +738,14 @@ async fn a_rejection_names_the_gate_that_fired() {
     assert_eq!(gate_of(&duplicate), "duplicate_contract");
 }
 
-/// §19 point 10. The participant's node carries the root hash, and it carries
-/// no seed: a ViewEnvelope holds one node seed per core action and no
+/// §19 point 10. The participant's node carries the root hash and the request
+/// signature, and it carries no seed: a ViewEnvelope holds one node seed per core action and no
 /// transaction seed, so this path could only ever write a lie there.
 #[tokio::test]
-async fn apply_views_writes_the_root_hash_and_no_seed() {
+async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
     let (_c, store) = start().await;
     let root = Hash([7u8; 32]);
-    let out = apply_views(&store, &dom(), 0, root, &[p("alice")], vec![a_create_action("c0")], 0, None)
+    let out = apply_views(&store, &dom(), 0, root, [7; 64], &[p("alice")], vec![a_create_action("c0")], 0, None)
         .await
         .unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
@@ -754,12 +754,15 @@ async fn apply_views_writes_the_root_hash_and_no_seed() {
         .inner
         .graph
         .execute(neo4rs::query(
-            "MATCH (t:Transaction {offset:0}) RETURN t.root_hash AS rh, t.seed AS seed",
+            "MATCH (t:Transaction {offset:0}) RETURN t.root_hash AS rh, t.seed AS seed, \
+             t.request_signature AS sig",
         ))
         .await
         .unwrap();
     let row = rows.next().await.unwrap().unwrap();
     assert_eq!(row.get::<Vec<u8>>("rh").unwrap(), root.0.to_vec());
+    // Piece 5-2, K14: the submitting participant's signature, as evidence.
+    assert_eq!(row.get::<Vec<u8>>("sig").unwrap(), vec![7u8; 64]);
     assert!(row.get::<Vec<u8>>("seed").is_err(), "the participant's node carries no seed");
 }
 
@@ -768,7 +771,7 @@ async fn apply_views_writes_the_root_hash_and_no_seed() {
 #[tokio::test]
 async fn a_partly_applied_transaction_reports_how_many_views_went() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, &dom(), 0, Hash([1u8; 32]), &[p("alice")],
+    let out = apply_views(&store, &dom(), 0, Hash([1u8; 32]), [7; 64], &[p("alice")],
         vec![a_create_action("kept")], 2, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
@@ -781,7 +784,7 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
 #[tokio::test]
 async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), &[p("alice")], vec![], 3, None).await.unwrap();
+    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), [7; 64], &[p("alice")], vec![], 3, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
     assert_eq!(count_label(&store, "Created").await, 0);
     assert_eq!(count_label(&store, "Transaction").await, 0);
@@ -819,13 +822,13 @@ async fn cursor(store: &ParticipantStore) -> Option<String> {
 async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
     let (_c, store) = start().await;
     assert_eq!(cursor(&store).await, None, "a fresh store holds no cursor");
-    let out = apply_views(&store, &dom(), 0, Hash([3u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+    let out = apply_views(&store, &dom(), 0, Hash([3u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("c0")], 0,
         Some("sig-0")).await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
     // The same write with no cursor removes the one before it, which ordered another sequence.
-    apply_views(&store, &dom(), 1, Hash([8u8; 32]), &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
+    apply_views(&store, &dom(), 1, Hash([8u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(cursor(&store).await, None);
 }
@@ -833,7 +836,7 @@ async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
 #[tokio::test]
 async fn a_view_with_nothing_left_to_apply_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, &dom(), 0, Hash([4u8; 32]), &[p("alice")], vec![], 2, Some("sig-0")).await.unwrap();
+    apply_views(&store, &dom(), 0, Hash([4u8; 32]), [7; 64], &[p("alice")], vec![], 2, Some("sig-0")).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
 }
 
@@ -844,7 +847,7 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
     if let Action::Create(c) = &mut action {
         c.arguments = fm! {"contract_id" => "stolen"};
     }
-    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), &[p("alice")], vec![action], 0, Some("sig-0"))
+    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), [7; 64], &[p("alice")], vec![action], 0, Some("sig-0"))
         .await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::Payload), "got {out:?}");
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
@@ -855,9 +858,9 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
 #[tokio::test]
 async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, &dom(), 0, Hash([6u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"))
+    apply_views(&store, &dom(), 0, Hash([6u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"))
         .await.unwrap();
-    let out = apply_views(&store, &dom(), 1, Hash([7u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+    let out = apply_views(&store, &dom(), 1, Hash([7u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("c0")], 0,
         Some("sig-1")).await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::DuplicateContract),
         "got {out:?}");
@@ -891,9 +894,9 @@ fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(
 async fn sequence_zero_applies_on_two_domains() {
     let (_c, store) = start().await;
     let (a, b) = (named("domain-a"), named("domain-b"));
-    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), &[p("alice")], vec![a_create_action("ca")], 0, None)
+    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("ca")], 0, None)
         .await.unwrap();
-    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), &[p("alice")], vec![a_create_action("cb")], 0, None)
+    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("cb")], 0, None)
         .await.unwrap();
     assert_eq!((on_a, on_b), (ApplyOutcome::Applied, ApplyOutcome::Applied));
     let mut rows = store.inner.graph
@@ -942,7 +945,7 @@ async fn each_domain_keeps_its_own_cursor() {
 async fn a_create_records_the_domain_that_ordered_it() {
     use altcanton_validation::LedgerStore;
     let (_c, store) = start().await;
-    apply_views(&store, &named("domain-b"), 0, Hash([9u8; 32]), &[p("alice")], vec![a_create_action("c0")], 0,
+    apply_views(&store, &named("domain-b"), 0, Hash([9u8; 32]), [7; 64], &[p("alice")], vec![a_create_action("c0")], 0,
         None).await.unwrap();
     let info = store.snapshot_for(&[ContractId("c0".into())]).await.unwrap()
         .contract_info(&ContractId("c0".into())).unwrap();
