@@ -71,7 +71,7 @@ use altcanton_proto::Envelope;
 use altcanton_validation::reassignment::{stakeholder_informees, ReassignmentEnvelope,
     ReassignmentKind, ReassignmentView};
 use altcanton_validation::{ContractStatus, ReasonCode};
-use altcanton_chain::Orderer;
+use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::{codec, transaction as tx};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
@@ -353,8 +353,10 @@ where
             Envelope::to(hosts.into_iter().collect(), encode_reassignment_envelope_bytes(env)),
         ];
         let mut rx = self.outcomes.resubscribe();
-        let sequence = route.orderer.submit(self.id.clone(), envelopes).await
-            .map_err(|e| Status::unavailable(e.to_string()))?;
+        // Piece 4, N13: the half's one nullifier, on the domain it orders on.
+        let item = OrderItem { sender: self.id.clone(), envelopes,
+            nullifiers: vec![altcanton_validation::reassignment_nullifier(&env.view)], release: None };
+        let sequence = route.orderer.order(item).await.map_err(order_status)?;
         tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash,
             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
             contract = %env.view.contract.contract_id.0, "submitted a reassignment");
@@ -578,12 +580,18 @@ where
             // open across the wasm compile would widen the window in which it can lag.
             // `resubscribe` starts from the channel's current tail, exactly as
             // `Sender::subscribe` does, so this request sees no earlier outcome.
+            // Piece 4, N6: one nullifier per contract the transaction consumes, so
+            // the ordering authority refuses a second request on the same contract.
+            let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)
+                .await
+                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
             let mut rx = self.outcomes.resubscribe();
+            let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers, release: None };
             let sequence = route
                 .orderer
-                .submit(self.id.clone(), envelopes)
+                .order(item)
                 .await
-                .map_err(|e| Status::unavailable(e.to_string()))?;
+                .map_err(order_status)?;
             tracing::Span::current().record("seq", sequence);
             *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
             tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash, "submitted");
@@ -834,5 +842,16 @@ mod tests {
         let e = named_domain(Some("a b".into()), &routes(&["domain-a"])).unwrap_err();
         assert_eq!(e.code(), tonic::Code::InvalidArgument);
         assert_eq!(named_domain(None, &routes(&["domain-a"])).unwrap(), None);
+    }
+}
+
+/// A refused order, as the client sees it. **A conflict is `ABORTED` and its
+/// message starts with §7.2's `conflict` code** (N4): the request lost a race to
+/// another in flight, and nothing was ordered, so the client may retry once that
+/// one settles. Every other failure keeps `UNAVAILABLE`.
+fn order_status(e: OrderError) -> Status {
+    match e {
+        OrderError::Conflict { .. } => Status::aborted(format!("{}: {e}", ReasonCode::Conflict)),
+        e => Status::unavailable(e.to_string()),
     }
 }

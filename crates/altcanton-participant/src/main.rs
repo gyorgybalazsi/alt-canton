@@ -106,18 +106,23 @@ enum AnyOrderer {
 }
 
 impl Orderer for AnyOrderer {
-    fn submit(
-        &self,
-        sender: String,
-        envelopes: Vec<Envelope>,
-    ) -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send {
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
         let this = self.clone();
         async move {
             match this {
                 // The path form: see `altcanton_chain`'s own note on method syntax.
-                AnyOrderer::Grpc(c) => Orderer::submit(&c, sender, envelopes).await,
-                AnyOrderer::Chain(o) => Orderer::submit(&o, sender, envelopes).await,
+                AnyOrderer::Grpc(c) => Orderer::order(&c, item).await,
+                AnyOrderer::Chain(o) => Orderer::order(&o, item).await,
             }
+        }
+    }
+
+    fn takes_nullifiers(&self) -> bool {
+        match self {
+            AnyOrderer::Grpc(c) => c.takes_nullifiers(),
+            AnyOrderer::Chain(o) => o.takes_nullifiers(),
         }
     }
 }

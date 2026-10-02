@@ -54,7 +54,7 @@ fn judge(env: &ReassignmentEnvelope, state: &ReassignmentState)
     let mut s = ApplyState::new();
     let hosted = BTreeSet::from([p("bob")]);
     let answer = s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), env, &hosted,
-        state);
+        state, None);
     (s, answer)
 }
 
@@ -84,4 +84,26 @@ fn a_rejecting_observer_participant_discards_the_half() {
     assert_eq!(pending.reassignment, None);
     assert_eq!(pending.discarded.len(), 1);
     assert!(!pending.discarded[0].code.is_abstain(), "{:?}", pending.discarded[0]);
+}
+
+/// Piece 4, N13. The half declared no nullifier for its contract, so the
+/// participant keeps nothing, where without the check it would abstain and keep
+/// the half (`an_abstaining_observer_participant_keeps_the_half_to_apply`).
+#[test]
+fn an_undeclared_reassignment_is_rejected_under_its_own_code() {
+    let env = assign(1);
+    let mut s = ApplyState::new();
+    let hosted = BTreeSet::from([p("bob")]);
+    s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), &env, &hosted,
+        &ReassignmentState::unknown(), Some(&[]));
+    let pending = s.pending(&dom("b"), &root_hash_of(&env)).expect("a pending entry");
+    assert_eq!(pending.reassignment, None);
+    assert_eq!(pending.discarded[0].code, altcanton_validation::ReasonCode::UndeclaredConsumption);
+
+    // Declared, it is judged as before.
+    let mut s = ApplyState::new();
+    let declared = [altcanton_validation::reassignment_nullifier(&env.view)];
+    s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), &env, &hosted,
+        &ReassignmentState::unknown(), Some(&declared));
+    assert_eq!(s.pending(&dom("b"), &root_hash_of(&env)).unwrap().reassignment, Some((env.clone(), 0)));
 }

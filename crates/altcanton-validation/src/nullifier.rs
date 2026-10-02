@@ -11,6 +11,7 @@
 
 use crate::hash::{hash_with, Hash, NULLIFIER_DS};
 use crate::locks::consumed_and_held;
+use crate::reassignment::ReassignmentView;
 use crate::reason::{ReasonCode, ViewRejection};
 use crate::store::{LedgerStore, StoreError};
 use crate::view::View;
@@ -51,6 +52,28 @@ pub fn check_view_coverage(v: &View, store: &dyn LedgerStore, domain: &DomainId,
     Ok(Ok(()))
 }
 
+/// N13. The nullifier a reassignment half declares. An unassignment consumes the
+/// contract on the source at the counter it holds there, `n − 1`; an assignment
+/// locks it on the target at `n`, until its verdict.
+pub fn reassignment_nullifier(v: &ReassignmentView) -> Hash {
+    if v.is_unassign() {
+        nullifier(&v.source, &v.contract.contract_id, v.counter.saturating_sub(1))
+    } else {
+        nullifier(&v.target, &v.contract.contract_id, v.counter)
+    }
+}
+
+/// N7 for a reassignment half. Its nullifier recomputes from the view alone, so
+/// every recipient checks it, holder or not.
+pub fn check_reassignment_coverage(v: &ReassignmentView, declared: &[Hash])
+    -> Result<(), ViewRejection>
+{
+    if declared.contains(&reassignment_nullifier(v)) { return Ok(()); }
+    Err(ViewRejection::new(ReasonCode::UndeclaredConsumption,
+        format!("the reassignment of contract {} declares no nullifier for it",
+            v.contract.contract_id.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +103,23 @@ mod tests {
     #[test]
     fn a_boundary_moved_between_domain_and_id_changes_it() {
         assert_ne!(nullifier(&d("ab"), &c("c"), 0), nullifier(&d("a"), &c("bc"), 0));
+    }
+
+    /// N13. An unassignment names the source at the counter the contract holds
+    /// there, and an assignment the target at the new one, so the two halves of
+    /// one reassignment declare different values.
+    #[test]
+    fn the_two_halves_of_a_reassignment_declare_their_own_domains() {
+        use crate::reassignment::{ReassignmentKind, ReassignmentView};
+        use crate::view::InputContract;
+        use altcanton_model::{fm, CodeRef, Seed};
+        let contract = InputContract { contract_id: c("c1"), code_ref: CodeRef::new("m", "T"),
+            signatories: vec![], observers: vec![], arguments: fm!{} };
+        let half = |kind| ReassignmentView { seed: Seed::ZERO, kind, contract: contract.clone(),
+            counter: 3, source: d("a"), target: d("b"), informees: vec![], threshold: 0 };
+        let un = half(ReassignmentKind::Unassign { target_topology_seq: 0 });
+        let as_ = half(ReassignmentKind::Assign { unassignment_seq: 1, reassignment_id: Hash([0; 32]) });
+        assert_eq!(reassignment_nullifier(&un), nullifier(&d("a"), &c("c1"), 2));
+        assert_eq!(reassignment_nullifier(&as_), nullifier(&d("b"), &c("c1"), 3));
     }
 }

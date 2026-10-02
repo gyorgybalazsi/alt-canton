@@ -81,7 +81,9 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     // Piece 3: the domain starts empty, and every member and hosting arrives as a
     // topology transaction this process orders and folds.
     let topology = SharedTopology::new(Topology::genesis(false));
-    let handle = SequencerHandle::spawn_on(cfg.domain.clone(), INBOX);
+    // Piece 4: the sequencer holds the in-flight lock set, and only this mediator releases.
+    let handle = SequencerHandle::spawn_with(cfg.domain.clone(), INBOX,
+        altcanton_sync::order_locks::OrderLocks::new(cfg.mediator.clone(), cfg.lock_ttl));
     // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
     // inside its own spawned future could miss a tree submitted meanwhile: the
     // rule `altcanton_participant::run::subscribe` states, applied here. The event

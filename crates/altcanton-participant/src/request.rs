@@ -143,6 +143,41 @@ pub async fn input_domains(
     Ok(domains)
 }
 
+/// Piece 4, N6. One nullifier per contract the transaction consumes, which the
+/// submitter declares beside its batch so the ordering authority can refuse a
+/// second request on the same contract.
+///
+/// **The counter is the one this store holds**, which is what a holder's
+/// coverage check recomputes. A target this transaction creates is skipped: no
+/// store holds it, so no holder checks it, and nothing else can consume it
+/// before this request is ordered. A contract consumed twice is declared once,
+/// and check 4 rejects the transaction at every holder.
+pub async fn consumed_nullifiers(
+    store: &Neo4jStore,
+    tx: &Transaction,
+    domain: &DomainId,
+) -> Result<Vec<Hash>, IndexError> {
+    let created: BTreeSet<&ContractId> = tx
+        .preorder()
+        .into_iter()
+        .filter_map(|(_, a)| match a {
+            Action::Create(c) => Some(&c.contract_id),
+            _ => None,
+        })
+        .collect();
+    let mut seen: BTreeSet<&ContractId> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (_, a) in tx.preorder() {
+        let Action::Exercise(ex) = a else { continue };
+        if !ex.consuming || created.contains(&ex.target) || !seen.insert(&ex.target) {
+            continue;
+        }
+        let info = store.contract_info_async(&ex.target).await.map_err(IndexError::Store)?;
+        out.push(altcanton_validation::nullifier(domain, &ex.target, info.counter));
+    }
+    Ok(out)
+}
+
 /// Why a submitter cannot address its request.
 ///
 /// One variant, and it is §8's fourth step: **every informee must resolve,

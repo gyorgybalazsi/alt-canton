@@ -31,6 +31,9 @@ pub struct SyncConfig {
     pub topology_keypair: Option<PathBuf>,
     pub deadline_offset: u64,
     pub deadline_backstop_ms: u64,
+    /// Piece 4, N9's `D`: a lock its holder has held this many sequences may be
+    /// taken over. `--lock-ttl`, default 40. The gRPC sequencer reads it.
+    pub lock_ttl: u64,
     pub mediator: String,
     /// Which ordering path this synchronizer runs. `grpc` is the default.
     pub ordering: Ordering,
@@ -70,6 +73,7 @@ impl SyncConfig {
         let mut topology_keypair: Option<PathBuf> = None;
         let mut deadline_offset = 20;
         let mut deadline_backstop_ms = 30_000;
+        let mut lock_ttl = crate::order_locks::DEFAULT_LOCK_TTL;
         let mut mediator = "mediator".to_string();
         let mut relay_keypair: Option<PathBuf> = None;
         let mut batch_dir: Option<PathBuf> = None;
@@ -92,6 +96,13 @@ impl SyncConfig {
                     deadline_backstop_ms = v.parse().map_err(|_| format!("--deadline-backstop-ms: not a number: {v}"))?;
                 }
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
+                "--lock-ttl" => {
+                    let v = it.next().ok_or("--lock-ttl needs a value")?;
+                    lock_ttl = v.parse().map_err(|_| format!("--lock-ttl: not a number: {v}"))?;
+                    // A lock of zero sequences is taken over by the very next order,
+                    // so no conflict is ever refused.
+                    if lock_ttl == 0 { return Err("--lock-ttl must be at least 1".into()); }
+                }
                 "--domain" => {
                     let raw = it.next().ok_or("--domain needs a value")?;
                     domain = DomainId::new(&raw).map_err(|e| format!("--domain: {e}"))?;
@@ -158,7 +169,7 @@ impl SyncConfig {
             }
         }
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, topology_keypair, deadline_offset, deadline_backstop_ms, mediator, ordering,
+        Ok(SyncConfig { listen, topology_keypair, deadline_offset, deadline_backstop_ms, lock_ttl, mediator, ordering,
             chain, relay_keypair, batch_dir, domain })
     }
 

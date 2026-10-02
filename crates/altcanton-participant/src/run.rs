@@ -355,6 +355,12 @@ where
                 // irrelevant, because `on_verdict` has already taken that root
                 // by the time the notice runs.
                 let mut notices: Vec<SettlementNotice> = Vec::new();
+                // Piece 4, N7: the nullifiers this item declared, where the ordering
+                // enforces them. A list that does not decode declares nothing, so every
+                // held consume in the item is then rejected, which is the safe side.
+                let declared: Option<Vec<altcanton_validation::Hash>> = orderer.takes_nullifiers()
+                    .then(|| altcanton_proto::order::nullifiers_from_wire(&msg.nullifiers)
+                        .unwrap_or_default());
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {
@@ -518,7 +524,8 @@ where
                             .await
                             .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
                         let answered = state.on_reassignment(&id, domain, msg.sequence,
-                            &msg.sender, &topologies.read(), &r, &hosted, &rstate);
+                            &msg.sender, &topologies.read(), &r, &hosted, &rstate,
+                            declared.as_deref());
                         tracing::info!(node = %id, seq = msg.sequence,
                             contract = %r.view.contract.contract_id.0,
                             kind = if r.view.is_unassign() { "unassign" } else { "assign" },
@@ -562,7 +569,8 @@ where
                         let interp = Interpreter::new(components)
                             .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
                         state
-                            .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot)
+                            .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot,
+                                declared.as_deref())
                             .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
                                 msg.sequence))
                     })?;
