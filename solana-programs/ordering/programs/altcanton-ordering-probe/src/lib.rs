@@ -21,14 +21,19 @@ pub mod altcanton_ordering_probe {
     use super::*;
 
     pub fn call_order(ctx: Context<CallOrder>, batch_root: [u8; 32]) -> Result<()> {
+        // Piece 4's arguments follow the root: no nullifiers (a `u32` length of zero) and no
+        // release (`None`'s tag), so the call reaches rule 3 and nothing else refuses it first.
         let mut data = ORDER_DISCRIMINATOR.to_vec();
         data.extend_from_slice(&batch_root);
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.push(0);
         let ix = Instruction {
             program_id: ctx.accounts.ordering.key(),
             accounts: vec![
-                AccountMeta::new_readonly(ctx.accounts.submitter.key(), true),
+                AccountMeta::new(ctx.accounts.submitter.key(), true),
                 AccountMeta::new(ctx.accounts.counter.key(), false),
                 AccountMeta::new_readonly(ctx.accounts.instructions.key(), false),
+                AccountMeta::new_readonly(ctx.accounts.system_program.key(), false),
             ],
             data,
         };
@@ -36,6 +41,7 @@ pub mod altcanton_ordering_probe {
             ctx.accounts.submitter.to_account_info(),
             ctx.accounts.counter.to_account_info(),
             ctx.accounts.instructions.to_account_info(),
+            ctx.accounts.system_program.to_account_info(),
             ctx.accounts.ordering.to_account_info(),
         ])?;
         Ok(())
@@ -65,6 +71,8 @@ pub mod altcanton_ordering_probe {
 
 #[derive(Accounts)]
 pub struct CallOrder<'info> {
+    /// Writable, because `order` takes its submitter writable to pay for lock accounts.
+    #[account(mut)]
     pub submitter: Signer<'info>,
     /// CHECK: passed through to the ordering program, which checks it.
     #[account(mut)]
@@ -73,6 +81,7 @@ pub struct CallOrder<'info> {
     pub instructions: UncheckedAccount<'info>,
     /// CHECK: the program this probe calls.
     pub ordering: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
