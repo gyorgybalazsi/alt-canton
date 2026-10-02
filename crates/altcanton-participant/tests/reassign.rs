@@ -37,7 +37,7 @@ fn named(d: &str) -> DomainId { DomainId::new(d).unwrap() }
 async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = SequencerHandle::spawn_on(named(domain), 1024);
+    let handle = SequencerHandle::spawn_on(named(domain), mediator, 1024);
     let cfg = MediatorConfig {
         mediator: mediator.to_string(),
         parties: map.clone().into(),

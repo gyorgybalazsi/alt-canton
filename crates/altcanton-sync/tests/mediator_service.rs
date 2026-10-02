@@ -988,7 +988,7 @@ fn assert_is_chain_refusal(error: &altcanton_chain::OrderError) {
 struct Refusing;
 
 impl altcanton_chain::Orderer for Refusing {
-    fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
+    fn order(&self, _item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
         std::future::ready(Err(chain_refusal()))
@@ -1004,9 +1004,10 @@ struct NeverFinal {
 }
 
 impl altcanton_chain::Orderer for NeverFinal {
-    fn submit(&self, _sender: String, envelopes: Vec<Envelope>)
+    fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
+        let envelopes = item.envelopes;
         let handed = self.handed.clone();
         async move {
             let _ = handed.send(envelopes);
@@ -1039,7 +1040,7 @@ async fn a_verdict_that_fails_to_order_stops_the_mediator() {
         .expect("the mediator must stop once a verdict fails to order")
         .unwrap();
     let err = stopped.expect_err("a stop over a failed verdict is an error");
-    assert_eq!(err.root_hash, tree.root_hash, "the error names the root");
+    assert_eq!(err.root_hash, Some(tree.root_hash), "the error names the root");
     assert_is_chain_refusal(&err.error);
 }
 
@@ -1084,7 +1085,7 @@ impl altcanton_chain::Orderer for Panicking {
     // An `async fn` in the impl satisfies the trait's `impl Future + Send`, because
     // this future holds nothing that is not `Send`. Clippy's `manual_async_fn`
     // asks for this form over a body that is only an `async` block.
-    async fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
+    async fn order(&self, _item: altcanton_chain::OrderItem)
         -> Result<u64, altcanton_chain::OrderError>
     {
         panic!("an orderer with a bug")
@@ -1101,7 +1102,7 @@ struct Gated {
 }
 
 impl altcanton_chain::Orderer for Gated {
-    fn submit(&self, _sender: String, _envelopes: Vec<Envelope>)
+    fn order(&self, _item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
         let (permits, released) = (self.permits.clone(), self.released.clone());
@@ -1139,7 +1140,7 @@ async fn a_settled_verdict_that_fails_to_order_stops_the_mediator() {
         .expect("the mediator must stop once a settled verdict fails to order")
         .unwrap();
     let err = stopped.expect_err("a stop over a failed verdict is an error");
-    assert_eq!(err.root_hash, tree.root_hash, "the error names the root");
+    assert_eq!(err.root_hash, Some(tree.root_hash), "the error names the root");
     assert_is_chain_refusal(&err.error);
 }
 
@@ -1249,7 +1250,7 @@ async fn verdicts_still_ordering_when_the_inbox_closes_are_all_waited_for() {
         .expect("the mediator must finish once every verdict has answered")
         .unwrap();
     let err = stopped.expect_err("the third verdict was refused, so the stop is an error");
-    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert!(trees.iter().any(|t| Some(t.root_hash) == err.root_hash), "{err:?}");
     assert_is_chain_refusal(&err.error);
 }
 
@@ -1284,7 +1285,7 @@ async fn a_failed_verdict_stops_the_mediator_without_waiting_for_the_rest() {
         .expect("the mediator must stop on the refusal, not wait for the verdict still ordering")
         .unwrap();
     let err = stopped.expect_err("a refused verdict stops the mediator with an error");
-    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert!(trees.iter().any(|t| Some(t.root_hash) == err.root_hash), "{err:?}");
     assert_is_chain_refusal(&err.error);
 }
 
@@ -1320,6 +1321,6 @@ async fn a_failed_verdict_after_the_close_stops_the_mediator_without_waiting_for
         .expect("the mediator must stop on the refusal, not wait for the verdict still ordering")
         .unwrap();
     let err = stopped.expect_err("a refused verdict stops the mediator with an error");
-    assert!(trees.iter().any(|t| t.root_hash == err.root_hash), "{err:?}");
+    assert!(trees.iter().any(|t| Some(t.root_hash) == err.root_hash), "{err:?}");
     assert_is_chain_refusal(&err.error);
 }

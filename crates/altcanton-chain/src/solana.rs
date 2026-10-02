@@ -6,7 +6,7 @@
 //! `#[derive(Accounts)]` structs, and `tests/program.rs` runs the same bytes on LiteSVM.
 
 use crate::relay::{self, MemberView};
-use crate::{OrderError, Orderer, ORDERING_PROGRAM_ID};
+use crate::{OrderError, OrderItem, Orderer, ORDERING_PROGRAM_ID};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::StoreRequest;
 use altcanton_proto::Envelope;
@@ -183,12 +183,12 @@ impl SolanaOrderer {
 }
 
 impl Orderer for SolanaOrderer {
-    fn submit(
-        &self,
-        sender: String,
-        envelopes: Vec<Envelope>,
-    ) -> impl Future<Output = Result<u64, OrderError>> + Send {
+    /// **Piece 4's fields do not reach the chain yet.** The program takes no nullifiers
+    /// and releases nothing until 4-3, so this drops both, and a participant skips the
+    /// coverage check on a chain domain until then.
+    fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         let inner = self.inner.clone();
+        let OrderItem { sender, envelopes, .. } = item;
         async move {
             if sender != inner.id {
                 return Err(OrderError::WrongSender { sender, id: inner.id.clone() });
@@ -197,6 +197,8 @@ impl Orderer for SolanaOrderer {
             inner.order(envelopes, deadline).await
         }
     }
+
+    fn takes_nullifiers(&self) -> bool { false }
 }
 
 impl Inner {

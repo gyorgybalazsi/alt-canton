@@ -5,6 +5,7 @@
 //! `altcanton-sync` and `altcanton-participant` because both need the trait, and neither may
 //! depend on the other.
 
+use altcanton_proto::order::nullifiers_to_wire;
 use altcanton_proto::{Envelope, SequencedMessage, SequencerClient, SubmitRequest};
 use altcanton_validation::batch::BatchError;
 use altcanton_validation::Hash;
@@ -103,6 +104,44 @@ pub enum OrderError {
     /// program. The program's rules 3 and 4 make this unreachable.
     #[error("order transaction {signature} carries no sequence")]
     NoReturnData { signature: String },
+    /// Piece 4, N4. A request in flight already holds this nullifier, and its lock has not
+    /// expired. The ordering authority refused the whole order, so nothing was ordered.
+    #[error("a request in flight already consumes the contract behind nullifier {nullifier}")]
+    Conflict { nullifier: Hash },
+    /// Piece 4. One order item declared this nullifier twice. Nothing was ordered.
+    #[error("nullifier {nullifier} is declared twice in one order")]
+    DuplicateNullifier { nullifier: Hash },
+    /// Piece 4, N8. Only the domain's mediator may release, and `sender` is not it. Nothing
+    /// was ordered.
+    #[error("{sender} is not this domain's mediator, so it may not release locks")]
+    NotTheMediator { sender: String },
+    /// Piece 4, N8. The request at sequence `release` no longer holds every lock it took: one
+    /// expired and another request took it over (N9), or the locks were already released.
+    /// Nothing was ordered.
+    #[error("the request at sequence {release} no longer holds its locks")]
+    StaleRelease { release: u64 },
+}
+
+/// One item an ordering authority assigns a sequence to: a batch, and piece 4's two
+/// fields beside it (N6, N8).
+///
+/// `nullifiers` are the request's, one per contract it consumes, and the authority
+/// refuses the order while another request in flight holds any of them. `release`
+/// names a request sequence whose locks this order releases, and only the domain's
+/// mediator may set it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrderItem {
+    pub sender: String,
+    pub envelopes: Vec<Envelope>,
+    pub nullifiers: Vec<Hash>,
+    pub release: Option<u64>,
+}
+
+impl OrderItem {
+    /// A batch that takes and releases nothing, which is every order before piece 4.
+    pub fn new(sender: String, envelopes: Vec<Envelope>) -> OrderItem {
+        OrderItem { sender, envelopes, nullifiers: Vec::new(), release: None }
+    }
 }
 
 /// Assigns a sequence to one batch.
@@ -113,20 +152,26 @@ pub enum OrderError {
 /// `impl Orderer` or a generic `O: Orderer`, never `dyn Orderer`**: a return-position
 /// `impl Future` is not dyn-compatible.
 pub trait Orderer {
-    /// The assigned sequence, once the order is final. One batch gets one sequence (§7.1).
-    fn submit(
-        &self,
-        sender: String,
-        envelopes: Vec<Envelope>,
-    ) -> impl Future<Output = Result<u64, OrderError>> + Send;
-}
+    /// The assigned sequence, once the order is final. One item gets one sequence (§7.1).
+    fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send;
 
-impl Orderer for SequencerClient<Channel> {
+    /// [`Orderer::order`] for a batch that takes and releases nothing.
     fn submit(
         &self,
         sender: String,
         envelopes: Vec<Envelope>,
     ) -> impl Future<Output = Result<u64, OrderError>> + Send {
+        self.order(OrderItem::new(sender, envelopes))
+    }
+
+    /// Whether this ordering enforces piece 4's nullifiers. A participant checks
+    /// coverage (N7) only where it does, because an ordering that drops them
+    /// would deliver every consume undeclared. The chain does not until 4-3.
+    fn takes_nullifiers(&self) -> bool { true }
+}
+
+impl Orderer for SequencerClient<Channel> {
+    fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         // tonic's generated client takes `&mut self`, and a clone is a second handle onto the same
         // channel.
         let mut client = self.clone();
@@ -134,11 +179,46 @@ impl Orderer for SequencerClient<Channel> {
             // **The path form, not `client.submit(...)`.** With this trait in scope, method syntax
             // on an owned client finds `Orderer::submit(&self)` at the `&` autoref step, before the
             // generated `submit(&mut self)` at the `&mut` step, and the call no longer compiles.
-            let response = SequencerClient::submit(&mut client, SubmitRequest { sender, envelopes,
-                nullifiers: Vec::new(), release: None })
+            let OrderItem { sender, envelopes, nullifiers, release } = item;
+            let response = SequencerClient::submit(&mut client, SubmitRequest { sender: sender.clone(),
+                envelopes, nullifiers: nullifiers_to_wire(&nullifiers), release })
                 .await
-                .map_err(OrderError::Rpc)?;
+                .map_err(|status| refusal_of(status, &sender))?;
             Ok(response.into_inner().sequence)
         }
+    }
+}
+
+/// Piece 4's refusals, as the synchronizer's gRPC service writes them, so a gRPC
+/// submitter reads the same `OrderError` an in-process one does. **The code and the
+/// details together identify a refusal**: the details carry the value it names, a
+/// nullifier's 32 bytes or a release's 8, and a status without them stays `Rpc`.
+pub fn status_of_refusal(error: &OrderError) -> Option<tonic::Status> {
+    use tonic::{codegen::Bytes, Code, Status};
+    Some(match error {
+        OrderError::Conflict { nullifier } => Status::with_details(Code::Aborted,
+            error.to_string(), Bytes::copy_from_slice(&nullifier.0)),
+        OrderError::DuplicateNullifier { nullifier } => Status::with_details(Code::InvalidArgument,
+            error.to_string(), Bytes::copy_from_slice(&nullifier.0)),
+        OrderError::StaleRelease { release } => Status::with_details(Code::FailedPrecondition,
+            error.to_string(), Bytes::copy_from_slice(&release.to_be_bytes())),
+        OrderError::NotTheMediator { .. } => Status::new(Code::PermissionDenied, error.to_string()),
+        _ => return None,
+    })
+}
+
+/// The inverse of [`status_of_refusal`]. `sender` is the caller's own, which a
+/// `NotTheMediator` names.
+fn refusal_of(status: tonic::Status, sender: &str) -> OrderError {
+    use tonic::Code;
+    let details = status.details();
+    match (status.code(), details.len()) {
+        (Code::Aborted, 32) => OrderError::Conflict { nullifier: Hash(details.try_into().expect("32")) },
+        (Code::InvalidArgument, 32) =>
+            OrderError::DuplicateNullifier { nullifier: Hash(details.try_into().expect("32")) },
+        (Code::FailedPrecondition, 8) =>
+            OrderError::StaleRelease { release: u64::from_be_bytes(details.try_into().expect("8")) },
+        (Code::PermissionDenied, _) => OrderError::NotTheMediator { sender: sender.to_string() },
+        _ => OrderError::Rpc(status),
     }
 }

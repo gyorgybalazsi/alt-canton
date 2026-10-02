@@ -122,6 +122,7 @@ impl ApplyState {
     ///
     /// `domain` is the domain that delivered the envelope. The domain check
     /// reads it, and the pending entry is filed under it.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_envelope(
         &mut self,
         node: &str,
@@ -130,6 +131,7 @@ impl ApplyState {
         interp: &Interpreter,
         hosted: &BTreeSet<PartyId>,
         store: &dyn LedgerStore,
+        declared: Option<&[Hash]>,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
         // §11: two in-flight requests can share a root hash, because §6.6
         // makes it content-addressed. **Rejected before validation, and
@@ -149,7 +151,7 @@ impl ApplyState {
             return Ok(refusal(node, env, hosted, &r));
         }
 
-        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store)?;
+        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store, declared)?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the
@@ -255,6 +257,7 @@ impl ApplyState {
         env: &ReassignmentEnvelope,
         hosted: &BTreeSet<PartyId>,
         state: &ReassignmentState,
+        declared: Option<&[Hash]>,
     ) -> Option<ConfirmationResponse> {
         let root = root_hash_of(env);
         let vh = reassignment::view_hash(&env.view);
@@ -272,7 +275,12 @@ impl ApplyState {
         }
         let outcome = {
             let j = Judge { node, delivering: domain, seq, sender, maps, locks: &self.locks };
-            check_reassignment(env, root, &j, state)
+            // Piece 4, N7 and N13: the half declared its nullifier, which every
+            // recipient recomputes from the view alone.
+            match declared.map(|d| altcanton_validation::check_reassignment_coverage(&env.view, d)) {
+                Some(Err(r)) => Err(r),
+                _ => check_reassignment(env, root, &j, state),
+            }
         };
         let writes = match &outcome {
             Ok(()) => true,

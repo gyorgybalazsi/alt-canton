@@ -22,7 +22,8 @@ use altcanton_execution::interp::Interpreter;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
 use altcanton_validation::{check_envelope_consistency, check_inclusion, check_seeds_and_ids,
-    check_top_grounding, check_view_conflict, check_view_consistency, check_view_domain,
+    check_top_grounding, check_view_conflict, check_view_consistency, check_view_coverage,
+    check_view_domain,
     check_view_informees,
     check_view_root_authorization, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
     View, ViewEnvelope, ViewRejection};
@@ -37,6 +38,11 @@ pub struct ViewVerdict {
 
 /// `domain` is the domain that delivered `env`. Piece 2a's domain check reads
 /// it, beside check 4.
+///
+/// `declared` is the nullifier list the ordered item carried (piece 4, N7), and
+/// `None` skips the coverage check: a chain domain orders no nullifiers until the
+/// program takes them (4-3).
+#[allow(clippy::too_many_arguments)]
 pub fn validate_envelope(
     env: &ViewEnvelope,
     domain: &DomainId,
@@ -44,6 +50,7 @@ pub fn validate_envelope(
     hosted: &BTreeSet<PartyId>,
     locks: &LockRegistry,
     store: &dyn LedgerStore,
+    declared: Option<&[Hash]>,
 ) -> Result<Vec<ViewVerdict>, StoreError> {
     // Check 1 is per envelope, and it fails the whole envelope: without it no
     // view hash below is bound to the root hash, so a per-view answer would be
@@ -106,6 +113,16 @@ pub fn validate_envelope(
         // Check 8 reads the whole subtree through `collect_consumed`, so it runs
         // once per top and folds into that top's views.
         if let Err(r) = check_view_conflict(&top.view, locks, env.root_hash, store)? {
+            for verdict in &mut out[first..] {
+                if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
+            }
+        }
+        // Piece 4, N7: every consume of a contract this participant holds was
+        // declared to the ordering authority. Per top, as check 8 is, and for the
+        // same reason: it reads the whole subtree.
+        if let Some(declared) = declared
+            && let Err(r) = check_view_coverage(&top.view, store, domain, declared)?
+        {
             for verdict in &mut out[first..] {
                 if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
             }

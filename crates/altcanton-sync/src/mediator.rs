@@ -5,7 +5,7 @@
 //! rule is what that preserves, and the informee data was always its input.
 
 use crate::config::MediatorConfig;
-use altcanton_chain::{OrderError, Orderer};
+use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_model::{PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
     decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
@@ -587,6 +587,9 @@ where
     // process one root never draws two different verdicts. `SETTLED_ROOTS` bounds
     // the record and a restart forgets it: issue #165 carries the durable rule.
     let mut settled = Settled::default();
+    // Piece 4's bookkeeping: which request each verdict releases (N8), and the
+    // items that took locks no verdict will release (N15).
+    let mut releases = Releases::default();
     // §13 names four settings and no tick, so the tick derives from the backstop
     // rather than becoming a fifth one a deployment can mis-set. The floor keeps
     // a small backstop from spinning the loop.
@@ -602,6 +605,7 @@ where
                 // other traffic, and a mediator that excluded them would read a
                 // busy network as a silent one.
                 for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
+                releases.on_sequence(msg.sequence);
                 // Piece 3. Topology first, so a request ordered after a topology
                 // transaction is judged with it, and before the sender filter
                 // below: on the chain the mediator orders topology itself.
@@ -612,6 +616,10 @@ where
                 // `check_tree` rejection still broadcasts, and this check is
                 // what drops that one.
                 if msg.sender != cfg.mediator {
+                    // Piece 4. Whether this item's locks already have a verdict
+                    // coming. One that took locks and starts nothing here is N15's
+                    // orphan, released at its own deadline.
+                    let mut claimed = false;
                     for env in &msg.envelopes {
                         // **Only an envelope that names the mediator.** §7.1
                         // delivers an empty recipient list to every subscriber,
@@ -625,8 +633,14 @@ where
                         // makes the filter the right one rather than a mute.
                         if env.recipients.iter().any(|r| r == &cfg.mediator) {
                             handle_payload(&orderer, &cfg, &mut live, &mut in_flight,
-                                &mut settled, &msg, &env.payload);
+                                &mut settled, &mut releases, &mut claimed, &msg, &env.payload);
                         }
+                    }
+                    if !claimed && !msg.nullifiers.is_empty() {
+                        tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
+                            nullifiers = msg.nullifiers.len(), "an item took locks no verdict will release");
+                        releases.orphan(msg.sequence, cfg.deadline_offset, now_ms(),
+                            cfg.deadline_backstop_ms);
                     }
                 }
             }
@@ -635,13 +649,21 @@ where
             _ = tick.tick() => {
                 let now = now_ms();
                 for agg in live.values_mut() { agg.on_clock(now); }
+                releases.on_clock(now);
             }
             // A verdict that finished ordering. On an empty set `join_next` answers
             // `None` at once, which fails the pattern, and `select!` then disables this
             // arm for the call and waits on the other two.
-            Some(joined) = in_flight.join_next() => ordered(joined)?,
+            Some(joined) = in_flight.join_next() => {
+                if let Some((root_hash, envelopes)) = ordered(joined)? {
+                    settled.insert(root_hash, Remembered::Rejected(envelopes));
+                }
+            }
         }
-        settle_finished(&orderer, &cfg, &mut live, &mut in_flight, &mut settled);
+        settle_finished(&orderer, &cfg, &mut live, &mut in_flight, &mut settled, &mut releases);
+        for seq in releases.expired() {
+            send_release(&orderer, &cfg, &mut in_flight, seq);
+        }
     }
     // **The inbox closed, and a verdict already handed to the orderer still
     // counts.** Returning now would drop the set, abort those tasks, and report a
@@ -653,7 +675,44 @@ where
 }
 
 /// The verdicts still ordering. Each task answers for one root.
-type InFlight = JoinSet<Result<(), VerdictNotOrdered>>;
+/// A task answers `Some` when its verdict fell back to a reject (N8's stale
+/// release), and the root is then remembered as rejected with that batch.
+type InFlight = JoinSet<Ordered>;
+
+/// What one ordering task answers: `Some` names a root that fell back to a reject.
+type Ordered = Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>;
+
+/// Piece 4's bookkeeping in the mediator.
+#[derive(Default)]
+struct Releases {
+    /// The request sequence a live aggregation's verdict releases (N8). A request
+    /// that took no locks has no entry, and its verdict releases nothing.
+    by_root: BTreeMap<Hash, u64>,
+    /// N15: an item that took locks and started no aggregation here, by its
+    /// sequence, with §13's two deadlines. At either one the mediator orders a
+    /// release-only item.
+    orphans: BTreeMap<u64, (u64, u64)>,
+    /// Orphans past a deadline, waiting for `expired` to hand them out.
+    due: Vec<u64>,
+}
+
+impl Releases {
+    fn orphan(&mut self, seq: u64, offset: u64, now: u64, backstop: u64) {
+        self.orphans.insert(seq, (seq.saturating_add(offset), now.saturating_add(backstop)));
+    }
+
+    fn on_sequence(&mut self, seq: u64) {
+        let due: Vec<u64> = self.orphans.iter().filter(|(_, (d, _))| seq >= *d).map(|(s, _)| *s).collect();
+        for s in due { self.orphans.remove(&s); self.due.push(s); }
+    }
+
+    fn on_clock(&mut self, now: u64) {
+        let due: Vec<u64> = self.orphans.iter().filter(|(_, (_, t))| now >= *t).map(|(s, _)| *s).collect();
+        for s in due { self.orphans.remove(&s); self.due.push(s); }
+    }
+
+    fn expired(&mut self) -> Vec<u64> { std::mem::take(&mut self.due) }
+}
 
 /// How many settled roots the mediator remembers. **Any sender can add one**, by
 /// addressing it a tree with a root of its choosing, so the record needs a bound:
@@ -709,8 +768,16 @@ impl Settled {
 /// notice, which `submit_addressed_verdict` puts in every batch it settles. The
 /// addressed verdict bodies are dropped, so a replay draws the notice and nothing
 /// a recipient audits.
+///
+/// **Piece 4: `release` names the request whose locks this verdict releases**, in
+/// the same order item (N8). `fallback` is what goes out instead when that release
+/// is stale: an approve then becomes a `timeout` reject, because an approve is
+/// safe only while its request still holds every lock. A reject needs no
+/// fallback; it goes out again without the release.
+#[allow(clippy::too_many_arguments)]
 fn send_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, root_hash: Hash, approve: bool, envelopes: Vec<Envelope>)
+    settled: &mut Settled, root_hash: Hash, approve: bool, envelopes: Vec<Envelope>,
+    release: Option<u64>, fallback: Option<Vec<Envelope>>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
@@ -720,22 +787,53 @@ where
     } else {
         Remembered::Rejected(envelopes.clone())
     });
-    in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), root_hash, envelopes));
+    let fallback = fallback.unwrap_or_else(|| envelopes.clone());
+    in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), root_hash, envelopes, release,
+        if approve { Some(fallback) } else { None }));
+}
+
+/// N15. Order a release-only item for an orphan's locks: no envelopes, so no
+/// recipient reads anything, and the order advances the counter.
+fn send_release<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight, seq: u64)
+where
+    O: Orderer + Clone + Send + Sync + 'static,
+{
+    tracing::info!(node = %cfg.mediator, release = seq, "releasing an orphan's locks");
+    let orderer = orderer.clone();
+    let mediator = cfg.mediator.clone();
+    in_flight.spawn(async move {
+        let item = OrderItem { sender: mediator.clone(), envelopes: Vec::new(),
+            nullifiers: Vec::new(), release: Some(seq) };
+        match orderer.order(item).await {
+            Ok(_) => Ok(None),
+            // A lock already taken over, or released, leaves nothing to release.
+            Err(OrderError::StaleRelease { .. }) => {
+                tracing::warn!(node = %mediator, release = seq,
+                    "an orphan's locks were already taken over; nothing to release");
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::error!(node = %mediator, release = seq, error = %error,
+                    "a release failed to order; the mediator stops");
+                Err(VerdictNotOrdered { root_hash: None, error })
+            }
+        }
+    });
 }
 
 /// A verdict the orderer did not accept, and the root it was for.
 #[derive(Debug, thiserror::Error)]
-#[error("the verdict for root {root_hash} failed to order: {error}")]
+#[error("an order of the mediator's failed (root {root_hash:?}): {error}")]
 pub struct VerdictNotOrdered {
-    pub root_hash: Hash,
+    /// The verdict's root, or `None` for N15's release-only item.
+    pub root_hash: Option<Hash>,
     #[source]
     pub error: OrderError,
 }
 
 /// One finished ordering task. A panic inside the task is raised again here
 /// rather than read as a failed order, because it is a bug, not a refusal.
-fn ordered(joined: Result<Result<(), VerdictNotOrdered>, JoinError>)
-    -> Result<(), VerdictNotOrdered>
+fn ordered(joined: Result<Ordered, JoinError>) -> Ordered
 {
     match joined {
         Ok(result) => result,
@@ -744,22 +842,40 @@ fn ordered(joined: Result<Result<(), VerdictNotOrdered>, JoinError>)
         // shutdown cancels the mediator or lets it finish its last poll, and
         // nothing reads the value either way. `into_panic` would panic here with a
         // message about the join error, not the verdict.
-        Err(e) if e.is_cancelled() => Ok(()),
+        Err(e) if e.is_cancelled() => Ok(None),
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
 
 /// Order one verdict batch under the mediator's own identifier. The ERROR is
 /// written here, where the root is known, and the loop stops on the value.
+///
+/// **A stale release falls back** (N8): the request's locks expired and another
+/// request may hold them, so the same root goes out again with no release, as a
+/// `timeout` reject when it was an approve. The fallback is answered `Some` so the
+/// loop remembers the root as rejected.
 async fn order<O: Orderer>(orderer: O, mediator: String, root_hash: Hash,
-    envelopes: Vec<Envelope>) -> Result<(), VerdictNotOrdered>
+    envelopes: Vec<Envelope>, release: Option<u64>, approve_fallback: Option<Vec<Envelope>>)
+    -> Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>
 {
-    match orderer.submit(mediator.clone(), envelopes).await {
-        Ok(_) => Ok(()),
+    let item = OrderItem { sender: mediator.clone(), envelopes: envelopes.clone(),
+        nullifiers: Vec::new(), release };
+    let (result, remembered) = match orderer.order(item).await {
+        Err(OrderError::StaleRelease { release }) => {
+            tracing::warn!(node = %mediator, root_hash = %root_hash, release,
+                "the request's locks expired before its verdict; ordering a reject without a release");
+            let fallback = approve_fallback.unwrap_or(envelopes);
+            let remembered = Some((root_hash, fallback.clone()));
+            (orderer.order(OrderItem::new(mediator.clone(), fallback)).await, remembered)
+        }
+        other => (other, None),
+    };
+    match result {
+        Ok(_) => Ok(remembered),
         Err(error) => {
             tracing::error!(node = %mediator, root_hash = %root_hash, error = %error,
                 "a verdict failed to order; the mediator stops");
-            Err(VerdictNotOrdered { root_hash, error })
+            Err(VerdictNotOrdered { root_hash: Some(root_hash), error })
         }
     }
 }
@@ -782,13 +898,17 @@ async fn order<O: Orderer>(orderer: O, mediator: String, root_hash: Hash,
 /// **A payload that decodes as neither is dropped with one warning.** The caller
 /// hands this only an envelope addressed to the mediator, so the warning names
 /// traffic that was sent here on purpose and arrived unreadable.
+#[allow(clippy::too_many_arguments)]
 fn handle_payload<O>(orderer: &O, cfg: &MediatorConfig,
     live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight, settled: &mut Settled,
-    msg: &SequencedMessage, payload: &[u8])
+    releases: &mut Releases, claimed: &mut bool, msg: &SequencedMessage, payload: &[u8])
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
     if let Ok(tree) = decode_informee_tree_bytes(payload) {
+        // Piece 4. The item's locks, if it took any, are released by the first
+        // verdict this item draws, and by no second one.
+        let release = (!*claimed && !msg.nullifiers.is_empty()).then_some(msg.sequence);
         // **The live check comes before `check_tree`, and the order is the
         // whole guard.** A root already aggregating has its verdict coming, and
         // nothing a later tree says about that root may change it. Reject first
@@ -824,7 +944,9 @@ where
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                     root_hash = %tree.root_hash, "tree repeats a rejected root; ordering its reject again");
                 let envelopes = envelopes.clone();
-                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, false, envelopes);
+                *claimed |= release.is_some();
+                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, false, envelopes,
+                    release, None);
                 return;
             }
             Some(Remembered::Approved(envelopes)) => {
@@ -832,7 +954,9 @@ where
                     root_hash = %tree.root_hash,
                     "tree repeats an approved root; ordering its settlement notice again");
                 let envelopes = envelopes.clone();
-                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, true, envelopes);
+                *claimed |= release.is_some();
+                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, true, envelopes,
+                    release, None);
                 return;
             }
             None => {}
@@ -843,13 +967,18 @@ where
                 detail = %rejection.detail, "rejecting a tree");
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
+            *claimed |= release.is_some();
             submit_verdict(orderer, cfg, in_flight, settled, &Verdict { root_hash: tree.root_hash,
                 approve: false, reason: Some(rejection), counted: Vec::new(),
-                reject_view_hash: None });
+                reject_view_hash: None }, release);
             return;
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
             root_hash = %tree.root_hash, views = tree.views.len(), "aggregating");
+        if let Some(seq) = release {
+            *claimed = true;
+            releases.by_root.insert(tree.root_hash, seq);
+        }
         live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &tree,
             &cfg.parties.read().topology, msg.sequence, cfg.deadline_offset, now_ms(),
             cfg.deadline_backstop_ms));
@@ -913,8 +1042,10 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
 /// **One `submit`, whatever the recipient count.** The sequencer assigns one
 /// sequence to a batch, and two recipients reading this verdict at different
 /// sequences would break what §11's watermark means.
+#[allow(clippy::too_many_arguments)]
 fn submit_addressed_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
+    settled: &mut Settled, verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>,
+    release: Option<u64>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
@@ -931,6 +1062,21 @@ where
         tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
             "a settled verdict addresses nobody");
     }
+    let envelopes = addressed_batch(verdict, recipients);
+    // N8's fallback for a stale release: the same recipients, a `timeout` reject.
+    let fallback = (verdict.approve && release.is_some()).then(|| addressed_batch(&Verdict {
+        root_hash: verdict.root_hash, approve: false,
+        reason: Some(ViewRejection::new(ReasonCode::Timeout,
+            "the request's locks expired before its verdict")),
+        counted: Vec::new(), reject_view_hash: None }, recipients));
+    send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve, envelopes,
+        release, fallback);
+}
+
+/// One verdict's batch: a body per recipient, then the settlement notice.
+fn addressed_batch(verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>)
+    -> Vec<Envelope>
+{
     let mut envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
         Envelope::to(vec![participant.clone()], encode_verdict_bytes(&narrow(verdict, views)))
     }).collect();
@@ -959,7 +1105,7 @@ where
         // did not receive the rejecting view.
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
     })));
-    send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve, envelopes);
+    envelopes
 }
 
 /// **The verdict broadcasts, and `handle_payload`'s `check_tree` arm is the only
@@ -970,14 +1116,14 @@ where
 /// an informee list the submitter authored and `check_tree` refused. Every
 /// settled aggregation goes out through `submit_addressed_verdict` instead.
 fn submit_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, verdict: &Verdict)
+    settled: &mut Settled, verdict: &Verdict, release: Option<u64>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
     send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve,
-        vec![Envelope::broadcast(encode_verdict_bytes(verdict))]);
+        vec![Envelope::broadcast(encode_verdict_bytes(verdict))], release, None);
 }
 
 /// Every aggregation that has settled: its verdict goes out and it stops being
@@ -985,7 +1131,8 @@ where
 /// clock each settle one, and a single exit is what keeps the three paths from
 /// each needing their own copy of this.
 fn settle_finished<O>(orderer: &O, cfg: &MediatorConfig,
-    live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight, settled: &mut Settled)
+    live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight, settled: &mut Settled,
+    releases: &mut Releases)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
@@ -994,7 +1141,9 @@ where
     for root_hash in finished {
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
-        submit_addressed_verdict(orderer, cfg, in_flight, settled, &verdict, agg.recipients());
+        let release = releases.by_root.remove(&root_hash);
+        submit_addressed_verdict(orderer, cfg, in_flight, settled, &verdict, agg.recipients(),
+            release);
     }
 }
 

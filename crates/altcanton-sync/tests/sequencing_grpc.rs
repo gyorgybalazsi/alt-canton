@@ -136,3 +136,59 @@ fn a_stopped_sequencer_answers_submit_with_unavailable() {
 
     assert_eq!(status.code(), tonic::Code::Unavailable, "{status}");
 }
+
+/// Piece 4 over the wire. A refusal crosses gRPC as the same `OrderError` the
+/// in-process sequencer returns, and it takes no sequence: the plain batch after
+/// it is still sequence 1.
+#[tokio::test]
+async fn the_lock_set_refuses_over_grpc_and_the_refusal_keeps_its_variant() {
+    use altcanton_chain::{OrderError, OrderItem, Orderer};
+    use altcanton_validation::Hash;
+    let addr = start_server().await;
+    let pc = participant::connect(addr.clone()).await.unwrap();
+    let take = |n: u8| OrderItem { sender: "P".into(), envelopes: vec![], nullifiers: vec![Hash([n; 32])],
+        release: None };
+
+    assert_eq!(Orderer::order(&pc, take(7)).await.unwrap(), 0);
+    match Orderer::order(&pc, take(7)).await {
+        Err(OrderError::Conflict { nullifier }) => assert_eq!(nullifier, Hash([7; 32])),
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+    let mut dup = take(8);
+    dup.nullifiers.push(Hash([8; 32]));
+    assert!(matches!(Orderer::order(&pc, dup).await,
+        Err(OrderError::DuplicateNullifier { nullifier }) if nullifier == Hash([8; 32])));
+    let not_mediator = OrderItem { sender: "P".into(), envelopes: vec![], nullifiers: vec![],
+        release: Some(0) };
+    assert!(matches!(Orderer::order(&pc, not_mediator).await,
+        Err(OrderError::NotTheMediator { sender }) if sender == "P"));
+    let stale = OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
+        release: Some(5) };
+    assert!(matches!(Orderer::order(&pc, stale).await, Err(OrderError::StaleRelease { release: 5 })));
+    // Four refusals, and not one of them took a sequence.
+    assert_eq!(Orderer::submit(&pc, "P".into(), vec![]).await.unwrap(), 1);
+}
+
+/// Piece 4, N6: a subscriber reads the item's nullifiers and release whatever its
+/// envelopes, because the mediator's N15 tracking reads them off every sequence.
+#[tokio::test]
+async fn every_subscriber_receives_the_items_nullifiers_and_release() {
+    use altcanton_chain::{OrderItem, Orderer};
+    use altcanton_proto::order::nullifiers_from_wire;
+    use altcanton_validation::Hash;
+    let addr = start_server().await;
+    let mut ca = SequencerClient::connect(addr.clone()).await.unwrap();
+    let mut a = ca.subscribe(SubscribeRequest { subscriber: "A".into() }).await.unwrap().into_inner();
+    let pc = participant::connect(addr.clone()).await.unwrap();
+    let three = vec![Hash([1; 32]), Hash([2; 32]), Hash([3; 32])];
+    Orderer::order(&pc, OrderItem { sender: "P".into(), envelopes: vec![Envelope::to(vec!["B".into()], vec![1])],
+        nullifiers: three.clone(), release: None }).await.unwrap();
+    Orderer::order(&pc, OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
+        release: Some(0) }).await.unwrap();
+    let first = a.message().await.unwrap().unwrap();
+    assert!(first.envelopes.is_empty(), "the envelope was addressed to B");
+    assert_eq!(nullifiers_from_wire(&first.nullifiers).unwrap(), three);
+    assert_eq!(first.release, None);
+    let second = a.message().await.unwrap().unwrap();
+    assert_eq!(second.release, Some(0));
+}

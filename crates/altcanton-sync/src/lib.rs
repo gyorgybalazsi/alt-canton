@@ -11,6 +11,7 @@ use tokio_stream::{Stream, StreamExt};
 
 pub mod config;
 pub mod mediator;
+pub mod order_locks;
 pub mod relay;
 pub mod sequencer;
 pub mod service;

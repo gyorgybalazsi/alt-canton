@@ -58,7 +58,7 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let domain = DomainId::new(domain)?;
-    let handle = SequencerHandle::spawn_on(domain.clone(), 1024);
+    let handle = SequencerHandle::spawn_on(domain.clone(), mediator, 1024);
     // Piece 3: the domain starts empty. alice-node and its hosting arrive as topology
     // transactions, signed with a key this process makes for itself.
     let signer = Arc::new(Keypair::new());

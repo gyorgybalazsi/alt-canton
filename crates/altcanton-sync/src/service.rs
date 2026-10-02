@@ -10,6 +10,9 @@ use altcanton_proto::{
 use tokio_stream::{wrappers::ReceiverStream, Stream, StreamExt};
 use tonic::{Request, Response, Status};
 
+use altcanton_chain::{status_of_refusal, OrderItem};
+use altcanton_proto::order::nullifiers_from_wire;
+
 use crate::sequencer::SequencerHandle;
 
 pub struct SequencerService {
@@ -31,11 +34,17 @@ impl Sequencer for SequencerService {
         request: Request<SubmitRequest>,
     ) -> Result<Response<SubmitResponse>, Status> {
         let req = request.into_inner();
+        let nullifiers = nullifiers_from_wire(&req.nullifiers)
+            .map_err(|e| Status::invalid_argument(format!("nullifiers: {e}")))?;
+        let item = OrderItem { sender: req.sender, envelopes: req.envelopes, nullifiers,
+            release: req.release };
+        // Piece 4: a refusal travels as the status `altcanton_chain` reads back into
+        // the same `OrderError`, so a gRPC submitter sees what an in-process one does.
         let sequence = self
             .handle
-            .submit(req.sender, req.envelopes)
+            .order(item)
             .await
-            .map_err(|e| Status::unavailable(e.to_string()))?;
+            .map_err(|e| status_of_refusal(&e).unwrap_or_else(|| Status::unavailable(e.to_string())))?;
         Ok(Response::new(SubmitResponse { sequence }))
     }
 

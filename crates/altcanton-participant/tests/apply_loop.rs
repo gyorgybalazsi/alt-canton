@@ -61,7 +61,7 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = SequencerHandle::spawn_on(domain, 1024);
+    let handle = SequencerHandle::spawn_on(domain, mediator.unwrap_or("mediator"), 1024);
     let parties = Topology::parse("alice=p1").unwrap();
     if let Some(name) = mediator {
         // Subscribe, then spawn. Delivery is live-only, so a mediator that
@@ -426,6 +426,52 @@ async fn a_second_command_targets_what_the_first_created() {
         "the second request is submitted after the first one settled");
 }
 
+/// Piece 4 through the real route. Another request in flight holds the
+/// counter's nullifier, so the ordering authority refuses this node's consume of
+/// the same contract, and the client reads `ABORTED` naming §7.2's `conflict`.
+///
+/// **The test orders the rival item itself**, through the in-process handle, so
+/// nothing settles it first. It declares `nullifier(default, id, 0)`, which is
+/// what the submitter must compute from its store: a submitter declaring nothing,
+/// or another value, has its request ordered and applied, and this test fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict() {
+    let (addr, handle) = start_sequencer_inner(true).await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+
+    let resp = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None,
+            act_as: vec!["alice".into()],
+            seed: vec![1u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    let id = active_contract_id(&reader, "counter", "Counter").await;
+
+    let held = altcanton_validation::nullifier(&dom(), &altcanton_model::ContractId(id.clone()), 0);
+    handle.order(altcanton_chain::OrderItem { sender: "rival".into(), envelopes: vec![],
+        nullifiers: vec![held], release: None }).await.unwrap();
+
+    let err = client
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            domain: None,
+            act_as: vec!["alice".into()],
+            seed: vec![2u8; 32],
+            commands: vec![exercise_increment(&id)],
+        })
+        .await
+        .expect_err("the rival holds the contract, so nothing is ordered");
+    assert_eq!(err.code(), tonic::Code::Aborted, "{}", err.message());
+    assert!(err.message().starts_with("conflict"), "{}", err.message());
+}
+
 /// `Increment` is consuming, so the second command targets an archived contract.
 /// The interpreter does not check activeness, so it interprets cleanly and Layer 1
 /// rejects it at apply time — the behaviour §7's last paragraph describes and the
@@ -747,9 +793,10 @@ struct NeverFinal {
 }
 
 impl altcanton_chain::Orderer for NeverFinal {
-    fn submit(&self, _sender: String, envelopes: Vec<Envelope>)
+    fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
+        let envelopes = item.envelopes;
         let handed = self.handed.clone();
         async move {
             let _ = handed.send(envelopes);

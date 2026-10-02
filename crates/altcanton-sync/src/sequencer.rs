@@ -15,7 +15,9 @@
 //! non-blocking writer, and now carries the corrected premise too.
 
 use altcanton_model::DomainId;
-use altcanton_chain::{OrderError, Orderer};
+use altcanton_chain::{OrderError, OrderItem, Orderer};
+use altcanton_proto::order::nullifiers_to_wire;
+use crate::order_locks::{OrderLocks, DEFAULT_LOCK_TTL};
 use altcanton_proto::{Envelope, SequencedMessage};
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
@@ -30,9 +32,8 @@ pub const SYNCHRONIZER: &str = "synchronizer";
 
 enum Command {
     Submit {
-        sender: String,
-        envelopes: Vec<Envelope>,
-        reply: oneshot::Sender<u64>,
+        item: OrderItem,
+        reply: oneshot::Sender<Result<u64, OrderError>>,
     },
     Subscribe {
         subscriber: String,
@@ -58,12 +59,23 @@ impl SequencerHandle {
     /// delivery channel — the mechanism for slow-subscriber isolation (§7): a
     /// subscriber whose channel fills is dropped rather than stalling ordering.
     pub fn spawn(sub_capacity: usize) -> SequencerHandle {
-        SequencerHandle::spawn_on(DomainId::default_domain(), sub_capacity)
+        SequencerHandle::spawn_on(DomainId::default_domain(), "mediator", sub_capacity)
     }
 
     /// [`SequencerHandle::spawn`] for a named domain (piece 2a). **Every message it delivers
     /// carries `domain`**, and a participant that subscribed for another domain stops on it.
-    pub fn spawn_on(domain: DomainId, sub_capacity: usize) -> SequencerHandle {
+    ///
+    /// **It takes the mediator's name** (piece 4), because only that sender may release
+    /// locks. A sequencer naming another one refuses every verdict that releases, and its
+    /// mediator stops on the first.
+    pub fn spawn_on(domain: DomainId, mediator: &str, sub_capacity: usize) -> SequencerHandle {
+        SequencerHandle::spawn_with(domain, sub_capacity, OrderLocks::new(mediator, DEFAULT_LOCK_TTL))
+    }
+
+    /// [`SequencerHandle::spawn_on`] with piece 4's lock set: the mediator that alone
+    /// may release, and N9's `D`. `spawn` names the mediator `mediator`, the default
+    /// `--mediator`, and both it and `spawn_on` use the default `D`.
+    pub fn spawn_with(domain: DomainId, sub_capacity: usize, locks: OrderLocks) -> SequencerHandle {
         let (cmds, rx) = mpsc::channel(1024);
         // A spawned task does not inherit the current span, so the actor gets its
         // own. The Layer 3 demo runs this and both participants in one process, and
@@ -80,7 +92,7 @@ impl SequencerHandle {
         // life. No caller is inside a span today, but `spawn` is public and 3d adds
         // a mediator.
         tokio::spawn(
-            run(rx, domain).instrument(tracing::error_span!(parent: None, "sequencer")),
+            run(rx, domain, locks).instrument(tracing::error_span!(parent: None, "sequencer")),
         );
         SequencerHandle { cmds, sub_capacity }
     }
@@ -94,12 +106,18 @@ impl SequencerHandle {
     /// that cause cannot fail a submit. A caller ordering through `Orderer` decides
     /// what a failed order means; the mediator stops on one.
     pub async fn submit(&self, sender: String, envelopes: Vec<Envelope>) -> Result<u64, OrderError> {
+        self.order(OrderItem::new(sender, envelopes)).await
+    }
+
+    /// Order one item. Piece 4: **a refused item takes no sequence**, and the error
+    /// names why (`Conflict`, `DuplicateNullifier`, `NotTheMediator`, `StaleRelease`).
+    pub async fn order(&self, item: OrderItem) -> Result<u64, OrderError> {
         let (reply, resp) = oneshot::channel();
         self.cmds
-            .send(Command::Submit { sender, envelopes, reply })
+            .send(Command::Submit { item, reply })
             .await
             .map_err(|_| OrderError::SequencerStopped)?;
-        resp.await.map_err(|_| OrderError::SequencerStopped)
+        resp.await.map_err(|_| OrderError::SequencerStopped)?
     }
 
     /// Register a subscriber and return its delivery channel. Returns only
@@ -118,13 +136,9 @@ impl SequencerHandle {
 }
 
 impl Orderer for SequencerHandle {
-    fn submit(
-        &self,
-        sender: String,
-        envelopes: Vec<Envelope>,
-    ) -> impl Future<Output = Result<u64, OrderError>> + Send {
+    fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         // The inherent method, which path resolution finds before this one.
-        SequencerHandle::submit(self, sender, envelopes)
+        SequencerHandle::order(self, item)
     }
 }
 
@@ -139,7 +153,7 @@ fn addressed_to(envelopes: &[Envelope], subscriber: &str) -> Vec<Envelope> {
         .collect()
 }
 
-async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId) {
+async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: OrderLocks) {
     let mut next: u64 = 0;
     let mut subs: Vec<Subscriber> = Vec::new();
     while let Some(cmd) = rx.recv().await {
@@ -150,7 +164,17 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId) {
                 subs.push(Subscriber { id: subscriber, tx });
                 let _ = ack.send(());
             }
-            Command::Submit { sender, envelopes, reply } => {
+            Command::Submit { item, reply } => {
+                // Piece 4: the lock set judges the item before it takes a sequence,
+                // so a refusal leaves `next` where it was (N4).
+                if let Err(e) = locks.admit(next, &item) {
+                    tracing::info!(node = SYNCHRONIZER, sender = %item.sender, error = %e,
+                        "refused an order");
+                    let _ = reply.send(Err(e));
+                    continue;
+                }
+                let OrderItem { sender, envelopes, nullifiers, release } = item;
+                let nullifiers = nullifiers_to_wire(&nullifiers);
                 let sequence = next;
                 next += 1;
                 tracing::info!(
@@ -185,8 +209,8 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId) {
                         sender: sender.clone(),
                         envelopes: addressed_to(&envelopes, &s.id),
                         domain: domain.as_str().to_string(),
-                        nullifiers: Vec::new(),
-                        release: None,
+                        nullifiers: nullifiers.clone(),
+                        release,
                     };
                     match s.tx.try_send(msg) {
                         Ok(()) => true,
@@ -223,7 +247,7 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId) {
                         }
                     }
                 });
-                let _ = reply.send(sequence);
+                let _ = reply.send(Ok(sequence));
             }
         }
     }
