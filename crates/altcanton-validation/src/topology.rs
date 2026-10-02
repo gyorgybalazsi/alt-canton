@@ -203,7 +203,16 @@ mod tests {
     fn pubkey() -> [u8; 32] { key().verifying_key().to_bytes() }
     /// A member's or a party's own key, distinct per seed.
     fn own(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
-    fn p(s: &str) -> PartyId { PartyId(s.into()) }
+    /// A party as the fold names it, `name::fingerprint` (K12), under the key
+    /// that creates it: alice and carol are local to p1 (seed 11), bob is
+    /// external under seed 21. Any other name stays plain.
+    fn p(s: &str) -> PartyId {
+        match s {
+            "alice" | "carol" => PartyId::with_fingerprint(s, &own(11).verifying_key().to_bytes()),
+            "bob" => PartyId::with_fingerprint(s, &own(21).verifying_key().to_bytes()),
+            other => PartyId(other.into()),
+        }
+    }
 
     fn member(serial: u32, id: &str, k: &SigningKey) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial,
@@ -350,9 +359,9 @@ mod tests {
     fn a_hosting_without_its_participants_consent_is_refused() {
         let d = domain("a");
         let mut t = ledger(&d);
-        assert_eq!(fold(&mut t, &d, 2, &signed(&d, hosting(Op::Replace, 1, "bob", "p1"), &[])),
+        assert_eq!(fold(&mut t, &d, 2, &signed(&d, hosting(Op::Replace, 1, "carol", "p1"), &[])),
             Err(TopologyCheckError::MissingConsent { key: own(11).verifying_key().to_bytes() }));
-        fold(&mut t, &d, 2, &signed(&d, hosting(Op::Replace, 1, "bob", "p1"), &[&own(11)])).unwrap();
+        fold(&mut t, &d, 2, &signed(&d, hosting(Op::Replace, 1, "carol", "p1"), &[&own(11)])).unwrap();
     }
 
     /// K8: a co-signature the mapping does not ask for is refused, and so is a
@@ -361,7 +370,7 @@ mod tests {
     fn a_co_signature_nobody_asked_for_is_refused() {
         let d = domain("a");
         let mut t = ledger(&d);
-        let tx = hosting(Op::Replace, 1, "bob", "p1");
+        let tx = hosting(Op::Replace, 1, "carol", "p1");
         assert_eq!(fold(&mut t, &d, 2, &signed(&d, tx.clone(), &[&own(11), &own(12)])),
             Err(TopologyCheckError::UnexpectedSignature { key: own(12).verifying_key().to_bytes() }));
         assert_eq!(fold(&mut t, &d, 2, &signed(&d, tx, &[&own(11), &own(11)])),
@@ -373,7 +382,7 @@ mod tests {
     fn a_forged_co_signature_is_refused() {
         let d = domain("a");
         let mut t = ledger(&d);
-        let tx = hosting(Op::Replace, 1, "bob", "p1");
+        let tx = hosting(Op::Replace, 1, "carol", "p1");
         let k11 = own(11).verifying_key().to_bytes();
         let s = SignedTopologyTransaction { co_signatures: vec![(k11, co_sign(&own(12), &d, &tx).1)],
             ..sign(&key(), &d, tx) };

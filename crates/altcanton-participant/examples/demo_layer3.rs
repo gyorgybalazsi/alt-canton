@@ -53,7 +53,7 @@ use altcanton_chain::relay::MemberView;
 use altcanton_chain::{solana, Delivery, Orderer};
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_model::topology::{Mapping, Op};
-use altcanton_model::{ContractId, DomainId, Topology};
+use altcanton_model::{ContractId, DomainId, PartyId, Topology};
 use altcanton_participant::client;
 use altcanton_participant::run;
 use altcanton_participant::submission::SubmissionService;
@@ -202,12 +202,17 @@ async fn active_contract_id(
 /// submission service and the real Layer 2 interpreter, so the party sets, the
 /// consuming flag and the content-addressed ids are all the contracts' own
 /// work rather than this file's.
-async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore) -> Result<Scenario, BoxError> {
+///
+/// `alice` and `bob` are the full party ids, `name::fingerprint` (K12), which order_topology
+/// derived from each host's member key.
+async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore, alice: &str, bob: &str)
+    -> Result<Scenario, BoxError>
+{
     // Every part of the command comes from one `Shared` value, in one call. A client
     // never holds a code ref and an argument set separately, so it cannot pair one
     // template's ref with another's values.
     let create_shared = create_args(
-        &Shared { owner: "alice".into(), watcher: "bob".into(), amount: 100 },
+        &Shared { owner: alice.into(), watcher: bob.into(), amount: 100 },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
@@ -215,7 +220,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             })),
         },
     );
-    let resp = submit(client, "alice", 0, vec![create_shared]).await?;
+    let resp = submit(client, alice, 0, vec![create_shared]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "create Shared: {}", resp.reason);
     println!(
         "seq {}: create a Shared contract — alice signs it and bob watches, so both store it. \
@@ -225,7 +230,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let shared = active_contract_id(store, Shared::MODULE, Shared::NAME).await?;
 
     let create_private = create_args(
-        &Private { owner: "alice".into(), amount: 7 },
+        &Private { owner: alice.into(), amount: 7 },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
@@ -233,7 +238,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             })),
         },
     );
-    let resp = submit(client, "alice", 1, vec![create_private]).await?;
+    let resp = submit(client, alice, 1, vec![create_private]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "create Private: {}", resp.reason);
     println!(
         "seq {}: create a Private contract — alice alone, so bob never sees it. \
@@ -245,7 +250,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // `exercise_args` supplies the choice's **template** beside its name, so the host
     // can reject a command aimed at another package's contract. That is issue #40.
     let reveal = exercise_args(
-        &Reveal { to: "bob".into() },
+        &Reveal { to: bob.into() },
         |module, name, choice, leaves| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target: private.clone(),
@@ -255,7 +260,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             })),
         },
     );
-    let resp = submit(client, "alice", 2, vec![reveal]).await?;
+    let resp = submit(client, alice, 2, vec![reveal]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "Reveal: {}", resp.reason);
     println!(
         "seq {}: exercise Reveal on the Private contract — it consumes that contract and \
@@ -283,8 +288,8 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // flight, so the other is never ordered at all.
     let mut beside = client.clone();
     let (one, other) = tokio::join!(
-        submit(client, "alice", 3, vec![archive(shared.clone())]),
-        submit(&mut beside, "alice", 5, vec![archive(shared.clone())]));
+        submit(client, alice, 3, vec![archive(shared.clone())]),
+        submit(&mut beside, alice, 5, vec![archive(shared.clone())]));
     let (resp, refused) = match (one, other) {
         (Ok(resp), Err(refused)) | (Err(refused), Ok(resp)) => (resp, refused),
         (one, other) => return Err(format!(
@@ -312,7 +317,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // check 4 refuses the view at confirmation time, and the mediator addresses
     // a reject verdict to the participants that received the view rather than
     // every holder rejecting it at apply time.
-    let resp = submit(client, "alice", 4, vec![archive(shared.clone())]).await?;
+    let resp = submit(client, alice, 4, vec![archive(shared.clone())]).await?;
     assert_eq!(resp.outcome, Outcome::Rejected as i32, "expected the replay to be rejected");
     println!(
         "seq {}: archive it again — the interpreter does not check activeness, so this \
@@ -776,7 +781,12 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 /// Order every member and hosting `map` holds through the admin call at `url`, then wait until
 /// every node in `nodes` has folded the last of them. The admin call returns once the mediator
 /// has folded a transaction; each participant folds on its own stream, in its own time.
-async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies]) -> Result<(), BoxError> {
+///
+/// **The map names each party plainly, and this derives its id** (K12): `name::fingerprint`, under
+/// the member key of the participant that first hosts it. The ids come back, keyed by name.
+async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies])
+    -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
+{
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
@@ -791,8 +801,11 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies]) ->
         .map(|id| (Mapping::Member { id: id.clone(), key: Some(keys[id].pubkey().to_bytes()) },
             keys[id].as_ref()))
         .collect();
+    let mut parties = std::collections::BTreeMap::new();
     for id in &members {
-        for party in map.parties_of(id, 0) {
+        for named in map.parties_of(id, 0) {
+            let party = PartyId::with_fingerprint(&named.0, &keys[id].pubkey().to_bytes());
+            parties.insert(named.0, party.clone());
             mappings.push((Mapping::Hosting { party, participant: id.clone() }, keys[id].as_ref()));
         }
     }
@@ -801,16 +814,14 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies]) ->
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
     }
     for node in nodes {
-        for id in &members {
-            for party in map.parties_of(id, 0) {
-                while node.hosts(&domain, &party, LATEST).is_none() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+        for party in parties.values() {
+            while node.hosts(&domain, party, LATEST).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
     }
     println!();
-    Ok(())
+    Ok(parties)
 }
 
 /// Wait until the participant has worked through the stream. A demo can poll;
@@ -1104,7 +1115,7 @@ where
         fetch_timeout,
         bob_topologies.clone()));
 
-    order_topology(&admin, &map, &[&alice_topologies, &bob_topologies]).await?;
+    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies]).await?;
 
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
@@ -1135,7 +1146,7 @@ where
     // service. Bob's submission service is up and serving his own store too,
     // symmetric with alice's, even though this scenario never drives it.
     let mut alice_submitter = SubmissionClient::connect(alice_submission_addr).await?;
-    let scenario = scenario(&mut alice_submitter, &alice_store).await?;
+    let scenario = scenario(&mut alice_submitter, &alice_store, &parties["alice"].0, &parties["bob"].0).await?;
 
     wait_for(&alice_store, "alice", scenario.last_seq).await?;
     wait_for(&bob_store, "bob", scenario.last_seq).await?;

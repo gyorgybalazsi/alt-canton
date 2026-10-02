@@ -217,6 +217,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
   so the seventeen constants in `hash.rs` are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
+- **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
+  `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
+  and genesis fixtures keep plain names. A fixture that folds a `Hosting` or a `PartyKey` needs
+  the full id, under the key that creates the party: the host's member key for a local party,
+  the party's own key for an external one. `cargo xtask topology` completes a plain name the same way.
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
   hash is what makes reading them safe.
@@ -300,7 +305,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, `canon` (the canonical byte convention every hash goes through) and `topology` (a domain's topology ledger: `Member`, `Hosting` and `PartyKey` transactions folded into a history that `hosts`, `parties_of`, `members` and `party_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through) and `topology` (a domain's topology ledger: `Member`, `Hosting` and `PartyKey` transactions folded into a history that `hosts`, `parties_of`, `members` and `party_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, and piece 5-2's check 0: the request signature and the sender hosting every submitter), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |

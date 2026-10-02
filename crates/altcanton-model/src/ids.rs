@@ -89,6 +89,37 @@ pub fn derive_node_seed(parent: &Seed, position: u32) -> Seed {
     Seed(out)
 }
 
+pub const FINGERPRINT_DS: &[u8] = b"altcanton-fingerprint-v1";
+
+/// A key's fingerprint (piece 5, K12): `SHA-256(DS ‖ key)`, hex-rendered, 64
+/// characters. A party id's second half is one.
+pub fn fingerprint(key: &[u8; 32]) -> String {
+    let mut h = Sha256::new();
+    h.update(FINGERPRINT_DS);
+    h.update(key);
+    hex(h.finalize().as_slice())
+}
+
+impl PartyId {
+    /// `name::fingerprint`, the shape of every party a topology hosts (K12).
+    pub fn with_fingerprint(name: &str, key: &[u8; 32]) -> PartyId {
+        PartyId(format!("{name}::{}", fingerprint(key)))
+    }
+
+    /// The name and the fingerprint, split on the last `::`. `None` unless the
+    /// name is non-empty and holds no `::`, and the fingerprint is 64 lowercase
+    /// hex characters, which is every shape [`fingerprint`] renders.
+    pub fn split(&self) -> Option<(&str, &str)> {
+        let (name, fp) = self.0.rsplit_once("::")?;
+        let hex_ok = fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        (!name.is_empty() && !name.contains("::") && hex_ok).then_some((name, fp))
+    }
+
+    /// The name alone, or the whole id when it is not `name::fingerprint`.
+    /// For narration and log lines; nothing authorizes by it.
+    pub fn name(&self) -> &str { self.split().map_or(self.0.as_str(), |(n, _)| n) }
+}
+
 fn put_lp(h: &mut Sha256, b: &[u8]) { h.update((b.len() as u32).to_be_bytes()); h.update(b); }
 
 fn put_parties(h: &mut Sha256, parties: &[PartyId]) {
@@ -111,6 +142,23 @@ mod tests {
     use crate::fm;
 
     fn canon(fm: FieldMap) -> Vec<u8> { canonical_bytes(&fm) }
+
+    /// K12: the id splits back into the name and the key's fingerprint, and
+    /// every malformed shape is refused.
+    #[test]
+    fn a_party_id_splits_into_its_name_and_its_keys_fingerprint() {
+        let p = PartyId::with_fingerprint("alice", &[1; 32]);
+        assert_eq!(p.split(), Some(("alice", fingerprint(&[1; 32]).as_str())));
+        assert_eq!(p.name(), "alice");
+        assert_ne!(fingerprint(&[1; 32]), fingerprint(&[2; 32]));
+        let fp = fingerprint(&[1; 32]);
+        for bad in ["alice".to_string(), format!("::{fp}"), format!("a::b::{fp}"),
+            format!("alice::{}", &fp[..63]), format!("alice::{}", fp.to_uppercase()),
+            format!("alice::{fp}0")]
+        {
+            assert_eq!(PartyId(bad.clone()).split(), None, "{bad}");
+        }
+    }
 
     #[test]
     fn ids_roundtrip_through_json() {

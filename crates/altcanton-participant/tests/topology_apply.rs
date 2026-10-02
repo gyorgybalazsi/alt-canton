@@ -22,7 +22,13 @@ use tokio_stream::wrappers::ReceiverStream;
 
 fn dom() -> DomainId { DomainId::default_domain() }
 
-fn alice() -> PartyId { PartyId("alice".into()) }
+/// p1's own key, fixed so a party id can name it.
+fn p1_key() -> Keypair { Keypair::new_from_array([21; 32]) }
+
+/// A local party created on p1, `name::fingerprint` (K12).
+fn party(name: &str) -> PartyId { PartyId::with_fingerprint(name, &p1_key().pubkey().to_bytes()) }
+
+fn alice() -> PartyId { party("alice") }
 
 async fn start_store() -> (ContainerAsync<Neo4jImage>, String) {
     let container = Neo4j::default().with_password("password").start().await.unwrap();
@@ -84,9 +90,9 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     let key = Keypair::new();
     let stranger = Keypair::new();
     // Piece 5: p1's own key consents to its admission and to every hosting on it.
-    let p1_key = Keypair::new();
+    let p1_key = p1_key();
     let p1 = || Mapping::Member { id: "p1".into(), key: Some(p1_key.pubkey().to_bytes()) };
-    let hosting = |party: &str| Mapping::Hosting { party: PartyId(party.into()), participant: "p1".into() };
+    let hosting = |name: &str| Mapping::Hosting { party: party(name), participant: "p1".into() };
 
     let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
     let feed = start_loop(&uri, key.pubkey().to_bytes(), topologies.clone()).await;
@@ -115,8 +121,8 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
 
     assert_eq!(topologies.hosts(&dom(), &alice(), 1), None, "ordered at 1, so not yet at 1");
     assert_eq!(topologies.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
-    assert_eq!(topologies.hosts(&dom(), &PartyId("bob".into()), LATEST), None, "another key signed it");
-    assert_eq!(topologies.hosts(&dom(), &PartyId("carol".into()), LATEST), None, "it was not broadcast");
+    assert_eq!(topologies.hosts(&dom(), &party("bob"), LATEST), None, "another key signed it");
+    assert_eq!(topologies.hosts(&dom(), &party("carol"), LATEST), None, "it was not broadcast");
     assert!(topologies.read()[&dom()].members(LATEST).contains_key("p1"), "p1 hosts alice, so it stays");
 
     // Piece 3's chain half waits on this: every delivery moves it, topology or not, refused or

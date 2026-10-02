@@ -137,6 +137,12 @@ pub enum TopologyRejection {
     /// own `DuplicateKey` rule, which keeps the chain from attributing one
     /// member's order to another.
     DuplicateKey { member: String, holder: String },
+    /// A party hosted or keyed here whose id is not `name::fingerprint` (K12).
+    BadPartyId { party: PartyId },
+    /// A party id whose fingerprint does not name the key that creates it
+    /// (K12): a local party's first hosting under another member's key, or an
+    /// external party's first key under another key.
+    FingerprintMismatch { party: PartyId },
 }
 
 impl fmt::Display for TopologyRejection {
@@ -161,6 +167,9 @@ impl fmt::Display for TopologyRejection {
                 write!(f, "party {} has been hosted here, and a key must precede its first hosting", party.0),
             DuplicateKey { member, holder } =>
                 write!(f, "member {member} names the key member {holder} already holds"),
+            BadPartyId { party } => write!(f, "party {} is not name::fingerprint", party.0),
+            FingerprintMismatch { party } =>
+                write!(f, "party {}'s fingerprint does not name the key that creates it", party.0),
         }
     }
 }
@@ -438,8 +447,17 @@ impl Topology {
             }
             Op::Replace => match &tx.mapping {
                 Mapping::Hosting { party, participant } => {
-                    if self.active_latest(&MappingKey::Member(participant.clone())).is_none() {
+                    let Some((_, fp)) = party.split() else { return Err(BadPartyId { party: party.clone() }) };
+                    let Some(member_key) = self.member_key_latest(participant) else {
                         return Err(UnknownMember { participant: participant.clone() });
+                    };
+                    // K12: a local party's first hosting creates it, under its
+                    // host's key. An external party was created by its first key.
+                    let first = !self.history.contains_key(&key);
+                    if first && self.party_key_latest(party).is_none()
+                        && member_key.is_none_or(|k| crate::fingerprint(&k) != fp)
+                    {
+                        return Err(FingerprintMismatch { party: party.clone() });
                     }
                     let earlier = self.history.get(&key).into_iter().flatten()
                         .find_map(|e| match &e.tx.mapping {
@@ -450,10 +468,16 @@ impl Topology {
                         return Err(HostChanged { party: party.clone(), host: host.clone() });
                     }
                 }
-                Mapping::PartyKey { party, .. } => {
+                Mapping::PartyKey { party, key: party_key } => {
+                    let Some((_, fp)) = party.split() else { return Err(BadPartyId { party: party.clone() }) };
                     let hosted = self.history.contains_key(&MappingKey::Hosting(party.clone()));
                     if hosted && self.party_key_latest(party).is_none() {
                         return Err(PartyKeyAfterHosting { party: party.clone() });
+                    }
+                    // K12: a party's first key, or one after its removal, is the
+                    // key its fingerprint names. A rotation keeps the id it had.
+                    if self.party_key_latest(party).is_none() && crate::fingerprint(party_key) != fp {
+                        return Err(FingerprintMismatch { party: party.clone() });
                     }
                 }
                 Mapping::Member { id, key: member_key } => {
@@ -585,7 +609,21 @@ mod tests {
         assert!(err.contains("=p1"), "{err}");
     }
 
-    fn p(s: &str) -> PartyId { PartyId(s.into()) }
+    /// A party as the fold tests name it, `name::fingerprint` (K12), under the
+    /// key that creates it: alice and dave are local, first hosted on p1 and p9;
+    /// bob and carol are external, keyed 9 and 3. The empty name stays empty,
+    /// for the empty-name tests.
+    fn p(s: &str) -> PartyId {
+        let creator = match s {
+            "" => return PartyId(String::new()),
+            "alice" => k("p1").unwrap(),
+            "dave" => k("p9").unwrap(),
+            "bob" => [9; 32],
+            "carol" => [3; 32],
+            other => panic!("no creator for {other}"),
+        };
+        PartyId::with_fingerprint(s, &creator)
+    }
 
     /// A member keyed by its name, so two members never share a key.
     fn k(id: &str) -> Option<[u8; 32]> {
@@ -670,8 +708,8 @@ mod tests {
             .with_member_keys(|id| [id.len() as u8 + id.as_bytes()[1]; 32]);
         assert_eq!(t.member_key("p1", 0), Some([b'1' + 2; 32]));
         assert_eq!(t.member_key("p2", 0), Some([b'2' + 2; 32]));
-        assert_eq!(t.hosts(&p("bob"), 0), Some("p2"));
-        assert_eq!(t.party_key(&p("bob"), 0), None);
+        assert_eq!(t.hosts(&PartyId("bob".into()), 0), Some("p2"));
+        assert_eq!(t.party_key(&PartyId("bob".into()), 0), None);
     }
 
     /// The serial boundary: exactly the last serial plus one, from 1. A replay
@@ -693,12 +731,12 @@ mod tests {
     #[test]
     fn a_rejected_transaction_changes_nothing() {
         let mut t = ledger();
-        let _ = t.fold(5, hosting(1, "bob", "p9")).unwrap_err();
-        assert_eq!(t.hosts(&p("bob"), 100), None);
+        let _ = t.fold(5, hosting(1, "dave", "p9")).unwrap_err();
+        assert_eq!(t.hosts(&p("dave"), 100), None);
         assert_eq!(t.head(), Some(4));
-        // Bob's key is untouched, so serial 1 is still the one expected.
+        // Dave's key is untouched, so serial 1 is still the one expected.
         t.fold(6, member(1, "p9", k("p9"))).unwrap();
-        t.fold(6, hosting(1, "bob", "p9")).unwrap();
+        t.fold(6, hosting(1, "dave", "p9")).unwrap();
     }
 
     #[test]
@@ -776,13 +814,15 @@ mod tests {
     }
 
     /// Genesis pairs hold from 0, and their participants are members, so a
-    /// later hosting on one of them folds.
+    /// later hosting on one of them folds. Carol is external: a keyless member
+    /// names no fingerprint, so no local party can be created on one (K12).
     #[test]
     fn from_pairs_admits_every_participant_it_names() {
         let mut t = topo();
-        assert_eq!(t.hosts(&p("alice"), 0), Some("participant-a"));
+        assert_eq!(t.hosts(&PartyId("alice".into()), 0), Some("participant-a"));
         assert_eq!(t.members(0).keys().cloned().collect::<Vec<_>>(),
             vec!["participant-a".to_string(), "participant-b".to_string()]);
+        t.fold(0, party_key(1, "carol", 3)).unwrap();
         t.fold(0, hosting(1, "carol", "participant-b")).unwrap();
         assert_eq!(t.hosts(&p("carol"), 1), Some("participant-b"));
     }
@@ -846,6 +886,41 @@ mod tests {
         assert_eq!(t.consent(&remove(member(1, "p1", k("p1")), 2)), Ok(Consent::default()));
         assert_eq!(t.consent(&member(1, "p2", None)),
             Err(TopologyRejection::MissingKey { member: "p2".into() }));
+    }
+
+    /// K12: a local party's first hosting must be under the key its id names,
+    /// an external party's first key must be that key, and an id that is not
+    /// `name::fingerprint` is refused for either. A rotation keeps the id.
+    #[test]
+    fn a_partys_fingerprint_names_the_key_that_creates_it() {
+        let mut t = ledger();
+        t.fold(5, member(1, "p9", k("p9"))).unwrap();
+        let host = |party: PartyId, participant: &str| TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Hosting { party, participant: participant.into() } };
+        let keyed = |party: PartyId, key: u8| TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::PartyKey { party, key: [key; 32] } };
+        // Dave's id names p9's key, so p1 cannot create him, and p9 can.
+        assert_eq!(t.fold(6, hosting(1, "dave", "p1")),
+            Err(TopologyRejection::FingerprintMismatch { party: p("dave") }));
+        t.fold(6, hosting(1, "dave", "p9")).unwrap();
+        // Bob's id names key 9, so key 8 cannot create him, and key 9 can.
+        assert_eq!(t.fold(7, party_key(1, "bob", 8)),
+            Err(TopologyRejection::FingerprintMismatch { party: p("bob") }));
+        t.fold(7, party_key(1, "bob", 9)).unwrap();
+        // An external party is hosted wherever its key agrees: no member names it.
+        t.fold(8, hosting(1, "bob", "p1")).unwrap();
+        // A rotation is not a creation, so the new key need not match.
+        t.fold(8, party_key(2, "bob", 8)).unwrap();
+        // A local party's id is fixed at creation: once its host rotates its
+        // key, the party is unhosted and hosted again under the id it had.
+        t.fold(9, member(2, "p9", Some([99; 32]))).unwrap();
+        t.fold(9, remove(hosting(1, "dave", "p9"), 2)).unwrap();
+        t.fold(9, hosting(3, "dave", "p9")).unwrap();
+        // Plain names are refused on both mappings.
+        for bad in [PartyId("erin".into()), PartyId(format!("a::b::{}", crate::fingerprint(&k("p1").unwrap())))] {
+            assert_eq!(t.fold(10, host(bad.clone(), "p1")), Err(TopologyRejection::BadPartyId { party: bad.clone() }));
+            assert_eq!(t.fold(10, keyed(bad.clone(), 9)), Err(TopologyRejection::BadPartyId { party: bad }));
+        }
     }
 
     /// K7: hosting needs its participant, and an external party too; either
