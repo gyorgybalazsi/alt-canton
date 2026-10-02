@@ -1,6 +1,6 @@
 //! Piece 3's admin call (T6), over a real gRPC service: it fills the serial, refuses what the
 //! fold would refuse before ordering anything, and answers once the mediator has folded its
-//! transaction.
+//! transaction. Piece 5 adds consent: each member co-signs its admission and every hosting on it.
 
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
 use altcanton_model::{DomainId, PartyId, Topology};
@@ -29,7 +29,7 @@ struct Domain {
 async fn start() -> Domain {
     let handle = SequencerHandle::spawn(1024);
     let signer = Arc::new(Keypair::new());
-    let state = SharedTopology::new(Topology::genesis(false));
+    let state = SharedTopology::new(Topology::genesis());
     let cfg = MediatorConfig {
         mediator: "mediator".into(),
         parties: state.clone(),
@@ -48,7 +48,14 @@ async fn start() -> Domain {
     Domain { url: format!("http://{addr}"), handle, state, signer }
 }
 
-fn member(id: &str) -> Mapping { Mapping::Member { id: id.into(), key: None } }
+/// A participant's own key, the same for the same id.
+fn own(id: &str) -> Keypair {
+    let mut seed = [7u8; 32];
+    seed[..id.len()].copy_from_slice(id.as_bytes());
+    Keypair::new_from_array(seed)
+}
+
+fn member(id: &str) -> Mapping { Mapping::Member { id: id.into(), key: Some(own(id).pubkey().to_bytes()) } }
 
 fn hosting(party: &str, participant: &str) -> Mapping {
     Mapping::Hosting { party: PartyId(party.into()), participant: participant.into() }
@@ -63,8 +70,8 @@ fn status(e: Box<dyn std::error::Error + Send + Sync>) -> tonic::Status {
 #[tokio::test]
 async fn the_admin_call_orders_and_answers_once_folded() {
     let d = start().await;
-    assert_eq!(order_remote(&d.url, Op::Replace, &member("p1")).await.unwrap(), (0, 1));
-    let (seq, serial) = order_remote(&d.url, Op::Replace, &hosting("alice", "p1")).await.unwrap();
+    assert_eq!(order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap(), (0, 1));
+    let (seq, serial) = order_remote(&d.url, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
     assert_eq!((seq, serial), (1, 1), "each mapping has a serial of its own");
     let state = d.state.read();
     assert_eq!(state.topology.hosts(&PartyId("alice".into()), seq), None);
@@ -72,24 +79,49 @@ async fn the_admin_call_orders_and_answers_once_folded() {
 }
 
 /// **A dry run refuses before ordering**, so an operator's mistake costs no sequence and the
-/// answer names the rule. Three rules, one per call; the sequence after all three is still 1.
+/// answer names the rule. Four rules, one per call, consent among them; the sequence after all
+/// four is still 2.
 #[tokio::test]
 async fn the_admin_call_refuses_what_the_fold_would_refuse_without_ordering_it() {
     let d = start().await;
-    order_remote(&d.url, Op::Replace, &member("p1")).await.unwrap();
-    order_remote(&d.url, Op::Replace, &hosting("alice", "p1")).await.unwrap();
+    order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
 
-    let e = status(order_remote(&d.url, Op::Replace, &hosting("bob", "p9")).await.unwrap_err());
+    let e = status(order_remote(&d.url, Op::Replace, &hosting("bob", "p9"), &[&own("p9")]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("p9"), "{e}");
-    let e = status(order_remote(&d.url, Op::Remove, &member("p1")).await.unwrap_err());
+    let e = status(order_remote(&d.url, Op::Remove, &member("p1"), &[]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("alice"), "{e}");
-    order_remote(&d.url, Op::Replace, &member("p2")).await.unwrap();
-    let e = status(order_remote(&d.url, Op::Replace, &hosting("alice", "p2")).await.unwrap_err());
+    let e = status(order_remote(&d.url, Op::Replace, &hosting("bob", "p1"), &[]).await.unwrap_err());
+    assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
+    assert!(e.message().contains("did not co-sign"), "{e}");
+    order_remote(&d.url, Op::Replace, &member("p2"), &[&own("p2")]).await.unwrap();
+    let e = status(order_remote(&d.url, Op::Replace, &hosting("alice", "p2"), &[&own("p2")]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
 
-    assert_eq!(d.state.read().seen, Some(2), "three refusals ordered nothing");
+    assert_eq!(d.state.read().seen, Some(2), "four refusals ordered nothing");
+}
+
+/// **A co-signer signs the serial**, so an order whose serial is not the next one is refused
+/// before anything is ordered, rather than ordered and refused by the fold.
+#[tokio::test]
+async fn an_order_with_a_stale_serial_is_refused() {
+    use altcanton_proto::topology::{co_signatures_to_wire, member_to_wire, op_to_wire};
+    use altcanton_proto::topology_proto::{order_topology_request, topology_admin_client::TopologyAdminClient,
+        OrderTopologyRequest};
+    let d = start().await;
+    let mut client = TopologyAdminClient::connect(d.url.clone()).await.unwrap();
+    let tx = TopologyTransaction { op: Op::Replace, serial: 2, mapping: member("p1") };
+    let hash = signing_hash(&DomainId::default_domain(), &tx);
+    let co = [(own("p1").pubkey().to_bytes(), own("p1").sign_message(&hash.0).into())];
+    let key = Some(own("p1").pubkey().to_bytes());
+    let e = client.order(OrderTopologyRequest { op: op_to_wire(Op::Replace),
+        mapping: Some(order_topology_request::Mapping::Member(member_to_wire("p1", &key))),
+        co_signatures: co_signatures_to_wire(&co), serial: 2 }).await.unwrap_err();
+    assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
+    assert!(e.message().contains("next one on this mapping is 1"), "{e}");
+    assert_eq!(d.state.read().seen, None, "nothing was ordered");
 }
 
 /// **The mediator folds only what the topology key signed, and only from a broadcast** (T11).
@@ -98,11 +130,13 @@ async fn the_admin_call_refuses_what_the_fold_would_refuse_without_ordering_it()
 #[tokio::test]
 async fn the_mediator_folds_nothing_another_key_signed_or_that_was_addressed() {
     let d = start().await;
-    order_remote(&d.url, Op::Replace, &member("p1")).await.unwrap();
+    order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
     let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: hosting("alice", "p1") };
+    let hash = signing_hash(&DomainId::default_domain(), &tx);
+    // p1's consent is present and right either way, so only the topology signature differs.
     let sign = |key: &Keypair| encode_topology_transaction_bytes(&SignedTopologyTransaction {
-        signature: key.sign_message(&signing_hash(&DomainId::default_domain(), &tx).0).into(),
-        tx: tx.clone() });
+        signature: key.sign_message(&hash.0).into(), tx: tx.clone(),
+        co_signatures: vec![(own("p1").pubkey().to_bytes(), own("p1").sign_message(&hash.0).into())] });
     // Otherwise valid: the right serial, a member that exists. Only the signer is wrong.
     d.handle.submit("p1".into(), vec![Envelope::broadcast(sign(&Keypair::new()))]).await.unwrap();
     // The topology key's own signature, addressed to the mediator alone.
@@ -126,6 +160,11 @@ async fn the_admin_client_orders_through_the_synchronizer_binary() {
     std::fs::create_dir_all(&dir).unwrap();
     let keypair = dir.join("topology.json");
     solana_keypair::write_keypair_file(&Keypair::new(), &keypair).unwrap();
+    // Piece 5: p1's own key, which signs its consent to its admission and to alice's hosting.
+    let p1_file = dir.join("p1.json");
+    solana_keypair::write_keypair_file(&own("p1"), &p1_file).unwrap();
+    let p1_file = p1_file.to_str().unwrap();
+    let p1_key = own("p1").pubkey().to_string();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut sync = std::process::Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap()])
@@ -136,21 +175,25 @@ async fn the_admin_client_orders_through_the_synchronizer_binary() {
         .arg(&url).args(args).output().unwrap();
 
     // The synchronizer may still be binding; the first call is retried until it answers.
-    let mut first = client(&["add", "member", "p1"]);
+    let admit = ["add", "member", "p1", &p1_key, "--sign", p1_file];
+    let mut first = client(&admit);
     for _ in 0..100 {
         if first.status.success() { break; }
         std::thread::sleep(std::time::Duration::from_millis(100));
-        first = client(&["add", "member", "p1"]);
+        first = client(&admit);
     }
-    let refused = client(&["add", "hosting", "alice", "p9"]);
-    let hosted = client(&["add", "hosting", "alice", "p1"]);
+    let refused = client(&["add", "hosting", "alice", "p9", "--sign", p1_file]);
+    let unsigned = client(&["add", "hosting", "alice", "p1"]);
+    let hosted = client(&["add", "hosting", "alice", "p1", "--sign", p1_file]);
     sync.kill().unwrap();
     let _ = sync.wait();
 
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-    assert_eq!(String::from_utf8_lossy(&first.stdout), "replace member p1: sequence 0, serial 1\n");
+    assert_eq!(String::from_utf8_lossy(&first.stdout), "replace member p1 (keyed): sequence 0, serial 1\n");
     assert!(!refused.status.success(), "p9 is no member");
     assert!(String::from_utf8_lossy(&refused.stderr).contains("p9"),
         "{}", String::from_utf8_lossy(&refused.stderr));
+    assert!(String::from_utf8_lossy(&unsigned.stderr).contains("did not co-sign"),
+        "{}", String::from_utf8_lossy(&unsigned.stderr));
     assert_eq!(String::from_utf8_lossy(&hosted.stdout), "replace alice on p1: sequence 1, serial 1\n");
 }

@@ -1,8 +1,11 @@
-//! Piece 3's topology transaction on the wire.
+//! Piece 3's topology transaction on the wire, with piece 5's co-signatures and
+//! party keys.
 //!
 //! **Every fixture value differs from its default**, per this repository's
 //! measurement discipline: an op of 0, a serial of 0, an absent key or an empty
-//! name would hide a dropped field.
+//! name would hide a dropped field. **Every fixture carries two co-signatures
+//! with distinct values**, because `co_signatures` is repeated and a dropped one
+//! decodes empty.
 
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
 use altcanton_model::PartyId;
@@ -23,6 +26,7 @@ fn member() -> SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Remove, serial: 7,
             mapping: Mapping::Member { id: "participant-a".into(), key: Some([3; 32]) } },
         signature: [9; 64],
+        co_signatures: vec![([11; 32], [12; 64]), ([13; 32], [14; 64])],
     }
 }
 
@@ -31,6 +35,16 @@ fn hosting() -> SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 4,
             mapping: Mapping::Hosting { party: PartyId("alice".into()), participant: "p1".into() } },
         signature: [5; 64],
+        co_signatures: vec![([15; 32], [16; 64]), ([17; 32], [18; 64])],
+    }
+}
+
+fn party_key() -> SignedTopologyTransaction {
+    SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 3,
+            mapping: Mapping::PartyKey { party: PartyId("bob".into()), key: [19; 32] } },
+        signature: [20; 64],
+        co_signatures: vec![([21; 32], [22; 64]), ([23; 32], [24; 64])],
     }
 }
 
@@ -40,8 +54,9 @@ fn every_mapping_and_op_round_trips() {
         tx: TopologyTransaction { op: Op::Replace, serial: 2,
             mapping: Mapping::Member { id: "p2".into(), key: None } },
         signature: [1; 64],
+        co_signatures: vec![([25; 32], [26; 64]), ([27; 32], [28; 64])],
     };
-    for s in [member(), hosting(), keyless] {
+    for s in [member(), hosting(), party_key(), keyless] {
         assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
     }
 }
@@ -74,6 +89,28 @@ fn a_short_key_or_signature_is_refused() {
         Err(CodecError::BadLength { field: "TopologyTransaction.signature", len: 0 }));
 }
 
+/// Every fixed-width field piece 5 adds is checked on decode.
+#[test]
+fn a_short_party_key_or_co_signature_is_refused() {
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&party_key()).as_slice()).unwrap();
+    if let Some(topo::topology_transaction::Mapping::PartyKey(k)) = wire.mapping.as_mut() {
+        k.key = vec![19; 33];
+    }
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::BadLength { field: "PartyKey.key", len: 33 }));
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
+    wire.co_signatures[1].key.pop();
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::BadLength { field: "CoSignature.key", len: 31 }));
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
+    wire.co_signatures[0].signature.clear();
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::BadLength { field: "CoSignature.signature", len: 0 }));
+}
+
 #[test]
 fn a_missing_mapping_is_refused() {
     let mut wire = topo::TopologyTransaction::decode(
@@ -98,7 +135,7 @@ fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
     for other in [&view, &verdict, &notice] {
         assert!(decode_topology_transaction_bytes(other).is_err());
     }
-    for t in [member(), hosting()] {
+    for t in [member(), hosting(), party_key()] {
         let b = encode_topology_transaction_bytes(&t);
         assert!(decode_view_envelope_bytes(&b).is_err());
         assert!(decode_verdict_bytes(&b).is_err());

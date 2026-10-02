@@ -117,7 +117,7 @@ impl Net {
         let id = id.to_string();
         tokio::spawn(async move {
             // Hosts nothing: every delivery here is a bare broadcast.
-            let topologies = Topologies::from_genesis([(dom(), altcanton_model::Topology::genesis(true))]);
+            let topologies = Topologies::from_genesis([(dom(), altcanton_model::Topology::genesis())]);
             match run::apply_stream(vec![(dom(), stream)],
                 store, id, run::default_route("mediator".to_string(), orderer), vec![],
                 outcomes, Duration::from_secs(30), topologies).await

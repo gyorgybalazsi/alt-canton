@@ -63,7 +63,7 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
     // transactions, signed with a key this process makes for itself.
     let signer = Arc::new(Keypair::new());
     let key = signer.pubkey().to_bytes();
-    let state = SharedTopology::new(Topology::genesis(false));
+    let state = SharedTopology::new(Topology::genesis());
     // Subscribe, then spawn: delivery is live-only.
     let cfg = MediatorConfig {
         mediator: mediator.to_string(),
@@ -185,7 +185,7 @@ async fn main() -> Result<(), BoxError> {
         streams.push((domain.clone(), stream));
         routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone(),
             topology_key: Some(key) });
-        genesis.push((domain.clone(), Topology::genesis(false)));
+        genesis.push((domain.clone(), Topology::genesis()));
         submit_routes.insert(domain, SubmitRoute {
             orderer: c, mediator: mediator.to_string() });
     }
@@ -205,13 +205,16 @@ async fn main() -> Result<(), BoxError> {
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
     println!("Each domain starts with no members. Order {NODE} as a member of both, then alice");
-    println!("on {NODE}: four topology transactions, each signed with its domain's topology key.");
+    println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
+    println!("and co-signed by {NODE}'s own key, its consent to each.");
     let alice = PartyId("alice".to_string());
+    // Piece 5: one key per participant process, registered on every domain (K2).
+    let node_key = Keypair::new();
     for (name, addr, _, _) in &domains {
-        let member = Mapping::Member { id: NODE.to_string(), key: None };
+        let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
         let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
         for mapping in [member, hosting] {
-            let (seq, serial) = order_remote(addr, Op::Replace, &mapping).await?;
+            let (seq, serial) = order_remote(addr, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {name}: {} at sequence {seq}, serial {serial}", describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.

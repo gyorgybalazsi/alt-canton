@@ -32,11 +32,13 @@ async fn start_store() -> (ContainerAsync<Neo4jImage>, String) {
     (container, uri)
 }
 
-/// One topology transaction, signed for the default domain by `key`.
-fn signed(key: &Keypair, op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
+/// One topology transaction, signed for the default domain by `key` and co-signed by `co`.
+fn signed(key: &Keypair, co: &[&Keypair], op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
     let tx = TopologyTransaction { op, serial, mapping };
-    let signature = key.sign_message(&signing_hash(&dom(), &tx).0).into();
-    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature })
+    let hash = signing_hash(&dom(), &tx);
+    let signature = key.sign_message(&hash.0).into();
+    let co_signatures = co.iter().map(|k| (k.pubkey().to_bytes(), k.sign_message(&hash.0).into())).collect();
+    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature, co_signatures })
 }
 
 fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status> {
@@ -81,17 +83,19 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     let (_container, uri) = start_store().await;
     let key = Keypair::new();
     let stranger = Keypair::new();
-    let p1 = || Mapping::Member { id: "p1".into(), key: None };
+    // Piece 5: p1's own key consents to its admission and to every hosting on it.
+    let p1_key = Keypair::new();
+    let p1 = || Mapping::Member { id: "p1".into(), key: Some(p1_key.pubkey().to_bytes()) };
     let hosting = |party: &str| Mapping::Hosting { party: PartyId(party.into()), participant: "p1".into() };
 
-    let topologies = Topologies::from_genesis([(dom(), Topology::genesis(false))]);
+    let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
     let feed = start_loop(&uri, key.pubkey().to_bytes(), topologies.clone()).await;
     for d in [
-        delivery(0, Envelope::broadcast(signed(&key, Op::Replace, 1, p1()))),
-        delivery(1, Envelope::broadcast(signed(&key, Op::Replace, 1, hosting("alice")))),
-        delivery(2, Envelope::broadcast(signed(&stranger, Op::Replace, 1, hosting("bob")))),
-        delivery(3, Envelope::to(vec!["p1".into()], signed(&key, Op::Replace, 1, hosting("carol")))),
-        delivery(4, Envelope::broadcast(signed(&key, Op::Remove, 2, p1()))),
+        delivery(0, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, p1()))),
+        delivery(1, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, hosting("alice")))),
+        delivery(2, Envelope::broadcast(signed(&stranger, &[&p1_key], Op::Replace, 1, hosting("bob")))),
+        delivery(3, Envelope::to(vec!["p1".into()], signed(&key, &[&p1_key], Op::Replace, 1, hosting("carol")))),
+        delivery(4, Envelope::broadcast(signed(&key, &[], Op::Remove, 2, p1()))),
     ] {
         feed.send(d).await.unwrap();
     }
@@ -126,7 +130,7 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
 
     // A second loop on the same store, from an empty genesis: everything it hosts it reads back.
     drop(feed);
-    let restarted = Topologies::from_genesis([(dom(), Topology::genesis(false))]);
+    let restarted = Topologies::from_genesis([(dom(), Topology::genesis())]);
     let _feed = start_loop(&uri, key.pubkey().to_bytes(), restarted.clone()).await;
     wait_until("the restarted node rebuilds alice's hosting",
         || restarted.hosts(&dom(), &alice(), LATEST).is_some()).await;
