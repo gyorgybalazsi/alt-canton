@@ -64,7 +64,8 @@ use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
     submission_server::Submission, Arguments, Command as ProtoCommand, HalfOutcome, Outcome,
-    ReassignRequest, ReassignResponse, SubmitCommandsRequest, SubmitCommandsResponse,
+    ExecuteRequest, PrepareResponse, ReassignRequest, ReassignResponse, SubmitCommandsRequest,
+    SubmitCommandsResponse,
 };
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_reassignment_envelope_bytes};
 use altcanton_proto::Envelope;
@@ -292,6 +293,9 @@ pub struct SubmissionService<O> {
     /// here would keep the channel open for as long as the service lives, and
     /// `wait_for_outcome`'s `Aborted` branch could never fire.
     outcomes: Receiver<ReportedOutcome>,
+    /// `Prepare`'s requests, by domain and root hash, until `Execute` orders
+    /// them (piece 5-3, K5).
+    prepared: std::sync::Mutex<BTreeMap<(DomainId, Hash), Prepared>>,
 }
 
 impl<O> SubmissionService<O> {
@@ -306,7 +310,7 @@ impl<O> SubmissionService<O> {
         topologies: Topologies,
     ) -> Self {
         assert!(!routes.is_empty(), "a submission service needs at least one route");
-        Self { id, topologies, routes, store, components, outcomes }
+        Self { id, topologies, routes, store, components, outcomes, prepared: Default::default() }
     }
 }
 
@@ -454,6 +458,177 @@ where
     }
 }
 
+/// A request interpreted and decomposed, not yet ordered: what `Prepare`
+/// keeps for `Execute`, and what `SubmitCommands` orders at once.
+#[derive(Clone)]
+struct Prepared {
+    domain: DomainId,
+    root_hash: Hash,
+    views: Vec<altcanton_validation::View>,
+    submitters: Vec<PartyId>,
+    nullifiers: Vec<Hash>,
+}
+
+/// How many prepared requests a node keeps for `Execute`. A full table refuses
+/// the next `Prepare` rather than evict a request a wallet is still signing.
+pub const PREPARED_CAPACITY: usize = 1024;
+
+impl<O> SubmissionService<O>
+where
+    O: Orderer + Send + Sync + 'static,
+{
+    /// §8's first four steps: interpret, index, route, decompose. Nothing is
+    /// ordered, and the root hash is the one the request will carry.
+    async fn prepare(&self, (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
+        named: Option<DomainId>) -> Result<Prepared, Status>
+    {
+        let act_as = submitters.clone();
+        // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
+        // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
+        // between is what keeps that legal, and `block_in_place` gives that shape.
+        // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
+        // exactly where tonic serves this.
+        let store = self.store.clone();
+        let components = self.components.clone();
+        let handle = tokio::runtime::Handle::current();
+        let txn = tokio::task::block_in_place(move || {
+            let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
+            let interp = Interpreter::new(components)
+                .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+                .with_reader(reader);
+            interp.run_commands(submitters, seed, &commands).map_err(status_of)
+        })?;
+
+        // §8's third step: build the index this decomposition needs. It reads the
+        // store, so it runs outside `block_in_place` — which holds no borrow
+        // across an await by construction.
+        let index = crate::request::contract_index(&self.store, &txn)
+            .await
+            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        // Piece 2a: the domain every input sits on is where this request orders.
+        let inputs = crate::request::input_domains(&self.store, &txn)
+            .await
+            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
+        hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
+        let views = altcanton_validation::decompose(&txn, &index)
+            .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
+        // Piece 4, N6: one nullifier per contract the transaction consumes, so
+        // the ordering authority refuses a second request on the same contract.
+        let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)
+            .await
+            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters).root_hash;
+        Ok(Prepared { domain, root_hash, views, submitters: txn.submitters, nullifiers })
+    }
+
+    /// The prepared request's external submitters and their keys, on its domain
+    /// at this node's applied head (K4).
+    fn external(&self, p: &Prepared) -> Vec<(PartyId, [u8; 32])> {
+        let topo = self.topologies.snapshot(&p.domain);
+        p.submitters.iter()
+            .filter_map(|s| topo.party_key(s, LATEST).map(|k| (s.clone(), k)))
+            .collect()
+    }
+
+    /// §8's fourth to sixth steps: address, sign, order, and wait for this
+    /// node's own outcome. `party_signatures` ride on every view envelope.
+    async fn order_prepared(&self, p: Prepared,
+        party_signatures: &[(PartyId, altcanton_validation::signature::Signature)],
+        sequenced_at: &std::sync::Mutex<Option<u64>>) -> Result<SubmitCommandsResponse, Status>
+    {
+        let route = &self.routes[&p.domain];
+        // §8's fourth step. A party the map cannot place is a local rejection,
+        // before anything is sequenced.
+        let (root_hash, envelopes) = crate::request::confirmation_request_signed(
+            &p.views,
+            &p.submitters,
+            &self.topologies.snapshot(&p.domain),
+            LATEST,
+            &route.mediator,
+            &p.domain,
+            &route.signer,
+            party_signatures,
+        )
+        .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        debug_assert_eq!(root_hash, p.root_hash);
+        // Subscribe before submitting, and only after interpreting. The race cannot
+        // begin until the sequencer holds the request, and holding the receiver
+        // open across the wasm compile would widen the window in which it can lag.
+        // `resubscribe` starts from the channel's current tail, exactly as
+        // `Sender::subscribe` does, so this request sees no earlier outcome.
+        let mut rx = self.outcomes.resubscribe();
+        let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers: p.nullifiers, release: None };
+        let sequence = route.orderer.order(item).await.map_err(order_status)?;
+        tracing::Span::current().record("seq", sequence);
+        *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
+        tracing::info!(node = %self.id, domain = %p.domain, seq = sequence, root_hash = %root_hash, "submitted");
+        let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &p.domain, root_hash).await?;
+        Ok(response_of(&p.domain, sequence, root_hash, verdict_sequence, outcome))
+    }
+
+    /// `Prepare` (K5): the request kept, and what its wallet signs over.
+    async fn prepare_inner(&self, mut request: SubmitCommandsRequest) -> Result<PrepareResponse, Status> {
+        let named = request.domain.take();
+        let hosted_parties = self.topologies.hosted_anywhere(&self.id);
+        let hosted: Vec<&str> = hosted_parties.iter().map(|p| p.0.as_str()).collect();
+        let validated = validate_request(request, &hosted)?;
+        let named = named_domain(named, &self.routes)?;
+        let p = self.prepare(validated, named).await?;
+        let response = PrepareResponse {
+            root_hash: p.root_hash.0.to_vec(),
+            domain: p.domain.as_str().to_string(),
+            submitters: p.submitters.iter().map(|s| s.0.clone()).collect(),
+            views: p.views.iter().map(altcanton_proto::confirmation::encode_full_view).collect(),
+        };
+        let mut prepared = self.prepared.lock().expect("not poisoned");
+        if prepared.len() >= PREPARED_CAPACITY {
+            return Err(Status::resource_exhausted(format!(
+                "this participant holds {PREPARED_CAPACITY} prepared requests; execute one first")));
+        }
+        tracing::info!(node = %self.id, domain = %p.domain, root_hash = %p.root_hash,
+            external = self.external(&p).len(), "prepared");
+        prepared.insert((p.domain.clone(), p.root_hash), p);
+        Ok(response)
+    }
+
+    /// `Execute` (K5): a prepared request, signed by every external submitter
+    /// and by nothing else, ordered once. A request whose signatures fail stays
+    /// prepared, so the wallet may sign again.
+    async fn execute_inner(&self, request: ExecuteRequest) -> Result<SubmitCommandsResponse, Status> {
+        let domain = DomainId::new(&request.domain)
+            .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
+        let root_hash = Hash(request.root_hash.as_slice().try_into().map_err(|_| Status::invalid_argument(
+            format!("root_hash must be 32 bytes, got {}", request.root_hash.len())))?);
+        let signatures = request.party_signatures.iter()
+            .map(altcanton_proto::confirmation::decode_party_signature)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| Status::invalid_argument(format!("bad party signature: {e:?}")))?;
+        let p = self.prepared.lock().expect("not poisoned").remove(&(domain.clone(), root_hash))
+            .ok_or_else(|| Status::not_found(format!(
+                "no prepared request with root hash {root_hash} on domain {domain}")))?;
+        // The same rule check 0 applies at every recipient, run here first so a
+        // wallet's mistake costs no order (K10).
+        let external = self.external(&p);
+        let hash = altcanton_validation::signature::party_hash(&domain, &root_hash);
+        let refusal = if signatures.len() != external.len() {
+            Some(format!("{} party signatures for {} external submitters", signatures.len(), external.len()))
+        } else {
+            external.iter().find_map(|(party, key)| {
+                let ok = signatures.iter().any(|(signer, sig)| signer == party
+                    && altcanton_validation::signature::verify(key, &hash, sig));
+                (!ok).then(|| format!("no signature by external submitter {} verifies", party.0))
+            })
+        };
+        if let Some(why) = refusal {
+            self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
+            return Err(Status::invalid_argument(why));
+        }
+        let sequenced_at = std::sync::Mutex::new(None::<u64>);
+        self.order_prepared(p, &signatures, &sequenced_at).await
+    }
+}
+
 #[tonic::async_trait]
 impl<O> Submission for SubmissionService<O>
 where
@@ -468,6 +643,33 @@ where
         if let Err(status) = &result {
             tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
                 "reassignment failed");
+        }
+        result.map(Response::new)
+    }
+
+    async fn prepare(&self, request: Request<SubmitCommandsRequest>)
+        -> Result<Response<PrepareResponse>, Status>
+    {
+        let request = request.into_inner();
+        let span = tracing::error_span!("prepare", node = %self.id, act_as = %request.act_as.join(","));
+        let result = self.prepare_inner(request).instrument(span).await;
+        if let Err(status) = &result {
+            tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
+                "prepare failed");
+        }
+        result.map(Response::new)
+    }
+
+    async fn execute(&self, request: Request<ExecuteRequest>)
+        -> Result<Response<SubmitCommandsResponse>, Status>
+    {
+        let request = request.into_inner();
+        let span = tracing::error_span!("execute", node = %self.id, domain = %request.domain,
+            seq = tracing::field::Empty);
+        let result = self.execute_inner(request).instrument(span).await;
+        if let Err(status) = &result {
+            tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
+                "execute failed");
         }
         result.map(Response::new)
     }
@@ -537,79 +739,16 @@ where
 
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
-            let ((submitters, seed, commands), named) = validated?;
-            let act_as = submitters.clone();
-
-            // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
-            // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
-            // between is what keeps that legal, and `block_in_place` gives that shape.
-            // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
-            // exactly where tonic serves this.
-            let store = self.store.clone();
-            let components = self.components.clone();
-            let handle = tokio::runtime::Handle::current();
-            let txn = tokio::task::block_in_place(move || {
-                let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
-                let interp = Interpreter::new(components)
-                    .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-                    .with_reader(reader);
-                interp.run_commands(submitters, seed, &commands).map_err(status_of)
-            })?;
-
-            // §8's third step: build the index this decomposition needs. It reads the
-            // store, so it runs outside `block_in_place` — which holds no borrow
-            // across an await by construction.
-            let index = crate::request::contract_index(&self.store, &txn)
-                .await
-                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-            // §8's third step, second half. `require_inputs` is the backstop:
-            // `contract_index` has already failed for a target it could not read,
-            // with a message naming the contract.
-            // Piece 2a: the domain every input sits on is where this request orders.
-            let inputs = crate::request::input_domains(&self.store, &txn)
-                .await
-                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-            let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
-            let route = &self.routes[&domain];
-            hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
-            let views = altcanton_validation::decompose(&txn, &index)
-                .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
-            // §8's fourth step. A party the map cannot place is a local rejection,
-            // before anything is sequenced.
-            let (root_hash, envelopes) = crate::request::confirmation_request(
-                &views,
-                &txn.submitters,
-                &self.topologies.snapshot(&domain),
-                LATEST,
-                &route.mediator,
-                &domain,
-                &route.signer,
-            )
-            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-
-            // Subscribe before submitting, and only after interpreting. The race cannot
-            // begin until the sequencer holds the request, and holding the receiver
-            // open across the wasm compile would widen the window in which it can lag.
-            // `resubscribe` starts from the channel's current tail, exactly as
-            // `Sender::subscribe` does, so this request sees no earlier outcome.
-            // Piece 4, N6: one nullifier per contract the transaction consumes, so
-            // the ordering authority refuses a second request on the same contract.
-            let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)
-                .await
-                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-            let mut rx = self.outcomes.resubscribe();
-            let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers, release: None };
-            let sequence = route
-                .orderer
-                .order(item)
-                .await
-                .map_err(order_status)?;
-            tracing::Span::current().record("seq", sequence);
-            *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
-            tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash, "submitted");
-
-            let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &domain, root_hash).await?;
-            Ok(Response::new(response_of(&domain, sequence, root_hash, verdict_sequence, outcome)))
+            let (validated, named) = validated?;
+            let prepared = self.prepare(validated, named).await?;
+            // Piece 5-3 (K5): an external submitter's key never reaches this node,
+            // so its request goes through Prepare and Execute, where its wallet signs.
+            if let Some(party) = self.external(&prepared).first() {
+                return Err(Status::failed_precondition(format!(
+                    "party {} is external on domain {}: submit through Prepare and Execute, where its own \
+                     key signs", party.0 .0, prepared.domain)));
+            }
+            self.order_prepared(prepared, &[], &sequenced_at).await.map(Response::new)
             }
             .await;
             // Four faults end this path, and each one is a `Status`: a request that

@@ -88,13 +88,12 @@ fn a_rotation_mid_request_leaves_the_old_key_counting() {
     let new = SigningKey::from_bytes(&[4; 32]);
     let member = |serial, key: &SigningKey| TopologyTransaction { op: Op::Replace, serial,
         mapping: Mapping::Member { id: "p1".into(), key: Some(key.verifying_key().to_bytes()) } };
-    let mut topo = Topology::genesis();
-    topo.fold(0, member(1, &old)).unwrap();
-    topo.fold(1, TopologyTransaction { op: Op::Replace, serial: 1,
-        mapping: Mapping::Hosting { party: p("alice"), participant: "p1".into() } }).unwrap();
+    // Alice on p1 from genesis, and p1 keyed at 0.
+    let mut topo = Topology::from_pairs([(p("alice"), "p1".to_string())]);
+    topo.fold(0, member(2, &old)).unwrap();
     // The request is ordered at 10 and the rotation at 10 too, so the rotation
     // takes effect from 11.
-    topo.fold(10, member(2, &new)).unwrap();
+    topo.fold(10, member(3, &new)).unwrap();
     let t = tree();
 
     let mut under_new = answer(&t);

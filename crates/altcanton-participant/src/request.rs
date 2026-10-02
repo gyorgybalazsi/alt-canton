@@ -14,7 +14,7 @@ use altcanton_model::{ContractId, DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
 use altcanton_proto::Envelope;
 use altcanton_store::Neo4jStore;
-use altcanton_validation::signature::{request_hash, sign};
+use altcanton_validation::signature::{request_hash, sign, Signature};
 use altcanton_validation::topology::SigningKey;
 use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
     StoreError, View, ViewEnvelope};
@@ -231,6 +231,23 @@ pub fn confirmation_request(
     domain: &DomainId,
     signer: &SigningKey,
 ) -> Result<(Hash, Vec<Envelope>), RequestError> {
+    confirmation_request_signed(views, submitters, topo, seq, mediator, domain, signer, &[])
+}
+
+/// [`confirmation_request`], with every external submitter's own signature
+/// (piece 5-3, K4) on each view envelope. The informee tree carries none:
+/// the mediator holds only the submitters' hash, so it could check none.
+#[allow(clippy::too_many_arguments)]
+pub fn confirmation_request_signed(
+    views: &[View],
+    submitters: &[PartyId],
+    topo: &Topology,
+    seq: u64,
+    mediator: &str,
+    domain: &DomainId,
+    signer: &SigningKey,
+    party_signatures: &[(PartyId, Signature)],
+) -> Result<(Hash, Vec<Envelope>), RequestError> {
     // The parties each participant hosts, over every view in the transaction.
     // A `BTreeMap` of `BTreeSet`s, so the envelope order is the participants'
     // own order and a test can name it.
@@ -256,7 +273,8 @@ pub fn confirmation_request(
         // §6.5's addressing: the maximal views whose informees meet this
         // participant's parties, each with its own spine. The subviews travel
         // inside them, so no view is sent twice.
-        let env = ViewEnvelope { request_signature, ..envelope_for(views, submitters, &parties) };
+        let env = ViewEnvelope { request_signature, party_signatures: party_signatures.to_vec(),
+            ..envelope_for(views, submitters, &parties) };
         envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
     }
     Ok((root_hash, envelopes))

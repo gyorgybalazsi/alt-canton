@@ -38,7 +38,7 @@ async fn create_on_a(store: &ParticipantStore) {
         contract_id: c.contract_id, code_ref: c.code_ref,
         signatories: NonEmpty::one(p("alice")), observers: c.observers, arguments: c.arguments,
     });
-    let out = apply_views(store, &dom("a"), 0, Hash([1; 32]), [7; 64], &[p("alice")], vec![create], 0, None)
+    let out = apply_views(store, &dom("a"), 0, Hash([1; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![create], 0, None)
         .await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     // The unassignment request's own sequence, which the apply loop records

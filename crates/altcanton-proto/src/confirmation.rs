@@ -11,6 +11,11 @@
 
 use crate::codec::{args_to_proto, proto_to_args, ps, sp, sp_required, CodecError};
 use crate::confirmation_proto as conf;
+// The participant service's generated code names these two as
+// `super::confirmation::*`, which is this module, not the wire types'. They are
+// re-exported for it alone; this file still reaches them through `conf::`.
+#[doc(hidden)]
+pub use crate::confirmation_proto::{FullView, PartySignature};
 use crate::transaction as tx;
 use altcanton_model::transaction::{Create, Fetch};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
@@ -189,6 +194,21 @@ fn subview_of(p: &conf::Subview) -> Result<Subview, CodecError> {
 
 // Five fields each way and no hash: a `View` carries no `view_hash` field
 // (§19.1 decision 6), so neither direction has one to carry.
+/// A view on the wire, as `Prepare` returns it for a wallet (piece 5-3, K5).
+pub fn encode_full_view(v: &View) -> conf::FullView { full_view(v) }
+
+/// The inverse of [`encode_full_view`]: the untrusted path, as every decode is.
+pub fn decode_full_view(p: &conf::FullView) -> Result<View, CodecError> { full_view_of(p) }
+
+/// One external submitter's signature on the wire.
+pub fn encode_party_signature(party: &PartyId, signature: &[u8; 64]) -> conf::PartySignature {
+    conf::PartySignature { party: party.0.clone(), signature: signature.to_vec() }
+}
+
+pub fn decode_party_signature(p: &conf::PartySignature) -> Result<(PartyId, [u8; 64]), CodecError> {
+    Ok((PartyId(p.party.clone()), sig_of(&p.signature, "PartySignature.signature")?))
+}
+
 fn full_view(v: &View) -> conf::FullView {
     conf::FullView {
         core: v.core.iter().map(core_action).collect(),
@@ -253,6 +273,7 @@ pub fn encode_view_envelope(e: &ViewEnvelope) -> conf::ViewEnvelope {
         root_view_hashes: e.root_view_hashes.iter().map(|x| h(*x)).collect(),
         tops: e.tops.iter().map(top_view).collect(),
         request_signature: e.request_signature.to_vec(),
+        party_signatures: e.party_signatures.iter().map(|(p, s)| encode_party_signature(p, s)).collect(),
     }
 }
 
@@ -263,6 +284,7 @@ pub fn decode_view_envelope(p: &conf::ViewEnvelope) -> Result<ViewEnvelope, Code
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
         tops: p.tops.iter().map(top_view_of).collect::<Result<_, _>>()?,
         request_signature: sig_of(&p.request_signature, "ViewEnvelope.request_signature")?,
+        party_signatures: p.party_signatures.iter().map(decode_party_signature).collect::<Result<_, _>>()?,
     })
 }
 

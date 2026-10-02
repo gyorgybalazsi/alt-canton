@@ -92,13 +92,13 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
     Ok((format!("http://{addr}"), key))
 }
 
-fn create_counter(count: i64) -> Command {
+fn create_counter(owner: &PartyId, count: i64) -> Command {
     let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
     Command {
         kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![
-                entry("owner", tx::value::V::Str("alice".into())),
+                entry("owner", tx::value::V::Str(owner.0.clone())),
                 entry("count", tx::value::V::Int(count)),
             ] }),
         })),
@@ -116,12 +116,13 @@ fn increment(target: &str) -> Command {
     }
 }
 
-async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, seed: u8,
+/// Every command acts as alice, `name::fingerprint` (K12).
+async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain: Option<&str>, seed: u8,
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
     client.submit_commands(SubmitCommandsRequest {
         domain: domain.map(String::from),
-        act_as: vec!["alice".into()],
+        act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
         commands: vec![command],
     }).await.map(|r| r.into_inner())
@@ -215,7 +216,8 @@ async fn main() -> Result<(), BoxError> {
     println!("Each domain starts with no members. Order {NODE} as a member of both, then alice");
     println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
-    let alice = PartyId("alice".to_string());
+    // K12: alice's id names the key of the node that creates her.
+    let alice = PartyId::with_fingerprint("alice", &node_key.pubkey().to_bytes());
     // Piece 5: one key per participant process, registered on every domain (K2).
     for (name, addr, _, _) in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
@@ -233,21 +235,21 @@ async fn main() -> Result<(), BoxError> {
     println!("{NODE} hosts alice on both, and applies both through one worker.\n");
 
     println!("1. Create a counter on domain-a. A create has no inputs, so it names its domain.");
-    println!("   {}", outcome(&submit(&mut client, Some("domain-a"), 1, create_counter(0)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, Some("domain-a"), 1, create_counter(&alice, 0)).await?));
     println!("2. Create a counter on domain-b. Each domain numbers from 0.");
-    println!("   {}", outcome(&submit(&mut client, Some("domain-b"), 2, create_counter(10)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, Some("domain-b"), 2, create_counter(&alice, 10)).await?));
 
     let on_a = counter_on(&reader, "domain-a").await?;
     println!("3. Increment domain-a's counter, naming domain-b. Its input sits on domain-a,");
     println!("   so the participant refuses it before anything is ordered.");
-    match submit(&mut client, Some("domain-b"), 3, increment(&on_a)).await {
+    match submit(&mut client, &alice, Some("domain-b"), 3, increment(&on_a)).await {
         Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
         Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
     }
     println!("4. The same increment, naming no domain. It routes to domain-a, where its input sits.");
-    println!("   {}", outcome(&submit(&mut client, None, 4, increment(&on_a)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 4, increment(&on_a)).await?));
     println!("5. A create naming no domain has nothing to route by, and this node orders on two.");
-    match submit(&mut client, None, 5, create_counter(1)).await {
+    match submit(&mut client, &alice, None, 5, create_counter(&alice, 1)).await {
         Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
         Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
     }
@@ -255,13 +257,13 @@ async fn main() -> Result<(), BoxError> {
     let moving = counter_on(&reader, "domain-a").await?;
     println!("6. Reassign domain-a's counter to domain-b: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
-    let r = client.reassign(ReassignRequest { submitter: "alice".into(),
+    let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
         contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
     println!("7. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
     println!("   so it routes there.");
-    println!("   {}", outcome(&submit(&mut client, None, 7, increment(&moving)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment(&moving)).await?));
 
     println!("\nEach domain keeps its own watermark:");
     for name in ["domain-a", "domain-b"] {

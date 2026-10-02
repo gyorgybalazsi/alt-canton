@@ -291,6 +291,28 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
                 s.0));
         }
     }
+    // Piece 5-3 (K4): an external submitter signs too, with its own key. The
+    // signatures present must be exactly the external submitters', so the
+    // store holds no signature nobody checked.
+    let mut signed: std::collections::BTreeMap<&PartyId, &crate::signature::Signature> = Default::default();
+    for (party, signature) in &env.party_signatures {
+        if signed.insert(party, signature).is_some() {
+            return reject(format!("party {} signed twice", party.0));
+        }
+    }
+    for s in &env.submitters {
+        let Some(key) = topo.party_key(s, seq) else { continue };
+        let Some(signature) = signed.remove(s) else {
+            return reject(format!("external submitter {} did not sign the request", s.0));
+        };
+        if !verify(&key, &crate::signature::party_hash(domain, &env.root_hash), signature) {
+            return reject(format!("external submitter {}'s signature does not verify against its key \
+                at sequence {seq}", s.0));
+        }
+    }
+    if let Some(party) = signed.keys().next() {
+        return reject(format!("party {} signed, and it is not an external submitter", party.0));
+    }
     Ok(())
 }
 
@@ -315,7 +337,8 @@ mod tests {
         let root_hash = Hash([5; 32]);
         ViewEnvelope { root_hash, submitters: submitters.iter().map(|s| PartyId(s.to_string())).collect(),
             root_view_hashes: Vec::new(), tops: Vec::new(),
-            request_signature: sign(&key(signer), &request_hash(domain, &root_hash)) }
+            request_signature: sign(&key(signer), &request_hash(domain, &root_hash)),
+            party_signatures: Vec::new() }
     }
 
     fn code(r: Result<(), crate::ViewRejection>) -> ReasonCode { r.unwrap_err().code }
@@ -347,6 +370,79 @@ mod tests {
         let r = check_submitters(&e, "p1", &dom(), &topo(), 0).unwrap_err();
         assert_eq!(r.code, ReasonCode::SubmitterAuthentication);
         assert!(r.detail.contains("bob"), "{r}");
+    }
+
+    /// Carol's own key, and carol herself: external, `name::fingerprint` under it.
+    fn carol_key() -> SigningKey { SigningKey::from_bytes(&[42; 32]) }
+    fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
+
+    /// p1 keyed, then carol's key, then carol and alice on p1, all folded at 0.
+    fn with_carol() -> Topology {
+        use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+        let alice = PartyId::with_fingerprint("alice", &key("p1").verifying_key().to_bytes());
+        let mut t = Topology::genesis();
+        for mapping in [Mapping::Member { id: "p1".into(), key: Some(key("p1").verifying_key().to_bytes()) },
+            Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+            Mapping::Hosting { party: carol(), participant: "p1".into() },
+            Mapping::Hosting { party: alice, participant: "p1".into() }]
+        {
+            t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
+        }
+        t
+    }
+
+    /// An envelope from p1 naming alice and carol, with `party_signatures`.
+    fn external(party_signatures: Vec<(PartyId, crate::signature::Signature)>) -> ViewEnvelope {
+        let alice = PartyId::with_fingerprint("alice", &key("p1").verifying_key().to_bytes());
+        let mut e = envelope(&[], "p1", &dom());
+        e.submitters = vec![alice, carol()];
+        e.party_signatures = party_signatures;
+        e
+    }
+
+    fn carol_signs(k: &SigningKey, domain: &DomainId) -> (PartyId, crate::signature::Signature) {
+        (carol(), sign(k, &crate::signature::party_hash(domain, &Hash([5; 32]))))
+    }
+
+    /// Piece 5-3 (K4): an external submitter's own signature passes, and its
+    /// local co-submitter needs none.
+    #[test]
+    fn an_external_submitters_own_signature_passes() {
+        check_submitters(&external(vec![carol_signs(&carol_key(), &dom())]), "p1", &dom(), &with_carol(), 1)
+            .unwrap();
+    }
+
+    /// Section 10's third condition, each way it fails: no signature, another
+    /// key's, one made for another domain, a second one, and the request
+    /// signature's own key standing in for the party's.
+    #[test]
+    fn an_external_submitter_without_its_own_signature_is_refused() {
+        let other_domain = DomainId::new("domain-b").unwrap();
+        let cases = [
+            ("did not sign", vec![]),
+            ("does not verify", vec![carol_signs(&key("p1"), &dom())]),
+            ("does not verify", vec![carol_signs(&carol_key(), &other_domain)]),
+            ("signed twice", vec![carol_signs(&carol_key(), &dom()), carol_signs(&carol_key(), &dom())]),
+        ];
+        for (why, sigs) in cases {
+            let r = check_submitters(&external(sigs), "p1", &dom(), &with_carol(), 1).unwrap_err();
+            assert_eq!(r.code, ReasonCode::SubmitterAuthentication, "{r}");
+            assert!(r.detail.contains(why), "{why}: {r}");
+        }
+        // The participant's request signature over the party hash is not carol's.
+        let forged = (carol(), sign(&key("p1"), &crate::signature::party_hash(&dom(), &Hash([5; 32]))));
+        assert!(check_submitters(&external(vec![forged]), "p1", &dom(), &with_carol(), 1).is_err());
+    }
+
+    /// A party signature nobody asked for is refused, so nothing unchecked is
+    /// kept: alice is local, and her signature is not carol's.
+    #[test]
+    fn a_party_signature_by_a_local_submitter_is_refused() {
+        let alice = PartyId::with_fingerprint("alice", &key("p1").verifying_key().to_bytes());
+        let extra = (alice, sign(&key("p1"), &crate::signature::party_hash(&dom(), &Hash([5; 32]))));
+        let r = check_submitters(&external(vec![carol_signs(&carol_key(), &dom()), extra]), "p1", &dom(),
+            &with_carol(), 1).unwrap_err();
+        assert!(r.detail.contains("not an external submitter"), "{r}");
     }
 
     /// A sender admitted with no key cannot sign, so nothing it sends passes.

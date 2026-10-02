@@ -10,6 +10,9 @@
 //! - a confirming participant: `H(response-sig ‖ domain ‖ sender ‖ response)`.
 //!   The sender joins the hash because §7.2 keeps it out of the encoded
 //!   response;
+//! - an external submitter, with its own party key (piece 5-3, K4):
+//!   `H(party-sig ‖ domain ‖ root_hash)`, so a participant cannot submit in
+//!   that party's name alone;
 //! - the mediator, with its domain's topology key (K11):
 //!   `H(verdict-sig ‖ domain ‖ tag ‖ body)`, where the tag tells a verdict from
 //!   a settlement notice.
@@ -21,7 +24,7 @@
 //! order key or a non-canonical signature fails rather than verifying.
 
 use crate::confirmation::{ConfirmationResponse, SettlementNotice, Verdict};
-use crate::hash::{hash_with, Hash, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
+use crate::hash::{hash_with, Hash, PARTY_SIG_DS, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
 use crate::reason::ViewRejection;
 use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32};
 use altcanton_model::DomainId;
@@ -36,6 +39,16 @@ pub fn request_hash(domain: &DomainId, root_hash: &Hash) -> Hash {
     put_str(&mut out, domain.as_str());
     out.extend_from_slice(&root_hash.0);
     hash_with(REQUEST_SIG_DS, &out)
+}
+
+/// What an external submitter signs for one request (K4, K9): the same root
+/// hash its participant signs, under a separator of its own, so neither
+/// signature stands in for the other.
+pub fn party_hash(domain: &DomainId, root_hash: &Hash) -> Hash {
+    let mut out = Vec::new();
+    put_str(&mut out, domain.as_str());
+    out.extend_from_slice(&root_hash.0);
+    hash_with(PARTY_SIG_DS, &out)
 }
 
 fn put_reason(out: &mut Vec<u8>, reason: &Option<ViewRejection>) {

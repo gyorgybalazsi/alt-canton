@@ -22,9 +22,12 @@ message Informee     { string party = 1; bool confirming = 2; }
 // its own spine, because two maximal views have different ancestor chains.
 // submitters and root_view_hashes are the whole preimage of root_hash beside
 // H(submitters), so a recipient recomputes it (spec 6.6).
+// Piece 5-3 (K4): party_signatures holds one signature per external submitter,
+// by its own party key over H(party-sig || domain || root_hash).
 message ViewEnvelope { bytes root_hash = 1; repeated string submitters = 2;
                        repeated bytes root_view_hashes = 3; repeated TopView tops = 4;
-                       bytes request_signature = 5; }
+                       bytes request_signature = 5; repeated PartySignature party_signatures = 6; }
+message PartySignature { string party = 1; bytes signature = 2; }
 message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 
 // One ancestor, root-first. These five fields are the whole preimage of that

@@ -43,12 +43,19 @@ fn member(id: &str, key: u8) -> Mapping {
     Mapping::Member { id: id.into(), key: Some(own(key).verifying_key().to_bytes()) }
 }
 
-fn party_key(party: &str, key: u8) -> Mapping {
-    Mapping::PartyKey { party: PartyId(party.into()), key: own(key).verifying_key().to_bytes() }
+/// `name::fingerprint` (K12), under the key that creates it: alice and carol
+/// are local to p1 (seed 7), bob is external under seed 9.
+fn party(name: &str) -> PartyId {
+    let creator = match name { "alice" | "carol" => 7, "bob" => 9, other => panic!("no creator for {other}") };
+    PartyId::with_fingerprint(name, &own(creator).verifying_key().to_bytes())
 }
 
-fn hosting(party: &str, participant: &str) -> Mapping {
-    Mapping::Hosting { party: PartyId(party.into()), participant: participant.into() }
+fn party_key(name: &str, key: u8) -> Mapping {
+    Mapping::PartyKey { party: party(name), key: own(key).verifying_key().to_bytes() }
+}
+
+fn hosting(name: &str, participant: &str) -> Mapping {
+    Mapping::Hosting { party: party(name), participant: participant.into() }
 }
 
 /// Sequence 0 admits two members, 1 gives bob his own key, 2 hosts alice and
@@ -94,16 +101,16 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
     again.bootstrap().await.unwrap();
     let rebuilt = rebuild_topology(&again, &a, Topology::genesis()).await.unwrap();
     for seq in 0..6 {
-        for party in ["alice", "bob", "carol"] {
-            let p = PartyId(party.into());
-            assert_eq!(rebuilt.hosts(&p, seq), live.hosts(&p, seq), "{party} at {seq}");
-            assert_eq!(rebuilt.party_key(&p, seq), live.party_key(&p, seq), "{party}'s key at {seq}");
+        for name in ["alice", "bob", "carol"] {
+            let p = party(name);
+            assert_eq!(rebuilt.hosts(&p, seq), live.hosts(&p, seq), "{name} at {seq}");
+            assert_eq!(rebuilt.party_key(&p, seq), live.party_key(&p, seq), "{name}'s key at {seq}");
         }
         assert_eq!(rebuilt.members(seq), live.members(seq), "members at {seq}");
     }
-    assert_eq!(rebuilt.hosts(&PartyId("bob".into()), 3), Some("p2"));
-    assert_eq!(rebuilt.hosts(&PartyId("bob".into()), 4), None);
-    assert_eq!(rebuilt.party_key(&PartyId("bob".into()), 2), Some(own(9).verifying_key().to_bytes()));
+    assert_eq!(rebuilt.hosts(&party("bob"), 3), Some("p2"));
+    assert_eq!(rebuilt.hosts(&party("bob"), 4), None);
+    assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(own(9).verifying_key().to_bytes()));
     assert_eq!(rebuilt.head(), Some(3));
 }
 
@@ -124,13 +131,13 @@ async fn topology_is_per_domain_and_a_hosting_links_its_party() {
     while let Some(r) = rows.next().await.unwrap() {
         got.push((r.get::<String>("p").unwrap(), r.get::<String>("op").unwrap()));
     }
-    assert_eq!(got, vec![("alice".into(), "replace".into()), ("bob".into(), "replace".into()),
-        ("bob".into(), "remove".into())]);
+    assert_eq!(got, vec![(party("alice").0, "replace".into()), (party("bob").0, "replace".into()),
+        (party("bob").0, "remove".into())]);
     let mut rows = store.inner.graph.execute(neo4rs::query(
         "MATCH (t:TopologyTransaction)-[:KEYS]->(p:Party) RETURN p.party_id AS p")).await.unwrap();
     let mut keyed = Vec::new();
     while let Some(r) = rows.next().await.unwrap() { keyed.push(r.get::<String>("p").unwrap()); }
-    assert_eq!(keyed, vec!["bob".to_string()]);
+    assert_eq!(keyed, vec![party("bob").0]);
 }
 
 /// A sequence at or below the watermark writes nothing, so a redelivered

@@ -128,6 +128,7 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         root_hash: env.root_hash,
         submitters: submitters.to_vec(),
         request_signature: [0; 64],
+        party_signatures: vec![],
         passed: Vec::new(),
         discarded: Vec::new(),
         // **Check 3 reads this, and empty makes check 3 vacuous here.** That is

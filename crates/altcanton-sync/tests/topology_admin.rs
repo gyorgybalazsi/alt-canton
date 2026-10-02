@@ -59,8 +59,12 @@ fn own(id: &str) -> Keypair {
 
 fn member(id: &str) -> Mapping { Mapping::Member { id: id.into(), key: Some(own(id).pubkey().to_bytes()) } }
 
-fn hosting(party: &str, participant: &str) -> Mapping {
-    Mapping::Hosting { party: PartyId(party.into()), participant: participant.into() }
+/// `name::fingerprint` (K12), created by `creator`'s own key.
+fn party(name: &str, creator: &str) -> PartyId { PartyId::with_fingerprint(name, &own(creator).pubkey().to_bytes()) }
+
+/// A local party created on the participant that hosts it.
+fn hosting(name: &str, participant: &str) -> Mapping {
+    Mapping::Hosting { party: party(name, participant), participant: participant.into() }
 }
 
 fn status(e: Box<dyn std::error::Error + Send + Sync>) -> tonic::Status {
@@ -76,8 +80,8 @@ async fn the_admin_call_orders_and_answers_once_folded() {
     let (seq, serial) = order_remote(&d.url, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
     assert_eq!((seq, serial), (1, 1), "each mapping has a serial of its own");
     let state = d.state.read();
-    assert_eq!(state.topology.hosts(&PartyId("alice".into()), seq), None);
-    assert_eq!(state.topology.hosts(&PartyId("alice".into()), seq + 1), Some("p1"));
+    assert_eq!(state.topology.hosts(&party("alice", "p1"), seq), None);
+    assert_eq!(state.topology.hosts(&party("alice", "p1"), seq + 1), Some("p1"));
 }
 
 /// **A dry run refuses before ordering**, so an operator's mistake costs no sequence and the
@@ -99,8 +103,11 @@ async fn the_admin_call_refuses_what_the_fold_would_refuse_without_ordering_it()
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("did not co-sign"), "{e}");
     order_remote(&d.url, Op::Replace, &member("p2"), &[&own("p2")]).await.unwrap();
-    let e = status(order_remote(&d.url, Op::Replace, &hosting("alice", "p2"), &[&own("p2")]).await.unwrap_err());
+    // Alice, created on p1, moving to p2 (T5).
+    let moved = Mapping::Hosting { party: party("alice", "p1"), participant: "p2".into() };
+    let e = status(order_remote(&d.url, Op::Replace, &moved, &[&own("p2")]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
+    assert!(e.message().contains("never changes"), "{e}");
 
     assert_eq!(d.state.read().seen, Some(2), "four refusals ordered nothing");
 }
@@ -150,7 +157,7 @@ async fn the_mediator_folds_nothing_another_key_signed_or_that_was_addressed() {
     }
     let state = d.state.read();
     assert_eq!(state.seen, Some(2));
-    assert_eq!(state.topology.hosts(&PartyId("alice".into()), u64::MAX), None);
+    assert_eq!(state.topology.hosts(&party("alice", "p1"), u64::MAX), None);
 }
 
 /// **The binaries, end to end** (T6): `altcanton-sync --topology-keypair` serves the admin call,
@@ -197,5 +204,7 @@ async fn the_admin_client_orders_through_the_synchronizer_binary() {
         "{}", String::from_utf8_lossy(&refused.stderr));
     assert!(String::from_utf8_lossy(&unsigned.stderr).contains("did not co-sign"),
         "{}", String::from_utf8_lossy(&unsigned.stderr));
-    assert_eq!(String::from_utf8_lossy(&hosted.stdout), "replace alice on p1: sequence 1, serial 1\n");
+    // K12: the client completes a plain name with the fingerprint of the key that creates it.
+    assert_eq!(String::from_utf8_lossy(&hosted.stdout),
+        format!("replace {} on p1: sequence 1, serial 1\n", party("alice", "p1").0));
 }

@@ -42,6 +42,7 @@ pub(crate) const NULLIFIER_DS: &[u8] = b"altcanton-nullifier-v1";
 pub(crate) const REQUEST_SIG_DS: &[u8] = b"altcanton-request-sig-v1";
 pub(crate) const RESPONSE_SIG_DS: &[u8] = b"altcanton-response-sig-v1";
 pub(crate) const VERDICT_SIG_DS: &[u8] = b"altcanton-verdict-sig-v1";
+pub(crate) const PARTY_SIG_DS: &[u8] = b"altcanton-party-sig-v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -332,7 +333,8 @@ mod tests {
             ("batch", BATCH_DS), ("reassign-core", REASSIGN_CORE_DS),
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
-            ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS)];
+            ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
+            ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {

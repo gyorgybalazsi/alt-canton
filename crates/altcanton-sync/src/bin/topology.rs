@@ -14,11 +14,16 @@
 //! member's own key for its admission and for a hosting on it, and an external party's own key
 //! for its key and its hosting. The client asks the synchronizer for the serial, builds the hash
 //! itself, and signs it with each file.
+//!
+//! **K12: a plain party name is completed** to `name::fingerprint` with the key that creates the
+//! party: a `party-key`'s own key, or a hosting's first `--sign` key, which is the participant's
+//! for a local party. A name that already carries `::` is passed as given.
 
 use altcanton_model::topology::{Mapping, Op};
 use altcanton_model::PartyId;
 use solana_address::Address;
 use solana_keypair::Keypair;
+use solana_signer::Signer;
 use std::path::PathBuf;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -64,6 +69,20 @@ fn parse(args: &[String]) -> Result<(String, Op, Mapping, Vec<PathBuf>), String>
     Ok((url, op, mapping, signers))
 }
 
+/// K12: a plain party name, completed with the fingerprint of the key that creates the party.
+fn complete(mapping: Mapping, first_signer: Option<[u8; 32]>) -> Mapping {
+    let named = |party: PartyId, key: Option<[u8; 32]>| match key {
+        Some(k) if !party.0.contains("::") => PartyId::with_fingerprint(&party.0, &k),
+        _ => party,
+    };
+    match mapping {
+        Mapping::Hosting { party, participant } =>
+            Mapping::Hosting { party: named(party, first_signer), participant },
+        Mapping::PartyKey { party, key } => Mapping::PartyKey { party: named(party, Some(key)), key },
+        member => member,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,6 +91,7 @@ async fn main() -> Result<(), BoxError> {
         .map(|p| solana_keypair::read_keypair_file(p).map_err(|e| format!("--sign {}: {e}", p.display())))
         .collect::<Result<Vec<Keypair>, String>>()?;
     let signers: Vec<&Keypair> = signers.iter().collect();
+    let mapping = complete(mapping, signers.first().map(|k| k.pubkey().to_bytes()));
     let (sequence, serial) = altcanton_sync::topology::order_remote(&url, op, &mapping, &signers).await?;
     println!("{} {}: sequence {sequence}, serial {serial}", op.as_str(),
         altcanton_sync::topology::describe(&mapping));
@@ -97,6 +117,18 @@ mod tests {
     #[test]
     fn a_sign_flag_without_a_file_is_refused() {
         assert!(parse(&args("http://x add hosting alice p1 --sign")).unwrap_err().contains("--sign needs"));
+    }
+
+    #[test]
+    fn a_plain_party_name_is_completed_by_the_key_that_creates_it() {
+        let hosting = |party: &str| Mapping::Hosting { party: PartyId(party.into()), participant: "p1".into() };
+        assert_eq!(complete(hosting("alice"), Some([4; 32])),
+            Mapping::Hosting { party: PartyId::with_fingerprint("alice", &[4; 32]), participant: "p1".into() });
+        let full = PartyId::with_fingerprint("alice", &[5; 32]).0;
+        assert_eq!(complete(hosting(&full), Some([4; 32])), hosting(&full), "a full id is kept");
+        assert_eq!(complete(hosting("alice"), None), hosting("alice"), "no signer, nothing to complete with");
+        assert_eq!(complete(Mapping::PartyKey { party: PartyId("bob".into()), key: [6; 32] }, Some([4; 32])),
+            Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &[6; 32]), key: [6; 32] });
     }
 
     #[test]
