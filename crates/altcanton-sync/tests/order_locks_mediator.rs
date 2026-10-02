@@ -153,3 +153,46 @@ async fn an_approve_whose_locks_expired_goes_out_as_a_timeout_reject() {
     assert_ne!(Some(seq), msg.release);
     assert!(!running.is_finished(), "a stale release does not stop the mediator");
 }
+
+/// The sequencer behind a log of every item the mediator hands it.
+#[derive(Clone)]
+struct Recording { handle: SequencerHandle, items: std::sync::Arc<std::sync::Mutex<Vec<OrderItem>>> }
+
+impl altcanton_chain::Orderer for Recording {
+    fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
+        self.items.lock().unwrap().push(item.clone());
+        let handle = self.handle.clone();
+        async move { altcanton_chain::Orderer::order(&handle, item).await }
+    }
+}
+
+/// **The release names the request's nullifiers, not only its sequence** (4-3). The gRPC
+/// sequencer reads the sequence alone, so nothing above can see the list: the chain needs it,
+/// because each lock it closes is an account the nullifier's address names. Both of the
+/// mediator's releasing items carry it, the verdict's and N15's release-only one.
+#[tokio::test]
+async fn every_release_the_mediator_orders_names_the_requests_nullifiers() {
+    use altcanton_chain::Release;
+    let handle = SequencerHandle::spawn_with(DomainId::default_domain(), 1024, OrderLocks::new("mediator", 1_000));
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = config(1_000, 50);
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    let recording = Recording { handle: handle.clone(), items: Default::default() };
+    let _m = tokio::spawn(mediator::run(recording.clone(), cfg, inbox));
+    const Y: Hash = Hash([8; 32]);
+
+    let t = tree(4);
+    let mut item = request(&t);
+    item.nullifiers = vec![X, Y];
+    let seq = handle.order(item).await.unwrap();
+    approve(&handle, &t).await;
+    next_from_mediator(&mut alice).await;
+    let orphan = handle.order(OrderItem { sender: "p2".into(), envelopes: vec![], nullifiers: vec![Y, X],
+        release: None }).await.unwrap();
+    next_from_mediator(&mut alice).await;
+
+    let releases: Vec<Release> = recording.items.lock().unwrap().iter()
+        .filter_map(|i| i.release.clone()).collect();
+    assert_eq!(releases, vec![Release { holder: seq, nullifiers: vec![X, Y] },
+        Release { holder: orphan, nullifiers: vec![Y, X] }]);
+}

@@ -175,6 +175,7 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                 }
                 let OrderItem { sender, envelopes, nullifiers, release } = item;
                 let nullifiers = nullifiers_to_wire(&nullifiers);
+                let release = release.map(|r| r.holder);
                 let sequence = next;
                 next += 1;
                 tracing::info!(

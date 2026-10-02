@@ -54,13 +54,17 @@ async fn net() -> Net {
     let (relay, p1, p2) = (Arc::new(Keypair::new()), Keypair::new(), Keypair::new());
     let (r, a, b) = (relay.pubkey(), p1.pubkey(), p2.pubkey());
     tokio::join!(fund(v, &r), fund(v, &a), fund(v, &b));
-    solana::initialize(&rpc(v), &relay).await.unwrap();
+    // p2 is the mediator, the one key that may release (piece 4).
+    solana::initialize(&rpc(v), &relay, &p2.pubkey(), LOCK_TTL).await.unwrap();
     let keys = MemberKeys::new([("p1", p1.pubkey()), ("p2", p2.pubkey())]).unwrap();
     let dir = std::env::temp_dir().join(format!("altcanton-relay-{}", relay.pubkey()));
     std::fs::create_dir(&dir).unwrap();
     let relay_url = serve(RelayService::new(relay.clone(), MemberView::fixed(keys.clone()), dir.clone())).await;
     Net { relay, p1, p2, keys, relay_url, dir }
 }
+
+/// N9's `D` at its default.
+const LOCK_TTL: u64 = 40;
 
 const TIMING: Timing = Timing { finality_timeout: Duration::from_secs(60), poll_interval: Duration::from_millis(50) };
 
@@ -179,7 +183,7 @@ async fn a_receipt_by_another_key_is_refused_and_nothing_is_ordered() {
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn a_second_initialize_fails() {
     let net = net().await;
-    let err = solana::initialize(&rpc(validator().await), &net.relay).await.unwrap_err();
+    let err = solana::initialize(&rpc(validator().await), &net.relay, &net.p2.pubkey(), LOCK_TTL).await.unwrap_err();
     // The system program's `AccountAlreadyInUse`, raised by Anchor's `init` in instruction 0.
     let OrderError::Failed { error, .. } = &err else { panic!("{err}") };
     assert_eq!(*error, TransactionError::InstructionError(0,
@@ -355,7 +359,7 @@ async fn initialize_if_absent_creates_a_counter_that_does_not_exist() {
     let v = validator().await;
     let relay = Keypair::new();
     fund(v, &relay.pubkey()).await;
-    assert!(solana::initialize_if_absent(&rpc(v), &relay).await.unwrap());
+    assert!(solana::initialize_if_absent(&rpc(v), &relay, &relay.pubkey(), LOCK_TTL).await.unwrap());
 }
 
 /// The restart path: the counter is already there, so this call sends nothing.
@@ -365,8 +369,8 @@ async fn initialize_if_absent_leaves_a_counter_that_exists() {
     let v = validator().await;
     let relay = Keypair::new();
     fund(v, &relay.pubkey()).await;
-    solana::initialize(&rpc(v), &relay).await.unwrap();
-    assert!(!solana::initialize_if_absent(&rpc(v), &relay).await.unwrap());
+    solana::initialize(&rpc(v), &relay, &relay.pubkey(), LOCK_TTL).await.unwrap();
+    assert!(!solana::initialize_if_absent(&rpc(v), &relay, &relay.pubkey(), LOCK_TTL).await.unwrap());
 }
 
 /// **The classification, tested without a chain.** `already_created` is what decides whether a
@@ -413,10 +417,59 @@ async fn initialize_if_absent_passes_a_failure_that_is_not_already_in_use_throug
     let v = validator().await;
     // Never funded, so the payer cannot pay the counter's rent.
     let relay = Keypair::new();
-    let err = solana::initialize_if_absent(&rpc(v), &relay).await.unwrap_err();
+    let err = solana::initialize_if_absent(&rpc(v), &relay, &relay.pubkey(), LOCK_TTL).await.unwrap_err();
     // **Read the error.** An `unwrap_err` that never looks passes for any reason at all. The
     // variant is the one the run printed on 2026-09-20: the cluster rejects the payer at
     // preflight, so this arrives as `Failed`, not `Chain`.
     assert!(matches!(&err, OrderError::Failed { error: TransactionError::AccountNotFound, .. }), "{err:?}");
     assert!(!solana::already_created(&err), "{err}");
+}
+
+/// **Piece 4 on the chain, end to end through the submitter.** p1 takes a lock; p2's order for
+/// the same nullifier is refused as a `Conflict` that names it, and takes no sequence; p2, the
+/// mediator here, releases p1's request, the lock's rent goes back to p1, and the nullifier is
+/// free again. A second release of the same request is then stale, found by the submitter's own
+/// read before anything is sent.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_held_nullifier_is_refused_until_the_mediator_releases_it() {
+    use altcanton_chain::{OrderItem, Release};
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    let p2 = orderer(&net, "p2", &net.p2, &net.relay_url, &url, TIMING).await;
+    let n = Hash([0x4e; 32]);
+    let take = |sender: &str| OrderItem { sender: sender.into(), envelopes: batch(), nullifiers: vec![n], release: None };
+    assert_eq!(p1.order(take("p1")).await.unwrap(), 0);
+    let lock = solana::lock_address(&solana::counter_address(&net.relay.pubkey()), &n);
+    let rent = rpc(validator().await).get_balance(&lock).await.unwrap();
+    assert!(rent > 0, "the lock account exists");
+    let err = p2.order(take("p2")).await.unwrap_err();
+    assert!(matches!(err, OrderError::Conflict { nullifier } if nullifier == n), "{err}");
+
+    let before = rpc(validator().await).get_balance(&net.p1.pubkey()).await.unwrap();
+    let release = || OrderItem { sender: "p2".into(), envelopes: vec![], nullifiers: vec![],
+        release: Some(Release { holder: 0, nullifiers: vec![n] }) };
+    assert_eq!(p2.order(release()).await.unwrap(), 1, "the refused order took no sequence");
+    assert_eq!(rpc(validator().await).get_balance(&net.p1.pubkey()).await.unwrap(), before + rent);
+    assert_eq!(p2.order(take("p2")).await.unwrap(), 2, "a released nullifier is free");
+    let err = p2.order(release()).await.unwrap_err();
+    assert!(matches!(err, OrderError::StaleRelease { release: 0 }), "{err}");
+}
+
+/// Only the counter's mediator may release. The submitter has no way to know that ahead, so this
+/// is the chain's refusal, mapped back.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_release_by_a_member_that_is_not_the_mediator_is_refused() {
+    use altcanton_chain::{OrderItem, Release};
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    let n = Hash([0x4f; 32]);
+    p1.order(OrderItem { sender: "p1".into(), envelopes: batch(), nullifiers: vec![n], release: None })
+        .await.unwrap();
+    let err = p1.order(OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers: vec![],
+        release: Some(Release { holder: 0, nullifiers: vec![n] }) }).await.unwrap_err();
+    assert!(matches!(&err, OrderError::NotTheMediator { sender } if sender == "p1"), "{err}");
 }

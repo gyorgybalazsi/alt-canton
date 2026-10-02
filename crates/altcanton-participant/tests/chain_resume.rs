@@ -153,7 +153,8 @@ async fn net(ids: &[&str]) -> Net {
         funding.spawn(async move { fund(validator().await, &key).await });
     }
     while let Some(funded) = funding.join_next().await { funded.unwrap(); }
-    solana::initialize(&rpc(v), &relay).await.unwrap();
+    // No mediator runs here and nothing is released, so the relay stands in for it (piece 4).
+    solana::initialize(&rpc(v), &relay, &relay.pubkey(), 40).await.unwrap();
 
     let members =
         MemberKeys::new(keys.iter().map(|(id, k)| (id.clone(), k.pubkey()))).unwrap();

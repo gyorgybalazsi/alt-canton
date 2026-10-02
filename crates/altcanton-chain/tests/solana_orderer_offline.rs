@@ -149,3 +149,93 @@ async fn a_relay_behind_the_topology_is_retried_until_the_deadline() {
     assert!(matches!(err, OrderError::Unresolved { signature: None }), "{err}");
     assert!(stores.load(std::sync::atomic::Ordering::SeqCst) >= 3, "the store was retried");
 }
+
+/// The bytes a transaction takes on the wire: the signature count (one byte below 128), the
+/// signatures, and the message.
+fn wire_size(payer: &solana_address::Address, ixs: &[solana_instruction::Instruction]) -> usize {
+    let message = solana_message::Message::new(ixs, Some(payer));
+    1 + 64 * message.header.num_required_signatures as usize + message.serialize().len()
+}
+
+/// The limit every Solana transaction lives under, `PACKET_DATA_SIZE`.
+const PACKET_DATA_SIZE: usize = 1232;
+
+/// **N11's `K`, measured.** The submitter's own transaction, a receipt and `order`, fits with
+/// `MAX_NULLIFIERS` nullifiers and does not with one more, so the cap is the most that fits and not
+/// an estimate. The mediator's release of that many locks, each with a payer of its own, fits too.
+#[test]
+fn an_order_of_the_cap_fits_a_transaction_and_one_more_does_not() {
+    use altcanton_validation::Hash;
+    use solana::MAX_NULLIFIERS;
+    let (submitter, relay) = (Keypair::new().pubkey(), Keypair::new().pubkey());
+    let root = Hash([7; 32]);
+    let size = |n: usize| {
+        let nullifiers: Vec<Hash> = (0..n).map(|i| Hash([i as u8 + 1; 32])).collect();
+        let receipt = solana::receipt_instruction(&relay, &[3; 64], &solana_signature::Signature::from([5; 64]));
+        wire_size(&submitter, &[receipt, solana::order_instruction(&submitter, &relay, &root, &nullifiers, None)])
+    };
+    let (at, over) = (size(MAX_NULLIFIERS), size(MAX_NULLIFIERS + 1));
+    eprintln!("MEASURED an order of {MAX_NULLIFIERS} nullifiers: {at} bytes; of {}: {over}", MAX_NULLIFIERS + 1);
+    assert!(at <= PACKET_DATA_SIZE, "{at}");
+    assert!(over > PACKET_DATA_SIZE, "{over}: the cap could be higher");
+
+    let locks = (0..MAX_NULLIFIERS).map(|_| (Keypair::new().pubkey(), Keypair::new().pubkey())).collect();
+    let release = solana::ChainRelease { holder: u64::MAX, locks };
+    let receipt = solana::receipt_instruction(&relay, &[3; 64], &solana_signature::Signature::from([5; 64]));
+    let releasing = wire_size(&submitter,
+        &[receipt, solana::order_instruction(&submitter, &relay, &root, &[], Some(&release))]);
+    eprintln!("MEASURED a release of {MAX_NULLIFIERS} locks with distinct payers: {releasing} bytes");
+    assert!(releasing <= PACKET_DATA_SIZE, "{releasing}");
+}
+
+fn member(id: &str, key: &Keypair) -> SolanaOrderer {
+    let keys = MemberKeys::new([(id, key.pubkey())]).unwrap();
+    let (relay, rpc) = nowhere();
+    SolanaOrderer::new(id.into(), key.insecure_clone(), Keypair::new().pubkey(), MemberView::fixed(keys), relay, rpc,
+        TIMING).unwrap()
+}
+
+/// N11's refusal comes before the relay stores anything: nothing listens at the relay's address,
+/// so an order that reached it would answer a transport error instead.
+#[tokio::test]
+async fn an_order_over_the_cap_is_refused_before_the_relay() {
+    use altcanton_validation::Hash;
+    let key = Keypair::new();
+    let nullifiers: Vec<Hash> = (0..=solana::MAX_NULLIFIERS).map(|i| Hash([i as u8; 32])).collect();
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None };
+    let err = member("p1", &key).order(item).await.unwrap_err();
+    assert!(matches!(err, OrderError::TooManyNullifiers { count: 11, max: 10 }), "{err}");
+}
+
+/// The boundary's other side: exactly the cap passes the check and goes on to the relay, which
+/// nothing answers here.
+#[tokio::test]
+async fn an_order_of_exactly_the_cap_reaches_the_relay() {
+    use altcanton_validation::Hash;
+    let key = Keypair::new();
+    let nullifiers: Vec<Hash> = (0..solana::MAX_NULLIFIERS).map(|i| Hash([i as u8; 32])).collect();
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None };
+    let err = member("p1", &key).order(item).await.unwrap_err();
+    assert!(matches!(err, OrderError::Relay(_)), "{err}");
+}
+
+#[tokio::test]
+async fn a_nullifier_declared_twice_is_refused_before_the_relay() {
+    use altcanton_validation::Hash;
+    let key = Keypair::new();
+    let nullifiers = vec![Hash([1; 32]), Hash([2; 32]), Hash([1; 32])];
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None };
+    let err = member("p1", &key).order(item).await.unwrap_err();
+    assert!(matches!(err, OrderError::DuplicateNullifier { nullifier } if nullifier == Hash([1; 32])), "{err}");
+}
+
+/// A release that names no nullifier has no lock account to close, so it is stale before any
+/// chain read.
+#[tokio::test]
+async fn a_release_naming_no_nullifier_is_stale_before_the_chain() {
+    let key = Keypair::new();
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers: vec![],
+        release: Some(altcanton_chain::Release { holder: 4, nullifiers: vec![] }) };
+    let err = member("p1", &key).order(item).await.unwrap_err();
+    assert!(matches!(err, OrderError::StaleRelease { release: 4 }), "{err}");
+}

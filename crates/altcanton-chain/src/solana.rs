@@ -6,7 +6,7 @@
 //! `#[derive(Accounts)]` structs, and `tests/program.rs` runs the same bytes on LiteSVM.
 
 use crate::relay::{self, MemberView};
-use crate::{OrderError, OrderItem, Orderer, ORDERING_PROGRAM_ID};
+use crate::{OrderError, OrderItem, Orderer, Release, ORDERING_PROGRAM_ID};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::StoreRequest;
 use altcanton_proto::Envelope;
@@ -43,9 +43,12 @@ pub fn counter_address(relay: &Address) -> Address {
 }
 
 /// `Initialize`'s accounts: the payer, who must be the relay; the counter; the system program.
-pub fn initialize_instruction(relay: &Address) -> Instruction {
+/// Its arguments: the relay, the one key that may release locks, and N9's `D` (piece 4).
+pub fn initialize_instruction(relay: &Address, mediator: &Address, lock_ttl: u64) -> Instruction {
     let mut data = discriminator("initialize").to_vec();
     data.extend_from_slice(relay.as_ref());
+    data.extend_from_slice(mediator.as_ref());
+    data.extend_from_slice(&lock_ttl.to_le_bytes());
     Instruction {
         program_id: program_id(),
         accounts: vec![
@@ -57,19 +60,67 @@ pub fn initialize_instruction(relay: &Address) -> Instruction {
     }
 }
 
-/// `Order`'s accounts: the submitter, the counter, the instructions sysvar.
-pub fn order_instruction(submitter: &Address, relay: &Address, root: &Hash) -> Instruction {
+/// The most nullifiers one chain order carries (piece 4, N11). Each costs a 32-byte account key,
+/// a one-byte index and 32 bytes of data, and the 1232-byte transaction holds this many beside the
+/// receipt. `an_order_of_the_cap_fits_a_transaction_and_one_more_does_not` measures it.
+pub const MAX_NULLIFIERS: usize = 10;
+
+/// One held nullifier's lock account: `[b"lock", counter, nullifier]` (piece 4, N10).
+pub fn lock_address(counter: &Address, nullifier: &Hash) -> Address {
+    Address::find_program_address(&[b"lock", counter.as_ref(), &nullifier.0], &program_id()).0
+}
+
+/// A lock account's holder and payer, read from its data: Anchor's 8-byte discriminator, the
+/// holder's sequence, the payer's key, and the bump. `None` for anything else.
+pub fn lock_of(data: &[u8]) -> Option<(u64, Address)> {
+    if data.len() != 8 + 8 + 32 + 1 || data[..8] != account_discriminator("Lock") {
+        return None;
+    }
+    let holder = u64::from_le_bytes(data[8..16].try_into().ok()?);
+    let payer = Address::new_from_array(data[16..48].try_into().ok()?);
+    Some((holder, payer))
+}
+
+/// Anchor's account discriminator: the first eight bytes of `sha256("account:<name>")`.
+pub fn account_discriminator(name: &str) -> [u8; 8] {
+    Sha256::digest(format!("account:{name}")).as_slice()[..8].try_into().expect("a sha256 is 32 bytes")
+}
+
+/// What a chain order releases: the request's sequence, and each of its lock accounts with the
+/// payer its rent goes back to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainRelease {
+    pub holder: u64,
+    pub locks: Vec<(Address, Address)>,
+}
+
+/// `Order`'s accounts: the submitter, writable because it pays for every lock it creates; the
+/// counter; the instructions sysvar; the system program. Then the release's `(lock, payer)`
+/// pairs, then one lock account per nullifier, in the order `nullifiers` lists them.
+pub fn order_instruction(submitter: &Address, relay: &Address, root: &Hash, nullifiers: &[Hash],
+    release: Option<&ChainRelease>) -> Instruction
+{
+    let counter = counter_address(relay);
     let mut data = discriminator("order").to_vec();
     data.extend_from_slice(&root.0);
-    Instruction {
-        program_id: program_id(),
-        accounts: vec![
-            AccountMeta::new_readonly(*submitter, true),
-            AccountMeta::new(counter_address(relay), false),
-            AccountMeta::new_readonly(solana_sdk_ids::sysvar::instructions::ID, false),
-        ],
-        data,
+    data.extend_from_slice(&(nullifiers.len() as u32).to_le_bytes());
+    for n in nullifiers { data.extend_from_slice(&n.0); }
+    match release {
+        Some(r) => { data.push(1); data.extend_from_slice(&r.holder.to_le_bytes()); }
+        None => data.push(0),
     }
+    let mut accounts = vec![
+        AccountMeta::new(*submitter, true),
+        AccountMeta::new(counter, false),
+        AccountMeta::new_readonly(solana_sdk_ids::sysvar::instructions::ID, false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+    ];
+    for (lock, payer) in release.map(|r| r.locks.as_slice()).unwrap_or_default() {
+        accounts.push(AccountMeta::new(*lock, false));
+        accounts.push(AccountMeta::new(*payer, false));
+    }
+    accounts.extend(nullifiers.iter().map(|n| AccountMeta::new(lock_address(&counter, n), false)));
+    Instruction { program_id: program_id(), accounts, data }
 }
 
 /// The relay's receipt as the program demands it: one signature, every offset inline.
@@ -83,10 +134,13 @@ pub fn receipt_instruction(relay: &Address, receipt: &[u8; 64], signature: &Sign
 ///
 /// **Not the client's `..._with_spinner_...` form**, which draws a progress bar on stderr. Every
 /// binary here writes JSON events to stderr, and a spinner would break that stream.
-pub async fn initialize(rpc: &RpcClient, relay: &Keypair) -> Result<Signature, OrderError> {
+pub async fn initialize(rpc: &RpcClient, relay: &Keypair, mediator: &Address, lock_ttl: u64)
+    -> Result<Signature, OrderError>
+{
     let blockhash = rpc.get_latest_blockhash_with_commitment(CommitmentConfig::finalized()).await
         .map_err(chain)?.0;
-    let message = Message::new(&[initialize_instruction(&relay.pubkey())], Some(&relay.pubkey()));
+    let message = Message::new(&[initialize_instruction(&relay.pubkey(), mediator, lock_ttl)],
+        Some(&relay.pubkey()));
     let tx = Transaction::new(&[relay], message, blockhash);
     let config = RpcSendTransactionConfig {
         preflight_commitment: Some(CommitmentLevel::Finalized),
@@ -107,7 +161,12 @@ pub async fn initialize(rpc: &RpcClient, relay: &Keypair) -> Result<Signature, O
 /// tolerance covers the start whose confirmation was lost, and the second synchronizer racing the
 /// first. `AccountAlreadyInUse` is the system program's error 0, raised by Anchor's `init` in
 /// instruction 0, which `a_second_initialize_fails` pins.
-pub async fn initialize_if_absent(rpc: &RpcClient, relay: &Keypair) -> Result<bool, OrderError> {
+///
+/// **A counter found is kept as it is**, whatever mediator and `D` it holds: `D` is fixed at
+/// initialize (piece 4, N9), and a new relay key starts a new counter.
+pub async fn initialize_if_absent(rpc: &RpcClient, relay: &Keypair, mediator: &Address, lock_ttl: u64)
+    -> Result<bool, OrderError>
+{
     let counter = counter_address(&relay.pubkey());
     let found = rpc
         .get_account_with_commitment(&counter, CommitmentConfig::finalized())
@@ -116,7 +175,7 @@ pub async fn initialize_if_absent(rpc: &RpcClient, relay: &Keypair) -> Result<bo
     if found.value.is_some() {
         return Ok(false);
     }
-    match initialize(rpc, relay).await {
+    match initialize(rpc, relay, mediator, lock_ttl).await {
         Ok(_) => Ok(true),
         Err(e) if already_created(&e) => Ok(false),
         Err(e) => Err(e),
@@ -183,37 +242,131 @@ impl SolanaOrderer {
 }
 
 impl Orderer for SolanaOrderer {
-    /// **Piece 4's fields do not reach the chain yet.** The program takes no nullifiers
-    /// and releases nothing until 4-3, so this drops both, and a participant skips the
-    /// coverage check on a chain domain until then.
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         let inner = self.inner.clone();
-        let OrderItem { sender, envelopes, .. } = item;
+        let OrderItem { sender, envelopes, nullifiers, release } = item;
         async move {
             if sender != inner.id {
                 return Err(OrderError::WrongSender { sender, id: inner.id.clone() });
             }
+            // N11, before the relay stores anything: a batch it stored for an order the chain
+            // cannot hold would wait there for nothing.
+            if nullifiers.len() > MAX_NULLIFIERS {
+                return Err(OrderError::TooManyNullifiers { count: nullifiers.len(), max: MAX_NULLIFIERS });
+            }
+            // The program refuses a duplicate too, after a fee and a stored batch.
+            if let Some(nullifier) = first_duplicate(&nullifiers) {
+                return Err(OrderError::DuplicateNullifier { nullifier });
+            }
             let deadline = tokio::time::Instant::now() + inner.timing.finality_timeout;
-            inner.order(envelopes, deadline).await
+            inner.order(envelopes, nullifiers, release, deadline).await
         }
     }
-
-    fn takes_nullifiers(&self) -> bool { false }
 }
+
+/// The first nullifier a list repeats, in list order.
+fn first_duplicate(nullifiers: &[Hash]) -> Option<Hash> {
+    nullifiers.iter().enumerate().find(|(i, n)| nullifiers[..*i].contains(n)).map(|(_, n)| *n)
+}
+
+/// The ordering program's piece 4 errors, numbered from 6000 in declaration order.
+/// `tests/program.rs` pins each against the program.
+pub const NULLIFIER_HELD: u32 = 6012;
+pub const DUPLICATE_NULLIFIER: u32 = 6013;
+pub const NOT_THE_MEDIATOR: u32 = 6014;
+pub const STALE_RELEASE: u32 = 6015;
+
+/// `order` is the transaction's second instruction, after the receipt.
+const ORDER_INSTRUCTION: u8 = 1;
 
 impl Inner {
     /// **Two stages, one deadline.** Until the transaction is signed, a timeout proves nothing was
     /// sent. After it, a timeout names the signature, because the order may still land.
-    async fn order(&self, envelopes: Vec<Envelope>, deadline: tokio::time::Instant) -> Result<u64, OrderError> {
-        let (tx, last_valid) = tokio::time::timeout_at(deadline, self.prepare(envelopes)).await
+    async fn order(&self, envelopes: Vec<Envelope>, nullifiers: Vec<Hash>, release: Option<Release>,
+        deadline: tokio::time::Instant) -> Result<u64, OrderError>
+    {
+        let holder = release.as_ref().map(|r| r.holder);
+        let (tx, last_valid) = tokio::time::timeout_at(deadline,
+            self.prepare(envelopes, &nullifiers, release)).await
             .unwrap_or(Err(OrderError::Unresolved { signature: None }))?;
         let signature = tx.signatures[0];
-        tokio::time::timeout_at(deadline, self.send_and_resolve(&tx, last_valid)).await
-            .unwrap_or_else(|_| Err(OrderError::Unresolved { signature: Some(signature.to_string()) }))
+        let result = tokio::time::timeout_at(deadline, self.send_and_resolve(&tx, last_valid)).await
+            .unwrap_or_else(|_| Err(OrderError::Unresolved { signature: Some(signature.to_string()) }));
+        match result {
+            Err(e) => Err(self.refusal(e, &nullifiers, holder).await),
+            ok => ok,
+        }
+    }
+
+    /// A failed order whose error is one of the program's piece 4 refusals, as the `OrderError`
+    /// the gRPC sequencer would give. Anything else passes through.
+    async fn refusal(&self, e: OrderError, nullifiers: &[Hash], holder: Option<u64>) -> OrderError {
+        use solana_instruction::error::InstructionError;
+        use solana_transaction_error::TransactionError;
+        let OrderError::Failed { error: TransactionError::InstructionError(ORDER_INSTRUCTION,
+            InstructionError::Custom(code)), .. } = &e else { return e };
+        match *code {
+            NULLIFIER_HELD => match self.held(nullifiers).await {
+                Some(nullifier) => OrderError::Conflict { nullifier },
+                None => e,
+            },
+            DUPLICATE_NULLIFIER => match first_duplicate(nullifiers) {
+                Some(nullifier) => OrderError::DuplicateNullifier { nullifier },
+                None => e,
+            },
+            NOT_THE_MEDIATOR => OrderError::NotTheMediator { sender: self.id.clone() },
+            STALE_RELEASE => match holder {
+                Some(release) => OrderError::StaleRelease { release },
+                None => e,
+            },
+            _ => e,
+        }
+    }
+
+    /// **Which nullifier was held.** The program names none in its error, and it stops at the first
+    /// held one in list order, so this reads the lock accounts and names the first that exists.
+    /// `None` when the read fails or finds none, and the caller then keeps the raw failure.
+    async fn held(&self, nullifiers: &[Hash]) -> Option<Hash> {
+        let counter = counter_address(&self.relay_key);
+        let addresses: Vec<Address> = nullifiers.iter().map(|n| lock_address(&counter, n)).collect();
+        let found = self.rpc.get_multiple_accounts_with_commitment(&addresses, CommitmentConfig::confirmed())
+            .await.ok()?.value;
+        nullifiers.iter().zip(found).find(|(_, a)| a.is_some()).map(|(n, _)| *n)
+    }
+
+    /// The lock accounts a release names, with each one's payer, read at finalized. **A lock that
+    /// is gone, or that another request now holds, makes the release stale here**, before the relay
+    /// stores anything: the program would refuse it the same way, after a fee.
+    async fn release_locks(&self, release: &Release) -> Result<ChainRelease, OrderError> {
+        let stale = || OrderError::StaleRelease { release: release.holder };
+        if release.nullifiers.is_empty() {
+            return Err(stale());
+        }
+        let counter = counter_address(&self.relay_key);
+        let addresses: Vec<Address> = release.nullifiers.iter().map(|n| lock_address(&counter, n)).collect();
+        let found = self.rpc
+            .get_multiple_accounts_with_commitment(&addresses, CommitmentConfig::finalized())
+            .await.map_err(chain)?.value;
+        let mut locks = Vec::with_capacity(addresses.len());
+        for (address, account) in addresses.into_iter().zip(found) {
+            let account = account.ok_or_else(stale)?;
+            match lock_of(&account.data) {
+                Some((holder, payer)) if account.owner == program_id() && holder == release.holder =>
+                    locks.push((address, payer)),
+                _ => return Err(stale()),
+            }
+        }
+        Ok(ChainRelease { holder: release.holder, locks })
     }
 
     /// Store the batch, check the receipt, and sign the order transaction.
-    async fn prepare(&self, envelopes: Vec<Envelope>) -> Result<(Transaction, u64), OrderError> {
+    async fn prepare(&self, envelopes: Vec<Envelope>, nullifiers: &[Hash], release: Option<Release>)
+        -> Result<(Transaction, u64), OrderError>
+    {
+        let release = match release {
+            Some(r) => Some(self.release_locks(&r).await?),
+            None => None,
+        };
         // T8: the batch is built over the freshest state this node has folded, and binds it.
         let (topology_seq, keys) = self.members.head();
         match keys.key_of(&self.id) {
@@ -271,7 +424,7 @@ impl Inner {
             .get_latest_blockhash_with_commitment(CommitmentConfig::finalized()).await.map_err(chain)?;
         let message = Message::new(
             &[receipt_instruction(&self.relay_key, &receipt, &signature),
-              order_instruction(&submitter, &self.relay_key, &root)],
+              order_instruction(&submitter, &self.relay_key, &root, nullifiers, release.as_ref())],
             Some(&submitter));
         Ok((Transaction::new(&[&self.keypair], message, blockhash), last_valid))
     }

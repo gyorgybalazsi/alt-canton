@@ -142,7 +142,7 @@ fn a_stopped_sequencer_answers_submit_with_unavailable() {
 /// it is still sequence 1.
 #[tokio::test]
 async fn the_lock_set_refuses_over_grpc_and_the_refusal_keeps_its_variant() {
-    use altcanton_chain::{OrderError, OrderItem, Orderer};
+    use altcanton_chain::{OrderError, OrderItem, Orderer, Release};
     use altcanton_validation::Hash;
     let addr = start_server().await;
     let pc = participant::connect(addr.clone()).await.unwrap();
@@ -159,11 +159,11 @@ async fn the_lock_set_refuses_over_grpc_and_the_refusal_keeps_its_variant() {
     assert!(matches!(Orderer::order(&pc, dup).await,
         Err(OrderError::DuplicateNullifier { nullifier }) if nullifier == Hash([8; 32])));
     let not_mediator = OrderItem { sender: "P".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(0) };
+        release: Some(Release { holder: 0, nullifiers: vec![] }) };
     assert!(matches!(Orderer::order(&pc, not_mediator).await,
         Err(OrderError::NotTheMediator { sender }) if sender == "P"));
     let stale = OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(5) };
+        release: Some(Release { holder: 5, nullifiers: vec![] }) };
     assert!(matches!(Orderer::order(&pc, stale).await, Err(OrderError::StaleRelease { release: 5 })));
     // Four refusals, and not one of them took a sequence.
     assert_eq!(Orderer::submit(&pc, "P".into(), vec![]).await.unwrap(), 1);
@@ -173,7 +173,7 @@ async fn the_lock_set_refuses_over_grpc_and_the_refusal_keeps_its_variant() {
 /// envelopes, because the mediator's N15 tracking reads them off every sequence.
 #[tokio::test]
 async fn every_subscriber_receives_the_items_nullifiers_and_release() {
-    use altcanton_chain::{OrderItem, Orderer};
+    use altcanton_chain::{OrderItem, Orderer, Release};
     use altcanton_proto::order::nullifiers_from_wire;
     use altcanton_validation::Hash;
     let addr = start_server().await;
@@ -184,7 +184,7 @@ async fn every_subscriber_receives_the_items_nullifiers_and_release() {
     Orderer::order(&pc, OrderItem { sender: "P".into(), envelopes: vec![Envelope::to(vec!["B".into()], vec![1])],
         nullifiers: three.clone(), release: None }).await.unwrap();
     Orderer::order(&pc, OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(0) }).await.unwrap();
+        release: Some(Release { holder: 0, nullifiers: vec![] }) }).await.unwrap();
     let first = a.message().await.unwrap().unwrap();
     assert!(first.envelopes.is_empty(), "the envelope was addressed to B");
     assert_eq!(nullifiers_from_wire(&first.nullifiers).unwrap(), three);

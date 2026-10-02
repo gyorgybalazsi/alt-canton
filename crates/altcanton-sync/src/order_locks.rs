@@ -41,7 +41,8 @@ impl OrderLocks {
     pub fn admit(&mut self, next: u64, item: &OrderItem) -> Result<(), OrderError> {
         // Rule 5, release. Only the mediator, and only a request that still holds
         // every lock it took.
-        if let Some(release) = item.release {
+        let release = item.release.as_ref().map(|r| r.holder);
+        if let Some(release) = release {
             if item.sender != self.mediator {
                 return Err(OrderError::NotTheMediator { sender: item.sender.clone() });
             }
@@ -58,14 +59,14 @@ impl OrderLocks {
                 return Err(OrderError::DuplicateNullifier { nullifier: *n });
             }
             if let Some(&holder) = self.held.get(n)
-                && Some(holder) != item.release
+                && Some(holder) != release
                 && holder.saturating_add(self.ttl) > next
             {
                 return Err(OrderError::Conflict { nullifier: *n });
             }
         }
         // Every rule passed: move.
-        if let Some(release) = item.release {
+        if let Some(release) = release {
             let h = self.by_holder.remove(&release).expect("checked above");
             for n in h.nullifiers { self.held.remove(&n); }
         }
@@ -91,6 +92,7 @@ impl OrderLocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use altcanton_chain::Release;
 
     fn h(b: u8) -> Hash { Hash([b; 32]) }
     fn take(ns: &[u8]) -> OrderItem {
@@ -98,7 +100,8 @@ mod tests {
             release: None }
     }
     fn release(seq: u64) -> OrderItem {
-        OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![], release: Some(seq) }
+        OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
+            release: Some(Release { holder: seq, nullifiers: vec![] }) }
     }
     fn locks() -> OrderLocks { OrderLocks::new("mediator", 40) }
 

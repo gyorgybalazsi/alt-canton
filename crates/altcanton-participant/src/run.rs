@@ -355,12 +355,11 @@ where
                 // irrelevant, because `on_verdict` has already taken that root
                 // by the time the notice runs.
                 let mut notices: Vec<SettlementNotice> = Vec::new();
-                // Piece 4, N7: the nullifiers this item declared, where the ordering
-                // enforces them. A list that does not decode declares nothing, so every
-                // held consume in the item is then rejected, which is the safe side.
-                let declared: Option<Vec<altcanton_validation::Hash>> = orderer.takes_nullifiers()
-                    .then(|| altcanton_proto::order::nullifiers_from_wire(&msg.nullifiers)
-                        .unwrap_or_default());
+                // Piece 4, N7: the nullifiers this item declared. Both orderings
+                // enforce them since 4-3. A list that does not decode declares nothing,
+                // so every held consume in the item is then rejected, which is the safe side.
+                let declared: Option<Vec<altcanton_validation::Hash>> = Some(
+                    altcanton_proto::order::nullifiers_from_wire(&msg.nullifiers).unwrap_or_default());
                 for env in &msg.envelopes {
                     if from_mediator {
                         match decode_verdict_bytes(&env.payload) {

@@ -277,7 +277,20 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             })),
         })
     };
-    let resp = submit(client, "alice", 3, vec![archive(shared.clone())]).await?;
+    // Piece 4: the same archival, sent twice at once. The first to be ordered takes the
+    // contract's lock, and the ordering authority refuses the other while that request is in
+    // flight, so the other is never ordered at all.
+    let mut beside = client.clone();
+    let (one, other) = tokio::join!(
+        submit(client, "alice", 3, vec![archive(shared.clone())]),
+        submit(&mut beside, "alice", 5, vec![archive(shared.clone())]));
+    let (resp, refused) = match (one, other) {
+        (Ok(resp), Err(refused)) | (Err(refused), Ok(resp)) => (resp, refused),
+        (one, other) => return Err(format!(
+            "expected one archival ordered and one refused, got {one:?} and {other:?}").into()),
+    };
+    let refused = refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?;
+    assert_eq!(refused.code(), tonic::Code::Aborted, "{refused}");
     assert_eq!(resp.outcome, Outcome::Applied as i32, "archive Shared: {}", resp.reason);
     println!(
         "seq {}: archive the Shared contract — a consuming exercise informs the target's \
@@ -285,6 +298,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
          of a contract he watches and the two copies agree. The mediator approved it \
          at seq {}",
         resp.sequence, resp.verdict_sequence
+    );
+    println!(
+        "        the same archival, sent at the same moment, was refused before it was \
+         ordered, because this one held the contract's lock: {}",
+        refused.message()
     );
 
     // The interpreter reads only a contract's code ref and arguments, not whether
@@ -639,7 +657,9 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     for key in &funded {
         altcanton_chain::testing::fund_at(&rpc, key).await;
     }
-    let created = solana::initialize_if_absent(&rpc, &relay_keypair).await?;
+    // Piece 4: the mediator's key alone may release locks, at the synchronizer's default `D`.
+    let created = solana::initialize_if_absent(&rpc, &relay_keypair, &mediator.keypair.pubkey(),
+        altcanton_sync::order_locks::DEFAULT_LOCK_TTL).await?;
     println!("relay:         {relay_uri}");
     println!("batches:       {}", batch_dir.display());
     println!(

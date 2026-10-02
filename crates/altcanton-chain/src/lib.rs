@@ -120,6 +120,11 @@ pub enum OrderError {
     /// Nothing was ordered.
     #[error("the request at sequence {release} no longer holds its locks")]
     StaleRelease { release: u64 },
+    /// Piece 4, N11. A chain order carries one lock account per nullifier, and the
+    /// 1232-byte transaction holds at most `max`. Refused before the relay stores
+    /// anything, so nothing was ordered. gRPC has no cap.
+    #[error("{count} nullifiers do not fit one chain order, which holds at most {max}")]
+    TooManyNullifiers { count: usize, max: usize },
 }
 
 /// One item an ordering authority assigns a sequence to: a batch, and piece 4's two
@@ -127,14 +132,27 @@ pub enum OrderError {
 ///
 /// `nullifiers` are the request's, one per contract it consumes, and the authority
 /// refuses the order while another request in flight holds any of them. `release`
-/// names a request sequence whose locks this order releases, and only the domain's
-/// mediator may set it.
+/// names a request whose locks this order releases, and only the domain's mediator
+/// may set it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrderItem {
     pub sender: String,
     pub envelopes: Vec<Envelope>,
     pub nullifiers: Vec<Hash>,
-    pub release: Option<u64>,
+    pub release: Option<Release>,
+}
+
+/// The request an order releases (N8): its sequence, and the nullifiers it declared.
+///
+/// **The gRPC sequencer reads `holder` alone**, because its own lock set knows which
+/// nullifiers a holder took, so its wire carries only the sequence and a decoded
+/// release has no nullifiers. **The chain needs them**: each lock is an account at
+/// an address the nullifier derives, and a transaction names every account it
+/// writes (piece 4, 4-3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub holder: u64,
+    pub nullifiers: Vec<Hash>,
 }
 
 impl OrderItem {
@@ -163,11 +181,6 @@ pub trait Orderer {
     ) -> impl Future<Output = Result<u64, OrderError>> + Send {
         self.order(OrderItem::new(sender, envelopes))
     }
-
-    /// Whether this ordering enforces piece 4's nullifiers. A participant checks
-    /// coverage (N7) only where it does, because an ordering that drops them
-    /// would deliver every consume undeclared. The chain does not until 4-3.
-    fn takes_nullifiers(&self) -> bool { true }
 }
 
 impl Orderer for SequencerClient<Channel> {
@@ -181,7 +194,8 @@ impl Orderer for SequencerClient<Channel> {
             // generated `submit(&mut self)` at the `&mut` step, and the call no longer compiles.
             let OrderItem { sender, envelopes, nullifiers, release } = item;
             let response = SequencerClient::submit(&mut client, SubmitRequest { sender: sender.clone(),
-                envelopes, nullifiers: nullifiers_to_wire(&nullifiers), release })
+                envelopes, nullifiers: nullifiers_to_wire(&nullifiers),
+                release: release.map(|r| r.holder) })
                 .await
                 .map_err(|status| refusal_of(status, &sender))?;
             Ok(response.into_inner().sequence)

@@ -38,9 +38,11 @@ fn counter_address(relay: &Address) -> Address {
     Address::find_program_address(&[b"counter", relay.as_ref()], &ordering_id()).0
 }
 
-fn initialize_ix(payer: &Address, relay: &Address) -> Instruction {
+fn initialize_ix(payer: &Address, relay: &Address, mediator: &Address, lock_ttl: u64) -> Instruction {
     let mut data = discriminator("initialize").to_vec();
     data.extend_from_slice(relay.as_ref());
+    data.extend_from_slice(mediator.as_ref());
+    data.extend_from_slice(&lock_ttl.to_le_bytes());
     Instruction {
         program_id: ordering_id(),
         accounts: vec![
@@ -59,17 +61,39 @@ fn order_ix(submitter: &Address, counter: &Address, root: [u8; 32]) -> Instructi
 fn order_ix_with_sysvar(submitter: &Address, counter: &Address, root: [u8; 32], sysvar: Address)
     -> Instruction
 {
+    order_ix_full(submitter, counter, root, &[], None, sysvar)
+}
+
+/// Piece 4's `order`: the root, the nullifiers and the release in Borsh, and the remaining
+/// accounts as the program reads them, the release's `(lock, payer)` pairs first and then one lock
+/// per nullifier.
+fn order_ix_full(submitter: &Address, counter: &Address, root: [u8; 32], nullifiers: &[[u8; 32]],
+    release: Option<(u64, &[(Address, Address)])>, sysvar: Address) -> Instruction
+{
     let mut data = discriminator("order").to_vec();
     data.extend_from_slice(&root);
-    Instruction {
-        program_id: ordering_id(),
-        accounts: vec![
-            AccountMeta::new_readonly(*submitter, true),
-            AccountMeta::new(*counter, false),
-            AccountMeta::new_readonly(sysvar, false),
-        ],
-        data,
+    data.extend_from_slice(&(nullifiers.len() as u32).to_le_bytes());
+    for n in nullifiers { data.extend_from_slice(n); }
+    match release {
+        Some((holder, _)) => { data.push(1); data.extend_from_slice(&holder.to_le_bytes()); }
+        None => data.push(0),
     }
+    let mut accounts = vec![
+        AccountMeta::new(*submitter, true),
+        AccountMeta::new(*counter, false),
+        AccountMeta::new_readonly(sysvar, false),
+        AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+    ];
+    for (lock, payer) in release.map(|(_, pairs)| pairs).unwrap_or_default() {
+        accounts.push(AccountMeta::new(*lock, false));
+        accounts.push(AccountMeta::new(*payer, false));
+    }
+    accounts.extend(nullifiers.iter().map(|n| AccountMeta::new(lock_address(counter, n), false)));
+    Instruction { program_id: ordering_id(), accounts, data }
+}
+
+fn lock_address(counter: &Address, nullifier: &[u8; 32]) -> Address {
+    Address::find_program_address(&[b"lock", counter.as_ref(), nullifier], &ordering_id()).0
 }
 
 /// The receipt a relay issues: its ed25519 signature over `root ‖ submitter`, in an instruction
@@ -90,22 +114,31 @@ struct Chain {
     svm: LiteSVM,
     relay: Keypair,
     submitter: Keypair,
+    mediator: Keypair,
     counter: Address,
 }
 
+/// N9's `D` at its default.
+const LOCK_TTL: u64 = 40;
+
 impl Chain {
-    /// Both programs loaded, two funded keys, and the relay's counter initialized.
-    fn new() -> Chain {
+    /// Both programs loaded, three funded keys, and the relay's counter initialized.
+    fn new() -> Chain { Chain::with_ttl(LOCK_TTL) }
+
+    fn with_ttl(lock_ttl: u64) -> Chain {
         let mut svm = LiteSVM::new();
         svm.add_program(ordering_id(), ORDERING_SO).unwrap();
         svm.add_program(probe_id(), PROBE_SO).unwrap();
         let relay = Keypair::new();
         let submitter = Keypair::new();
+        let mediator = Keypair::new();
         svm.airdrop(&relay.pubkey(), 10_000_000_000).unwrap();
         svm.airdrop(&submitter.pubkey(), 10_000_000_000).unwrap();
+        svm.airdrop(&mediator.pubkey(), 10_000_000_000).unwrap();
         let counter = counter_address(&relay.pubkey());
-        let mut chain = Chain { svm, relay, submitter, counter };
-        let init = initialize_ix(&chain.relay.pubkey(), &chain.relay.pubkey());
+        let mut chain = Chain { svm, relay, submitter, mediator, counter };
+        let init = initialize_ix(&chain.relay.pubkey(), &chain.relay.pubkey(), &chain.mediator.pubkey(),
+            lock_ttl);
         let relay = chain.relay.insecure_clone();
         chain.send(&relay, &[init], &[]).unwrap();
         chain
@@ -130,6 +163,30 @@ impl Chain {
         let ixs = [receipt_ix(&self.relay, &receipt_message(root, &submitter.pubkey())),
             order_ix(&submitter.pubkey(), &self.counter, root)];
         self.send(&submitter, &ixs, &[])
+    }
+
+    /// `order` with piece 4's arguments, signed by `who` under a receipt for it.
+    fn order_as(&mut self, who: &Keypair, root: [u8; 32], nullifiers: &[[u8; 32]],
+        release: Option<(u64, &[(Address, Address)])>)
+        -> Result<litesvm::types::TransactionMetadata, TransactionError>
+    {
+        let who = who.insecure_clone();
+        let ixs = [receipt_ix(&self.relay, &receipt_message(root, &who.pubkey())),
+            order_ix_full(&who.pubkey(), &self.counter, root, nullifiers, release,
+                solana_sdk_ids::sysvar::instructions::ID)];
+        self.send(&who, &ixs, &[])
+    }
+
+    /// A lock account's holder and payer, as the production reader parses them.
+    fn lock(&self, nullifier: &[u8; 32]) -> Option<(u64, Address)> {
+        let account = self.svm.get_account(&lock_address(&self.counter, nullifier))?;
+        if account.lamports == 0 { return None; }
+        assert_eq!(account.owner, ordering_id());
+        Some(altcanton_chain::solana::lock_of(&account.data).expect("a lock account's layout"))
+    }
+
+    fn lamports(&self, key: &Address) -> u64 {
+        self.svm.get_account(key).map(|a| a.lamports).unwrap_or(0)
     }
 
     fn next(&self) -> u64 {
@@ -163,7 +220,7 @@ fn the_counter_starts_at_zero_and_each_order_returns_its_sequence_little_endian(
 fn a_second_initialize_fails() {
     let mut chain = Chain::new();
     let relay = chain.relay.insecure_clone();
-    let again = initialize_ix(&relay.pubkey(), &relay.pubkey());
+    let again = initialize_ix(&relay.pubkey(), &relay.pubkey(), &relay.pubkey(), LOCK_TTL);
     assert_eq!(custom(chain.send(&relay, &[again], &[])), (0, 0));
 }
 
@@ -172,7 +229,7 @@ fn only_the_relay_may_create_its_counter() {
     let mut chain = Chain::new();
     let intruder = chain.submitter.insecure_clone();
     let relay = Keypair::new().pubkey();
-    let init = initialize_ix(&intruder.pubkey(), &relay);
+    let init = initialize_ix(&intruder.pubkey(), &relay, &relay, LOCK_TTL);
     assert_eq!(custom(chain.send(&intruder, &[init], &[])), (0, INITIALIZER_IS_NOT_THE_RELAY));
 }
 
@@ -199,7 +256,7 @@ fn a_counter_created_away_from_its_address_is_refused() {
     let relay = Keypair::new();
     chain.svm.airdrop(&relay.pubkey(), 1_000_000_000).unwrap();
     let elsewhere = Keypair::new();
-    let mut init = initialize_ix(&relay.pubkey(), &relay.pubkey());
+    let mut init = initialize_ix(&relay.pubkey(), &relay.pubkey(), &relay.pubkey(), LOCK_TTL);
     init.accounts[1] = AccountMeta::new(elsewhere.pubkey(), true);
     assert_eq!(custom(chain.send(&relay, &[init], &[&elsewhere])), (0, CONSTRAINT_SEEDS));
 }
@@ -225,11 +282,24 @@ fn an_order_against_a_copied_counter_is_refused() {
 fn the_submitters_instructions_are_the_bytes_these_tests_send() {
     use altcanton_chain::solana;
     use altcanton_validation::Hash;
-    let (relay, submitter) = (Keypair::new(), Keypair::new().pubkey());
+    let (relay, submitter, mediator) = (Keypair::new(), Keypair::new().pubkey(), Keypair::new().pubkey());
     let root = [7u8; 32];
-    assert_eq!(solana::initialize_instruction(&relay.pubkey()), initialize_ix(&relay.pubkey(), &relay.pubkey()));
-    assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root)),
-        order_ix(&submitter, &counter_address(&relay.pubkey()), root));
+    assert_eq!(solana::initialize_instruction(&relay.pubkey(), &mediator, 9),
+        initialize_ix(&relay.pubkey(), &relay.pubkey(), &mediator, 9));
+    let counter = counter_address(&relay.pubkey());
+    assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root), &[], None),
+        order_ix(&submitter, &counter, root));
+    // Piece 4: two nullifiers and a release of two locks with different payers, so a builder that
+    // drops either list, reorders the pairs or swaps a lock for its payer differs here.
+    let (n1, n2) = ([1u8; 32], [2u8; 32]);
+    let pairs = [(Keypair::new().pubkey(), Keypair::new().pubkey()),
+        (Keypair::new().pubkey(), Keypair::new().pubkey())];
+    let release = solana::ChainRelease { holder: 5, locks: pairs.to_vec() };
+    assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root), &[Hash(n1), Hash(n2)],
+            Some(&release)),
+        order_ix_full(&submitter, &counter, root, &[n1, n2], Some((5, &pairs)),
+            solana_sdk_ids::sysvar::instructions::ID));
+    assert_eq!(solana::lock_address(&counter, &Hash(n1)), lock_address(&counter, &n1));
     let message = receipt_message(root, &submitter);
     assert_eq!(altcanton_chain::relay::receipt_message(&Hash(root), &submitter).to_vec(), message);
     let signature = relay.sign_message(&message);
@@ -472,10 +542,11 @@ fn an_order_through_cpi_is_rejected() {
     let call = Instruction {
         program_id: probe_id(),
         accounts: vec![
-            AccountMeta::new_readonly(submitter.pubkey(), true),
+            AccountMeta::new(submitter.pubkey(), true),
             AccountMeta::new(chain.counter, false),
             AccountMeta::new_readonly(solana_sdk_ids::sysvar::instructions::ID, false),
             AccountMeta::new_readonly(ordering_id(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
         ],
         data,
     };
@@ -514,4 +585,189 @@ fn an_exhausted_counter_refuses_to_order() {
     let counter = chain.counter;
     chain.svm.set_account(counter, account).unwrap();
     assert_eq!(custom(chain.order([1u8; 32])), (1, COUNTER_EXHAUSTED));
+}
+
+// Piece 4: the lock accounts, rules 5 to 7.
+
+const NULLIFIER_HELD: u32 = 6012;
+const DUPLICATE_NULLIFIER: u32 = 6013;
+const NOT_THE_MEDIATOR: u32 = 6014;
+const STALE_RELEASE: u32 = 6015;
+const WRONG_LOCK_ACCOUNT: u32 = 6016;
+
+const N1: [u8; 32] = [0x11; 32];
+const N2: [u8; 32] = [0x22; 32];
+
+/// The submitter maps these numbers back to `OrderError`s, so its copies must be the program's.
+#[test]
+fn the_submitters_error_numbers_are_the_programs() {
+    use altcanton_chain::solana;
+    assert_eq!((solana::NULLIFIER_HELD, solana::DUPLICATE_NULLIFIER, solana::NOT_THE_MEDIATOR,
+        solana::STALE_RELEASE), (NULLIFIER_HELD, DUPLICATE_NULLIFIER, NOT_THE_MEDIATOR, STALE_RELEASE));
+}
+
+/// Rule 6 takes one lock account per nullifier, held by the order's own sequence and paid for by
+/// its submitter, and rule 7 still assigns that sequence.
+#[test]
+fn an_order_takes_a_lock_per_nullifier_at_its_own_sequence() {
+    let mut chain = Chain::new();
+    chain.order([1u8; 32]).unwrap();
+    let submitter = chain.submitter.insecure_clone();
+    let meta = chain.order_as(&submitter, [2u8; 32], &[N1, N2], None).unwrap();
+    assert_eq!(meta.return_data.data, 1u64.to_le_bytes().to_vec());
+    assert_eq!(chain.lock(&N1), Some((1, submitter.pubkey())));
+    assert_eq!(chain.lock(&N2), Some((1, submitter.pubkey())));
+    assert_eq!(chain.next(), 2);
+}
+
+/// N4: a held nullifier refuses the whole order, and rule 7 coming last leaves the counter where
+/// it was. The order's other, free nullifier takes no lock either.
+#[test]
+fn a_held_nullifier_refuses_the_order_and_assigns_nothing() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    assert_eq!(custom(chain.order_as(&submitter, [2u8; 32], &[N2, N1], None)), (1, NULLIFIER_HELD));
+    assert_eq!(chain.next(), 1);
+    assert_eq!(chain.lock(&N2), None);
+}
+
+#[test]
+fn a_nullifier_declared_twice_in_one_order_is_refused() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    assert_eq!(custom(chain.order_as(&submitter, [1u8; 32], &[N1, N1], None)), (1, DUPLICATE_NULLIFIER));
+    assert_eq!(chain.next(), 0);
+}
+
+/// The account's address is the check, so an account anywhere else is refused, not trusted.
+#[test]
+fn a_lock_account_away_from_its_nullifiers_address_is_refused() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let mut order = order_ix_full(&submitter.pubkey(), &chain.counter, root, &[N1], None,
+        solana_sdk_ids::sysvar::instructions::ID);
+    *order.accounts.last_mut().unwrap() = AccountMeta::new(lock_address(&chain.counter, &N2), false);
+    let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())), order];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_LOCK_ACCOUNT));
+}
+
+/// N8: the mediator's release closes every lock the request holds and refunds its payer, and the
+/// nullifiers are free again at once.
+#[test]
+fn the_mediators_release_closes_the_locks_and_refunds_their_payer() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    chain.order_as(&submitter, [1u8; 32], &[N1, N2], None).unwrap();
+    let before = chain.lamports(&submitter.pubkey());
+    let rent = chain.lamports(&lock_address(&chain.counter, &N1));
+    assert!(rent > 0);
+    let pairs = [(lock_address(&chain.counter, &N1), submitter.pubkey()),
+        (lock_address(&chain.counter, &N2), submitter.pubkey())];
+    let mediator = chain.mediator.insecure_clone();
+    chain.order_as(&mediator, [2u8; 32], &[], Some((0, &pairs))).unwrap();
+    assert_eq!((chain.lock(&N1), chain.lock(&N2)), (None, None));
+    assert_eq!(chain.lamports(&submitter.pubkey()), before + 2 * rent);
+    chain.order_as(&submitter, [3u8; 32], &[N1], None).expect("a released nullifier is free");
+    assert_eq!(chain.lock(&N1), Some((2, submitter.pubkey())));
+}
+
+#[test]
+fn only_the_mediator_may_release() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    let pairs = [(lock_address(&chain.counter, &N1), submitter.pubkey())];
+    assert_eq!(custom(chain.order_as(&submitter, [2u8; 32], &[], Some((0, &pairs)))), (1, NOT_THE_MEDIATOR));
+    assert_eq!(chain.lock(&N1), Some((0, submitter.pubkey())));
+}
+
+/// A release that names another request than the one holding the lock, or names no lock at all,
+/// is stale, and a second release of the same locks is stale because they are gone.
+#[test]
+fn a_release_of_locks_the_request_no_longer_holds_is_stale() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let mediator = chain.mediator.insecure_clone();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    let pairs = [(lock_address(&chain.counter, &N1), submitter.pubkey())];
+    assert_eq!(custom(chain.order_as(&mediator, [2u8; 32], &[], Some((7, &pairs)))), (1, STALE_RELEASE));
+    assert_eq!(custom(chain.order_as(&mediator, [3u8; 32], &[], Some((0, &[])))), (1, STALE_RELEASE));
+    chain.order_as(&mediator, [4u8; 32], &[], Some((0, &pairs))).unwrap();
+    assert_eq!(custom(chain.order_as(&mediator, [5u8; 32], &[], Some((0, &pairs)))), (1, STALE_RELEASE));
+}
+
+/// The refund goes to the payer the lock recorded, never to one the releaser names.
+#[test]
+fn a_release_naming_another_payer_is_refused() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let mediator = chain.mediator.insecure_clone();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    let pairs = [(lock_address(&chain.counter, &N1), mediator.pubkey())];
+    assert_eq!(custom(chain.order_as(&mediator, [2u8; 32], &[], Some((0, &pairs)))), (1, WRONG_LOCK_ACCOUNT));
+    assert_eq!(chain.lock(&N1), Some((0, submitter.pubkey())));
+}
+
+/// N9's boundary, on both sides. With `D = 3`, a lock taken at sequence 0 still refuses at
+/// `next = 2`, and is taken over at `next = 3`, where `0 + D <= next`. The rent stays with the
+/// first payer, and a release by the first holder is then stale.
+#[test]
+fn a_lock_is_taken_over_exactly_when_it_has_been_held_d_sequences() {
+    let mut chain = Chain::with_ttl(3);
+    let submitter = chain.submitter.insecure_clone();
+    let other = Keypair::new();
+    chain.svm.airdrop(&other.pubkey(), 1_000_000_000).unwrap();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    chain.order([2u8; 32]).unwrap();
+    assert_eq!(chain.next(), 2);
+    assert_eq!(custom(chain.order_as(&other, [3u8; 32], &[N1], None)), (1, NULLIFIER_HELD));
+    chain.order([4u8; 32]).unwrap();
+    assert_eq!(chain.next(), 3);
+    chain.order_as(&other, [5u8; 32], &[N1], None).expect("held for D sequences, so taken over");
+    assert_eq!(chain.lock(&N1), Some((3, submitter.pubkey())));
+    let pairs = [(lock_address(&chain.counter, &N1), submitter.pubkey())];
+    let mediator = chain.mediator.insecure_clone();
+    assert_eq!(custom(chain.order_as(&mediator, [6u8; 32], &[], Some((0, &pairs)))), (1, STALE_RELEASE));
+    chain.order_as(&mediator, [7u8; 32], &[], Some((3, &pairs))).expect("the new holder's release");
+}
+
+/// A lamport sent to a nullifier's address in advance would make `create_account` fail, and so
+/// block that contract for ever. The program tops the account up instead.
+#[test]
+fn a_nullifier_address_funded_in_advance_still_takes_its_lock() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    chain.svm.airdrop(&lock_address(&chain.counter, &N1), 1).unwrap();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    assert_eq!(chain.lock(&N1), Some((0, submitter.pubkey())));
+}
+
+/// N11's cap, measured: the submitter's own instruction with `MAX_NULLIFIERS` nullifiers runs
+/// under the default compute budget. The transaction's size is measured offline, in
+/// `solana_orderer_offline.rs`.
+#[test]
+fn an_order_of_the_cap_runs_within_the_default_compute_budget() {
+    use altcanton_chain::solana::{self, MAX_NULLIFIERS};
+    use altcanton_validation::Hash;
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let nullifiers: Vec<Hash> = (0..MAX_NULLIFIERS as u8).map(|i| Hash([i + 1; 32])).collect();
+    let root = [1u8; 32];
+    let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())),
+        solana::order_instruction(&submitter.pubkey(), &chain.relay.pubkey(), &Hash(root), &nullifiers, None)];
+    let meta = chain.send(&submitter, &ixs, &[]).unwrap();
+    println!("an order of {MAX_NULLIFIERS} nullifiers consumed {} compute units", meta.compute_units_consumed);
+    assert!(meta.compute_units_consumed < 200_000);
+    // And the mediator's release of all of them, each lock with its payer.
+    let counter = chain.counter;
+    let locks = nullifiers.iter().map(|n| (solana::lock_address(&counter, n), submitter.pubkey())).collect();
+    let release = solana::ChainRelease { holder: 0, locks };
+    let mediator = chain.mediator.insecure_clone();
+    let ixs = [receipt_ix(&chain.relay, &receipt_message([2u8; 32], &mediator.pubkey())),
+        solana::order_instruction(&mediator.pubkey(), &chain.relay.pubkey(), &Hash([2u8; 32]), &[],
+            Some(&release))];
+    let meta = chain.send(&mediator, &ixs, &[]).unwrap();
+    println!("releasing them consumed {} compute units", meta.compute_units_consumed);
 }
