@@ -24,6 +24,7 @@ fn envelope(kind: ReassignmentKind) -> ReassignmentEnvelope {
     };
     let (informees, threshold) = stakeholder_informees(&contract);
     ReassignmentEnvelope {
+        request_signature: [6; 64], party_signature: Some([9; 64]),
         submitter: p("carol"),
         view: ReassignmentView {
             seed: Seed([5; 32]),
@@ -47,7 +48,9 @@ fn an_unassignment_round_trips() {
 
 #[test]
 fn an_assignment_round_trips() {
-    let e = envelope(ReassignmentKind::Assign { unassignment_seq: 12, reassignment_id: Hash([9; 32]) });
+    // An assignment carries no party signature (K13), so this one's absence round-trips too.
+    let e = ReassignmentEnvelope { party_signature: None,
+        ..envelope(ReassignmentKind::Assign { unassignment_seq: 12, reassignment_id: Hash([9; 32]) }) };
     assert_eq!(decode_reassignment_envelope_bytes(&encode_reassignment_envelope_bytes(&e)).unwrap(), e);
 }
 
@@ -73,4 +76,23 @@ fn a_malformed_domain_is_a_decode_failure() {
     wire.view.as_mut().unwrap().target = "a b".into();
     let got = decode_reassignment_envelope_bytes(&wire.encode_to_vec());
     assert!(matches!(got, Err(CodecError::BadDomain(_))), "{got:?}");
+}
+
+/// K13: both signatures are exactly 64 bytes, the party's when present.
+#[test]
+fn a_reassignment_signature_of_the_wrong_width_is_a_decode_failure() {
+    use prost::Message;
+    let e = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });
+    let good = altcanton_proto::confirmation_proto::ReassignmentEnvelope::decode(
+        encode_reassignment_envelope_bytes(&e).as_slice()).unwrap();
+    let mut short_request = good.clone();
+    short_request.request_signature.pop();
+    let mut short_party = good;
+    short_party.party_signature.as_mut().unwrap().pop();
+    for (field, wire) in [("ReassignmentEnvelope.request_signature", short_request),
+        ("ReassignmentEnvelope.party_signature", short_party)]
+    {
+        let got = decode_reassignment_envelope_bytes(&wire.encode_to_vec());
+        assert!(matches!(got, Err(CodecError::BadLength { field: f, len: 63 }) if f == field), "{got:?}");
+    }
 }

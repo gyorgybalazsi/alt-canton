@@ -287,7 +287,16 @@ impl ApplyState {
             let j = Judge { node, delivering: domain, seq, sender, maps, locks: &self.locks };
             // Piece 4, N7 and N13: the half declared its nullifier, which every
             // recipient recomputes from the view alone.
+            // Piece 5-3, K13: who signed it, before what it says. An empty map
+            // is Layer 1's, which signs nothing, as `check_reassignment`
+            // concedes the hosting check there.
+            let signed = match maps.get(domain) {
+                Some(map) if !map.is_empty() => altcanton_validation::reassignment::
+                    check_reassignment_signatures(env, root, sender, domain, map, seq),
+                _ => Ok(()),
+            };
             match declared.map(|d| altcanton_validation::check_reassignment_coverage(&env.view, d)) {
+                _ if signed.is_err() => signed,
                 Some(Err(r)) => Err(r),
                 _ => check_reassignment(env, root, &j, state),
             }
@@ -307,8 +316,8 @@ impl ApplyState {
         self.pending.insert((domain.clone(), root), Pending {
             root_hash: root,
             submitters: vec![env.submitter.clone()],
-            request_signature: [0; 64],
-            party_signatures: Vec::new(),
+            request_signature: env.request_signature,
+            party_signatures: env.party_signature.map(|s| (env.submitter.clone(), s)).into_iter().collect(),
             passed: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
             sent: answer(&outcome).map(|r| r.views).unwrap_or_default(),

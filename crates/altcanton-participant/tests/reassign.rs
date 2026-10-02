@@ -60,6 +60,14 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
 async fn start_node(uri: &str, map_a: &str, map_b: &str)
     -> (ParticipantStore, SubmissionClient<Channel>)
 {
+    let keyed = |m: &str| altcanton_validation::testing::keyed(Topology::parse(m).unwrap());
+    start_node_with(uri, keyed(map_a), keyed(map_b)).await
+}
+
+/// [`start_node`], with each domain's map given whole.
+async fn start_node_with(uri: &str, map_a: Topology, map_b: Topology)
+    -> (ParticipantStore, SubmissionClient<Channel>)
+{
     let store = ParticipantStore::connect(NODE, uri, "neo4j", "password").await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
@@ -68,7 +76,6 @@ async fn start_node(uri: &str, map_a: &str, map_b: &str)
     let mut submit_routes = BTreeMap::new();
     let mut genesis = Vec::new();
     for (name, mediator, map) in [("a", "med-a", map_a), ("b", "med-b", map_b)] {
-        let map = altcanton_validation::testing::keyed(Topology::parse(map).unwrap());
         let addr = start_domain(name, mediator, &map).await;
         let mut c = client::connect(addr).await.unwrap();
         // Subscribe before anything submits: delivery is live-only.
@@ -200,4 +207,78 @@ async fn an_observer_with_no_participant_on_the_target_makes_the_signatory_absta
     let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
     assert_eq!((state.status, state.domain, state.counter),
         (ContractStatus::Active, Some(named("a")), 0));
+}
+
+/// Carol's own key, which only her wallet holds.
+fn carol_key() -> altcanton_validation::topology::SigningKey {
+    altcanton_validation::testing::member_key("carol's wallet")
+}
+
+/// Carol, `name::fingerprint` of her own key (K12).
+fn carol() -> altcanton_model::PartyId {
+    altcanton_model::PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes())
+}
+
+/// alice local on alice-node, and carol external, with her key, on both domains. Carol's
+/// mappings fold at 0, so they take effect from 1 (T2).
+fn with_carol() -> Topology {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    let mut t = altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap());
+    for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+        Mapping::Hosting { party: carol(), participant: NODE.into() }]
+    {
+        t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
+    }
+    t
+}
+
+/// **Piece 5-3, K13: an external party reassigns through its wallet.** `Reassign` refuses it,
+/// `ExecuteReassign` refuses any signature but its own, and with its own the contract moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_party_reassigns_through_its_wallet() {
+    use altcanton_participant::wallet;
+    let (_c, uri) = neo4j().await;
+    let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
+    // alice orders first on each domain, so carol is hosted on both.
+    for (d, seed) in [("a", 10), ("b", 11)] {
+        let r = submit(&mut client, Some(d), seed, create("counter", "Counter", vec![
+            entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+        assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    }
+    let request = SubmitCommandsRequest { domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
+        commands: vec![create("counter", "Counter", vec![entry("owner", tx::value::V::Str(carol().0)),
+            entry("count", tx::value::V::Int(0))])] };
+    let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
+        panic!("carol's request creates");
+    };
+    let cid = created.contract_id.clone();
+    let request = |seed: u8| ReassignRequest { submitter: carol().0, contract_id: cid.0.clone(),
+        target: "b".into(), seed: vec![seed; 32] };
+
+    let refused = client.reassign(request(2)).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
+    assert!(refused.message().contains("PrepareReassign"), "{}", refused.message());
+
+    let prepared = client.prepare_reassign(request(3)).await.unwrap().into_inner();
+    let reviewed = wallet::review_reassign(&prepared).unwrap();
+    let forged = wallet::execute_reassign_request(&reviewed,
+        &carol(), &altcanton_validation::testing::member_key(NODE)).unwrap();
+    let mut unsigned = forged.clone();
+    unsigned.party_signatures.clear();
+    for (what, req) in [("the node's key", forged), ("no signature", unsigned)] {
+        let refused = client.execute_reassign(req).await.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{what}: {}", refused.message());
+    }
+    let r = client.execute_reassign(wallet::execute_reassign_request(&reviewed, &carol(), &carol_key()).unwrap())
+        .await.unwrap().into_inner();
+    let un = r.unassign.expect("an unassignment outcome");
+    assert_eq!((Outcome::try_from(un.outcome).unwrap(), un.domain.as_str()), (Outcome::Applied, "a"),
+        "{}", un.reason);
+    let assign = r.assign.expect("an assignment outcome");
+    assert_eq!((Outcome::try_from(assign.outcome).unwrap(), assign.domain.as_str()), (Outcome::Applied, "b"),
+        "{}", assign.reason);
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter), (ContractStatus::Active, Some(named("b")), 1));
 }

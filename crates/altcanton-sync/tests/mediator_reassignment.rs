@@ -28,6 +28,7 @@ fn env() -> ReassignmentEnvelope {
     };
     let (informees, threshold) = stakeholder_informees(&contract);
     ReassignmentEnvelope {
+        request_signature: [0; 64], party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([3; 32]), kind: ReassignmentKind::Unassign { target_topology_seq: 2 },

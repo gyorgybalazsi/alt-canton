@@ -519,6 +519,11 @@ fn domain_of(s: &str) -> Result<DomainId, CodecError> {
 
 pub fn encode_reassignment_envelope_bytes(e: &ReassignmentEnvelope) -> Vec<u8> {
     use prost::Message;
+    encode_reassignment_envelope(e).encode_to_vec()
+}
+
+/// The wire message itself, which `PrepareReassign` carries (piece 5-3, K13).
+pub fn encode_reassignment_envelope(e: &ReassignmentEnvelope) -> conf::ReassignmentEnvelope {
     let v = &e.view;
     let kind = match &v.kind {
         ReassignmentKind::Unassign { target_topology_seq } =>
@@ -541,14 +546,22 @@ pub fn encode_reassignment_envelope_bytes(e: &ReassignmentEnvelope) -> Vec<u8> {
             threshold: v.threshold as u32,
             kind: Some(kind),
         }),
-    }.encode_to_vec()
+        request_signature: e.request_signature.to_vec(),
+        party_signature: e.party_signature.map(|s| s.to_vec()),
+    }
 }
 
 /// **A wrong `kind` is a decode failure**, so a `ViewEnvelope` never reads as
 /// a reassignment, and the reverse fails on its 12-byte root hash.
 pub fn decode_reassignment_envelope_bytes(b: &[u8]) -> Result<ReassignmentEnvelope, CodecError> {
     use prost::Message;
-    let e = conf::ReassignmentEnvelope::decode(b)?;
+    decode_reassignment_envelope(&conf::ReassignmentEnvelope::decode(b)?)
+}
+
+/// The inverse of [`encode_reassignment_envelope`]: the untrusted path.
+pub fn decode_reassignment_envelope(e: &conf::ReassignmentEnvelope)
+    -> Result<ReassignmentEnvelope, CodecError>
+{
     if e.kind != REASSIGNMENT_KIND {
         return Err(CodecError::MissingField("ReassignmentEnvelope.kind"));
     }
@@ -562,6 +575,9 @@ pub fn decode_reassignment_envelope_bytes(b: &[u8]) -> Result<ReassignmentEnvelo
         },
     };
     Ok(ReassignmentEnvelope {
+        request_signature: sig_of(&e.request_signature, "ReassignmentEnvelope.request_signature")?,
+        party_signature: e.party_signature.as_deref()
+            .map(|s| sig_of(s, "ReassignmentEnvelope.party_signature")).transpose()?,
         submitter: PartyId(e.submitter.clone()),
         view: ReassignmentView {
             seed: seed_of(&v.seed)?,
