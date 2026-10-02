@@ -59,18 +59,22 @@ impl SequencerHandle {
     /// delivery channel — the mechanism for slow-subscriber isolation (§7): a
     /// subscriber whose channel fills is dropped rather than stalling ordering.
     pub fn spawn(sub_capacity: usize) -> SequencerHandle {
-        SequencerHandle::spawn_on(DomainId::default_domain(), sub_capacity)
+        SequencerHandle::spawn_on(DomainId::default_domain(), "mediator", sub_capacity)
     }
 
     /// [`SequencerHandle::spawn`] for a named domain (piece 2a). **Every message it delivers
     /// carries `domain`**, and a participant that subscribed for another domain stops on it.
-    pub fn spawn_on(domain: DomainId, sub_capacity: usize) -> SequencerHandle {
-        SequencerHandle::spawn_with(domain, sub_capacity, OrderLocks::new("mediator", DEFAULT_LOCK_TTL))
+    ///
+    /// **It takes the mediator's name** (piece 4), because only that sender may release
+    /// locks. A sequencer naming another one refuses every verdict that releases, and its
+    /// mediator stops on the first.
+    pub fn spawn_on(domain: DomainId, mediator: &str, sub_capacity: usize) -> SequencerHandle {
+        SequencerHandle::spawn_with(domain, sub_capacity, OrderLocks::new(mediator, DEFAULT_LOCK_TTL))
     }
 
     /// [`SequencerHandle::spawn_on`] with piece 4's lock set: the mediator that alone
-    /// may release, and N9's `D`. `spawn` and `spawn_on` name the mediator `mediator`,
-    /// the default `--mediator`, at the default `D`.
+    /// may release, and N9's `D`. `spawn` names the mediator `mediator`, the default
+    /// `--mediator`, and both it and `spawn_on` use the default `D`.
     pub fn spawn_with(domain: DomainId, sub_capacity: usize, locks: OrderLocks) -> SequencerHandle {
         let (cmds, rx) = mpsc::channel(1024);
         // A spawned task does not inherit the current span, so the actor gets its

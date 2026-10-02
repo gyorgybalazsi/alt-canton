@@ -61,7 +61,7 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = SequencerHandle::spawn_on(domain, 1024);
+    let handle = SequencerHandle::spawn_on(domain, mediator.unwrap_or("mediator"), 1024);
     let parties = Topology::parse("alice=p1").unwrap();
     if let Some(name) = mediator {
         // Subscribe, then spawn. Delivery is live-only, so a mediator that
