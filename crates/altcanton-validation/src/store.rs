@@ -26,6 +26,11 @@ pub struct ContractInfo {
     /// the field fails closed rather than passing every request. An `Unknown`
     /// contract carries `None` because there is nothing to record.
     pub domain: Option<DomainId>,
+    /// Piece 4. The contract's reassignment counter on `domain` (2c's R3), 0 for a
+    /// contract never reassigned and for an `Unknown` one. A nullifier binds it
+    /// (N1), so a contract's return to a domain does not repeat an earlier
+    /// residence's nullifier there.
+    pub counter: u64,
 }
 
 #[derive(Debug, Error)]

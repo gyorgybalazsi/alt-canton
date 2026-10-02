@@ -14,7 +14,12 @@ service Sequencer {
   rpc Subscribe(SubscribeRequest) returns (stream SequencedMessage);
 }
 
-message SubmitRequest    { string sender = 1; repeated Envelope envelopes = 2; }
+// `nullifiers` and `release` are piece 4's (N6, N8). One 32-byte nullifier per
+// contract the request consumes, outside the batch: the ordering authority reads
+// them, and refuses the order while any is held. `release` is set only by the
+// mediator, and names the request sequence whose nullifiers this order releases.
+message SubmitRequest    { string sender = 1; repeated Envelope envelopes = 2;
+                           repeated bytes nullifiers = 3; optional uint64 release = 4; }
 // An empty recipient list is a broadcast, reaching every subscriber. That is
 // 3a's shape and the fan-out's one documented special case (spec 7.1).
 message Envelope         { repeated string recipients = 1; bytes payload = 2; }
@@ -26,4 +31,7 @@ message SubmitResponse   { uint64 sequence = 1; }
 message SubscribeRequest { string subscriber = 1; reserved 2; reserved "parties"; }
 // `domain` is piece 2a's: the ordering authority that assigned `sequence`. A
 // receiver compares it with the domain it subscribed to, and stops on a mismatch.
-message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; string domain = 4; }
+// `nullifiers` and `release` are piece 4's, as the ordered item carried them,
+// delivered to every subscriber whatever its envelopes (N6, N15).
+message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; string domain = 4;
+                           repeated bytes nullifiers = 5; optional uint64 release = 6; }

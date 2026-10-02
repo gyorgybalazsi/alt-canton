@@ -25,7 +25,15 @@ impl FakeStore {
             signatories: sigs.iter().map(|s| PartyId(s.to_string())).collect(),
             observers: obs.iter().map(|s| PartyId(s.to_string())).collect(),
             domain: Some(domain),
+            counter: 0,
         });
+    }
+
+    /// Piece 4. Set a held contract's reassignment counter, which its nullifier binds.
+    pub fn set_counter(&mut self, id: &str, counter: u64) {
+        if let Some(info) = self.contracts.get_mut(id) {
+            info.counter = counter;
+        }
     }
 
     pub fn archive(&mut self, id: &str) {
@@ -42,6 +50,7 @@ impl LedgerStore for FakeStore {
             signatories: vec![],
             observers: vec![],
             domain: None,
+            counter: 0,
         }))
     }
 }

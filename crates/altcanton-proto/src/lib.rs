@@ -28,6 +28,7 @@ pub mod topology_proto {
 
 pub mod codec;
 pub mod confirmation;
+pub mod order;
 pub mod topology;
 
 pub use sequencer::{

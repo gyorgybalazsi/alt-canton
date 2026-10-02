@@ -115,7 +115,7 @@ mod tests {
     impl LedgerStore for MapStore {
         fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
             let status = self.0.get(&id.0).cloned().unwrap_or(ContractStatus::Unknown);
-            Ok(ContractInfo { status, signatories: vec![], observers: vec![], domain: None })
+            Ok(ContractInfo { status, signatories: vec![], observers: vec![], domain: None, counter: 0 })
         }
     }
 

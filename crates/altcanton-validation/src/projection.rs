@@ -196,7 +196,7 @@ mod tests {
     struct EmptyStore;
     impl LedgerStore for EmptyStore {
         fn contract_info(&self, _: &ContractId) -> Result<ContractInfo, StoreError> {
-            Ok(ContractInfo { status: ContractStatus::Active, signatories: vec![PartyId("bob".into())], observers: vec![], domain: None })
+            Ok(ContractInfo { status: ContractStatus::Active, signatories: vec![PartyId("bob".into())], observers: vec![], domain: None, counter: 0 })
         }
     }
     fn p(s: &str) -> PartyId { PartyId(s.into()) }

@@ -45,7 +45,7 @@ async fn a_read_error_ends_the_pump_and_is_returned() {
 fn delivery(sequence: u64) -> Delivery {
     Delivery {
         message: SequencedMessage { sequence, sender: "alice".into(), envelopes: vec![],
-            domain: "default".into() },
+            domain: "default".into(), nullifiers: vec![], release: None },
         cursor: Some(format!("sig{sequence}")),
     }
 }

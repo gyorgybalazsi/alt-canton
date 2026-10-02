@@ -34,7 +34,8 @@ async fn submit_then_receive_over_grpc() {
         .into_inner();
 
     let resp = client
-        .submit(SubmitRequest { sender: "p1".into(), envelopes: vec![Envelope::broadcast(vec![9])] })
+        .submit(SubmitRequest { sender: "p1".into(), envelopes: vec![Envelope::broadcast(vec![9])],
+            nullifiers: vec![], release: None })
         .await
         .unwrap()
         .into_inner();

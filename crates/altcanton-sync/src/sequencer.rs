@@ -185,6 +185,8 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId) {
                         sender: sender.clone(),
                         envelopes: addressed_to(&envelopes, &s.id),
                         domain: domain.as_str().to_string(),
+                        nullifiers: Vec::new(),
+                        release: None,
                     };
                     match s.tx.try_send(msg) {
                         Ok(()) => true,

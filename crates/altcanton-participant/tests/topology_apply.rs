@@ -42,7 +42,7 @@ fn signed(key: &Keypair, op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
 fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status> {
     Ok(Delivery {
         message: SequencedMessage { sequence, sender: "synchronizer".into(), envelopes: vec![envelope],
-            domain: "default".into() },
+            domain: "default".into(), nullifiers: vec![], release: None },
         cursor: None,
     })
 }
@@ -97,7 +97,8 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     }
     // And one delivery with no topology in it, which still moves `seen` below.
     for d in [Ok(Delivery { message: SequencedMessage { sequence: 5, sender: "synchronizer".into(),
-        envelopes: vec![], domain: "default".into() }, cursor: None })]
+        envelopes: vec![], domain: "default".into(), nullifiers: vec![], release: None },
+        cursor: None })]
     {
         feed.send(d).await.unwrap();
     }

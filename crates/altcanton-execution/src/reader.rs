@@ -70,10 +70,12 @@ impl LedgerStore for InMemoryContracts {
                 signatories: rc.signatories.clone(),
                 observers: rc.observers.clone(),
                 // The interpreter's reads never ask which domain a contract is on,
-                // and `ContractRow` does not carry it.
+                // and `ContractRow` does not carry it. Nor its counter, which only a
+                // nullifier reads.
                 domain: None,
+                counter: 0,
             },
-            None => ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None },
+            None => ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None, counter: 0 },
         })
     }
 }
