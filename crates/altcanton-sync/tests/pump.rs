@@ -64,16 +64,20 @@ async fn history_below_the_live_head_is_folded_and_never_reaches_the_mediator() 
     use solana_signer::Signer;
 
     let signer = solana_keypair::Keypair::new();
+    // Piece 5: each member co-signs its own admission with the key it registers.
     let member = |seq: u64, id: &str| {
+        let own = solana_keypair::Keypair::new();
         let tx = TopologyTransaction { op: Op::Replace, serial: 1,
-            mapping: Mapping::Member { id: id.into(), key: Some([seq as u8 + 1; 32]) } };
-        let signature = signer.sign_message(&signing_hash(&DomainId::default_domain(), &tx).0).into();
+            mapping: Mapping::Member { id: id.into(), key: Some(own.pubkey().to_bytes()) } };
+        let hash = signing_hash(&DomainId::default_domain(), &tx);
+        let signature = signer.sign_message(&hash.0).into();
+        let co_signatures = vec![(own.pubkey().to_bytes(), own.sign_message(&hash.0).into())];
         let mut d = delivery(seq);
         d.message.envelopes = vec![Envelope::broadcast(encode_topology_transaction_bytes(
-            &SignedTopologyTransaction { tx, signature }))];
+            &SignedTopologyTransaction { tx, signature, co_signatures }))];
         Ok(d)
     };
-    let topology = SharedTopology::new(Topology::genesis(true));
+    let topology = SharedTopology::new(Topology::genesis());
     let catch_up = CatchUp { below: 2, topology: topology.clone(), node: "synchronizer".into(),
         key: TopologyKey { domain: DomainId::default_domain(), key: signer.pubkey().to_bytes() } };
     let deliveries: Vec<Result<Delivery, ReadError>> =

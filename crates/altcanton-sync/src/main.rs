@@ -80,7 +80,7 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
         .map_err(|e| format!("--topology-keypair {}: {e}", path.display()))?);
     // Piece 3: the domain starts empty, and every member and hosting arrives as a
     // topology transaction this process orders and folds.
-    let topology = SharedTopology::new(Topology::genesis(false));
+    let topology = SharedTopology::new(Topology::genesis());
     // Piece 4: the sequencer holds the in-flight lock set, and only this mediator releases.
     let handle = SequencerHandle::spawn_with(cfg.domain.clone(), INBOX,
         altcanton_sync::order_locks::OrderLocks::new(cfg.mediator.clone(), cfg.lock_ttl));
@@ -155,7 +155,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     // attribute the first topology transaction.
     let topology_keypair = Arc::new(chain.keypair.insecure_clone());
     let topology_key = solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes();
-    let topology = SharedTopology::new(Topology::genesis_with_members(true,
+    let topology = SharedTopology::new(Topology::genesis_with_members(
         [(cfg.mediator.clone(), Some(topology_key))]));
     // Piece 3: the relay, the mediator's submitter and its reader all read the member list off
     // this one topology, which the pump and the mediator fold.

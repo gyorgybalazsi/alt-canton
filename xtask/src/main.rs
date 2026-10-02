@@ -81,7 +81,7 @@ const TASKS: &[(&str, &str)] = &[
     ("demo-layer3", "Run the Layer 3 demo against already-running databases, with the guest fixtures already built"),
     ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
     ("demo-multidomain-up", "One-shot: start the databases, then run piece 2a's demo: one participant, two gRPC synchronizers"),
-    ("topology", "Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]` or `... hosting <party> <participant>`"),
+    ("topology", "Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>` or `... party-key <party> <key>`, each with a `--sign <keypair>` per consenting key"),
     ("validator", "Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)"),
     ("validator-stop", "Stop the validator started by `validator` and delete its ledger"),
     ("test", "Run the full workspace test suite (needs Docker for the integration tests)"),

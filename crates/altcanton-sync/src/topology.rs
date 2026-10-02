@@ -1,6 +1,7 @@
 //! Piece 3's synchronizer half: the domain's topology as this process knows it,
 //! fed by the mediator's read of its own stream, and the admin call that signs
-//! and orders a topology transaction (T6).
+//! and orders a topology transaction (T6). Piece 5's admin call also takes the
+//! consenting keys' co-signatures, which its client gathers from key files.
 //!
 //! **One state, two readers.** The mediator judges every request against it at
 //! the request's own sequence, and the admin call reads it to fill a serial and
@@ -10,12 +11,15 @@
 use altcanton_chain::Orderer;
 use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
 use altcanton_model::DomainId;
-use altcanton_proto::topology::{decode_topology_transaction_bytes,
-    encode_topology_transaction_bytes, hosting_from_wire, member_from_wire, op_from_wire};
-use altcanton_proto::topology_proto::{order_topology_request, topology_admin_server::TopologyAdmin,
-    OrderTopologyRequest, OrderTopologyResponse};
+use altcanton_proto::topology::{co_signatures_from_wire, decode_topology_transaction_bytes,
+    encode_topology_transaction_bytes, hosting_from_wire, member_from_wire, op_from_wire,
+    party_key_from_wire};
+use altcanton_proto::topology_proto::{order_topology_request, prepare_topology_request,
+    topology_admin_server::TopologyAdmin, OrderTopologyRequest, OrderTopologyResponse,
+    PrepareTopologyRequest, PrepareTopologyResponse};
 use altcanton_proto::{Envelope, SequencedMessage};
-use altcanton_validation::topology::{check_and_fold, signing_hash, SignedTopologyTransaction};
+use altcanton_validation::topology::{check_and_fold, consent_and_fold, signing_hash,
+    SignedTopologyTransaction};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
@@ -100,6 +104,7 @@ pub fn describe(m: &Mapping) -> String {
         Mapping::Member { id, key: Some(_) } => format!("member {id} (keyed)"),
         Mapping::Member { id, key: None } => format!("member {id}"),
         Mapping::Hosting { party, participant } => format!("{} on {participant}", party.0),
+        Mapping::PartyKey { party, .. } => format!("{}'s own key", party.0),
     }
 }
 
@@ -129,28 +134,45 @@ impl<O> TopologyAdminService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
-    /// Sign `tx` for this domain with the topology key.
-    fn sign(&self, tx: TopologyTransaction) -> SignedTopologyTransaction {
+    /// Sign `tx` for this domain with the topology key, beside its co-signatures.
+    fn sign(&self, tx: TopologyTransaction, co_signatures: Vec<altcanton_validation::topology::CoSignature>)
+        -> SignedTopologyTransaction
+    {
         let signature = self.signer.sign_message(&signing_hash(&self.domain, &tx).0);
-        SignedTopologyTransaction { tx, signature: signature.into() }
+        SignedTopologyTransaction { tx, signature: signature.into(), co_signatures }
     }
 
-    /// Fill the serial, refuse what the state would refuse, order, and wait
-    /// for the mediator to read the sequence back.
-    pub async fn order(&self, op: Op, mapping: Mapping) -> Result<(u64, u32), Status> {
+    /// The serial the next transaction on `mapping`'s key takes. A co-signer
+    /// signs it (K8), so the client asks before it signs.
+    pub fn prepare(&self, mapping: &Mapping) -> u32 {
+        self.state.read().topology.last_serial(&mapping.key()).map_or(1, |s| s + 1)
+    }
+
+    /// Check the serial, refuse what the state would refuse, order, and wait
+    /// for the mediator to read the sequence back. `serial` 0 fills it in,
+    /// which serves only a transaction that needs no consent.
+    pub async fn order(&self, op: Op, mapping: Mapping, serial: u32,
+        co_signatures: Vec<altcanton_validation::topology::CoSignature>) -> Result<(u64, u32), Status>
+    {
         let (tx, dry_seq) = {
             let state = self.state.read();
-            let serial = state.topology.last_serial(&mapping.key()).map_or(1, |s| s + 1);
-            let tx = TopologyTransaction { op, serial, mapping };
+            let next = state.topology.last_serial(&mapping.key()).map_or(1, |s| s + 1);
+            if serial != 0 && serial != next {
+                return Err(Status::failed_precondition(format!(
+                    "serial {serial}, and the next one on this mapping is {next}; prepare again")));
+            }
+            let tx = TopologyTransaction { op, serial: next, mapping };
             (tx, state.seen.map_or(0, |s| s + 1))
         };
-        // **A dry run first**, so an operator's mistake costs no sequence and
-        // the answer names the rule it broke.
-        let mut dry = self.state.read().topology.clone();
-        dry.fold(dry_seq, tx.clone()).map_err(|e| Status::failed_precondition(e.to_string()))?;
         let serial = tx.serial;
         let key = tx.mapping.key();
-        let signed = self.sign(tx);
+        let signed = self.sign(tx, co_signatures);
+        // **A dry run first**, so an operator's mistake costs no sequence and
+        // the answer names the rule it broke, consent included. The topology
+        // signature is this process's own, so the dry run skips it.
+        let mut dry = self.state.read().topology.clone();
+        consent_and_fold(&mut dry, &self.domain, dry_seq, &signed)
+            .map_err(|e| Status::failed_precondition(e.to_string()))?;
         let seq = self.orderer
             .submit(self.sender.clone(), vec![Envelope::broadcast(encode_topology_transaction_bytes(&signed))])
             .await
@@ -185,36 +207,71 @@ impl<O> TopologyAdmin for TopologyAdminService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
+    async fn prepare(&self, request: Request<PrepareTopologyRequest>)
+        -> Result<Response<PrepareTopologyResponse>, Status>
+    {
+        let invalid = |e: altcanton_proto::codec::CodecError| Status::invalid_argument(e.to_string());
+        let mapping = match request.into_inner().mapping.ok_or_else(|| Status::invalid_argument("no mapping"))? {
+            prepare_topology_request::Mapping::Member(m) => member_from_wire(m).map_err(invalid)?,
+            prepare_topology_request::Mapping::Hosting(h) => hosting_from_wire(h),
+            prepare_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
+        };
+        Ok(Response::new(PrepareTopologyResponse { serial: TopologyAdminService::prepare(self, &mapping),
+            domain: self.domain.as_str().to_string() }))
+    }
+
     async fn order(&self, request: Request<OrderTopologyRequest>)
         -> Result<Response<OrderTopologyResponse>, Status>
     {
         let req = request.into_inner();
-        let op = op_from_wire(req.op).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let invalid = |e: altcanton_proto::codec::CodecError| Status::invalid_argument(e.to_string());
+        let op = op_from_wire(req.op).map_err(invalid)?;
         let mapping = match req.mapping.ok_or_else(|| Status::invalid_argument("no mapping"))? {
-            order_topology_request::Mapping::Member(m) =>
-                member_from_wire(m).map_err(|e| Status::invalid_argument(e.to_string()))?,
+            order_topology_request::Mapping::Member(m) => member_from_wire(m).map_err(invalid)?,
             order_topology_request::Mapping::Hosting(h) => hosting_from_wire(h),
+            order_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
         };
-        let (sequence, serial) = TopologyAdminService::order(self, op, mapping).await?;
+        let co_signatures = co_signatures_from_wire(req.co_signatures).map_err(invalid)?;
+        let (sequence, serial) =
+            TopologyAdminService::order(self, op, mapping, req.serial, co_signatures).await?;
         Ok(Response::new(OrderTopologyResponse { sequence, serial }))
     }
 }
 
 /// The admin call's client half: order `mapping` under `op` through the
-/// synchronizer at `url`, and return the sequence and serial it took. The demos
-/// and the `altcanton-topology` binary both call it.
-pub async fn order_remote(url: &str, op: Op, mapping: &Mapping)
+/// synchronizer at `url`, co-signed by each of `co_signers`, and return the
+/// sequence and serial it took. The demos and the `altcanton-topology` binary
+/// both call it.
+///
+/// **The client builds the hash it signs itself.** It asks the synchronizer
+/// only for the serial and the domain, so a synchronizer cannot have a member
+/// sign a transaction other than the one this call names.
+pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&Keypair])
     -> Result<(u64, u32), Box<dyn std::error::Error + Send + Sync>>
 {
-    use altcanton_proto::topology::{hosting_to_wire, member_to_wire, op_to_wire};
+    use altcanton_proto::topology::{co_signatures_to_wire, hosting_to_wire, member_to_wire,
+        op_to_wire, party_key_to_wire};
     use altcanton_proto::topology_proto::topology_admin_client::TopologyAdminClient;
-    let wire = match mapping {
-        Mapping::Member { id, key } => order_topology_request::Mapping::Member(member_to_wire(id, key)),
+    let (order_wire, prepare_wire) = match mapping {
+        Mapping::Member { id, key } => (order_topology_request::Mapping::Member(member_to_wire(id, key)),
+            prepare_topology_request::Mapping::Member(member_to_wire(id, key))),
         Mapping::Hosting { party, participant } =>
-            order_topology_request::Mapping::Hosting(hosting_to_wire(party, participant)),
+            (order_topology_request::Mapping::Hosting(hosting_to_wire(party, participant)),
+             prepare_topology_request::Mapping::Hosting(hosting_to_wire(party, participant))),
+        Mapping::PartyKey { party, key } =>
+            (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, key)),
+             prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, key))),
     };
     let mut client = TopologyAdminClient::connect(url.to_string()).await?;
-    let r = client.order(OrderTopologyRequest { op: op_to_wire(op), mapping: Some(wire) }).await?
+    let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?
+        .into_inner();
+    let domain = DomainId::new(prepared.domain)?;
+    let tx = TopologyTransaction { op, serial: prepared.serial, mapping: mapping.clone() };
+    let hash = signing_hash(&domain, &tx);
+    let co_signatures: Vec<altcanton_validation::topology::CoSignature> = co_signers.iter()
+        .map(|k| (k.pubkey().to_bytes(), k.sign_message(&hash.0).into())).collect();
+    let r = client.order(OrderTopologyRequest { op: op_to_wire(op), mapping: Some(order_wire),
+        co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial }).await?
         .into_inner();
     Ok((r.sequence, r.serial))
 }

@@ -12,12 +12,22 @@ package altcanton.topology;
 // **op is 1 for replace and 2 for remove, and 0 is refused**, so a dropped op
 // fails to decode rather than reading as either. serial is the same: the fold
 // refuses 0.
+//
+// Piece 5: co_signatures are the consenting keys' signatures over the same hash
+// the topology key signs (K7, K8). It is repeated, so a dropped field decodes
+// empty and the fold refuses the transaction for a missing consent.
 message TopologyTransaction { string kind = 1; uint32 op = 2; uint32 serial = 3;
-                              oneof mapping { Member member = 4; Hosting hosting = 5; }
-                              bytes signature = 6; }
-// key is 32 bytes, or absent on a domain whose members need none.
+                              oneof mapping { Member member = 4; Hosting hosting = 5;
+                                              PartyKey party_key = 8; }
+                              bytes signature = 6; repeated CoSignature co_signatures = 7; }
+// key is 32 bytes. It stays optional on the wire so that a piece 3 transaction
+// without one still decodes, and the fold then refuses it (piece 5, K2).
 message Member  { string id = 1; optional bytes key = 2; }
 message Hosting { string party = 1; string participant = 2; }
+// Piece 5, K4 and K6: an external party's own key, 32 bytes.
+message PartyKey { string party = 1; bytes key = 2; }
+// key is 32 bytes and signature 64.
+message CoSignature { bytes key = 1; bytes signature = 2; }
 
 // Piece 3's admin call (T6). The synchronizer holds its domain's topology key,
 // so it fills the serial, signs, and orders the transaction as a broadcast on
@@ -27,9 +37,21 @@ message Hosting { string party = 1; string participant = 2; }
 // **No authentication**, as §17 ships none: whoever reaches the synchronizer's
 // listen address can rewrite its topology. The design's accepted gap, "the
 // topology key is one key", covers the same exposure.
+//
+// **Piece 5's consent needs the serial before the call** (K8): a co-signer signs
+// the same hash the topology key signs, and the serial is in it. Prepare answers
+// the serial the next transaction on that mapping's key takes and the domain it
+// is signed for; the client signs with each consenting key and sends Order with
+// that serial. serial 0 lets the synchronizer fill it, which is enough only for
+// a transaction that needs no consent.
 service TopologyAdmin {
+  rpc Prepare(PrepareTopologyRequest) returns (PrepareTopologyResponse);
   rpc Order(OrderTopologyRequest) returns (OrderTopologyResponse);
 }
 // op as in TopologyTransaction: 1 replace, 2 remove.
-message OrderTopologyRequest  { uint32 op = 1; oneof mapping { Member member = 2; Hosting hosting = 3; } }
+message OrderTopologyRequest  { uint32 op = 1;
+                                oneof mapping { Member member = 2; Hosting hosting = 3; PartyKey party_key = 4; }
+                                repeated CoSignature co_signatures = 5; uint32 serial = 6; }
 message OrderTopologyResponse { uint64 sequence = 1; uint32 serial = 2; }
+message PrepareTopologyRequest  { oneof mapping { Member member = 1; Hosting hosting = 2; PartyKey party_key = 3; } }
+message PrepareTopologyResponse { uint32 serial = 1; string domain = 2; }

@@ -541,7 +541,7 @@ async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
     let handle = SequencerHandle::spawn(1024);
     let signer = Arc::new(Keypair::new());
     let key = signer.pubkey().to_bytes();
-    let state = SharedTopology::new(Topology::genesis(false));
+    let state = SharedTopology::new(Topology::genesis());
     // Subscribe, then spawn. Delivery is live-only, so a mediator that
     // subscribed inside its own spawned future could miss a tree submitted
     // meanwhile. `altcanton-sync/src/main.rs` states the rule and this follows
@@ -584,13 +584,13 @@ struct Chain {
 struct Admin {
     url: String,
     key: [u8; 32],
-    member_keys: std::collections::BTreeMap<String, [u8; 32]>,
+    member_keys: std::collections::BTreeMap<String, Arc<Keypair>>,
 }
 
 /// A chain domain's genesis: the mediator, admitted under the topology key (T6), which is what
 /// lets every reader attribute the first topology transaction.
 fn chain_genesis(key: [u8; 32]) -> Topology {
-    Topology::genesis_with_members(true, [(MEDIATOR.to_string(), Some(key))])
+    Topology::genesis_with_members( [(MEDIATOR.to_string(), Some(key))])
 }
 
 /// The chain path's start-up: `start_sequencer`'s counterpart under `--ordering solana`.
@@ -612,8 +612,8 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     // topology transactions the demo orders through the admin call. The mediator's key is the
     // topology key, as `altcanton-sync`'s own `--keypair` is on the chain.
     let topology_key = mediator_key.pubkey().to_bytes();
-    let member_keys = [("alice-node".to_string(), alice_key.pubkey().to_bytes()),
-        ("bob-node".to_string(), bob_key.pubkey().to_bytes())].into();
+    let member_keys = [("alice-node".to_string(), Arc::new(alice_key.insecure_clone())),
+        ("bob-node".to_string(), Arc::new(bob_key.insecure_clone()))].into();
     let topology = SharedTopology::new(chain_genesis(topology_key));
     let members = MemberView::new(topology.clone());
     let funded = [relay_key, alice_key.pubkey(), bob_key.pubkey(), mediator_key.pubkey()];
@@ -771,16 +771,24 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies]) ->
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
-    println!("topology: the domain starts empty, so order its members and hostings.");
-    let mut mappings: Vec<Mapping> = members.iter()
-        .map(|id| Mapping::Member { id: id.clone(), key: admin.member_keys.get(id).copied() }).collect();
+    println!("topology: the domain starts empty, so order its members and hostings. Each is signed");
+    println!("by the topology key and co-signed by the participant it names, its consent.");
+    // Piece 5: every member has a key (K2). On the chain it is the participant's Solana key; a
+    // gRPC participant signs nothing yet, so the demo makes one for it here.
+    let keys: std::collections::BTreeMap<String, Arc<Keypair>> = members.iter()
+        .map(|id| (id.clone(), admin.member_keys.get(id).cloned().unwrap_or_else(|| Arc::new(Keypair::new()))))
+        .collect();
+    let mut mappings: Vec<(Mapping, &Keypair)> = members.iter()
+        .map(|id| (Mapping::Member { id: id.clone(), key: Some(keys[id].pubkey().to_bytes()) },
+            keys[id].as_ref()))
+        .collect();
     for id in &members {
         for party in map.parties_of(id, 0) {
-            mappings.push(Mapping::Hosting { party, participant: id.clone() });
+            mappings.push((Mapping::Hosting { party, participant: id.clone() }, keys[id].as_ref()));
         }
     }
-    for mapping in &mappings {
-        let (seq, serial) = order_remote(url, Op::Replace, mapping).await?;
+    for (mapping, consent) in &mappings {
+        let (seq, serial) = order_remote(url, Op::Replace, mapping, &[*consent]).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
     }
     for node in nodes {
@@ -944,7 +952,7 @@ async fn main() -> Result<(), BoxError> {
             let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
             // The gRPC stream carries no cursor, so no delivery ever reads this bound; the
             // binary passes the same default for the same reason.
-            let topology = Topology::genesis(false);
+            let topology = Topology::genesis();
             run_demo(
                 demo,
                 alice_stream,

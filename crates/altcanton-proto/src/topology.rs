@@ -6,7 +6,7 @@ use crate::codec::CodecError;
 use crate::topology_proto as topo;
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
 use altcanton_model::PartyId;
-use altcanton_validation::topology::SignedTopologyTransaction;
+use altcanton_validation::topology::{CoSignature, SignedTopologyTransaction};
 
 /// Field 1 of every topology payload. The decoder refuses anything else, which
 /// is what keeps a topology transaction and every other payload apart.
@@ -45,6 +45,32 @@ pub fn hosting_from_wire(h: topo::Hosting) -> Mapping {
     Mapping::Hosting { party: PartyId(h.party), participant: h.participant }
 }
 
+pub fn party_key_to_wire(party: &PartyId, key: &[u8; 32]) -> topo::PartyKey {
+    topo::PartyKey { party: party.0.clone(), key: key.to_vec() }
+}
+
+pub fn party_key_from_wire(k: topo::PartyKey) -> Result<Mapping, CodecError> {
+    let key = k.key.as_slice().try_into()
+        .map_err(|_| CodecError::BadLength { field: "PartyKey.key", len: k.key.len() })?;
+    Ok(Mapping::PartyKey { party: PartyId(k.party), key })
+}
+
+pub fn co_signatures_to_wire(c: &[CoSignature]) -> Vec<topo::CoSignature> {
+    c.iter().map(|(key, signature)| topo::CoSignature { key: key.to_vec(), signature: signature.to_vec() })
+        .collect()
+}
+
+/// Every co-signature off the wire, each key 32 bytes and each signature 64.
+pub fn co_signatures_from_wire(c: Vec<topo::CoSignature>) -> Result<Vec<CoSignature>, CodecError> {
+    c.into_iter().map(|c| {
+        let key = c.key.as_slice().try_into()
+            .map_err(|_| CodecError::BadLength { field: "CoSignature.key", len: c.key.len() })?;
+        let signature = c.signature.as_slice().try_into()
+            .map_err(|_| CodecError::BadLength { field: "CoSignature.signature", len: c.signature.len() })?;
+        Ok((key, signature))
+    }).collect()
+}
+
 pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u8> {
     use prost::Message;
     let mapping = match &s.tx.mapping {
@@ -53,6 +79,8 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
         Mapping::Hosting { party, participant } =>
             topo::topology_transaction::Mapping::Hosting(topo::Hosting {
                 party: party.0.clone(), participant: participant.clone() }),
+        Mapping::PartyKey { party, key } =>
+            topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
     };
     topo::TopologyTransaction {
         kind: TOPOLOGY_KIND.to_string(),
@@ -60,6 +88,7 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
         serial: s.tx.serial,
         mapping: Some(mapping),
         signature: s.signature.to_vec(),
+        co_signatures: co_signatures_to_wire(&s.co_signatures),
     }
     .encode_to_vec()
 }
@@ -74,8 +103,11 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
     let mapping = match t.mapping.ok_or(CodecError::MissingField("TopologyTransaction.mapping"))? {
         topo::topology_transaction::Mapping::Member(m) => member_from_wire(m)?,
         topo::topology_transaction::Mapping::Hosting(h) => hosting_from_wire(h),
+        topo::topology_transaction::Mapping::PartyKey(k) => party_key_from_wire(k)?,
     };
     let signature = t.signature.as_slice().try_into().map_err(|_| CodecError::BadLength {
         field: "TopologyTransaction.signature", len: t.signature.len() })?;
-    Ok(SignedTopologyTransaction { tx: TopologyTransaction { op, serial: t.serial, mapping }, signature })
+    let co_signatures = co_signatures_from_wire(t.co_signatures)?;
+    Ok(SignedTopologyTransaction { tx: TopologyTransaction { op, serial: t.serial, mapping }, signature,
+        co_signatures })
 }

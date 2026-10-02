@@ -185,15 +185,15 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
     let domains = std::mem::take(&mut cfg.domains);
-    // Each domain's genesis. A chain domain needs a key on every member, because the reader
-    // attributes an order by it (the topology ledger design, section 4, check 6), and its genesis
+    // Each domain's genesis. Every member needs a key (piece 5, K2); a chain reader also
+    // attributes an order by it (the topology ledger design, section 4, check 6), and a chain genesis
     // admits the mediator under the topology key, which is what the synchronizer signs its
     // topology orders with (T6). Built before the readers start, which read their members here.
     let topologies = Topologies::from_genesis(domains.iter().map(|d| {
         let genesis = match (&d.chain, d.topology_key) {
-            (Some(_), key) => altcanton_model::Topology::genesis_with_members(true,
+            (Some(_), key) => altcanton_model::Topology::genesis_with_members(
                 [(d.mediator.clone(), key)]),
-            (None, _) => altcanton_model::Topology::genesis(false),
+            (None, _) => altcanton_model::Topology::genesis(),
         };
         (d.id.clone(), genesis)
     }));
