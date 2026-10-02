@@ -277,13 +277,30 @@ pub async fn snapshot_for_subtrees(
 /// `cursor` is the chain signature that ordered `seq`, or `None` off the chain.
 /// Every path that moves the watermark writes it beside the watermark, in the
 /// same statement, so a restart resumes reading exactly where applying stopped.
+/// Who authorized a request, kept on its `Transaction` node as evidence
+/// (piece 5, K14): the submitting participant's request signature, and each
+/// external submitter's own (piece 5-3, K4). Check 0 verified every one before
+/// this node applies anything.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Evidence {
+    pub request_signature: altcanton_validation::signature::Signature,
+    pub party_signatures: Vec<(PartyId, altcanton_validation::signature::Signature)>,
+}
+
+impl Evidence {
+    /// A request whose submitters are all local: its participant's signature alone.
+    pub fn request(request_signature: altcanton_validation::signature::Signature) -> Evidence {
+        Evidence { request_signature, party_signatures: Vec::new() }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_views(
     store: &ParticipantStore,
     domain: &DomainId,
     seq: u64,
     root_hash: altcanton_validation::Hash,
-    request_signature: altcanton_validation::signature::Signature,
+    evidence: Evidence,
     submitters: &[PartyId],
     subtrees: Vec<Action>,
     discarded: usize,
@@ -336,7 +353,7 @@ pub async fn apply_views(
     }
 
     write_projection(store, domain, seq, &tx, &witnessed, &snapshot,
-        Some((root_hash, request_signature)), cursor).await?;
+        Some((root_hash, evidence)), cursor).await?;
     Ok(outcome)
 }
 
@@ -452,7 +469,7 @@ async fn write_projection(
     tx: &Transaction,
     witnessed: &BTreeSet<usize>,
     snapshot: &altcanton_store::SnapshotStore,
-    request: Option<(altcanton_validation::Hash, altcanton_validation::signature::Signature)>,
+    request: Option<(altcanton_validation::Hash, Evidence)>,
     cursor: Option<&str>,
 ) -> Result<(), StoreError> {
     let s = seq as i64;
@@ -479,15 +496,21 @@ async fn write_projection(
     //    it, so `(domain, offset)` identifies the transaction in this store: two
     //    domains number from 0 alike.
     match request {
-        Some((h, signature)) => {
+        // The party signatures are two properties in step: the signers in
+        // order, and their signatures concatenated, 64 bytes each.
+        Some((h, evidence)) => {
+            let signers: Vec<String> = evidence.party_signatures.iter().map(|(p, _)| p.0.clone()).collect();
+            let signatures: Vec<u8> = evidence.party_signatures.iter().flat_map(|(_, s)| s.to_vec()).collect();
             txn.run(query(
                 "CREATE (t:Transaction {domain:$d, offset:$s, root_hash:$rh, request_signature:$sig, \
-                 tmp_offset:$s, tmp_tx:true})",
+                 party_signers:$signers, party_signatures:$psigs, tmp_offset:$s, tmp_tx:true})",
             )
             .param("d", domain.as_str())
             .param("s", s)
             .param("rh", h.0.to_vec())
-            .param("sig", signature.to_vec()))
+            .param("sig", evidence.request_signature.to_vec())
+            .param("signers", signers)
+            .param("psigs", signatures))
             .await
             .map_err(|e| StoreError::Backend(e.to_string()))?;
         }

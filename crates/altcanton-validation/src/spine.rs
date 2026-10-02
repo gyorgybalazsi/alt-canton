@@ -54,6 +54,10 @@ pub struct ViewEnvelope {
     /// `signature::request_hash`, the same one its informee tree carries.
     /// [`envelope_for`] leaves it zero; check 0 verifies it.
     pub request_signature: Signature,
+    /// Piece 5-3 (K4): one signature per external submitter, by its own
+    /// party key over `signature::party_hash`. Empty for a request whose
+    /// submitters are all local; check 0 requires exactly the external ones.
+    pub party_signatures: Vec<(PartyId, Signature)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -92,6 +96,7 @@ pub fn envelope_for(root_views: &[View], submitters: &[PartyId], parties: &BTree
         root_view_hashes,
         tops,
         request_signature: [0; 64],
+        party_signatures: vec![],
     }
 }
 

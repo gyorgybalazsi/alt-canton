@@ -10,3 +10,4 @@ pub mod request;
 pub mod run;
 pub mod submission;
 pub mod topology;
+pub mod wallet;

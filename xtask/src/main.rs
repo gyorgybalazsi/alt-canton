@@ -82,6 +82,7 @@ const TASKS: &[(&str, &str)] = &[
     ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
     ("demo-multidomain-up", "One-shot: start the databases, then run piece 2a's demo: one participant, two gRPC synchronizers"),
     ("topology", "Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>` or `... party-key <party> <key>`, each with a `--sign <keypair>` per consenting key"),
+    ("party", "An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, or `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`)"),
     ("validator", "Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)"),
     ("validator-stop", "Stop the validator started by `validator` and delete its ledger"),
     ("test", "Run the full workspace test suite (needs Docker for the integration tests)"),
@@ -169,6 +170,7 @@ fn run() -> Result<()> {
             let rest: Vec<String> = std::env::args().skip(2).collect();
             cmd!(sh, "cargo run -q -p altcanton-sync --bin altcanton-topology -- {rest...}").run()?;
         }
+        Some("party") => party(&sh)?,
         Some("validator") => validator(&sh)?,
         Some("validator-stop") => validator_stop(&sh),
         Some("test") => cmd!(sh, "cargo test --workspace").run()?,
@@ -346,6 +348,26 @@ fn neo4j_layer3_stop(sh: &Shell) {
 // is what stops it; `altcanton_chain::testing::start` spawns a watchdog only because a test
 // binary cannot kill a process it never drops.
 #[allow(clippy::zombie_processes)]
+/// Piece 5-3, K5: the wallet. `register` orders the party's key and then its hosting, the
+/// party's key consenting to both and the participant's key to the hosting. The key comes first,
+/// because a party key cannot follow a hosting. Every other form goes to the wallet as is.
+fn party(sh: &Shell) -> Result<()> {
+    let rest: Vec<String> = std::env::args().skip(2).collect();
+    let wallet = |args: &[&str]| cmd!(sh, "cargo run -q -p altcanton-participant --bin altcanton-wallet -- {args...}");
+    match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["register", url, name, file, participant, participant_key] => {
+            let key = wallet(&["pubkey", file]).read()?;
+            let id = wallet(&["id", name, file]).read()?;
+            let topology = |args: &[&str]| cmd!(sh, "cargo run -q -p altcanton-sync --bin altcanton-topology -- {args...}").run();
+            topology(&[url, "add", "party-key", &id, &key, "--sign", file])?;
+            topology(&[url, "add", "hosting", &id, participant, "--sign", participant_key, "--sign", file])?;
+            println!("{id} is hosted on {participant}, and only its own key can submit for it");
+        }
+        args => wallet(args).run()?,
+    }
+    Ok(())
+}
+
 fn validator(_sh: &Shell) -> Result<()> {
     let ledger = std::env::temp_dir().join(VALIDATOR_LEDGER);
     let log = ledger.with_extension("log");

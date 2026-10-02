@@ -205,8 +205,11 @@ async fn active_contract_id(
 ///
 /// `alice` and `bob` are the full party ids, `name::fingerprint` (K12), which order_topology
 /// derived from each host's member key.
-async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore, alice: &str, bob: &str)
-    -> Result<Scenario, BoxError>
+///
+/// `carol` is the external party and her wallet's key. Her one step goes through `Prepare` and
+/// `Execute`, as `cargo xtask party submit` does.
+async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore, alice: &str, bob: &str,
+    carol: (&PartyId, &SigningKey)) -> Result<Scenario, BoxError>
 {
     // Every part of the command comes from one `Shared` value, in one call. A client
     // never holds a code ref and an argument set separately, so it cannot pair one
@@ -325,6 +328,38 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
          and the mediator addresses a reject verdict to the participants that received \
          the view at seq {}: {}",
         resp.sequence, resp.verdict_sequence, resp.reason
+    );
+
+    // Piece 5-3: carol is external, so her participant cannot submit for her on its own.
+    let (carol, carol_key) = carol;
+    let create_carols = || create_args(
+        &Private { owner: carol.0.as_str().into(), amount: 3 },
+        |module, name, leaves| Command {
+            kind: Some(Kind::Create(CreateCommand {
+                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+            })),
+        },
+    );
+    let refused = submit(client, &carol.0, 6, vec![create_carols()]).await
+        .expect_err("a participant cannot submit for an external party");
+    println!("carol is external: alice's participant refuses to submit for her alone: {}",
+        refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?.message());
+    let request = SubmitCommandsRequest { domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
+        commands: vec![create_carols()] };
+    let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, carol_key).await?;
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "carol's Private: {}", resp.reason);
+    println!("        so her wallet calls Prepare, which answers with {} view and root hash {}.",
+        reviewed.views.len(), reviewed.root_hash);
+    for line in altcanton_participant::wallet::summary(&reviewed) {
+        println!("          {line}");
+    }
+    println!("        The wallet recomputes that root hash from the views, signs it with carol's \
+         own key, and calls Execute.");
+    println!(
+        "seq {}: carol's Private contract, signed by carol and by alice's participant, \
+         which hosts her. The mediator approved it at seq {}",
+        resp.sequence, resp.verdict_sequence
     );
 
     Ok(Scenario {
@@ -784,7 +819,10 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 ///
 /// **The map names each party plainly, and this derives its id** (K12): `name::fingerprint`, under
 /// the member key of the participant that first hosts it. The ids come back, keyed by name.
-async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies])
+///
+/// Piece 5-3: `carol` is external. Her own key, which only her wallet holds, names her and
+/// consents to her key and to her hosting on alice's participant.
+async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair)
     -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
 {
     let url = &admin.url;
@@ -812,6 +850,17 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies])
     for (mapping, consent) in &mappings {
         let (seq, serial) = order_remote(url, Op::Replace, mapping, &[*consent]).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
+    }
+    println!("and carol, an external party: her own key names her, and co-signs her key and her hosting.");
+    let carol_id = PartyId::with_fingerprint("carol", &carol.pubkey().to_bytes());
+    parties.insert("carol".to_string(), carol_id.clone());
+    for (mapping, consent) in [
+        (Mapping::PartyKey { party: carol_id.clone(), key: carol.pubkey().to_bytes() }, vec![carol]),
+        (Mapping::Hosting { party: carol_id, participant: "alice-node".into() },
+            vec![keys["alice-node"].as_ref(), carol]),
+    ] {
+        let (seq, serial) = order_remote(url, Op::Replace, &mapping, &consent).await?;
+        println!("  {} at sequence {seq}, serial {serial}", topology_line(&mapping));
     }
     for node in nodes {
         for party in parties.values() {
@@ -1115,7 +1164,9 @@ where
         fetch_timeout,
         bob_topologies.clone()));
 
-    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies]).await?;
+    // Carol's wallet key. The demo plays her wallet too, and no participant is given it.
+    let carol_key = Keypair::new();
+    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key).await?;
 
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
@@ -1146,7 +1197,9 @@ where
     // service. Bob's submission service is up and serving his own store too,
     // symmetric with alice's, even though this scenario never drives it.
     let mut alice_submitter = SubmissionClient::connect(alice_submission_addr).await?;
-    let scenario = scenario(&mut alice_submitter, &alice_store, &parties["alice"].0, &parties["bob"].0).await?;
+    let carol = (&parties["carol"], &SigningKey::from_bytes(carol_key.secret_bytes()));
+    let scenario = scenario(&mut alice_submitter, &alice_store, &parties["alice"].0, &parties["bob"].0,
+        carol).await?;
 
     wait_for(&alice_store, "alice", scenario.last_seq).await?;
     wait_for(&bob_store, "bob", scenario.last_seq).await?;

@@ -485,7 +485,10 @@ where
                                             domain,
                                             msg.sequence,
                                             settled.root_hash,
-                                            settled.request_signature,
+                                            altcanton_view::Evidence {
+                                                request_signature: settled.request_signature,
+                                                party_signatures: settled.party_signatures,
+                                            },
                                             &settled.submitters,
                                             settled.subtrees,
                                             // **Both, or a node that dropped a
@@ -584,6 +587,14 @@ where
                             "refused a request");
                         if let Some(response) = refusal(&id, &decoded, &hosted, &r) {
                             respond(route, domain, &id, msg.sequence, &response);
+                        }
+                        // Piece 5-3: this node's own request, refused here, records
+                        // no Pending, so no verdict would ever report it. Its client
+                        // hears the refusal now. A party key rotated between
+                        // `Prepare` and the order is the honest way to get here.
+                        if msg.sender == id {
+                            let _ = outcomes.send((domain.clone(), decoded.root_hash, msg.sequence,
+                                ApplyOutcome::Rejected(r)));
                         }
                         continue;
                     }

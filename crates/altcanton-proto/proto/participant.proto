@@ -2,6 +2,7 @@ syntax = "proto3";
 package altcanton.participant;
 
 import "transaction.proto";
+import "confirmation.proto";
 
 // A client submits commands to one participant. The participant interprets them
 // against its own view, submits the result for global ordering, and reports what
@@ -11,6 +12,31 @@ service Submission {
   // Piece 2c. Move one contract to another domain: an unassignment on the
   // domain it sits on, then an assignment on the target, each awaited.
   rpc Reassign(ReassignRequest) returns (ReassignResponse);
+  // Piece 5-3 (K5). An external party's key never reaches a participant, so a
+  // request naming one is submitted in two steps. Prepare interprets the
+  // commands as SubmitCommands does, keeps the request, and returns what the
+  // party's wallet signs over. Execute takes the wallet's signatures and
+  // orders the request. SubmitCommands refuses an external submitter.
+  rpc Prepare(SubmitCommandsRequest) returns (PrepareResponse);
+  rpc Execute(ExecuteRequest) returns (SubmitCommandsResponse);
+}
+
+// The prepared request. root_hash is H(root views, submitters) (spec 6.6), and a
+// wallet recomputes it from views and submitters before it signs
+// H(party-sig || domain || root_hash).
+message PrepareResponse {
+  bytes root_hash = 1;
+  string domain = 2;
+  repeated string submitters = 3;
+  repeated altcanton.confirmation.FullView views = 4;   // the root views, subviews inside
+}
+
+// One prepared request, named by its domain and root hash, with one signature
+// per external submitter. A prepared request is executed at most once.
+message ExecuteRequest {
+  bytes root_hash = 1;
+  string domain = 2;
+  repeated altcanton.confirmation.PartySignature party_signatures = 3;
 }
 
 message ReassignRequest {

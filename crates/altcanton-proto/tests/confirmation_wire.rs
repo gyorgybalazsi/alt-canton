@@ -194,7 +194,10 @@ fn root_view() -> View {
 fn envelope_fixture() -> ViewEnvelope {
     let bob: BTreeSet<PartyId> = [p("bob")].into_iter().collect();
     // A signature of no zero byte, so a dropped field cannot pass for it.
-    ViewEnvelope { request_signature: [6; 64], ..envelope_for(&[root_view()], &[p("alice")], &bob) }
+    // Two party signatures with distinct values: a repeated field is not self-defending.
+    ViewEnvelope { request_signature: [6; 64],
+        party_signatures: vec![(p("carol"), [7; 64]), (p("dave"), [8; 64])],
+        ..envelope_for(&[root_view()], &[p("alice")], &bob) }
 }
 
 // A round trip must be the identity on the whole envelope, not on a summary of
@@ -426,6 +429,9 @@ fn a_signature_of_any_other_width_is_refused() {
     let mut wire = encode_view_envelope(&envelope_fixture());
     wire.request_signature.clear();
     assert_eq!(decode_view_envelope(&wire).map(|_| ()), bad("ViewEnvelope.request_signature", 0));
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.party_signatures[1].signature.push(0);
+    assert_eq!(decode_view_envelope(&wire).map(|_| ()), bad("PartySignature.signature", 65));
 
     let mut wire = encode_informee_tree(&tree_fixture());
     wire.request_signature.pop();

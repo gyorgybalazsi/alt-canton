@@ -66,6 +66,9 @@ pub struct Pending {
     /// check 0 verified and the store keeps as evidence. Zero for a
     /// reassignment half until 5-3 signs its envelope (K13).
     pub request_signature: Signature,
+    /// Piece 5-3, K4 and K14: each external submitter's own signature, which
+    /// check 0 verified, kept beside the request signature.
+    pub party_signatures: Vec<(PartyId, Signature)>,
     /// The tops that passed every check, reassembled. Written on an approve.
     pub passed: Vec<PassedTop>,
     /// One entry per view this participant's own checks rejected, carrying the
@@ -229,6 +232,7 @@ impl ApplyState {
             root_hash: env.root_hash,
             submitters: env.submitters.clone(),
             request_signature: env.request_signature,
+            party_signatures: env.party_signatures.clone(),
             passed,
             discarded,
             sent: sent.clone(),
@@ -304,6 +308,7 @@ impl ApplyState {
             root_hash: root,
             submitters: vec![env.submitter.clone()],
             request_signature: [0; 64],
+            party_signatures: Vec::new(),
             passed: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
             sent: answer(&outcome).map(|r| r.views).unwrap_or_default(),
@@ -432,6 +437,8 @@ pub struct Settled {
     pub submitters: Vec<PartyId>,
     /// The request signature its `Pending` held, for the `Transaction` node.
     pub request_signature: Signature,
+    /// And the external submitters' own, beside it.
+    pub party_signatures: Vec<(PartyId, Signature)>,
     pub subtrees: Vec<Action>,
     /// One per view this participant's own checks rejected, carrying its gate.
     /// The caller writes one warning each, per §11.
@@ -542,6 +549,7 @@ impl ApplyState {
             root_hash: v.root_hash,
             submitters: p.submitters,
             request_signature: p.request_signature,
+            party_signatures: p.party_signatures,
             subtrees,
             discarded: p.discarded,
             tolerated,

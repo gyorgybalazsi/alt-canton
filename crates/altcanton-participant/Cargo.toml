@@ -22,6 +22,8 @@ altcanton-store = { path = "../altcanton-store" }
 solana-address = { version = "2.6.1", features = ["curve25519"] }
 # Piece 5-2: `--signing-keypair` is a Solana keypair file, read as `altcanton-chain` reads one.
 solana-keypair = "3.1.2"
+# Piece 5-3: the wallet reads its own public key.
+solana-signer = "3.0.1"
 tokio = { workspace = true }
 # `apply_stream` drains any stream of deliveries: the synchronizer's subscription, and from the
 # Solana ordering design the chain reader.
@@ -56,11 +58,11 @@ serde_json = { workspace = true }
 # harness that starts it. `altcanton-chain` is a normal dependency above; this line only adds
 # the feature, and cargo builds one copy of the crate with it on for the test profile.
 altcanton-chain = { path = "../altcanton-chain", features = ["testing"] }
-# The resume test reads each node's address and signs with its key. `solana-keypair` is a
-# normal dependency, so this is the one that is missing. The version is the
-# one `altcanton-chain` names.
-solana-signer = "3.0.1"
 
 [[bin]]
 name = "altcanton-participant"
 path = "src/main.rs"
+
+[[bin]]
+name = "altcanton-wallet"
+path = "src/bin/wallet.rs"
