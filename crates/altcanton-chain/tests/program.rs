@@ -733,13 +733,16 @@ fn a_lock_is_taken_over_exactly_when_it_has_been_held_d_sequences() {
     chain.order_as(&mediator, [7u8; 32], &[], Some((3, &pairs))).expect("the new holder's release");
 }
 
-/// A lamport sent to a nullifier's address in advance would make `create_account` fail, and so
-/// block that contract for ever. The program tops the account up instead.
+/// Lamports sent to a nullifier's address in advance would make `create_account` fail, and so
+/// block that contract for ever. The program tops the account up instead. The runtime refuses a
+/// transfer that leaves a new system account below rent exemption, so the cheapest such grief is
+/// the minimum for an empty account, and that is what this sends.
 #[test]
 fn a_nullifier_address_funded_in_advance_still_takes_its_lock() {
     let mut chain = Chain::new();
     let submitter = chain.submitter.insecure_clone();
-    chain.svm.airdrop(&lock_address(&chain.counter, &N1), 1).unwrap();
+    let grief = chain.svm.minimum_balance_for_rent_exemption(0);
+    chain.svm.airdrop(&lock_address(&chain.counter, &N1), grief).unwrap();
     chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
     assert_eq!(chain.lock(&N1), Some((0, submitter.pubkey())));
 }
