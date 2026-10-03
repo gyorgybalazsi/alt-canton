@@ -12,14 +12,19 @@
 //!
 //! Override the connection with ALICE_STORE_URI, STORE_USER and STORE_PASSWORD.
 //!
-//! **Two synchronizers, gRPC only.** Each is an in-process sequencer with its own mediator,
-//! stamping its own domain on everything it delivers, and each numbers from 0. The chain
-//! variant, two counters on one validator, is not built yet.
+//! **Two orderings.** `--ordering grpc`, the default, runs two in-process sequencers, each with
+//! its own mediator, stamping its own domain on everything it delivers. `--ordering solana` runs
+//! the same scenario on two counters of one local validator: two relay keys, so two counters,
+//! each with its own relay and mediator in this process. `cargo xtask validator` starts the
+//! chain, `cargo xtask demo-multidomain-up solana` does every step at once, and `--rpc-url`
+//! points it elsewhere. Either way each domain numbers from 0.
 //!
 //! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
 //! demo. `2>/dev/null` reads the story alone.
 
-use altcanton_chain::Delivery;
+use altcanton_chain::config::Ordering;
+use altcanton_chain::reader::{self, Start};
+use altcanton_chain::{Delivery, Orderer};
 use altcanton_model::topology::{Mapping, Op};
 use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_participant::client;
@@ -34,6 +39,7 @@ use altcanton_proto::transaction as tx;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::SequencerServer;
 use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::testing::ChainDomain;
 use altcanton_sync::topology::{describe, order_remote};
 use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
 use solana_keypair::Keypair;
@@ -44,10 +50,49 @@ use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
-use tokio_stream::StreamExt;
+use tokio_stream::{Stream, StreamExt};
 use tonic::transport::{Channel, Server};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// One domain's deliveries, boxed so that either ordering's stream fits one `Vec`.
+type Deliveries = std::pin::Pin<Box<dyn Stream<Item = Result<Delivery, BoxError>> + Send>>;
+
+/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `cargo xtask
+/// validator`'s port.
+const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
+
+/// `--ordering grpc|solana` and `--rpc-url`, nothing else: the demo generates every key itself.
+fn args() -> Result<(Ordering, String), BoxError> {
+    let mut ordering = Ordering::Grpc;
+    let mut rpc_url = DEFAULT_RPC_URL.to_string();
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--ordering" => {
+                ordering = match it.next().as_deref() {
+                    Some("grpc") => Ordering::Grpc,
+                    Some("solana") => Ordering::Solana,
+                    Some(other) => return Err(format!("--ordering: not grpc or solana: {other}").into()),
+                    None => return Err("--ordering needs a value".into()),
+                }
+            }
+            "--rpc-url" => rpc_url = it.next().ok_or("--rpc-url needs a value")?,
+            other => return Err(format!("this demo takes --ordering and --rpc-url, not {other}").into()),
+        }
+    }
+    Ok((ordering, rpc_url))
+}
+
+/// One domain as the participant sees it: its mediator, the address of its admin call, its
+/// topology key, and the genesis it starts from.
+struct Domain {
+    name: DomainId,
+    mediator: &'static str,
+    admin: String,
+    topology_key: [u8; 32],
+    genesis: Topology,
+}
 
 const NODE: &str = "alice-node";
 const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
@@ -166,39 +211,112 @@ async fn main() -> Result<(), BoxError> {
         .with_env_filter(filter)
         .init();
 
+    let (ordering, rpc_url) = args()?;
     let uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7787".into());
     let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
     let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
     let store = ParticipantStore::connect(NODE, &uri, &user, &pass).await?;
     store.bootstrap().await?;
-    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
 
-    println!("Two synchronizers: domain-a (mediator med-a) and domain-b (mediator med-b).");
-    let (a_addr, a_key) = start_domain("domain-a", "med-a").await?;
-    let (b_addr, b_key) = start_domain("domain-b", "med-b").await?;
+    // alice-node's member key: it co-signs its admission on each domain (piece 5-1) and signs
+    // every request and response it sends there (piece 5-2). On the chain it is also the key
+    // alice-node orders under, so the member transaction names the key the reader attributes by.
+    let node_key = Keypair::new();
+    let names = [("domain-a", "med-a"), ("domain-b", "med-b")];
+
+    // **The two orderings differ in where deliveries come from and what orders**, so each arm
+    // builds those two and hands them to `run_demo`, which is written once.
+    match ordering {
+        Ordering::Grpc => {
+            println!("Two synchronizers: domain-a (mediator med-a) and domain-b (mediator med-b).");
+            let mut domains = Vec::new();
+            for (name, mediator) in names {
+                let (admin, topology_key) = start_domain(name, mediator).await?;
+                domains.push(Domain { name: DomainId::new(name)?, mediator, admin, topology_key,
+                    genesis: Topology::genesis() });
+            }
+            let mut opened = Vec::new();
+            for d in &domains {
+                let mut c = client::connect(d.admin.clone()).await?;
+                // Subscribe before anything submits: delivery is live-only.
+                let stream: Deliveries = Box::pin(run::subscribe(&mut c, NODE).await?
+                    .map(|i| i.map(Delivery::from).map_err(BoxError::from)));
+                opened.push((stream, c));
+            }
+            let topologies = Topologies::from_genesis(domains.iter().map(|d| (d.name.clone(), d.genesis.clone())));
+            println!("Each domain starts with no members.");
+            run_demo(store, domains, opened, node_key, topologies).await
+        }
+        Ordering::Solana => {
+            println!("Two counters on one validator at {rpc_url}: domain-a (mediator med-a) and");
+            println!("domain-b (mediator med-b), each with its own relay key, relay and mediator.");
+            let mut chains = Vec::new();
+            for (name, mediator) in names {
+                let chain = ChainDomain::start(&rpc_url, DomainId::new(name)?, mediator).await?;
+                println!("   {name}: relay {}, counter {}", chain.relay_url,
+                    altcanton_chain::solana::counter_address(&chain.relay_key));
+                chains.push(chain);
+            }
+            chains[0].fund(&node_key.pubkey()).await?;
+            let domains: Vec<Domain> = chains.iter().zip(names).map(|(c, (_, mediator))| Domain {
+                name: c.domain.clone(), mediator, admin: c.relay_url.clone(),
+                topology_key: c.topology_key, genesis: c.genesis() }).collect();
+            // Each reader reads its members off the topology the apply worker folds, so the
+            // topologies are built here and handed on.
+            let topologies = Topologies::from_genesis(domains.iter().map(|d| (d.name.clone(), d.genesis.clone())));
+            let mut opened = Vec::new();
+            for (d, chain) in domains.iter().zip(&chains) {
+                let config = chain.config(node_key.insecure_clone());
+                let members = topologies.members(&d.name);
+                let orderer = config.orderer(NODE, &members)?;
+                // The store is fresh every run, so the reader starts from genesis (T9).
+                let stream = reader::read(config.reader(NODE, d.name.as_str(), &members), Start::Genesis).await?;
+                let stream: Deliveries = Box::pin(stream.map(|i| i.map_err(BoxError::from)));
+                opened.push((stream, orderer));
+            }
+            println!("Each domain starts with its mediator as its only member, admitted at genesis (T6).");
+            // **The demo never returns on its own**: it ends on Ctrl-C or `pkill`. Waiting for
+            // either here lets `chains` drop, which removes each relay's batch directory.
+            let result = tokio::select! {
+                result = run_demo(store, domains, opened, node_key, topologies) => result,
+                stopped = stop_signal() => stopped,
+            };
+            drop(chains);
+            result
+        }
+    }
+}
+
+/// SIGINT or SIGTERM, whichever arrives first: Ctrl-C, or the `pkill` CLAUDE.md stops the demo with.
+async fn stop_signal() -> Result<(), BoxError> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate())?;
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
+    }
+    Ok(())
+}
+
+/// The apply worker, the submission service and the scenario: everything that is the same on
+/// either ordering.
+async fn run_demo<O>(store: ParticipantStore, domains: Vec<Domain>, opened: Vec<(Deliveries, O)>,
+    node_key: Keypair, topologies: Topologies) -> Result<(), BoxError>
+where
+    O: Orderer + Clone + Send + Sync + 'static,
+{
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let signer = Arc::new(SigningKey::from_bytes(node_key.secret_bytes()));
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
-    let mut genesis = Vec::new();
-    let domains = [("domain-a", a_addr, a_key, "med-a"), ("domain-b", b_addr, b_key, "med-b")];
-    // alice-node's member key: it co-signs its admission on each domain (piece 5-1) and signs
-    // every request and response it sends there (piece 5-2).
-    let node_key = Keypair::new();
-    let signer = Arc::new(SigningKey::from_bytes(node_key.secret_bytes()));
-    for (name, addr, key, mediator) in domains.clone() {
-        let addr = addr.clone();
-        let domain = DomainId::new(name)?;
-        let mut c = client::connect(addr).await?;
-        // Subscribe before anything submits: delivery is live-only.
-        let stream = run::subscribe(&mut c, NODE).await?.map(|i| i.map(Delivery::from));
-        streams.push((domain.clone(), stream));
-        routes.insert(domain.clone(), Route { mediator: mediator.to_string(), orderer: c.clone(),
-            topology_key: key, signer: signer.clone() });
-        genesis.push((domain.clone(), Topology::genesis()));
-        submit_routes.insert(domain, SubmitRoute {
-            orderer: c, mediator: mediator.to_string(), signer: signer.clone() });
+    for (d, (stream, orderer)) in domains.iter().zip(opened) {
+        streams.push((d.name.clone(), stream));
+        routes.insert(d.name.clone(), Route { mediator: d.mediator.to_string(), orderer: orderer.clone(),
+            topology_key: d.topology_key, signer: signer.clone() });
+        submit_routes.insert(d.name.clone(), SubmitRoute {
+            orderer, mediator: d.mediator.to_string(), signer: signer.clone() });
     }
-    let topologies = Topologies::from_genesis(genesis);
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
@@ -213,22 +331,21 @@ async fn main() -> Result<(), BoxError> {
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Each domain starts with no members. Order {NODE} as a member of both, then alice");
+    println!("Order {NODE} as a member of both domains, then alice");
     println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &node_key.pubkey().to_bytes());
     // Piece 5: one key per participant process, registered on every domain (K2).
-    for (name, addr, _, _) in &domains {
+    for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
         let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
         for mapping in [member, hosting] {
-            let (seq, serial) = order_remote(addr, Op::Replace, &mapping, &[&node_key]).await?;
-            println!("   {name}: {} at sequence {seq}, serial {serial}", describe(&mapping));
+            let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
+            println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.
-        let domain = DomainId::new(*name)?;
-        while topologies.hosts(&domain, &alice, LATEST).is_none() {
+        while topologies.hosts(&d.name, &alice, LATEST).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
@@ -266,8 +383,8 @@ async fn main() -> Result<(), BoxError> {
     println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment(&moving)).await?));
 
     println!("\nEach domain keeps its own watermark:");
-    for name in ["domain-a", "domain-b"] {
-        println!("   {name}: applied through sequence {}", reader.applied_seq(&DomainId::new(name)?).await?);
+    for d in &domains {
+        println!("   {}: applied through sequence {}", d.name, reader.applied_seq(&d.name).await?);
     }
     println!("\nBrowse the store at http://localhost:7574. Ctrl-C stops the demo.");
     apply.await??;

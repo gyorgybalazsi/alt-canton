@@ -44,9 +44,10 @@ to the repository root.
   `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`, and add
   `&& cargo xtask validator-stop` after a solana run.
 - Piece 2a demo: `cargo xtask demo-multidomain-up`, one participant against two gRPC synchronizers
-  on alice's database. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to
-  the other, then exercised where it arrived. gRPC only. Stop it with `pkill -f demo_multidomain && cargo xtask
-  neo4j-layer3-stop`.
+  on alice's database, or `cargo xtask demo-multidomain-up solana` against two counters on one
+  validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
+  then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
+  neo4j-layer3-stop`, and add `&& cargo xtask validator-stop` after a solana run.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -61,14 +62,17 @@ cargo test -p altcanton-store -- --test-threads=3
 cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
 cargo test -p altcanton-chain --test solana_orderer --test chain_reader -- --ignored
-cargo test -p altcanton-participant --test chain_resume -- --ignored --test-threads=1
+cargo test -p altcanton-participant --test chain_resume --test chain_multidomain -- --ignored --test-threads=1
 ```
 
 **The sixth group runs two binaries, each with its own validator, one after the other.**
 `solana_orderer.rs` tests the submitter and `chain_reader.rs` the reader.
 
 **The seventh group needs a validator and Docker at once**, which is why no other group holds
-it. It orders 1001 sequences and applies them through two Neo4j containers, one per participant.
+it. `chain_resume.rs` orders 1001 sequences and applies them through two Neo4j containers, one per
+participant. `chain_multidomain.rs` runs one participant against two counters on one validator,
+each counter an `altcanton_sync::testing::ChainDomain` (behind that crate's `testing` feature), and
+restarts it to resume both domains from their own cursors.
 
 **The validator group's tests are `#[ignore]`d**, so the workspace group compiles them and runs
 none. It reports them as ignored. `--ignored` runs exactly those. The group needs

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# `testing::ChainDomain`, which funds its keys from a local validator's faucet.
+testing = ["altcanton-chain/testing"]
+
 [dependencies]
 altcanton-chain = { path = "../altcanton-chain" }
 altcanton-model = { path = "../altcanton-model" }

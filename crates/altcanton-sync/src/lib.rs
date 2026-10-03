@@ -16,6 +16,9 @@ pub mod relay;
 pub mod sequencer;
 pub mod service;
 pub mod topology;
+/// An in-process chain domain, for the multi-domain demo and the chain end-to-end test.
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use config::SyncConfig;
 pub use relay::RelayService;

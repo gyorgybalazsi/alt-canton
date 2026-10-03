@@ -1,0 +1,333 @@
+//! Several synchronizers on the chain, end to end: one participant with a Neo4j store reads two
+//! counters on one validator through one apply worker, routes, reassigns, and resumes both domains
+//! from their own cursors after a restart.
+//!
+//! Piece 2a's plan, branch 2a-2, Task 6, called for this test. **It joins the seventh test group**, which needs a `solana-test-validator` and Docker
+//! at once:
+//!
+//! ```sh
+//! cargo test -p altcanton-participant --test chain_resume --test chain_multidomain -- --ignored --test-threads=1
+//! ```
+//!
+//! Each domain is an `altcanton_sync::testing::ChainDomain`: its own relay key, so its own counter
+//! numbering from 0, with its own relay and mediator in this process.
+
+use altcanton_chain::reader;
+use altcanton_chain::solana::SolanaOrderer;
+use altcanton_chain::testing::validator;
+use altcanton_model::topology::{Mapping, Op};
+use altcanton_model::{DomainId, PartyId};
+use altcanton_participant::run::{self, Route};
+use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::topology::{Topologies, LATEST};
+use altcanton_proto::participant::submission_client::SubmissionClient;
+use altcanton_proto::participant::submission_server::SubmissionServer;
+use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
+    HalfOutcome, Outcome, ReassignRequest, SubmitCommandsRequest, SubmitCommandsResponse};
+use altcanton_proto::transaction as tx;
+use altcanton_proto::Envelope;
+use altcanton_sync::testing::ChainDomain;
+use altcanton_sync::topology::order_remote;
+use altcanton_validation::topology::SigningKey;
+use altcanton_view::ParticipantStore;
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
+use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::{Channel, Server};
+
+const NODE: &str = "alice-node";
+const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
+    "/../altcanton-execution/tests/fixtures/counter.wasm");
+
+/// Two chain domains, one participant key, and the participant's store.
+struct Net {
+    domains: Vec<ChainDomain>,
+    node_key: Keypair,
+    uri: String,
+    /// A handle for assertions, never moved into an apply loop.
+    store: ParticipantStore,
+    _container: ContainerAsync<Neo4jImage>,
+}
+
+/// One run of the participant: the apply loop, the submission service and its client, and the
+/// topologies the loop folds, which an orderer started outside the node reads its members from.
+struct Node {
+    apply: JoinHandle<String>,
+    serving: JoinHandle<()>,
+    client: SubmissionClient<Channel>,
+    topologies: Topologies,
+}
+
+impl Node {
+    /// Stop both tasks and wait until they have stopped. `abort()` is asynchronous.
+    async fn stop(self) -> Topologies {
+        self.apply.abort();
+        self.serving.abort();
+        let _ = self.apply.await;
+        let _ = self.serving.await;
+        self.topologies
+    }
+}
+
+async fn net() -> Net {
+    let v = validator().await;
+    let mut domains = Vec::new();
+    for (name, mediator) in [("domain-a", "med-a"), ("domain-b", "med-b")] {
+        domains.push(ChainDomain::start(&v.rpc_url, DomainId::new(name).unwrap(), mediator).await.unwrap());
+    }
+    let node_key = Keypair::new();
+    domains[0].fund(&node_key.pubkey()).await.unwrap();
+    let container = Neo4j::default().with_password("password").start().await.unwrap();
+    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
+    let store = ParticipantStore::connect(NODE, &uri, "neo4j", "password").await.unwrap();
+    store.bootstrap().await.unwrap();
+    Net { domains, node_key, uri, store, _container: container }
+}
+
+impl Net {
+    fn domain(&self, name: &str) -> &ChainDomain {
+        self.domains.iter().find(|d| d.domain.as_str() == name).unwrap()
+    }
+
+    /// Start the participant **as the binary does**: each domain's reader starts where the store
+    /// says, from genesis on a fresh store and after the stored cursor on a persisted one
+    /// (`reader::start_from`), and the apply worker rebuilds each topology from the store (T10).
+    async fn start(&self) -> Node {
+        let store = ParticipantStore::connect(NODE, &self.uri, "neo4j", "password").await.unwrap();
+        store.bootstrap().await.unwrap();
+        let topologies = Topologies::from_genesis(self.domains.iter().map(|d| (d.domain.clone(), d.genesis())));
+        let signer = Arc::new(SigningKey::from_bytes(self.node_key.secret_bytes()));
+        let mut streams = Vec::new();
+        let mut routes = BTreeMap::new();
+        let mut submit_routes = BTreeMap::new();
+        for d in &self.domains {
+            let config = d.config(self.node_key.insecure_clone());
+            let members = topologies.members(&d.domain);
+            let orderer = config.orderer(NODE, &members).unwrap();
+            let start = reader::start_from(store.applied_seq(&d.domain).await.unwrap(),
+                store.last_signature(&d.domain).await.unwrap().as_deref()).unwrap();
+            let stream = reader::read(config.reader(NODE, d.domain.as_str(), &members), start).await.unwrap();
+            streams.push((d.domain.clone(), stream));
+            routes.insert(d.domain.clone(), Route { mediator: d.mediator.clone(), orderer: orderer.clone(),
+                topology_key: d.topology_key, signer: signer.clone() });
+            submit_routes.insert(d.domain.clone(), SubmitRoute { orderer, mediator: d.mediator.clone(),
+                signer: signer.clone() });
+        }
+        let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+        let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
+        let submission_outcomes = outcomes.subscribe();
+        let submission_store = store.inner.clone();
+        let loop_topologies = topologies.clone();
+        // **It returns the loop's own error**, for the reason `chain_resume.rs` measured: a
+        // reader that stops is otherwise visible only as a watermark that never moves.
+        let apply = tokio::spawn(async move {
+            match run::apply_stream(streams, store, NODE.to_string(), routes, components, outcomes,
+                reader::DEFAULT_FETCH_TIMEOUT, loop_topologies).await
+            {
+                Ok(()) => "the apply loop ended cleanly".to_string(),
+                Err(e) => e.to_string(),
+            }
+        });
+        let svc = SubmissionService::new(NODE.to_string(), submit_routes, submission_store,
+            vec![("counter".to_string(), COUNTER_WASM.into())], submission_outcomes, topologies.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
+            Server::builder().add_service(SubmissionServer::new(svc))
+                .serve_with_incoming(TcpListenerStream::new(listener)).await.unwrap();
+        });
+        let client = SubmissionClient::connect(format!("http://{addr}")).await.unwrap();
+        Node { apply, serving, client, topologies }
+    }
+
+    /// Admit the node and host `alice` on both domains, through each domain's admin call, and
+    /// wait until the node has folded both.
+    async fn admit(&self, node: &Node, alice: &PartyId) {
+        for d in &self.domains {
+            let member = Mapping::Member { id: NODE.to_string(), key: Some(self.node_key.pubkey().to_bytes()) };
+            let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
+            for mapping in [member, hosting] {
+                order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
+            }
+            let started = Instant::now();
+            while node.topologies.hosts(&d.domain, alice, LATEST).is_none() {
+                assert!(started.elapsed() < Duration::from_secs(60), "{NODE} never folded alice on {}", d.domain);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// Wait until the store's watermark on every domain is the last sequence its counter assigned,
+    /// and **stop at once if the apply loop stops first**, reporting its own error.
+    async fn caught_up(&self, node: &mut Node) {
+        let started = Instant::now();
+        loop {
+            if node.apply.is_finished() {
+                let why = (&mut node.apply).await.unwrap();
+                panic!("the apply loop stopped: {why}");
+            }
+            let mut level = true;
+            for d in &self.domains {
+                let last = d.counter_next().await.unwrap() as i64 - 1;
+                level &= self.store.applied_seq(&d.domain).await.unwrap() >= last;
+            }
+            if level { return; }
+            assert!(started.elapsed() < Duration::from_secs(180), "the watermarks never reached the counters");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn applied(&self, name: &str) -> i64 {
+        self.store.applied_seq(&DomainId::new(name).unwrap()).await.unwrap()
+    }
+
+    /// How many active contracts the store holds on `domain`.
+    async fn active_on(&self, domain: &str) -> i64 {
+        let mut rows = self.store.inner.graph.execute(neo4rs::query(
+            "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() RETURN count(c) AS n")
+            .param("d", domain)).await.unwrap();
+        rows.next().await.unwrap().unwrap().get::<i64>("n").unwrap()
+    }
+
+    /// The id of the one active contract on `domain` that `skip` does not name.
+    async fn active_id(&self, domain: &str, skip: Option<&str>) -> String {
+        let mut rows = self.store.inner.graph.execute(neo4rs::query(
+            "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() AND c.contract_id <> $skip \
+             RETURN c.contract_id AS id")
+            .param("d", domain).param("skip", skip.unwrap_or(""))).await.unwrap();
+        rows.next().await.unwrap().unwrap().get::<String>("id").unwrap()
+    }
+}
+
+fn create_counter(owner: &PartyId, count: i64) -> Command {
+    let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
+    Command {
+        kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments { fields: vec![
+                entry("owner", tx::value::V::Str(owner.0.clone())),
+                entry("count", tx::value::V::Int(count)),
+            ] }),
+        })),
+    }
+}
+
+fn increment(target: &str) -> Command {
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: target.into(),
+            choice: "Increment".into(),
+            argument: Some(Arguments { fields: vec![] }),
+            code_ref: None,
+        })),
+    }
+}
+
+async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain: Option<&str>, seed: u8,
+    command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
+{
+    client.submit_commands(SubmitCommandsRequest {
+        domain: domain.map(String::from),
+        act_as: vec![alice.0.clone()],
+        seed: vec![seed; 32],
+        commands: vec![command],
+    }).await.map(|r| r.into_inner())
+}
+
+/// The response applied, on `domain`.
+fn assert_applied(r: &SubmitCommandsResponse, domain: &str) {
+    assert_eq!(Outcome::try_from(r.outcome), Ok(Outcome::Applied), "{r:?}");
+    assert_eq!(r.domain, domain, "{r:?}");
+}
+
+fn assert_half_applied(h: &Option<HalfOutcome>, domain: &str) {
+    let h = h.as_ref().expect("the half was sent");
+    assert_eq!(Outcome::try_from(h.outcome), Ok(Outcome::Applied), "{h:?}");
+    assert_eq!(h.domain, domain, "{h:?}");
+}
+
+/// One broadcast ordered on `d` under the node's own key, while no apply loop runs. **The orderer
+/// reads its members off the stopped node's topologies**, which hold the node's admission: the
+/// relay commits a leaf to every member, and a genesis would name the mediator alone.
+async fn order_broadcast(net: &Net, d: &ChainDomain, topologies: &Topologies) -> u64 {
+    let orderer: SolanaOrderer = d.config(net.node_key.insecure_clone())
+        .orderer(NODE, &topologies.members(&d.domain)).unwrap();
+    // The path form: see `CLAUDE.md` on `Orderer` and a generated client's `submit`.
+    altcanton_chain::Orderer::submit(&orderer, NODE.to_string(), vec![Envelope::broadcast(b"x".to_vec())])
+        .await.unwrap()
+}
+
+/// Piece 2a's three steps and piece 2c's two on two counters of one validator, then a restart
+/// that resumes each domain from its own cursor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "needs solana-test-validator and Docker; the seventh group runs it"]
+async fn two_chain_domains_route_reassign_and_resume() {
+    let net = net().await;
+    let mut node = net.start().await;
+    let alice = PartyId::with_fingerprint("alice", &net.node_key.pubkey().to_bytes());
+    net.admit(&node, &alice).await;
+
+    // 1. A create on each domain. A create has no inputs, so it names its domain.
+    let r = submit(&mut node.client, &alice, Some("domain-a"), 1, create_counter(&alice, 0)).await.unwrap();
+    assert_applied(&r, "domain-a");
+    let r = submit(&mut node.client, &alice, Some("domain-b"), 2, create_counter(&alice, 10)).await.unwrap();
+    assert_applied(&r, "domain-b");
+    let on_b = net.active_id("domain-b", None).await;
+
+    // 2. An exercise naming the wrong domain is refused before anything is ordered.
+    let on_a = net.active_id("domain-a", None).await;
+    let next_b = net.domain("domain-b").counter_next().await.unwrap();
+    let refused = submit(&mut node.client, &alice, Some("domain-b"), 3, increment(&on_a)).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused:?}");
+    assert!(refused.message().contains("sit on domain-a"), "{refused:?}");
+    assert_eq!(net.domain("domain-b").counter_next().await.unwrap(), next_b,
+        "a refused request must order nothing on domain-b");
+
+    // 3. The same exercise naming no domain routes to domain-a, where its input sits.
+    let r = submit(&mut node.client, &alice, None, 4, increment(&on_a)).await.unwrap();
+    assert_applied(&r, "domain-a");
+
+    // 4. Reassign domain-a's counter to domain-b, and exercise it where it arrived.
+    let moving = net.active_id("domain-a", None).await;
+    let r = node.client.reassign(ReassignRequest { submitter: alice.0.clone(), contract_id: moving.clone(),
+        target: "domain-b".into(), seed: vec![5; 32] }).await.unwrap().into_inner();
+    assert_half_applied(&r.unassign, "domain-a");
+    assert_half_applied(&r.assign, "domain-b");
+    let r = submit(&mut node.client, &alice, None, 6, increment(&moving)).await.unwrap();
+    assert_applied(&r, "domain-b");
+    net.caught_up(&mut node).await;
+    assert_eq!((net.active_on("domain-a").await, net.active_on("domain-b").await), (0, 2));
+
+    // 5. Stop the node, and order on both domains while it applies nothing: one sequence on
+    //    domain-a, two on domain-b, so a reader resuming from the other domain's cursor misses.
+    let topologies = node.stop().await;
+    let (stopped_a, stopped_b) = (net.applied("domain-a").await, net.applied("domain-b").await);
+    order_broadcast(&net, net.domain("domain-a"), &topologies).await;
+    order_broadcast(&net, net.domain("domain-b"), &topologies).await;
+    order_broadcast(&net, net.domain("domain-b"), &topologies).await;
+    assert_eq!(net.domain("domain-a").counter_next().await.unwrap(), stopped_a as u64 + 2);
+    assert_eq!(net.domain("domain-b").counter_next().await.unwrap(), stopped_b as u64 + 3);
+
+    // 6. Restart from the stored cursors. Each domain applies exactly what it missed.
+    let mut node = net.start().await;
+    net.caught_up(&mut node).await;
+    assert_eq!(net.applied("domain-a").await, stopped_a + 1);
+    assert_eq!(net.applied("domain-b").await, stopped_b + 2);
+
+    // 7. The restarted node rebuilt alice's hosting from its store, so it still routes and
+    //    applies. Increment the counter that arrived on domain-b by reassignment.
+    let moved = net.active_id("domain-b", Some(&on_b)).await;
+    let r = submit(&mut node.client, &alice, None, 7, increment(&moved)).await.unwrap();
+    assert_applied(&r, "domain-b");
+    assert!(r.sequence as i64 > stopped_b + 2, "{r:?}");
+    net.caught_up(&mut node).await;
+    assert_eq!((net.active_on("domain-a").await, net.active_on("domain-b").await), (0, 2));
+    node.stop().await;
+}
