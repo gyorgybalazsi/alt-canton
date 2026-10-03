@@ -250,14 +250,17 @@ async fn main() -> Result<(), BoxError> {
         Ordering::Solana => {
             println!("Two counters on one validator at {rpc_url}: domain-a (mediator med-a) and");
             println!("domain-b (mediator med-b), each with its own relay key, relay and mediator.");
-            let mut chains = Vec::new();
-            for (name, mediator) in names {
-                let chain = ChainDomain::start(&rpc_url, DomainId::new(name)?, mediator).await?;
-                println!("   {name}: relay {}, counter {}", chain.relay_url,
+            // Issue #200: both domains start, and the node's key is funded, at once.
+            let node = node_key.pubkey();
+            let (a, b, ()) = tokio::try_join!(
+                ChainDomain::start(&rpc_url, DomainId::new(names[0].0)?, names[0].1),
+                ChainDomain::start(&rpc_url, DomainId::new(names[1].0)?, names[1].1),
+                altcanton_sync::testing::fund(&rpc_url, &node))?;
+            let chains = vec![a, b];
+            for chain in &chains {
+                println!("   {}: relay {}, counter {}", chain.domain, chain.relay_url,
                     altcanton_chain::solana::counter_address(&chain.relay_key));
-                chains.push(chain);
             }
-            chains[0].fund(&node_key.pubkey()).await?;
             let domains: Vec<Domain> = chains.iter().zip(names).map(|(c, (_, mediator))| Domain {
                 name: c.domain.clone(), mediator, admin: c.relay_url.clone(),
                 topology_key: c.topology_key, genesis: c.genesis() }).collect();

@@ -411,6 +411,8 @@ dependencies = [
  "prost",
  "serde_json",
  "solana-address 2.6.1",
+ "solana-client",
+ "solana-commitment-config",
  "solana-keypair",
  "solana-signer",
  "thiserror 2.0.20",

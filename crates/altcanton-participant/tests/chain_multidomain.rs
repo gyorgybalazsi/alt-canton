@@ -78,12 +78,14 @@ impl Node {
 
 async fn net() -> Net {
     let v = validator().await;
-    let mut domains = Vec::new();
-    for (name, mediator) in [("domain-a", "med-a"), ("domain-b", "med-b")] {
-        domains.push(ChainDomain::start(&v.rpc_url, DomainId::new(name).unwrap(), mediator).await.unwrap());
-    }
     let node_key = Keypair::new();
-    domains[0].fund(&node_key.pubkey()).await.unwrap();
+    // Issue #200: both domains start, and the node's key is funded, at once.
+    let node = node_key.pubkey();
+    let (a, b, ()) = tokio::try_join!(
+        ChainDomain::start(&v.rpc_url, DomainId::new("domain-a").unwrap(), "med-a"),
+        ChainDomain::start(&v.rpc_url, DomainId::new("domain-b").unwrap(), "med-b"),
+        altcanton_sync::testing::fund(&v.rpc_url, &node)).unwrap();
+    let domains = vec![a, b];
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
     let store = ParticipantStore::connect(NODE, &uri, "neo4j", "password").await.unwrap();

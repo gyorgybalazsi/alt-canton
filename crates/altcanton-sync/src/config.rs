@@ -52,6 +52,11 @@ pub struct SyncConfig {
     pub domain: DomainId,
 }
 
+/// `--deadline-offset`'s default: the sequences a request waits for its confirmations.
+pub const DEFAULT_DEADLINE_OFFSET: u64 = 20;
+/// `--deadline-backstop-ms`'s default.
+pub const DEFAULT_DEADLINE_BACKSTOP_MS: u64 = 30_000;
+
 /// The subset of `SyncConfig` the mediator's loop needs. It deliberately does
 /// not carry `listen` — the mediator must never bind the address the sequencer
 /// listens on.
@@ -80,8 +85,8 @@ impl SyncConfig {
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
         let mut topology_keypair: Option<PathBuf> = None;
-        let mut deadline_offset = 20;
-        let mut deadline_backstop_ms = 30_000;
+        let mut deadline_offset = DEFAULT_DEADLINE_OFFSET;
+        let mut deadline_backstop_ms = DEFAULT_DEADLINE_BACKSTOP_MS;
         let mut lock_ttl = crate::order_locks::DEFAULT_LOCK_TTL;
         let mut mediator = "mediator".to_string();
         let mut relay_keypair: Option<PathBuf> = None;
