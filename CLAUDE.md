@@ -77,7 +77,8 @@ none. It reports them as ignored. `--ignored` runs exactly those. The group need
 **One validator runs per test binary, and a shell watchdog stops it.**
 `crates/altcanton-chain/src/testing.rs`, behind that crate's `testing` feature, starts it once and
 shares it, and a failed start fails every test with the same cause rather than
-starting another. Each test isolates itself with a fresh relay key, because the counter's address
+starting another. One failure is retried inside that start: a validator whose log reports a port
+already in use is stopped, and another launches on fresh ports, up to three times (issue #194). Each test isolates itself with a fresh relay key, because the counter's address
 derives from that key. A static is never dropped, so a watchdog shell polls the test binary's pid,
 and kills the validator and deletes its ledger after the binary exits. It ignores SIGINT, so a
 Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole process group, so
