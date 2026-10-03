@@ -41,6 +41,9 @@ pub struct ChainDomain {
     pub topology_key: [u8; 32],
     /// Where the relay writes its batches. Removed on drop.
     pub batch_dir: PathBuf,
+    /// The relay server, the chain reader's pump and the mediator. Aborted on drop, so no task
+    /// outlives the batch directory it writes to.
+    tasks: Vec<tokio::task::AbortHandle>,
 }
 
 impl ChainDomain {
@@ -62,13 +65,14 @@ impl ChainDomain {
         // One directory per counter, so two domains, or two runs, never read each other's batches.
         let batch_dir = std::env::temp_dir().join(format!("altcanton-batches-{relay_key}"));
         std::fs::create_dir_all(&batch_dir)?;
-        let this = ChainDomain { domain: domain.clone(), mediator: mediator.to_string(),
-            rpc_url: rpc_url.to_string(), relay_url, relay_key, topology_key, batch_dir };
+        let mut this = ChainDomain { domain: domain.clone(), mediator: mediator.to_string(),
+            rpc_url: rpc_url.to_string(), relay_url, relay_key, topology_key, batch_dir,
+            tasks: Vec::new() };
 
         let chain = this.config(mediator_keypair);
         wait_for_chain(&chain).await?;
-        this.fund(&relay_key).await;
-        this.fund(&chain.keypair.pubkey()).await;
+        this.fund(&relay_key).await?;
+        this.fund(&chain.keypair.pubkey()).await?;
         // Piece 4: the mediator's key alone may release locks, at the synchronizer's default `D`.
         solana::initialize_if_absent(&chain.rpc(), &relay_keypair, &chain.keypair.pubkey(),
             crate::order_locks::DEFAULT_LOCK_TTL).await?;
@@ -77,10 +81,19 @@ impl ChainDomain {
         let admin = TopologyAdminService { orderer: chain.orderer(mediator, &members)?,
             sender: mediator.to_string(), signer: Arc::new(chain.keypair.insecure_clone()),
             domain: domain.clone(), state: topology.clone() };
-        tokio::spawn(Server::builder()
+        // Each task logs how it ended, an `Ok` included: the binary's `on_chain` treats each one
+        // ending as fatal, and here nothing else would say the domain stopped.
+        let name = domain.clone();
+        let serving = Server::builder()
             .add_service(RelayServer::new(relay))
             .add_service(TopologyAdminServer::new(admin))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)));
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
+        this.tasks.push(tokio::spawn(async move {
+            match serving.await {
+                Ok(()) => tracing::error!(node = SYNCHRONIZER, domain = %name, "the relay server ended"),
+                Err(e) => tracing::error!(node = SYNCHRONIZER, domain = %name, error = %e, "the relay server stopped"),
+            }
+        }).abort_handle());
 
         // The mediator reads from genesis and settles only from the live head (T9), as `on_chain`
         // does. Started before this returns, so it is reading when the first request is ordered.
@@ -93,11 +106,12 @@ impl ChainDomain {
         let catch_up = CatchUp { below, topology: topology.clone(), key: key.clone(),
             node: SYNCHRONIZER.to_string() };
         let name = domain.clone();
-        tokio::spawn(async move {
-            if let Err(e) = crate::pump(stream, tx, Some(catch_up)).await {
-                tracing::error!(node = SYNCHRONIZER, domain = %name, error = %e, "the chain reader stopped");
+        this.tasks.push(tokio::spawn(async move {
+            match crate::pump(stream, tx, Some(catch_up)).await {
+                Ok(()) => tracing::error!(node = SYNCHRONIZER, domain = %name, "the chain reader ended"),
+                Err(e) => tracing::error!(node = SYNCHRONIZER, domain = %name, error = %e, "the chain reader stopped"),
             }
-        });
+        }).abort_handle());
         let cfg = MediatorConfig {
             mediator: mediator.to_string(),
             parties: topology,
@@ -107,11 +121,12 @@ impl ChainDomain {
             domain: domain.clone(),
             signer: SigningKey::from_bytes(chain.keypair.secret_bytes()),
         };
-        tokio::spawn(async move {
-            if let Err(e) = crate::mediator::run(orderer, cfg, inbox).await {
-                tracing::error!(node = SYNCHRONIZER, domain = %domain, error = %e, "the mediator stopped");
+        this.tasks.push(tokio::spawn(async move {
+            match crate::mediator::run(orderer, cfg, inbox).await {
+                Ok(()) => tracing::error!(node = SYNCHRONIZER, domain = %domain, "the mediator's inbox closed"),
+                Err(e) => tracing::error!(node = SYNCHRONIZER, domain = %domain, error = %e, "the mediator stopped"),
             }
-        });
+        }).abort_handle());
         Ok(this)
     }
 
@@ -132,21 +147,43 @@ impl ChainDomain {
     /// under the topology key (T6), as the participant binary builds it for a chain domain.
     pub fn genesis(&self) -> Topology { genesis(&self.mediator, self.topology_key) }
 
-    /// Airdrop to `key` from the validator's faucet and wait for finality.
-    pub async fn fund(&self, key: &Address) {
-        altcanton_chain::testing::fund_at(&self.config(Keypair::new()).rpc(), key).await;
+    /// Airdrop to `key` from the validator's faucet and wait for finality, bounded at 30 s.
+    /// **Only a local validator has a faucet**, so a cluster without one is an error here, not a
+    /// panic.
+    pub async fn fund(&self, key: &Address) -> Result<(), BoxError> {
+        let rpc = self.config(Keypair::new()).rpc();
+        rpc.request_airdrop(key, 10_000_000_000).await.map_err(|e| format!(
+            "the airdrop to {key} at {} failed: {e}; this needs a local validator's faucet, \
+             such as `cargo xtask validator`'s", self.rpc_url))?;
+        let started = std::time::Instant::now();
+        // `rpc` reads at finalized, so a balance here is a finalized one.
+        while rpc.get_balance(key).await? == 0 {
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err(format!("the airdrop to {key} at {} did not finalize within 30 s", self.rpc_url).into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
     }
 
     /// The counter's next sequence: one past the last it assigned.
     pub async fn counter_next(&self) -> Result<u64, BoxError> {
         let address = solana::counter_address(&self.relay_key);
         let account = self.config(Keypair::new()).rpc().get_account(&address).await?;
-        Ok(u64::from_le_bytes(account.data[40..48].try_into()?))
+        // Anchor's eight-byte discriminator, the relay's key, then `next`, as `reader` reads it.
+        let next = account.data.get(40..48).ok_or_else(|| format!(
+            "the counter at {address} holds {} bytes, too few for its `next`", account.data.len()))?;
+        Ok(u64::from_le_bytes(next.try_into()?))
     }
 }
 
 impl Drop for ChainDomain {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.batch_dir); }
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&self.batch_dir);
+    }
 }
 
 fn genesis(mediator: &str, topology_key: [u8; 32]) -> Topology {

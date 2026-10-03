@@ -24,7 +24,7 @@ solana-address = { version = "2.6.1", features = ["curve25519"] }
 solana-keypair = "3.1.2"
 # Piece 5-3: the wallet reads its own public key.
 solana-signer = "3.0.1"
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
 # `apply_stream` drains any stream of deliveries: the synchronizer's subscription, and from the
 # Solana ordering design the chain reader.
 tokio-stream = { workspace = true }

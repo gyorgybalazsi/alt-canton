@@ -244,6 +244,7 @@ async fn main() -> Result<(), BoxError> {
                 opened.push((stream, c));
             }
             let topologies = Topologies::from_genesis(domains.iter().map(|d| (d.name.clone(), d.genesis.clone())));
+            println!("Each domain starts with no members.");
             run_demo(store, domains, opened, node_key, topologies).await
         }
         Ordering::Solana => {
@@ -256,7 +257,7 @@ async fn main() -> Result<(), BoxError> {
                     altcanton_chain::solana::counter_address(&chain.relay_key));
                 chains.push(chain);
             }
-            chains[0].fund(&node_key.pubkey()).await;
+            chains[0].fund(&node_key.pubkey()).await?;
             let domains: Vec<Domain> = chains.iter().zip(names).map(|(c, (_, mediator))| Domain {
                 name: c.domain.clone(), mediator, admin: c.relay_url.clone(),
                 topology_key: c.topology_key, genesis: c.genesis() }).collect();
@@ -273,11 +274,28 @@ async fn main() -> Result<(), BoxError> {
                 let stream: Deliveries = Box::pin(stream.map(|i| i.map_err(BoxError::from)));
                 opened.push((stream, orderer));
             }
-            let result = run_demo(store, domains, opened, node_key, topologies).await;
+            println!("Each domain starts with its mediator as its only member, admitted at genesis (T6).");
+            // **The demo never returns on its own**: it ends on Ctrl-C or `pkill`. Waiting for
+            // either here lets `chains` drop, which removes each relay's batch directory.
+            let result = tokio::select! {
+                result = run_demo(store, domains, opened, node_key, topologies) => result,
+                stopped = stop_signal() => stopped,
+            };
             drop(chains);
             result
         }
     }
+}
+
+/// SIGINT or SIGTERM, whichever arrives first: Ctrl-C, or the `pkill` CLAUDE.md stops the demo with.
+async fn stop_signal() -> Result<(), BoxError> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate())?;
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
+    }
+    Ok(())
 }
 
 /// The apply worker, the submission service and the scenario: everything that is the same on
@@ -313,7 +331,7 @@ where
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Each domain starts with no members. Order {NODE} as a member of both, then alice");
+    println!("Order {NODE} as a member of both domains, then alice");
     println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     // K12: alice's id names the key of the node that creates her.

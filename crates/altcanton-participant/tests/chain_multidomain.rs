@@ -2,8 +2,7 @@
 //! counters on one validator through one apply worker, routes, reassigns, and resumes both domains
 //! from their own cursors after a restart.
 //!
-//! Piece 2a's plan, branch 2a-2, Task 6, left this test unbuilt because the cloud container has no
-//! validator. **It joins the seventh test group**, which needs a `solana-test-validator` and Docker
+//! Piece 2a's plan, branch 2a-2, Task 6, called for this test. **It joins the seventh test group**, which needs a `solana-test-validator` and Docker
 //! at once:
 //!
 //! ```sh
@@ -84,7 +83,7 @@ async fn net() -> Net {
         domains.push(ChainDomain::start(&v.rpc_url, DomainId::new(name).unwrap(), mediator).await.unwrap());
     }
     let node_key = Keypair::new();
-    domains[0].fund(&node_key.pubkey()).await;
+    domains[0].fund(&node_key.pubkey()).await.unwrap();
     let container = Neo4j::default().with_password("password").start().await.unwrap();
     let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
     let store = ParticipantStore::connect(NODE, &uri, "neo4j", "password").await.unwrap();
