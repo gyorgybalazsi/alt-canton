@@ -187,7 +187,7 @@ kill "$v"; wait "$v"; rm -rf "$1" "$2" "${11}""#;
             && slot > 0 { break; }
         // The logs once a second, not every poll: the ledger's log reaches a megabyte.
         polls += 1;
-        if polls % 10 == 0 {
+        if polls.is_multiple_of(10) {
             let logs = [ledger.join("validator.log"), log.clone()].iter()
                 .filter_map(|p| std::fs::read_to_string(p).ok()).collect::<String>();
             if reports_port_taken(&logs) {
