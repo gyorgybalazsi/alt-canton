@@ -80,7 +80,7 @@ const TASKS: &[(&str, &str)] = &[
     ("neo4j-layer3-stop", "Stop the two databases started by `neo4j-layer3`"),
     ("demo-layer3", "Run the Layer 3 demo against already-running databases, with the guest fixtures already built"),
     ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
-    ("demo-multidomain-up", "One-shot: start the databases, then run piece 2a's demo: one participant, two gRPC synchronizers"),
+    ("demo-multidomain-up", "One-shot: start the databases, then run piece 2a's demo: one participant, two synchronizers. Takes the ordering, grpc or solana, defaulting to grpc"),
     ("topology", "Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>` or `... party-key <party> <key>`, each with a `--sign <keypair>` per consenting key"),
     ("party", "An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, or `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`"),
     ("validator", "Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)"),
@@ -154,16 +154,22 @@ fn run() -> Result<()> {
                 .run()?;
         }
         Some("demo-multidomain-up") => {
-            // Piece 2a's demo. gRPC only: two in-process synchronizers. It uses alice's database,
-            // which `neo4j-layer3` recreates fresh, because a store written before 2a is refused.
-            if let Some(ordering) = std::env::args().nth(2).filter(|o| o != "grpc") {
-                return Err(format!("demo-multidomain-up runs grpc only, not {ordering}").into());
+            // Piece 2a's demo: two in-process synchronizers, or with `solana` two counters on one
+            // validator. It uses alice's database, which `neo4j-layer3` recreates fresh, because
+            // a store written before 2a is refused.
+            let ordering = std::env::args().nth(2).unwrap_or_else(|| "grpc".to_string());
+            if ordering != "grpc" && ordering != "solana" {
+                return Err(format!("demo-multidomain-up takes grpc or solana, not {ordering}").into());
             }
             neo4j_layer3(&sh)?;
             println!("Waiting for both Neo4j databases to accept connections...");
             wait_for_neo4j(&sh, &[NEO4J_ALICE, NEO4J_BOB])?;
+            if ordering == "solana" {
+                validator(&sh)?;
+            }
             build_contracts(&sh)?;
-            cmd!(sh, "cargo run -p altcanton-participant --example demo_multidomain").run()?;
+            cmd!(sh, "cargo run -p altcanton-participant --example demo_multidomain -- --ordering {ordering}")
+                .run()?;
         }
         Some("topology") => {
             // Piece 3, T6. Every argument after the task goes to the admin client as is.

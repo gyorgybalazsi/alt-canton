@@ -45,7 +45,7 @@ altcanton-validation = { path = "../altcanton-validation", features = ["testing"
 # For constructing an ExErr::Trap in the submission service's status-mapping tests.
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
-altcanton-sync = { path = "../altcanton-sync" }
+altcanton-sync = { path = "../altcanton-sync", features = ["testing"] }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 neo4rs = { workspace = true }
