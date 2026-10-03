@@ -473,3 +473,20 @@ async fn a_release_by_a_member_that_is_not_the_mediator_is_refused() {
         release: Some(Release { holder: 0, nullifiers: vec![n] }) }).await.unwrap_err();
     assert!(matches!(&err, OrderError::NotTheMediator { sender } if sender == "p1"), "{err}");
 }
+
+/// Issue #194's fault, provoked: a launch whose faucet port another process holds reports the
+/// port taken, rather than waiting 60 s for a slot that never comes. The faucet binds `0.0.0.0`,
+/// so a listener there is the conflict the issue's chain_resume log records. This launch is a
+/// second validator beside the shared one, on ports and a ledger of its own.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_launch_whose_port_is_taken_reports_it_rather_than_waiting() {
+    let ports = common::pick_ports().unwrap();
+    let _hog = std::net::TcpListener::bind(("0.0.0.0", ports.faucet)).unwrap();
+    let started = Instant::now();
+    match common::launch(ports).await.unwrap() {
+        common::Launch::PortTaken(_) => {}
+        common::Launch::Ready(_) => panic!("a validator started on a faucet port another process holds"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(30), "took {:?}", started.elapsed());
+}
