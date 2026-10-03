@@ -2,11 +2,13 @@
 //! its parties' projection of the ledger as a graph-native sub-DAG, validated
 //! under Layer-1 rules against its own store.
 
+pub mod graph;
 pub mod pipeline;
 pub mod reassign;
 pub mod store;
 pub mod topology;
 
+pub use graph::{store_graph, StoreEdge, StoreGraph, StoreNode};
 pub use pipeline::{apply_sequenced, apply_views, Evidence, record_skipped, snapshot_for_subtrees,
     ApplyOutcome};
 pub use reassign::{apply_reassignment, reassignment_state};

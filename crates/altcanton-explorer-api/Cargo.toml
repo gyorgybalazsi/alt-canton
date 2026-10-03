@@ -1,0 +1,12 @@
+[package]
+name = "altcanton-explorer-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Only serde: the browser build in `explorer-ui/` compiles this crate to wasm32-unknown-unknown,
+# and the bridge in `altcanton-explorer` compiles it natively. Both sides of the JSON read these
+# types, so the two cannot drift.
+[dependencies]
+serde = { workspace = true }

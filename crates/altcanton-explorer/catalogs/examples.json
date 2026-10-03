@@ -1,0 +1,54 @@
+{
+  "templates": [
+    {
+      "module": "counter", "name": "Counter",
+      "fields": [{"name": "owner", "type": "party"}, {"name": "count", "type": "int"}],
+      "choices": [
+        {"name": "Increment", "consuming": true, "fields": []},
+        {"name": "IncrementOther", "consuming": false, "fields": [{"name": "other", "type": "contract_id"}]},
+        {"name": "Recur", "consuming": false, "fields": []}
+      ]
+    },
+    {
+      "module": "iou", "name": "Iou",
+      "fields": [{"name": "owner", "type": "party"}, {"name": "amount", "type": "int"}],
+      "choices": [
+        {"name": "FetchAndFlag", "consuming": false, "fields": [{"name": "other", "type": "contract_id"}]}
+      ]
+    },
+    {
+      "module": "disclosure", "name": "Shared",
+      "fields": [{"name": "owner", "type": "party"}, {"name": "watcher", "type": "party"}, {"name": "amount", "type": "int"}],
+      "choices": [
+        {"name": "Archive", "consuming": true, "fields": []}
+      ]
+    },
+    {
+      "module": "disclosure", "name": "Private",
+      "fields": [{"name": "owner", "type": "party"}, {"name": "amount", "type": "int"}],
+      "choices": [
+        {"name": "Reveal", "consuming": true, "fields": [{"name": "to", "type": "party"}]}
+      ]
+    },
+    {
+      "module": "disclosure", "name": "Revealed",
+      "fields": [{"name": "owner", "type": "party"}, {"name": "amount", "type": "int"}],
+      "choices": []
+    },
+    {
+      "module": "token", "name": "Token",
+      "fields": [{"name": "issuer", "type": "party"}, {"name": "owner", "type": "party"}, {"name": "amount", "type": "int"}],
+      "choices": [
+        {"name": "Transfer", "consuming": true, "fields": [{"name": "to", "type": "party"}]}
+      ]
+    },
+    {
+      "module": "market", "name": "Listing",
+      "fields": [{"name": "seller", "type": "party"}],
+      "choices": [
+        {"name": "Mint", "consuming": false, "fields": [{"name": "amount", "type": "int"}]},
+        {"name": "Resell", "consuming": false, "fields": [{"name": "token", "type": "contract_id"}, {"name": "to", "type": "party"}]}
+      ]
+    }
+  ]
+}

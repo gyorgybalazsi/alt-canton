@@ -89,6 +89,8 @@ const TASKS: &[(&str, &str)] = &[
     ("test-contracts", "Run the guest crates' own tests on the host target, alone"),
     ("lint", "Clippy over the workspace, the guests at -D warnings, and the Anchor programs"),
     ("build-contracts", "Build the example-contract WASM components and copy them into the execution crate's test fixtures"),
+    ("build-explorer", "Build the ledger explorer's browser UI to WASM with wasm-bindgen, into explorer-ui/dist"),
+    ("explorer", "Run the ledger explorer's bridge against a running participant: `explorer --node <id> --store-uri <uri> --participant <url> [--store-pass <pw>] [--component <package>=<path>]...`"),
     ("build-program", "Build the ordering program and its test probe with Anchor, and copy both `.so` files into the chain crate's fixtures"),
 ];
 
@@ -184,6 +186,11 @@ fn run() -> Result<()> {
         Some("lint") => lint(&sh)?,
         Some("build-contracts") => build_contracts(&sh)?,
         Some("build-program") => build_program(&sh)?,
+        Some("build-explorer") => build_explorer(&sh)?,
+        Some("explorer") => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            cmd!(sh, "cargo run -q -p altcanton-explorer -- {rest...}").run()?;
+        }
         Some(other) => {
             list();
             return Err(format!("unknown task: {other}").into());
@@ -436,6 +443,35 @@ fn lint(sh: &Shell) -> Result<()> {
     cmd!(sh, "cargo clippy --no-deps {guests...} --all-targets -- -D warnings").run()?;
     cmd!(sh, "cargo clippy --manifest-path solana-programs/ordering/Cargo.toml --workspace --all-targets -- -D warnings")
         .run()?;
+    cmd!(sh, "cargo clippy --manifest-path explorer-ui/Cargo.toml --all-targets -- -D warnings").run()?;
+    Ok(())
+}
+
+// The explorer's UI is a workspace of its own, so Dioxus resolves from `explorer-ui/Cargo.lock`
+// and never moves the root lock the guests build from. `wasm-bindgen` must be exactly the version
+// that lock pins, because the CLI and the crate share an unversioned ABI; the task checks it
+// rather than let a mismatch fail at page load.
+fn build_explorer(sh: &Shell) -> Result<()> {
+    cmd!(sh, "rustup target add wasm32-unknown-unknown").run()?;
+    let lock = sh.read_file("explorer-ui/Cargo.lock")?;
+    let pinned = lock.split("[[package]]")
+        .find(|p| p.contains("\nname = \"wasm-bindgen\"\n"))
+        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
+        .map(|v| v.trim_end_matches('"').to_string())
+        .ok_or("explorer-ui/Cargo.lock pins no wasm-bindgen")?;
+    let installed = cmd!(sh, "wasm-bindgen --version").ignore_status().read().unwrap_or_default();
+    if !installed.contains(&pinned) {
+        return Err(format!("wasm-bindgen {pinned} is needed, and the PATH has {:?}: run `cargo install \
+            wasm-bindgen-cli --version {pinned} --locked`", installed.trim()).into());
+    }
+    {
+        let _dir = sh.push_dir("explorer-ui");
+        cmd!(sh, "cargo build --release --target wasm32-unknown-unknown").run()?;
+        cmd!(sh, "wasm-bindgen --target web --no-typescript --out-dir dist
+            target/wasm32-unknown-unknown/release/altcanton-explorer-ui.wasm").run()?;
+        sh.copy_file("index.html", "dist/index.html")?;
+    }
+    println!("Built explorer-ui/dist. Serve it with `cargo xtask explorer ...`.");
     Ok(())
 }
 

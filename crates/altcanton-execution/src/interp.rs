@@ -288,6 +288,24 @@ impl Interpreter {
         self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg }])
     }
 
+    /// The consuming flag `choice` on `code_ref` reports, outside any transaction. The ledger
+    /// explorer checks its choice catalog against the components with it: a component that does
+    /// not define the choice answers `Reject`.
+    pub fn consuming(&self, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
+        let (ctx, _builder) = self.start(Vec::new(), altcanton_model::Seed([0; 32]));
+        consuming_of(&ctx, code_ref, choice)
+    }
+
+    /// The parties who control `choice` on a contract of `code_ref` with `contract_arg`, given
+    /// `choice_arg`, outside any transaction. A payload missing a field the guest decodes answers
+    /// `Reject`, so the explorer also checks a catalog's field names with it.
+    pub fn controllers(&self, code_ref: &CodeRef, contract_arg: &FieldMap, choice: &str,
+        choice_arg: &FieldMap) -> Result<Vec<PartyId>, ExErr>
+    {
+        let (ctx, _builder) = self.start(Vec::new(), altcanton_model::Seed([0; 32]));
+        party_list_export(&ctx, code_ref, PartyExport::Controllers, contract_arg, choice, choice_arg)
+    }
+
     /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
     /// `Create`, `target`/`choice`/`argument` for `Exercise`, `target`/`actors` for `Fetch` —
     /// through `run_commands`. The recorded consequences, party sets (signatories/observers/

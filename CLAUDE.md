@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — thirteen focused crates under `crates/` rather than one, plus the eight guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the eight guest crates as members. See Architecture Notes for what each owns.
 - **`neo4rs` with a typed query layer** — Neo4j access goes through the `neo4rs` async driver, wrapped in a typed query layer so callers work with domain types rather than raw Cypher strings and untyped rows. Cypher is confined to that layer.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds thirteen crates under `crates/`, eight
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, eight
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -48,8 +48,21 @@ to the repository root.
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
   then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
   neo4j-layer3-stop`, and add `&& cargo xtask validator-stop` after a solana run.
+- Ledger explorer: `cargo xtask build-explorer` builds the Dioxus UI in `explorer-ui/` to WASM and
+  writes `explorer-ui/dist/`. It needs `wasm-bindgen-cli` at exactly the version
+  `explorer-ui/Cargo.lock` pins, and says which when it is missing. Then `cargo xtask explorer --node
+  <participant-id> --store-uri <uri> --store-pass <pw> --participant <submission-url> --component
+  <package>=<path>` serves it at http://127.0.0.1:8090 against one running participant. Against the
+  Layer 3 demo, alice is `--node alice-node --store-uri neo4j://127.0.0.1:7787 --store-pass password`,
+  with the submission URL the demo prints and `--component
+  disclosure=crates/altcanton-execution/tests/fixtures/disclosure.wasm`.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
+
+**`explorer-ui/` is a Cargo workspace of its own**, like the Anchor programs, so Dioxus resolves
+from its own `Cargo.lock` and never moves the root lock the guests build from. No suite group
+reaches it: `cargo test --manifest-path explorer-ui/Cargo.toml` runs its model's tests natively,
+and `cargo xtask lint` clippies it.
 
 **Run the suite in seven groups, never one command.** Five need Docker, and running two
 Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
@@ -306,7 +319,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Thirteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|
@@ -320,6 +333,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
+| `altcanton-explorer-api` | The JSON the ledger explorer's bridge serves and its browser UI reads. serde only, because `explorer-ui/` compiles it to wasm32. |
+| `altcanton-explorer` | The ledger explorer's bridge: it reads one participant's store through `altcanton_view::store_graph`, serves it with a choice catalog it checks against the components, forwards a create or an exercise to the participant's `SubmitCommands`, and serves the UI `explorer-ui/` builds. It holds no ledger logic and no key. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,
