@@ -5,8 +5,12 @@
 //! Each task calls its tools directly through xshell, with no shell in between.
 
 use std::error::Error;
+use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -90,6 +94,8 @@ const TASKS: &[(&str, &str)] = &[
     ("lint", "Clippy over the workspace, the guests at -D warnings, and the Anchor programs"),
     ("build-contracts", "Build the example-contract WASM components and copy them into the execution crate's test fixtures"),
     ("build-explorer", "Build the ledger explorer's browser UI to WASM with wasm-bindgen, into explorer-ui/dist"),
+    ("explorer-up", "One-shot: install wasm-bindgen if needed, build the explorer, start the Layer 3 demo and the explorer against alice, and clean everything up on Ctrl-C. Takes the ordering, grpc or solana, defaulting to grpc"),
+    ("explorer-down", "Stop what `explorer-up` started, for when it could not clean up itself"),
     ("explorer", "Run the ledger explorer's bridge against a running participant: `explorer --node <id> --store-uri <uri> --participant <url> [--store-pass <pw>] [--component <package>=<path>]...`"),
     ("build-program", "Build the ordering program and its test probe with Anchor, and copy both `.so` files into the chain crate's fixtures"),
 ];
@@ -187,6 +193,14 @@ fn run() -> Result<()> {
         Some("build-contracts") => build_contracts(&sh)?,
         Some("build-program") => build_program(&sh)?,
         Some("build-explorer") => build_explorer(&sh)?,
+        Some("explorer-up") => {
+            let ordering = std::env::args().nth(2).unwrap_or_else(|| "grpc".to_string());
+            if ordering != "grpc" && ordering != "solana" {
+                return Err(format!("explorer-up takes grpc or solana, not {ordering}").into());
+            }
+            explorer_up(&sh, &ordering)?;
+        }
+        Some("explorer-down") => explorer_down(&sh),
         Some("explorer") => {
             let rest: Vec<String> = std::env::args().skip(2).collect();
             cmd!(sh, "cargo run -q -p altcanton-explorer -- {rest...}").run()?;
@@ -453,13 +467,7 @@ fn lint(sh: &Shell) -> Result<()> {
 // rather than let a mismatch fail at page load.
 fn build_explorer(sh: &Shell) -> Result<()> {
     cmd!(sh, "rustup target add wasm32-unknown-unknown").run()?;
-    let lock = sh.read_file("explorer-ui/Cargo.lock")?;
-    let pinned = lock.split("[[package]]")
-        .find(|p| p.contains("\nname = \"wasm-bindgen\"\n"))
-        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
-        .map(|v| v.trim_end_matches('"').to_string())
-        .ok_or("explorer-ui/Cargo.lock pins no wasm-bindgen")?;
-    let installed = cmd!(sh, "wasm-bindgen --version").ignore_status().read().unwrap_or_default();
+    let (pinned, installed) = wasm_bindgen_versions(sh)?;
     if !installed.contains(&pinned) {
         return Err(format!("wasm-bindgen {pinned} is needed, and the PATH has {:?}: run `cargo install \
             wasm-bindgen-cli --version {pinned} --locked`", installed.trim()).into());
@@ -473,6 +481,178 @@ fn build_explorer(sh: &Shell) -> Result<()> {
     }
     println!("Built explorer-ui/dist. Serve it with `cargo xtask explorer ...`.");
     Ok(())
+}
+
+// The version `explorer-ui/Cargo.lock` pins, and what `wasm-bindgen --version` prints, empty when
+// the PATH has none.
+fn wasm_bindgen_versions(sh: &Shell) -> Result<(String, String)> {
+    let lock = sh.read_file("explorer-ui/Cargo.lock")?;
+    let pinned = lock.split("[[package]]")
+        .find(|p| p.contains("\nname = \"wasm-bindgen\"\n"))
+        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
+        .map(|v| v.trim_end_matches('"').to_string())
+        .ok_or("explorer-ui/Cargo.lock pins no wasm-bindgen")?;
+    let installed = cmd!(sh, "wasm-bindgen --version").quiet().ignore_status().read().unwrap_or_default();
+    Ok((pinned, installed))
+}
+
+// Set by the Ctrl-C handler `explorer_up` installs, and read by its wait loop.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+// The two binaries `explorer_up` runs. **It runs them directly, never through `cargo run`**: a kill
+// reaches the process it names, and cargo would leave its child running.
+const DEMO_BIN: &str = "target/debug/examples/demo_layer3";
+const EXPLORER_BIN: &str = "target/debug/altcanton-explorer";
+// Where the two processes' stderr goes: the JSON events, which would bury the narration.
+const EXPLORER_LOGS: &str = "target/explorer-up";
+
+// The explorer against the Layer 3 demo, in one task: set up, build, run, and clean up.
+//
+// **Ctrl-C stops everything this started, and only Ctrl-C or a child's exit ends it.** The task
+// catches SIGINT and SIGTERM itself, and starts both children in a process group of their own, so
+// the terminal's Ctrl-C reaches this task alone and the cleanup runs in a fixed order: the
+// explorer, the demo, the databases, and the validator after a solana run. A task killed outright
+// cannot clean up, and `explorer-down` does it instead.
+fn explorer_up(sh: &Shell, ordering: &str) -> Result<()> {
+    let (pinned, installed) = wasm_bindgen_versions(sh)?;
+    if !installed.contains(&pinned) {
+        println!("Installing wasm-bindgen-cli {pinned}, which explorer-ui/Cargo.lock pins...");
+        cmd!(sh, "cargo install wasm-bindgen-cli --version {pinned} --locked").run()?;
+    }
+    build_explorer(sh)?;
+    neo4j_layer3(sh)?;
+    let result = explorer_run(sh, ordering);
+    explorer_down(sh);
+    result
+}
+
+fn explorer_run(sh: &Shell, ordering: &str) -> Result<()> {
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+    }
+    println!("Waiting for both Neo4j databases to accept connections...");
+    wait_for_neo4j(sh, &[NEO4J_ALICE, NEO4J_BOB])?;
+    if ordering == "solana" {
+        validator(sh)?;
+    }
+    // **No `build-contracts`, unlike `demo-layer3-up`.** The committed fixtures are what the demo
+    // and the explorer load, so this task needs no `cargo component` and rewrites no fixture.
+    cmd!(sh, "cargo build -p altcanton-participant --example demo_layer3 -p altcanton-explorer").run()?;
+    sh.create_dir(EXPLORER_LOGS)?;
+    let demo_log = format!("{EXPLORER_LOGS}/demo.log");
+    let explorer_log = format!("{EXPLORER_LOGS}/explorer.log");
+
+    let spawn = |bin: &str, args: &[&str], log: &str| -> Result<Child> {
+        Ok(Command::new(bin).args(args)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(log)?)
+            .spawn()?)
+    };
+    // Each child's stdout is echoed by a thread of its own, which hands the main loop every line.
+    let echo = |child: &mut Child, tx: mpsc::Sender<String>| {
+        let out = child.stdout.take().expect("stdout is piped");
+        thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(std::io::Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    };
+
+    let mut children: Vec<Child> = Vec::new();
+    let result = (|| -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        children.push(spawn(DEMO_BIN, &["--ordering", ordering], &demo_log)?);
+        echo(&mut children[0], tx);
+        // The demo prints alice's submission address, then runs its scenario, and asks for a
+        // Ctrl-C once it is done. The explorer starts then, so its first read shows the scenario.
+        let mut submission = None;
+        wait_line(&rx, &mut children, &demo_log, |l| {
+            if let Some(url) = l.strip_prefix("alice's submission service: ") {
+                submission = Some(url.trim().to_string());
+            }
+            l.starts_with("Press Ctrl-C to stop")
+        })?;
+        let Some(submission) = submission else {
+            return Err(format!("the demo never printed alice's submission service; see {demo_log}").into());
+        };
+
+        let (tx, rx) = mpsc::channel();
+        children.push(spawn(EXPLORER_BIN, &["--node", "alice-node",
+            "--store-uri", &format!("neo4j://127.0.0.1:{BOLT_ALICE}"), "--store-pass", "password",
+            "--participant", &submission,
+            "--component", "disclosure=crates/altcanton-execution/tests/fixtures/disclosure.wasm"],
+            &explorer_log)?);
+        echo(&mut children[1], tx);
+        let url = wait_line(&rx, &mut children, &explorer_log, |l| l.starts_with("The explorer is at "))?;
+        println!();
+        println!("{url}, against alice's participant.");
+        println!("Events: {demo_log} and {explorer_log}.");
+        println!("Press Ctrl-C to stop the explorer and the demo and remove both databases.");
+        while !STOP.load(Ordering::SeqCst) {
+            exited(&mut children, &[&demo_log, &explorer_log])?;
+            thread::sleep(Duration::from_millis(200));
+        }
+        println!();
+        Ok(())
+    })();
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+// Echoes `rx`'s lines until one satisfies `done`, and returns it. It gives up on Ctrl-C, or when a
+// child exits, naming the log that says why.
+fn wait_line(rx: &mpsc::Receiver<String>, children: &mut [Child], log: &str,
+    mut done: impl FnMut(&str) -> bool) -> Result<String> {
+    loop {
+        if STOP.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => {
+                if done(&line) {
+                    return Ok(line);
+                }
+                println!("{line}");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => exited(children, &[log])?,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                exited(children, &[log])?;
+                return Err(format!("a process closed its output early; see {log}").into());
+            }
+        }
+    }
+}
+
+// An error when any child has exited, since `explorer_up` expects both to run until it stops them.
+fn exited(children: &mut [Child], logs: &[&str]) -> Result<()> {
+    for child in children.iter_mut() {
+        if let Some(status) = child.try_wait()? {
+            return Err(format!("a process exited ({status}); see {}", logs.join(" and ")).into());
+        }
+    }
+    Ok(())
+}
+
+// Stops the two processes `explorer-up` starts, the demo's databases, and its validator when one
+// runs. It matches the binaries' paths, which this task's own command line does not hold.
+fn explorer_down(sh: &Shell) {
+    let _ = cmd!(sh, "pkill -f {EXPLORER_BIN}").quiet().ignore_status().run();
+    let _ = cmd!(sh, "pkill -f {DEMO_BIN}").quiet().ignore_status().run();
+    neo4j_layer3_stop(sh);
+    validator_stop(sh);
 }
 
 // The guests are root workspace members, so each build lands in the root `target/`.

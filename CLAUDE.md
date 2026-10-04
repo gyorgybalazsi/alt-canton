@@ -48,7 +48,13 @@ to the repository root.
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
   then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
   neo4j-layer3-stop`, and add `&& cargo xtask validator-stop` after a solana run.
-- Ledger explorer: `cargo xtask build-explorer` builds the Dioxus UI in `explorer-ui/` to WASM and
+- Ledger explorer, all in one: `cargo xtask explorer-up`, or `cargo xtask explorer-up solana`. It
+  installs the pinned `wasm-bindgen-cli` when the PATH lacks it, builds the UI, starts the Layer 3
+  demo, then serves the explorer against alice at http://127.0.0.1:8090. Ctrl-C stops both
+  processes and removes the databases, and the validator after a solana run. The processes' JSON
+  events go to `target/explorer-up/`. A run killed outright cannot clean up; `cargo xtask
+  explorer-down` does it.
+- Ledger explorer, by hand: `cargo xtask build-explorer` builds the Dioxus UI in `explorer-ui/` to WASM and
   writes `explorer-ui/dist/`. It needs `wasm-bindgen-cli` at exactly the version
   `explorer-ui/Cargo.lock` pins, and says which when it is missing. Then `cargo xtask explorer --node
   <participant-id> --store-uri <uri> --store-pass <pw> --participant <submission-url> --component

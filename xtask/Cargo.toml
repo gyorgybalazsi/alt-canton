@@ -9,3 +9,5 @@ publish = false
 # See https://github.com/matklad/cargo-xtask for the convention.
 [dependencies]
 xshell = "0.2"
+# `explorer-up` catches Ctrl-C so it can clean up after itself. The root lock already holds it.
+libc = "0.2"
