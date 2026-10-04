@@ -90,6 +90,7 @@ const TASKS: &[(&str, &str)] = &[
     ("lint", "Clippy over the workspace, the guests at -D warnings, and the Anchor programs"),
     ("build-contracts", "Build the example-contract WASM components and copy them into the execution crate's test fixtures"),
     ("build-program", "Build the ordering program and its test probe with Anchor, and copy both `.so` files into the chain crate's fixtures"),
+    ("docs", "Build the documentation book into `docs/book/book`, or `docs serve` to preview it at http://localhost:3000. Needs `mdbook` on PATH"),
 ];
 
 fn main() -> ExitCode {
@@ -184,6 +185,11 @@ fn run() -> Result<()> {
         Some("lint") => lint(&sh)?,
         Some("build-contracts") => build_contracts(&sh)?,
         Some("build-program") => build_program(&sh)?,
+        Some("docs") => match std::env::args().nth(2).as_deref() {
+            None | Some("build") => cmd!(sh, "mdbook build docs/book").run()?,
+            Some("serve") => cmd!(sh, "mdbook serve docs/book").run()?,
+            Some(other) => return Err(format!("docs takes build or serve, not {other}").into()),
+        },
         Some(other) => {
             list();
             return Err(format!("unknown task: {other}").into());

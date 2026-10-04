@@ -21,3 +21,6 @@ crates/altcanton-execution/src/bindings.rs
 
 # A local code-graph tool writes its index here. It is per machine and never belongs in the repo.
 .codegraph/
+
+# mdBook output (`cargo xtask docs`)
+/docs/book/book/

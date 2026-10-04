@@ -4,6 +4,10 @@ An alternative implementation of the Canton ledger model, in **Rust**, with **Ne
 
 The Canton ledger is fundamentally a causal, privacy-aware event graph — contracts, their creation and archival, exercise trees, and the happens-before relationships between them. `alt-canton` represents that graph *directly* in Neo4j rather than encoding it into relational tables, and treats a ledger update as an append-only addition of event nodes and relationships.
 
+## Documentation
+
+The book under [`docs/book/`](docs/book/src/SUMMARY.md) explains the system: the ledger model, the architecture, every feature, and how to run the demos. Preview it with `cargo xtask docs serve` (needs `cargo install mdbook --version ^0.4`).
+
 ## Why WASM
 
 Smart contracts are Rust compiled to WebAssembly, run as sandboxed guests over the WASM Component Model. The motivation:

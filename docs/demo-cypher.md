@@ -20,7 +20,7 @@ Handy queries for exploring the graph the demo produces. Run `cargo xtask demo-l
   `create_arguments` JSON blob anymore. Payloads are flat, so a *leaf* name never carries a dot.
   A property name still can, because the `Exercised` node below prefixes each one with `arg.`.
   Query such a name with backticks: `` WHERE x.`arg.to` = "bob" ``.
-- `(:Exercised {choice_name, consuming, offset, ...arg-payload})` — a choice exercise. The choice argument
+- `(:Exercised {choice_name, offset, ...arg-payload})` — a choice exercise. The choice argument
   is stored the same way as a Created payload, but every property is prefixed `arg.` (e.g. `` arg.to ``,
   `` arg.qty `` — illustrative names for the `arg.`-prefix scheme; the demo's actual choices use fields
   like `other`, so a real property looks like `` arg.other ``) so it can never collide with the node's
@@ -156,7 +156,7 @@ ORDER BY t.offset, a.index
 ```cypher
 // Every exercise: what it targeted and whether it archived it.
 MATCH (x:Exercised)-[:TARGET]->(c:Created)
-RETURN x.choice_name AS choice, x.consuming AS consuming, c.contract_id AS target,
+RETURN x.choice_name AS choice, EXISTS { (x)-[:CONSUMES]->(c) } AS consuming, c.contract_id AS target,
        c.template_module AS module, c.template_name AS template
 ORDER BY x.offset
 ```

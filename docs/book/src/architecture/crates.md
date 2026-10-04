@@ -1,0 +1,63 @@
+# Code map
+
+This appendix maps each part of the system to the crate that implements it, for a reader who
+wants to find the code behind a concept. The other architecture pages explain the system itself;
+this page only says where to look.
+
+## Component to crate
+
+| Component of the system | Crate (under `crates/`) |
+|---|---|
+| Transaction tree, contract ids, node seeds, party ids, the canonical byte convention, the topology fold, domain names | `altcanton-model` |
+| Layer 1 rules (consistency, authorization, projection); the view tree, its hashes, the spine and §9's checks; the mediator's informee tree; reason codes; signatures | `altcanton-validation` |
+| The contract author's API (`Template`, `Choice`, `guest!`) compiled into every WASM guest, and its macros | `altcanton-contract`, `altcanton-contract-macros` |
+| The WASM host and interpreter, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |
+| The Neo4j connection, graph schema, commit and snapshot reads | `altcanton-store` |
+| Layer 1's single-graph `validate_and_commit` | `altcanton-ledger` |
+| A participant's store and its project, validate and apply pipeline; the stored topology | `altcanton-view` |
+| The protobuf wire and its untrusted decode path | `altcanton-proto` |
+| The `Orderer` seam, the Solana submitter and chain reader, the relay's shared formats | `altcanton-chain` |
+| The synchronizer: sequencer, mediator, relay, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
+| The participant: submission service, recipient checks, apply loop, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`) | `altcanton-participant` |
+| Property-test generators and a fake store for tests | `altcanton-testkit` |
+
+## Dependency direction
+
+Dependencies run from the processes down to the model, never sideways between the two process
+crates. `altcanton-chain` exists so that both the synchronizer and the participant can share the
+`Orderer` trait without depending on each other.
+
+```text
+ altcanton-participant           altcanton-sync
+   |      |       \                /     |
+   |      |        altcanton-chain       |
+   |      |              |               |
+   |  altcanton-view   altcanton-proto --+
+   |  altcanton-execution    |
+   |      |                  |
+   |  altcanton-ledger       |
+   |  altcanton-store        |
+   |      \                  |
+   +----> altcanton-validation
+                 |
+           altcanton-model ----> altcanton-contract ----> altcanton-contract-macros
+```
+
+Two edges are worth knowing. `altcanton-model` depends on `altcanton-contract`, not the reverse,
+so that no WASM guest compiles the model (and its hashing) into its binary. `altcanton-proto`
+depends on `altcanton-validation`, because the confirmation codec maps that crate's types.
+
+## Outside `crates/`
+
+- **Guest crates**: eight workspace members, seven under `example-contracts/` (counter, iou,
+  disclosure, token, market and two shared libraries) and one under `adversarial-guests/probes`.
+  Six of them build WASM components that the tests load as fixtures.
+- **`xtask/`**: the `cargo xtask` task runner for linting, building fixtures and running demos.
+- **`solana-programs/ordering/`**: the Anchor ordering program and its test probe, a separate
+  Cargo workspace on purpose.
+
+## Further reading
+
+- [Workspace `Cargo.toml`](https://github.com/gyorgybalazsi/alt-canton/blob/main/Cargo.toml)
+- [`CLAUDE.md` Architecture Notes](https://github.com/gyorgybalazsi/alt-canton/blob/main/CLAUDE.md)
+- [Architecture overview](overview.md)

@@ -1,0 +1,18 @@
+[book]
+title = "alt-canton"
+description = "An alternative implementation of the Canton ledger model, in Rust, with Neo4j as the store and WASM contracts"
+authors = ["György Balázsi"]
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/gyorgybalazsi/alt-canton"
+edit-url-template = "https://github.com/gyorgybalazsi/alt-canton/edit/main/docs/book/{path}"
+default-theme = "light"
+preferred-dark-theme = "navy"
+
+[output.html.search]
+limit-results = 30

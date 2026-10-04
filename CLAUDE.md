@@ -48,6 +48,10 @@ to the repository root.
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
   then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
   neo4j-layer3-stop`, and add `&& cargo xtask validator-stop` after a solana run.
+- Docs: `cargo xtask docs` builds the mdBook under `docs/book/` into `docs/book/book/`, and
+  `cargo xtask docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
+  `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
+  `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -113,7 +117,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Every `§N` in this repo names the 3d design spec**,
   `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
-- **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
+- **No CI exists beyond the docs build**, and **Copilot review is unavailable** on this repo. Every quality claim rests
   on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
   rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`

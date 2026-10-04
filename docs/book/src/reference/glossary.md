@@ -1,0 +1,71 @@
+# Glossary
+
+The terms this book uses, in alphabetical order. Most come from the Canton ledger model; where alt-canton uses a term in its own sense, the entry says so.
+
+**Abstain.** A participant's answer to a reassignment it is not entitled to judge. Only participants that host a stakeholder on both domains vote; the rest abstain. See [Reassignment](../pieces/reassignment.md).
+
+**Action.** One node of a transaction tree: a create, an exercise (consuming or non-consuming) or a fetch. See [The Canton ledger model](../concepts/ledger-model.md).
+
+**Choice.** An operation a template defines on its contracts, run by the parties listed as its controllers. Exercising a consuming choice archives the contract.
+
+**Confirmation.** A participant's response to a request: it approves or rejects each view it was sent, for the parties it hosts. The mediator aggregates the responses into a verdict.
+
+**Contract.** An instance of a template, created by a transaction and identified by a contract id derived from its contents. It is active until a consuming exercise archives it.
+
+**Domain.** One ordering authority: a synchronizer, or a counter of the Solana ordering program. Every message carries the domain that ordered it, and offsets compare only within one domain. In Canton the same idea is called a synchronizer (formerly a domain).
+
+**Envelope.** One addressed piece of a request: the payload for a set of recipients. The synchronizer orders envelopes and delivers each only to its recipients.
+
+**External party.** A party that holds its own signing key and signs its own requests through a wallet, rather than letting its hosting participant sign for it. See [Party keys and signing](../pieces/party-keys.md).
+
+**Fingerprint.** A hash of a public key. A party id has the form `name::fingerprint`, naming the key that created the party.
+
+**Hosting.** The topology fact that a participant hosts a party: it validates and stores what that party sees, and confirms on its behalf.
+
+**Informee.** A party entitled to learn about an action. The rules per action kind are in [The Canton ledger model](../concepts/ledger-model.md#informees-witnesses-and-projections).
+
+**Mediator.** The part of a synchronizer that collects confirmations for a request, decides the verdict, and sends each participant the verdict for the views it took part in.
+
+**Member.** A participant or synchronizer known to a domain's topology, with its signing key.
+
+**Node seed.** A per-action secret derived from the request's root seed, from which contract ids are computed. A recipient can check the ids of the creates it sees without learning the rest of the tree.
+
+**Nullifier.** A value a request declares for each contract it consumes. The ordering layer refuses a second in-flight request with the same nullifier, which catches a double spend at order time. See [Order-time conflicts](../pieces/order-time-conflicts.md).
+
+**Offset.** A transaction's position in one domain's order, as a participant stored it.
+
+**Orderer.** The interface that assigns sequence numbers to batches of envelopes. The in-process sequencer and the Solana submitter both implement it.
+
+**Participant.** A node that hosts parties, runs their contracts, validates what they see, and keeps their projection of the ledger in its own Neo4j database.
+
+**Party.** A ledger identity that signs, observes and controls contracts. A participant hosts it.
+
+**Projection.** The part of a transaction a party (or a set of parties) is entitled to see. A participant stores the projection for the parties it hosts; no node holds the whole ledger.
+
+**Reassignment.** Moving a contract from one domain to another, in two steps: an unassignment on the source domain and an assignment on the target. See [Reassignment](../pieces/reassignment.md).
+
+**Relay.** In Solana ordering, the service that holds batch payloads and delivers them to members. The chain fixes the order; the relay cannot change it or forge a payload.
+
+**Root hash.** The hash that commits to a whole request: its views and its submitters. The submitter signs it, and every participant checks its own views against it.
+
+**Sequencer.** The part of a synchronizer that gives each batch of envelopes its sequence number and delivers it to its recipients.
+
+**Settlement notice.** A broadcast that a request has been decided, so participants that took no part can release their locks without learning the verdict.
+
+**Signatory, observer, controller.** A contract's signatories must authorize its creation and archival; its observers see it; a choice's controllers may exercise it. Signatories and observers together are the stakeholders.
+
+**Spine.** The chain of hashes that connects a view to the root hash, so a participant can prove its view belongs to the request without seeing the others.
+
+**Synchronizer.** The process that orders and delivers messages for one domain. It runs the sequencer, the mediator and the topology admin service.
+
+**Template.** The type of a contract: its fields, its signatories and observers, and its choices. In alt-canton a template is Rust code compiled into a WASM component.
+
+**Topology ledger.** A domain's ordered history of `Member`, `Hosting` and `PartyKey` transactions, which every node folds into the state it reads: who exists, who hosts whom, and which key signs for whom. See [The topology ledger](../pieces/topology.md).
+
+**Verdict.** The mediator's decision on a request: accept or reject. A participant commits a view only on an accepting verdict.
+
+**View.** The part of a request one set of informees receives: a subtree of actions with its inputs. Views nest, forming a view tree.
+
+**Watermark.** The last sequence a participant applied from one domain. It resumes from there after a restart.
+
+**Witness.** A party that sees an action because it is an informee of that action or of an action above it in the tree. Seeing a contract this way, without being its stakeholder, is called divulgence.
