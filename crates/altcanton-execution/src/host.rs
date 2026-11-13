@@ -7,7 +7,7 @@ use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-bindgen!({ path: "wit", world: "contract", imports: { default: trappable } });
+bindgen!({ path: "wit", world: "contract", imports: { default: async | trappable }, exports: { default: async } });
 // Task 1 CONFIRMED the generated import module is `alt::contract::ledger` (from WIT package
 // `alt:contract`), and the world struct is `Contract`. `bindgen!` already defines `Contract`
 // directly in this module, so only the `ledger` import module needs re-exporting.
@@ -31,14 +31,15 @@ pub struct HostState {
 // SAFETY: `wasmtime_wasi::WasiView: Send` is a hard supertrait bound, but `InterpCtx` is
 // deliberately `Rc`-based (single-threaded interpreter, see interp.rs) rather than `Arc`-based.
 // `HostState` is created fresh per call by `fresh_store` and lives entirely on the thread that
-// calls it (never moved to, shared with, or cloned across another OS thread, and wasmtime's sync
-// APIs used here never spawn threads to drive the guest) so no `Rc` clone is ever touched from a
-// second thread. This upholds `Rc`'s aliasing requirement despite the `Send` marker. The one
+// calls it (never moved to, shared with, or cloned across another OS thread). WASI 0.3 made the
+// calls async, but `interp::drive` polls each one to completion on the calling thread, so no
+// `Rc` clone is ever touched from a second thread. This upholds `Rc`'s aliasing requirement despite the `Send` marker. The one
 // exception is the compilation cache's worker thread, spawned by `Cache::new`; it runs on the
 // compilation side and never touches a `HostState` or an `InterpCtx`, so it does not bear here.
 unsafe impl Send for HostState {}
 
-// wasm32-wasip1 guests import WASI Preview 2; the host must satisfy it to instantiate them.
+// wasm32-wasip3 guests import WASI 0.3 (and some 0.2) interfaces; the host must satisfy them to
+// instantiate them.
 impl WasiView for HostState {
     fn ctx(&mut self) -> WasiCtxView<'_> { WasiCtxView { ctx: &mut self.wasi, table: &mut self.table } }
 }
@@ -61,7 +62,7 @@ impl ledger::Host for HostState {
     // No separate code ref: `create` is an import, so the payload is the only thing
     // naming the template. A second parameter would invent a disagreement rather than
     // detect one.
-    fn create(&mut self, args: ledger::Payload) -> wasmtime::Result<String> {
+    async fn create(&mut self, args: ledger::Payload) -> wasmtime::Result<String> {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("create() forbidden in pure/metadata context"));
         }
@@ -75,7 +76,7 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
-    fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<ledger::Payload, String>> {
+    async fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<ledger::Payload, String>> {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
         }
@@ -91,7 +92,7 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
-    fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
+    async fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
         -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>>
     {
         if self.mode == Mode::Pure {
@@ -111,7 +112,7 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
         }
     }
-    fn log(&mut self, msg: String) -> wasmtime::Result<()> { eprintln!("[guest] {msg}"); Ok(()) }
+    async fn log(&mut self, msg: String) -> wasmtime::Result<()> { eprintln!("[guest] {msg}"); Ok(()) }
 }
 
 /// A cache from `config`, or none with a warning. A cache that cannot be
@@ -168,8 +169,10 @@ impl ComponentRegistry {
         config.cache(cache);
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
-        // Sync host -> sync WASI linker, matching the Task 1 toolchain test.
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+        // WASI 0.3 makes the store async, so the WASI 0.2 linker is the async one too.
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
+        // wasm32-wasip3 guests import WASI 0.3's interfaces as well.
+        wasmtime_wasi::p3::add_to_linker(&mut linker)?;
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut map = HashMap::new();
         for (id, path) in components {

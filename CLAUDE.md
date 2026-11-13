@@ -34,8 +34,9 @@ to the repository root.
 - Build: `cargo build --workspace`
 - Lint: `cargo xtask lint` — clippy over the workspace, which includes the eight guest crates, plus a
   `-D warnings` pass over those eight and one over the Anchor programs.
-- Guest fixtures: `cargo xtask build-contracts` — builds the six WASM components and copies them
-  into `crates/altcanton-execution/tests/fixtures/`.
+- Guest fixtures: `cargo xtask build-contracts` — builds the six WASM components for
+  `wasm32-wasip3` with plain `cargo build` (no `cargo component`) and copies them into
+  `crates/altcanton-execution/tests/fixtures/`.
 - Program fixtures: `cargo xtask build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
@@ -131,7 +132,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   included, so write each one with care.
 - **The build is reproducible at one path.** A forced rebuild of the six fixtures produces
   identical bytes. **An unchanged hash has two causes**: the build reproduced, or it never ran.
-  Count the `Creating component` lines first. Zero lines means the hashes measured nothing.
+  Count the `Compiling <name>-guest v` lines first. Zero lines means the hashes measured nothing.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. The guests
   also resolve from the root `Cargo.lock`, so updating a package they depend on, such as `serde`,

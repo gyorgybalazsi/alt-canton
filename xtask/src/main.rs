@@ -439,18 +439,19 @@ fn lint(sh: &Shell) -> Result<()> {
     Ok(())
 }
 
-// The guests are root workspace members, so each build lands in the root `target/`.
+// The guests are root workspace members, so each build lands in the root `target/`. Rust's
+// `wasm32-wasip3` target links a component directly, so a plain `cargo build` produces each
+// fixture; `cargo component` is no longer involved. Its `Creating component` line is gone with it,
+// so count the `Compiling <crate>` lines to see that a build ran.
 fn build_contracts(sh: &Shell) -> Result<()> {
-    cmd!(sh, "rustup target add wasm32-wasip1").run()?;
+    cmd!(sh, "rustup target add wasm32-wasip3").run()?;
     let fixtures = "crates/altcanton-execution/tests/fixtures";
     sh.create_dir(fixtures)?;
-    for (dir, krate, fixture) in COMPONENTS {
-        {
-            let _dir = sh.push_dir(dir);
-            cmd!(sh, "cargo component build --release").run()?;
-        }
+    for (_dir, krate, fixture) in COMPONENTS {
+        let package = krate.replace('_', "-");
+        cmd!(sh, "cargo build --release --target wasm32-wasip3 -p {package}").run()?;
         sh.copy_file(
-            format!("target/wasm32-wasip1/release/{krate}.wasm"),
+            format!("target/wasm32-wasip3/release/{krate}.wasm"),
             format!("{fixtures}/{fixture}.wasm"),
         )?;
     }

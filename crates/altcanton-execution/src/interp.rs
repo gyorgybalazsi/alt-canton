@@ -44,26 +44,32 @@ fn out(code_ref: &CodeRef, choice: Option<&str>, fm: &FieldMap)
     payload_to_wit(code_ref, choice, fm).map_err(|e| ExErr::Trap(anyhow!(e)))
 }
 
+/// Runs one wasmtime future to completion on this thread. WASI 0.3 makes every store async, while
+/// the interpreter's own API stays synchronous for now. `pollster` rather than
+/// `futures::executor::block_on`, because a nested exercise re-enters here from inside a host
+/// import that an outer call is already driving, and `pollster` allows that nesting.
+fn drive<F: std::future::Future>(f: F) -> F::Output { pollster::block_on(f) }
+
 pub fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<Vec<PartyId>, ExErr> {
     let comp = component(ctx, &code_ref.module)?;
     let code = to_wit(code_ref);
     let ca = out(code_ref, None, contract_arg)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
-    let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
+    let b = drive(Contract::instantiate_async(&mut store, comp, ctx.registry.linker())).map_err(trap)?;
     // The choice payload is built only for the two exports that take one. `do_create`
     // calls the other two with no choice at all, and building a payload claiming
     // `choice: Some("")` for them would put a value on the wire that means nothing.
     let raw = match which {
-        PartyExport::Signatories => b.call_signatories(&mut store, &code, &ca),
-        PartyExport::Observers => b.call_observers(&mut store, &code, &ca),
+        PartyExport::Signatories => drive(b.call_signatories(&mut store, &code, &ca)),
+        PartyExport::Observers => drive(b.call_observers(&mut store, &code, &ca)),
         PartyExport::Controllers => {
             let a = out(code_ref, Some(choice), choice_arg)?;
-            b.call_controllers(&mut store, &code, &ca, choice, &a)
+            drive(b.call_controllers(&mut store, &code, &ca, choice, &a))
         }
         PartyExport::ChoiceObservers => {
             let a = out(code_ref, Some(choice), choice_arg)?;
-            b.call_choice_observers(&mut store, &code, &ca, choice, &a)
+            drive(b.call_choice_observers(&mut store, &code, &ca, choice, &a))
         }
     }.map_err(trap)?;
     // A guest that cannot answer names its own fault. That is a deterministic
@@ -100,8 +106,8 @@ pub fn required_parties(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
 pub fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
     let comp = component(ctx, &code_ref.module)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
-    let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    b.call_consuming(&mut store, &to_wit(code_ref), choice)
+    let b = drive(Contract::instantiate_async(&mut store, comp, ctx.registry.linker())).map_err(trap)?;
+    drive(b.call_consuming(&mut store, &to_wit(code_ref), choice))
         .map_err(trap)?
         .map_err(|msg| ExErr::Reject(format!("Consuming on {code_ref} failed: {msg}")))
 }
@@ -110,8 +116,8 @@ pub fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap) -> 
     let comp = component(ctx, &code_ref.module)?;
     let ca = out(code_ref, None, contract_arg)?;
     let mut store = fresh_store(ctx, Mode::Pure, vec![]);
-    let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    match b.call_precond(&mut store, &to_wit(code_ref), &ca).map_err(trap)? {
+    let b = drive(Contract::instantiate_async(&mut store, comp, ctx.registry.linker())).map_err(trap)?;
+    match drive(b.call_precond(&mut store, &to_wit(code_ref), &ca)).map_err(trap)? {
         Ok(()) => Ok(()),
         Err(msg) => Err(ExErr::Reject(format!("Precondition on {code_ref} failed: {msg}"))),
     }
@@ -195,8 +201,8 @@ fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap,
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
     let mut store = fresh_store(ctx, Mode::Update, actors);
-    let b = Contract::instantiate(&mut store, comp, ctx.registry.linker()).map_err(trap)?;
-    match b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).map_err(trap)? {
+    let b = drive(Contract::instantiate_async(&mut store, comp, ctx.registry.linker())).map_err(trap)?;
+    match drive(b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a)).map_err(trap)? {
         // A result comes from the same untrusted guest a payload does, so its leaf
         // names get the same four checks. The reserved-name rule reaches a result that
         // never becomes a node property, which the uniform rule accepts on purpose.

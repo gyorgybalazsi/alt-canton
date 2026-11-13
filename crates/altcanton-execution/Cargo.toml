@@ -14,8 +14,10 @@ anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+pollster = "0.4"
 
 [dev-dependencies]
+pollster = "0.4"
 testcontainers.workspace = true
 testcontainers-modules.workspace = true
 altcanton-testkit = { path = "../altcanton-testkit" }
