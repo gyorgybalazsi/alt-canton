@@ -10,7 +10,7 @@ use neo4rs::{Graph, query};
 
 /// `Clone` shares the connection pool: `neo4rs::Graph` is reference-counted, so a
 /// clone is a handle rather than a second connection. The 3c submission service
-/// relies on that, because `Neo4jReader` needs an owned `Rc<Neo4jStore>` per request.
+/// relies on that, because `Neo4jReader` needs an owned `Arc<Neo4jStore>` per request.
 #[derive(Clone)]
 pub struct Neo4jStore {
     pub graph: Graph,

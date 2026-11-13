@@ -4,16 +4,16 @@ use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
 use altcanton_model::PartyId;
 use altcanton_model::fm;
-use std::rc::Rc;
+use std::sync::Arc;
 
-#[test]
-fn nested_exercise_builds_subtree_and_threads_result() {
+#[tokio::test]
+async fn nested_exercise_builds_subtree_and_threads_result() {
     let mut r = InMemoryContracts::new();
     r.insert("5#0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]); // outer
     r.insert("6#0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 40i64}, &["alice"], &[]); // other
     let tx = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
-        .with_reader(Rc::new(r))
-        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).unwrap();
+        .with_reader(Arc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).await.unwrap();
     match &tx.roots[0] {
         Action::Exercise(outer) => {
             assert_eq!(outer.consequences.len(), 1);
@@ -29,12 +29,12 @@ fn nested_exercise_builds_subtree_and_threads_result() {
     }
 }
 
-#[test]
-fn unbounded_recursion_traps_at_depth_limit() {
+#[tokio::test]
+async fn unbounded_recursion_traps_at_depth_limit() {
     let mut r = InMemoryContracts::new();
     r.insert("9#0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
-        .with_reader(Rc::new(r))
-        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "9#0", "Recur", fm!{}).unwrap_err();
+        .with_reader(Arc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "9#0", "Recur", fm!{}).await.unwrap_err();
     assert!(matches!(err, ExErr::Trap(_)));
 }

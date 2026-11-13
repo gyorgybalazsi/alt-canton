@@ -120,11 +120,10 @@ fn a_create(cid: &str) -> Transaction {
 /// The failure here is the database going away, which is a genuine store fault.
 /// A malformed payload is not: that is the sender's mistake and the pipeline
 /// rejects it, because otherwise any peer could halt every participant.
-// `multi_thread`, because the apply loop reaches `block_in_place` on a view
-// envelope and that panics on a current-thread runtime. This test feeds it
-// transaction bytes, which fail to decode before reaching that line — but a
-// test that stays green only because a decode fails is one wire change from a
-// panic naming nothing.
+// `multi_thread`, like the participant's own runtime. The apply loop used to
+// reach `block_in_place` on a view envelope, which panics on a current-thread
+// runtime; it awaits the interpreter now, and this test keeps the runtime the
+// node really runs on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_stops_the_loop() {
     let addr = start_sequencer().await;

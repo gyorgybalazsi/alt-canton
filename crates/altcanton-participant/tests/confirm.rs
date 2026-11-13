@@ -20,9 +20,9 @@ use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, Informee, Inpu
     View};
 use altcanton_validation::{decompose, envelope_for, informee_tree, Hash, LockRegistry, ReasonCode,
     ViewEnvelope};
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The domain a node runs when its configuration names none, which is every
 /// node these tests start.
@@ -61,13 +61,13 @@ fn input(id: &str, owner: &str, count: i64) -> InputContract {
 /// `an_outer_view_conforms_and_reaches_its_subviews_inputs` and
 /// `a_nested_core_reinterprets_with_no_ancestor` are what say check 3 accepts
 /// each of the two.
-fn two_views() -> Vec<View> {
+async fn two_views() -> Vec<View> {
     let mut own = InMemoryContracts::new();
     own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
-    let tx = interp().with_reader(Rc::new(own))
+    let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
-            fm!{"other" => "6#0"}).unwrap();
+            fm!{"other" => "6#0"}).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input("5#0", "alice", 0));
     ix.insert(input("6#0", "bob", 40));
@@ -87,8 +87,8 @@ fn sound_store() -> FakeStore {
 /// The envelope alice's participant receives. The outer view informs alice, so
 /// `collect_tops` selects it whole — one top, an empty spine, and the subview
 /// inside it.
-fn a_two_view_envelope() -> (ViewEnvelope, Interpreter, FakeStore) {
-    let env = envelope_for(&two_views(), &[p("alice")], &hosted(&["alice"]));
+async fn a_two_view_envelope() -> (ViewEnvelope, Interpreter, FakeStore) {
+    let env = envelope_for(&two_views().await, &[p("alice")], &hosted(&["alice"]));
     (env, interp(), sound_store())
 }
 
@@ -136,19 +136,19 @@ impl LedgerStore for FailingStore {
 /// `new(6)` assert an identical value and neither one distinguishes a check.
 /// What the arms still pin is that a failure at each depth stops the node, and
 /// `new(7)` pins the total.
-struct StoreThatBreaksAfter { remaining: Cell<usize>, sound: FakeStore }
+struct StoreThatBreaksAfter { remaining: AtomicUsize, sound: FakeStore }
 
 impl StoreThatBreaksAfter {
     fn new(lookups: usize) -> Self {
-        StoreThatBreaksAfter { remaining: Cell::new(lookups), sound: sound_store() }
+        StoreThatBreaksAfter { remaining: AtomicUsize::new(lookups), sound: sound_store() }
     }
 }
 
 impl LedgerStore for StoreThatBreaksAfter {
     fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
-        match self.remaining.get() {
+        match self.remaining.load(Ordering::Relaxed) {
             0 => Err(StoreError::Backend("the store broke mid-envelope".into())),
-            n => { self.remaining.set(n - 1); self.sound.contract_info(id) }
+            n => { self.remaining.store(n - 1, Ordering::Relaxed); self.sound.contract_info(id) }
         }
     }
 }
@@ -165,12 +165,12 @@ fn code_of(v: &altcanton_participant::confirm::ViewVerdict) -> ReasonCode {
 /// with each other; it cannot catch a disagreement between a real submitter's
 /// tree and a recipient holding a strict subset of it. PR B2 needs a test that
 /// builds the tree from the transaction roots for a partial holder.
-#[test]
-fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
-    let (env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
+    let (env, interp, store) = a_two_view_envelope().await;
     let tops: Vec<View> = env.tops.iter().map(|t| t.view.clone()).collect();
     let tree = informee_tree(&tops, &env.submitters);
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     let answered: Vec<Hash> = out.iter().map(|v| v.view_hash).collect();
     let awaited: Vec<Hash> = tree.views.iter().map(|v| v.view_hash).collect();
@@ -184,11 +184,11 @@ fn a_verdict_comes_back_for_every_view_the_informee_tree_names() {
 /// mediator awaits a confirmation for each subview hash whichever way the
 /// envelope goes, so a short list leaves those unanswered and settles the
 /// transaction as a timeout.
-#[test]
-fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
-    let (mut env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
+    let (mut env, interp, store) = a_two_view_envelope().await;
     env.tops[0].view.threshold += 1;
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     assert_eq!(out.len(), 2);
     assert!(out.iter().all(|v| v.outcome.as_ref().unwrap_err().code == ReasonCode::ViewHash));
@@ -204,11 +204,11 @@ fn a_check_one_failure_still_answers_every_view_the_mediator_awaits() {
 /// longer equals the confirmer count — measured by disabling check 1, which
 /// leaves the envelope reporting `informees`. So the assertion says which of the
 /// two answers first, not that check 1 is the only one that could.
-#[test]
-fn a_tampered_view_fails_check_one_before_any_other() {
-    let (mut env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn a_tampered_view_fails_check_one_before_any_other() {
+    let (mut env, interp, store) = a_two_view_envelope().await;
     env.tops[0].view.threshold += 1;
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::ViewHash);
 }
@@ -216,40 +216,40 @@ fn a_tampered_view_fails_check_one_before_any_other() {
 /// Check 2. The corruption happens before `envelope_for`, so every hash in the
 /// envelope commits to it and check 1 passes. Check 3 would reject it too — the
 /// point of the assertion is that check 2 answers first.
-#[test]
-fn a_bad_contract_id_reports_contract_id() {
-    let mut views = two_views();
+#[tokio::test]
+async fn a_bad_contract_id_reports_contract_id() {
+    let mut views = two_views().await;
     corrupt_first_create_id(&mut views);
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::ContractId);
 }
 
 /// Check 3. The inner exercise is recorded as non-consuming; re-interpreting the
 /// outer core runs the whole subtree and produces the consuming one it really
 /// is. Check 2 never looks at an exercise, so this reaches conformance.
-#[test]
-fn a_core_that_does_not_reinterpret_reports_conformance() {
-    let mut views = two_views();
+#[tokio::test]
+async fn a_core_that_does_not_reinterpret_reports_conformance() {
+    let mut views = two_views().await;
     match &mut views[0].subviews[0].view.core[0].kind {
         CoreKind::Exercise(ex) => ex.consuming = false,
         other => panic!("the fixture's inner core opens with an exercise, not {other:?}"),
     }
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Conformance);
 }
 
 /// Check 4, against this participant's own store: 6#0 is one it holds, and holds
 /// archived. Lifted from `view_checks.rs`'s
 /// `a_view_consuming_an_archived_contract_is_rejected_by_check_four`.
-#[test]
-fn a_view_consuming_an_archived_contract_reports_consistency() {
-    let (env, interp, mut store) = a_two_view_envelope();
+#[tokio::test]
+async fn a_view_consuming_an_archived_contract_reports_consistency() {
+    let (env, interp, mut store) = a_two_view_envelope().await;
     store.archive("6#0");
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Consistency);
 }
@@ -261,11 +261,11 @@ fn a_view_consuming_an_archived_contract_reports_consistency() {
 ///
 /// Check 6 would also reject this envelope — alice is grounded by nothing once
 /// she is not a submitter — so the assertion is about which of the two answers.
-#[test]
-fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
-    let env = envelope_for(&two_views(), &[p("mallory")], &hosted(&["alice"]));
+#[tokio::test]
+async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
+    let env = envelope_for(&two_views().await, &[p("mallory")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization);
 }
 
@@ -276,12 +276,12 @@ fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
 /// What answers instead is check 6, because bob's grounding ancestor is the
 /// outer view and bob's participant does not hold it. §18.6 concedes that only
 /// for a party the participant does *not* host, and this one hosts bob.
-#[test]
-fn a_non_root_top_view_skips_check_five() {
-    let env = envelope_for(&two_views(), &[p("alice")], &hosted(&["bob"]));
+#[tokio::test]
+async fn a_non_root_top_view_skips_check_five() {
+    let env = envelope_for(&two_views().await, &[p("alice")], &hosted(&["bob"]));
     assert!(!env.tops[0].spine.is_empty(), "the inner view is addressed with a spine");
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["bob"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 
@@ -289,11 +289,11 @@ fn a_non_root_top_view_skips_check_five() {
 /// hosts bob: bob actors the inner exercise, is not a submitter, and no ancestor
 /// view this participant holds confirms bob. §18.6's concession is what makes
 /// the same envelope pass for alice alone.
-#[test]
-fn an_ungrounded_authorizer_reports_grounding() {
-    let (env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn an_ungrounded_authorizer_reports_grounding() {
+    let (env, interp, store) = a_two_view_envelope().await;
     let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice", "bob"]), &LockRegistry::new(),
-        &store, None).expect("the store is sound");
+        &store, None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 
@@ -301,48 +301,48 @@ fn an_ungrounded_authorizer_reports_grounding() {
 /// adds, since `check_view_informees` does not recurse. The extra informee goes
 /// in before `envelope_for`, so the envelope's hashes commit to it and check 1
 /// passes.
-#[test]
-fn a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone() {
-    let mut views = two_views();
+#[tokio::test]
+async fn a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone() {
+    let mut views = two_views().await;
     views[0].subviews[0].view.informees.push(
         Informee { party: p("mallory"), role: Role::Confirming });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[1]), ReasonCode::Informees);
     assert!(out[0].outcome.is_ok(), "the parent view is not at fault");
 }
 
 /// Check 8, and not check 4: the store holds 6#0 active, so consistency passes
 /// on the very view the lock registry rejects.
-#[test]
-fn a_locked_contract_reports_conflict_and_not_consistency() {
-    let (env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn a_locked_contract_reports_conflict_and_not_consistency() {
+    let (env, interp, store) = a_two_view_envelope().await;
     let mut locks = LockRegistry::new();
     locks.take(Hash([9; 32]), vec![the_consumed_contract()]).expect("a fresh registry");
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &locks, &store, None)
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &locks, &store, None).await
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Conflict);
 }
 
 /// Piece 4, N7. The ordered item declared no nullifier for the held contract the
 /// view consumes, so the order-time lock set never saw the consume.
-#[test]
-fn an_undeclared_consume_reports_undeclared_consumption() {
-    let (env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn an_undeclared_consume_reports_undeclared_consumption() {
+    let (env, interp, store) = a_two_view_envelope().await;
     let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &store, Some(&[Hash([1; 32])])).expect("the store is sound");
+        &store, Some(&[Hash([1; 32])])).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::UndeclaredConsumption);
 }
 
 /// The same envelope, with the consume declared, passes. Without this the test
 /// above would hold for a check that rejected every list.
-#[test]
-fn a_declared_consume_passes_the_coverage_check() {
-    let (env, interp, store) = a_two_view_envelope();
+#[tokio::test]
+async fn a_declared_consume_passes_the_coverage_check() {
+    let (env, interp, store) = a_two_view_envelope().await;
     let declared = [altcanton_validation::nullifier(&dom(), &the_consumed_contract(), 0)];
     let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &store, Some(&declared)).expect("the store is sound");
+        &store, Some(&declared)).await.expect("the store is sound");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
 
@@ -355,22 +355,22 @@ fn a_declared_consume_passes_the_coverage_check() {
 /// check 1 passes. `grounding.rs`'s own tests already assert `Reassembly` at
 /// check 6's arm; this file's site had nothing: swapping it to `Conformance`
 /// left every other test here green.
-#[test]
-fn a_view_that_does_not_reassemble_reports_reassembly() {
-    let mut views = two_views();
+#[tokio::test]
+async fn a_view_that_does_not_reassemble_reports_reassembly() {
+    let mut views = two_views().await;
     views[0].core[0].parent = Some(Anchor { core_index: 0, position: 0 });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Reassembly);
 }
 
 // ---- the whole envelope, and the order ----
 
-#[test]
-fn a_whole_valid_envelope_passes_every_check() {
-    let (env, interp, store) = a_two_view_envelope();
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+#[tokio::test]
+async fn a_whole_valid_envelope_passes_every_check() {
+    let (env, interp, store) = a_two_view_envelope().await;
+    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
@@ -392,14 +392,14 @@ fn a_whole_valid_envelope_passes_every_check() {
 /// one rejection settles a verdict. The loss is diagnosis, and it is per top —
 /// a finer gate would ask, per view, whether check 7 passed for that view's own
 /// ancestors.
-#[test]
-fn a_top_failing_check_seven_does_not_run_check_six() {
-    let mut views = two_views();
+#[tokio::test]
+async fn a_top_failing_check_seven_does_not_run_check_six() {
+    let mut views = two_views().await;
     views[0].subviews[0].view.informees.push(
         Informee { party: p("mallory"), role: Role::Confirming });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice", "bob"]), &LockRegistry::new(),
-        &sound_store(), None).expect("the store is sound");
+        &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[1]), ReasonCode::Informees);
     assert!(out[0].outcome.is_ok(), "check 6 must not read a contradicted informee list");
 
@@ -407,9 +407,9 @@ fn a_top_failing_check_seven_does_not_run_check_six() {
     // list left alone: check 7 passes, the gate opens, and check 6 answers.
     // Without this the assertion above holds for a check 6 that never fires at
     // all, and the gate would be indistinguishable from deleting the check.
-    let sound = envelope_for(&two_views(), &[p("alice")], &hosted(&["alice"]));
+    let sound = envelope_for(&two_views().await, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&sound, &dom(), &interp(), &hosted(&["alice", "bob"]),
-        &LockRegistry::new(), &sound_store(), None).expect("the store is sound");
+        &LockRegistry::new(), &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 
@@ -427,16 +427,16 @@ fn a_top_failing_check_seven_does_not_run_check_six() {
 /// The control below is the same shape over two different contracts. Without it
 /// this test passes for a check that rejects every two-top envelope, which is
 /// the opposite of what it is for.
-#[test]
-fn two_tops_consuming_one_contract_report_consistency() {
-    let (env, store) = two_tops_consuming(&["5#0", "5#0"]);
-    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+#[tokio::test]
+async fn two_tops_consuming_one_contract_report_consistency() {
+    let (env, store) = two_tops_consuming(&["5#0", "5#0"]).await;
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     assert_eq!(out.len(), 2, "the fixture carries two tops");
     assert!(out.iter().all(|v| code_of(v) == ReasonCode::Consistency), "{out:?}");
 
-    let (env, store) = two_tops_consuming(&["5#0", "6#0"]);
-    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store, None)
+    let (env, store) = two_tops_consuming(&["5#0", "6#0"]).await;
+    let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice"]), &LockRegistry::new(), &store, None).await
         .expect("the store is sound");
     assert_eq!(out.len(), 2, "the control carries two tops too");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
@@ -445,15 +445,15 @@ fn two_tops_consuming_one_contract_report_consistency() {
 /// One transaction whose roots are a consuming `Increment` on each named
 /// contract. Both are alice's, so both root views inform her and both arrive as
 /// tops.
-fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
+async fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
     let mut own = InMemoryContracts::new();
     own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("alice", 7), &["alice"], &[]);
     let commands: Vec<Command> = targets.iter().map(|t| Command::Exercise {
         target: (*t).to_string(), code_ref: None, choice: "Increment".into(), arg: fm!{},
     }).collect();
-    let tx = interp().with_reader(Rc::new(own))
-        .run_commands(vec![p("alice")], Seed([11u8; 32]), &commands).unwrap();
+    let tx = interp().with_reader(Arc::new(own))
+        .run_commands(vec![p("alice")], Seed([11u8; 32]), &commands).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input("5#0", "alice", 0));
     ix.insert(input("6#0", "alice", 7));
@@ -482,16 +482,16 @@ fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
 /// lands inside that same envelope-wide check,
 /// which since issue #78 closed stops the node like every other check — the
 /// third arm below pins it.
-#[test]
-fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
-    let (env, interp, _) = a_two_view_envelope();
+#[tokio::test]
+async fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
+    let (env, interp, _) = a_two_view_envelope().await;
     let err = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(2), None).expect_err("a broken store stops the node");
+        &StoreThatBreaksAfter::new(2), None).await.expect_err("a broken store stops the node");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
         "got {err:?}");
 
     let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(7), None).expect("seven lookups is the whole envelope");
+        &StoreThatBreaksAfter::new(7), None).await.expect("seven lookups is the whole envelope");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 
     // Six is one short, and it pins the seven above: without this, deleting a
@@ -501,7 +501,7 @@ fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view(
     // `StoreThatBreaksAfter`. Per-view check 4 is pinned by `FailingStore` in
     // the test below, not here.
     let err = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(6), None).expect_err("the envelope-wide check stops the node too");
+        &StoreThatBreaksAfter::new(6), None).await.expect_err("the envelope-wide check stops the node too");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
         "got {err:?}");
 }
@@ -516,10 +516,10 @@ fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view(
 /// This is the case `LayeredStore` cannot mask: checks 6 and 7 often read a
 /// view's own declared inputs and never reach the store at all, which is why the
 /// first-lookup failure is the one worth pinning.
-#[test]
-fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
-    let (env, interp, _) = a_two_view_envelope();
+#[tokio::test]
+async fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
+    let (env, interp, _) = a_two_view_envelope().await;
     let err = validate_envelope(&env, &dom(), &interp, &hosted(&["alice"]), &LockRegistry::new(),
-        &FailingStore, None).expect_err("a broken store stops the node");
+        &FailingStore, None).await.expect_err("a broken store stops the node");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store is broken"), "got {err:?}");
 }

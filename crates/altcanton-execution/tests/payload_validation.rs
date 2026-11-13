@@ -9,7 +9,7 @@ use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_execution::wire::{check_agreement, payload_from_wit};
 use altcanton_model::{fm, CodeRef, PartyId, Seed};
-use std::rc::Rc;
+use std::sync::Arc;
 
 fn leaf(path: &str) -> ledger::Leaf {
     ledger::Leaf { path: path.into(), val: ledger::Scalar::Num(1) }
@@ -119,22 +119,22 @@ fn a_representable_timestamp_leaf_is_accepted() {
 
 /// A client's command carries a field map, not leaves, so it misses the leaf path
 /// entirely. Before this check it built a transaction that only failed at commit.
-#[test]
-fn a_client_command_naming_a_reserved_field_is_rejected() {
+#[tokio::test]
+async fn a_client_command_naming_a_reserved_field_is_rejected() {
     let interp = Interpreter::new(vec![]).unwrap();
     let err = interp.run_commands(
         vec![PartyId("alice".into())],
         Seed::ZERO,
         &[Command::Create { code_ref: CodeRef::new("m", "T"), args: fm!{"_lock" => 1i64} }],
-    ).unwrap_err();
+    ).await.unwrap_err();
     let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
     assert!(msg.contains("_lock") && msg.contains("reserved"), "{msg}");
 }
 
 /// The same for a choice argument, which lands on a different node but reaches the
 /// store through the same commit.
-#[test]
-fn a_client_exercise_argument_naming_a_reserved_field_is_rejected() {
+#[tokio::test]
+async fn a_client_exercise_argument_naming_a_reserved_field_is_rejected() {
     let interp = Interpreter::new(vec![]).unwrap();
     let err = interp.run_commands(
         vec![PartyId("alice".into())],
@@ -143,7 +143,7 @@ fn a_client_exercise_argument_naming_a_reserved_field_is_rejected() {
             target: "c0".into(), code_ref: None,
             choice: "Transfer".into(), arg: fm!{"offset" => 1i64},
         }],
-    ).unwrap_err();
+    ).await.unwrap_err();
     let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
     assert!(msg.contains("offset") && msg.contains("reserved"), "{msg}");
 }
@@ -172,15 +172,15 @@ fn an_empty_claim_asserts_nothing() {
     assert_eq!(check_agreement(&CodeRef::new("m", "T"), None, "Go", None), Ok(()));
 }
 
-#[test]
-fn a_command_naming_the_wrong_template_is_rejected() {
+#[tokio::test]
+async fn a_command_naming_the_wrong_template_is_rejected() {
     // The check fires straight after `resolve` and before any wasm call, so this
     // needs a reader and no component. That ordering is the point: a wrong-target
     // command never reaches contract code.
     let mut reader = InMemoryContracts::new();
     reader.insert("c0", CodeRef::new("token", "Token"),
                   fm!{"owner" => "alice"}, &["alice"], &[]);
-    let interp = Interpreter::new(vec![]).unwrap().with_reader(Rc::new(reader));
+    let interp = Interpreter::new(vec![]).unwrap().with_reader(Arc::new(reader));
     let err = interp.run_commands(
         vec![PartyId("alice".into())],
         Seed::ZERO,
@@ -190,7 +190,7 @@ fn a_command_naming_the_wrong_template_is_rejected() {
             choice: "Transfer".into(),
             arg: fm!{},
         }],
-    ).unwrap_err();
+    ).await.unwrap_err();
     let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
     assert!(msg.contains("market#Listing") && msg.contains("token#Token"), "{msg}");
 }
@@ -198,12 +198,12 @@ fn a_command_naming_the_wrong_template_is_rejected() {
 /// The same command with the right template gets past the check and fails later, on
 /// the missing component. Without this the test above would pass even if the check
 /// rejected everything.
-#[test]
-fn a_command_naming_the_right_template_gets_past_the_check() {
+#[tokio::test]
+async fn a_command_naming_the_right_template_gets_past_the_check() {
     let mut reader = InMemoryContracts::new();
     reader.insert("c0", CodeRef::new("token", "Token"),
                   fm!{"owner" => "alice"}, &["alice"], &[]);
-    let interp = Interpreter::new(vec![]).unwrap().with_reader(Rc::new(reader));
+    let interp = Interpreter::new(vec![]).unwrap().with_reader(Arc::new(reader));
     let err = interp.run_commands(
         vec![PartyId("alice".into())],
         Seed::ZERO,
@@ -213,6 +213,6 @@ fn a_command_naming_the_right_template_gets_past_the_check() {
             choice: "Transfer".into(),
             arg: fm!{},
         }],
-    ).unwrap_err();
+    ).await.unwrap_err();
     assert!(matches!(err, ExErr::MissingModule(ref m) if m == "token"), "got {err:?}");
 }

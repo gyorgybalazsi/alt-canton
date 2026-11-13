@@ -28,15 +28,8 @@ pub struct HostState {
     pub table: ResourceTable,
 }
 
-// SAFETY: `wasmtime_wasi::WasiView: Send` is a hard supertrait bound, but `InterpCtx` is
-// deliberately `Rc`-based (single-threaded interpreter, see interp.rs) rather than `Arc`-based.
-// `HostState` is created fresh per call by `fresh_store` and lives entirely on the thread that
-// calls it (never moved to, shared with, or cloned across another OS thread). WASI 0.3 made the
-// calls async, but `interp::drive` polls each one to completion on the calling thread, so no
-// `Rc` clone is ever touched from a second thread. This upholds `Rc`'s aliasing requirement despite the `Send` marker. The one
-// exception is the compilation cache's worker thread, spawned by `Cache::new`; it runs on the
-// compilation side and never touches a `HostState` or an `InterpCtx`, so it does not bear here.
-unsafe impl Send for HostState {}
+// `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because WASI 0.3's async store
+// lets the runtime move a guest call between workers at any await.
 
 // wasm32-wasip3 guests import WASI 0.3 (and some 0.2) interfaces; the host must satisfy them to
 // instantiate them.
@@ -68,7 +61,7 @@ impl ledger::Host for HostState {
         }
         let (code_ref, _choice, args) = crate::wire::payload_from_wit(args)
             .map_err(wasmtime::Error::msg)?;
-        match interp::do_create(&self.ctx, &code_ref, args) {
+        match interp::do_create(&self.ctx, &code_ref, args).await {
             Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
@@ -81,7 +74,7 @@ impl ledger::Host for HostState {
             return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
         }
         let actors = self.current_actors.clone();
-        match interp::do_fetch(&self.ctx, &cid, actors) {
+        match interp::do_fetch(&self.ctx, &cid, actors).await {
             // The payload names the contract's own template, so the guest decodes a
             // value that says what it is.
             Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
@@ -104,7 +97,7 @@ impl ledger::Host for HostState {
         let (code_ref, payload_choice, arg) = crate::wire::payload_from_wit(arg)
             .map_err(wasmtime::Error::msg)?;
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
-        match interp::run_exercise(&self.ctx, &cid, &claim, &choice, arg) {
+        match interp::run_exercise(&self.ctx, &cid, &claim, &choice, arg).await {
             Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),

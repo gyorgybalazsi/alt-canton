@@ -305,6 +305,7 @@ dependencies = [
  "altcanton-testkit",
  "altcanton-validation",
  "anyhow",
+ "async-trait",
  "pollster",
  "serde_json",
  "testcontainers",

@@ -25,7 +25,7 @@ use altcanton_validation::hash::view_hash;
 use altcanton_validation::view::{ContractIndex, InputContract, View};
 use altcanton_validation::{decompose, Hash};
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 const DISCLOSURE_WASM: &str =
@@ -71,7 +71,7 @@ fn reveal(target: &str, to: &str) -> Command {
 /// That asymmetry is what makes a leak visible. With the two-root fixture
 /// `two_phase.rs` uses, each party is an informee of both tops, so a broadcast
 /// and an addressed send deliver the same views and nothing distinguishes them.
-fn two_roots_one_of_which_is_bobs_alone() -> Vec<View> {
+async fn two_roots_one_of_which_is_bobs_alone() -> Vec<View> {
     let mut own = InMemoryContracts::new();
     own.insert("a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
         &["alice"], &[]);
@@ -82,9 +82,9 @@ fn two_roots_one_of_which_is_bobs_alone() -> Vec<View> {
     ix.insert(input("b#0", "bob", 20));
 
     let tx = interp()
-        .with_reader(Rc::new(own))
+        .with_reader(Arc::new(own))
         .run_commands(vec![p("alice"), p("bob")], Seed([31u8; 32]),
-            &[reveal("a#0", "bob"), reveal("b#0", "bob")])
+            &[reveal("a#0", "bob"), reveal("b#0", "bob")]).await
         .unwrap();
     decompose(&tx, &ix).unwrap()
 }
@@ -117,7 +117,7 @@ async fn views_delivered_to(rx: &mut mpsc::Receiver<SequencedMessage>) -> BTreeS
 
 #[tokio::test]
 async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
-    let views = two_roots_one_of_which_is_bobs_alone();
+    let views = two_roots_one_of_which_is_bobs_alone().await;
     let topo = Topology::parse(PARTY_MAP).unwrap();
     let submitters = vec![p("alice"), p("bob")];
 
