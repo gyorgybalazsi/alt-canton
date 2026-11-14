@@ -60,4 +60,7 @@ world contract {
   export choice-observers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
   export consuming: func(code: code-ref, choice: string) -> result<bool, string>;
   export precond: func(code: code-ref, contract-arg: payload) -> result<_, string>;
+  /// The template's agreement text for this contract, or `none` when the template declares
+  /// no agreement. A pure function of the contract argument, like `precond`.
+  export agreement: func(code: code-ref, contract-arg: payload) -> result<option<string>, string>;
 }

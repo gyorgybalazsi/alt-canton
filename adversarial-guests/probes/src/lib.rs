@@ -203,6 +203,32 @@ impl Guest for Component {
             _ => Ok(()),
         }
     }
+    fn agreement(code: bindings::CodeRef, ca: bindings::Payload) -> Result<Option<String>, String> {
+        let ca = __altcanton_bridge::payload_in(ca);
+        match (code.module.as_str(), code.name.as_str()) {
+            ("probes", "Ticker") => ac::tpl_agreement::<Ticker>(&ca),
+            ("probes", "Silent") => ac::tpl_agreement::<Silent>(&ca),
+            // Adversarial, like `signatories`' arm of the same name: a ledger effect from a
+            // pure export. `do_create` calls `precond` first, which accepts this key, so a
+            // create of `probes#Naughty` reaches this arm before `signatories`. The host must
+            // trap it here.
+            ("probes", "Naughty") => {
+                let mut naughty = ca.clone();
+                naughty.module = "probes".into();
+                naughty.name = "Naughty".into();
+                let _ = imports::create(&__altcanton_bridge::payload_out(&naughty));
+                Ok(Some("unreachable".into()))
+            }
+            // Declines to answer. A derived table cannot reach this with a listed template,
+            // because `Template::agreement` is infallible and `precond` has already decoded the
+            // same bytes. So this is the one live path for the `Agreement on … failed:` wording,
+            // and for a create that an agreement rejects.
+            ("probes", "Disagrees") => Err("this guest will not state an agreement".into()),
+            // `None`, never `Err`, so `probes#Refuses` still reaches `signatories`, the one
+            // live path for that export's wording.
+            _ => Ok(None),
+        }
+    }
 }
 bindings::export!(Component with_types_in bindings);
 

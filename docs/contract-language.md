@@ -32,14 +32,28 @@ pub trait Template: ToPayload {
     fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
     fn observers(&self) -> Vec<Party> { vec![] }   // may see it (default: none)
     fn precond(&self) -> Result<(), String> { Ok(()) }  // must hold on create, else rejected
+    fn agreement(&self) -> Option<String> { None }      // the contract's agreement text (default: none)
 }
 ```
 
 A template is a `#[derive(Payload)]` struct (the contract's fields) plus **pure functions** over those
-fields. `signatories`/`observers`/`precond` receive no `Ledger` — they cannot cause effects, so "who is
+fields. `signatories`/`observers`/`precond`/`agreement` receive no `Ledger` — they cannot cause effects, so "who is
 a signatory" is a deterministic function of the data. This is the authorization metadata Layer 1 trusts.
 `Party` is an alias for `PartyId`, a newtype over `String`, so a party field and a contract-id field are
 different types.
+
+**`agreement` is optional**, after Daml's `agreement` clause: it states in words what the
+signatories agree to by creating the contract. A template that leaves it out answers `None`, which
+is not the same as an empty text. The host evaluates it on every create, after `precond`, so a body
+that panics aborts the create. Nothing records the text: it is a pure function of the contract's
+argument, so it moves no contract id, adds no node property, and any participant holding the
+contract recomputes it with `Interpreter::agreement(code_ref, args)`.
+
+```rust
+fn agreement(&self) -> Option<String> {
+    Some(format!("{} holds an IOU for {}", self.owner.0, self.amount))
+}
+```
 
 **A field's type is checked at compile time.** A payload field is `bool`, `i64`, `String`, `PartyId`,
 `ContractId`, `Timestamp`, a `Vec` of those, or an `Option` of those. Anything else — a float, a
@@ -211,9 +225,10 @@ If you already define any of them, you get a duplicate-definition error.
 
 ### Every export can report a fault
 
-All seven exports carry an error channel. The four party-list exports return
-`result<list<string>, string>`, `consuming` returns `result<bool, string>`, and `precond` and
-`exercise-choice` return `result<_, string>` as they always did.
+All eight exports carry an error channel. The four party-list exports return
+`result<list<string>, string>`, `consuming` returns `result<bool, string>`, `agreement` returns
+`result<option<string>, string>`, and `precond` and `exercise-choice` return `result<_, string>` as
+they always did.
 
 The generated table uses that channel on its fall-throughs. A per-template export answers
 `unknown template`, and a per-choice export answers `no choice <name>`. The dispatch helpers use it
@@ -228,6 +243,7 @@ would double it. Write a hand-written table the same way:
 Consuming on counter#Counter failed: no choice Ghost
 Controllers on counter#Counter failed: missing field `other` at line 1 column 17
 Precondition on counter#Nope failed: unknown template
+Agreement on probes#Disagrees failed: this guest will not state an agreement
 ```
 
 The host turns a guest error into a rejection, not a trap. A guest that cannot answer makes a
@@ -794,7 +810,8 @@ Update this document when any of these change:
 - in `crates/altcanton-contract/src/lib.rs`: the `Template` / `Choice` / `Ledger` trait method sets or
   signatures; the typed helpers (`create` / `fetch` / `exercise`), the client helpers (`create_args`,
   `exercise_args`) or the dispatch helpers (`run_choice`, `tpl_signatories`, `choice_controllers`,
-  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `party_strings`); the
+  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `tpl_agreement`,
+  `party_strings`); the
   `guest!` macro's invocation form, its reserved item names, and its guards (`str_eq`, `count_pair`,
   `count_triple`, `ListedIn`); the `module!` macro; the `payload_bridge!` macro a hand-written guest
   expands; and in `crates/altcanton-contract/src/payload.rs` the value types, the three sealed
@@ -815,7 +832,7 @@ Update this document when any of these change:
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run tasks in `xtask/src/main.rs`;
 - in `crates/altcanton-execution/src/interp.rs`: how the host words a guest rejection, in
-  `party_list_export`, `consuming_of`, `precond` or `run_choice_body`. The message convention is
+  `party_list_export`, `consuming_of`, `precond`, `agreement` or `run_choice_body`. The message convention is
   split between the host and the guest, so a change to either half belongs here;
 - in `crates/altcanton-model/src/fieldmap.rs`: the `Scalar` kinds, the `fm!` builder, the canonical
   encoding (`canonical_bytes` and its per-kind tags), or the `Vec<Leaf>` to `FieldMap` conversion a

@@ -58,6 +58,14 @@ pub trait Template: ToPayload {
     fn signatories(&self) -> Vec<Party>;
     fn observers(&self) -> Vec<Party> { Vec::new() }
     fn precond(&self) -> Result<(), String> { Ok(()) }
+    /// The contract's agreement text: what its signatories agree to by creating it, in words,
+    /// after Daml's `agreement` clause. Optional, so the default declares none.
+    ///
+    /// It is a pure function of the contract argument. The host evaluates it at create time, so
+    /// a body that fails rejects the create, and again whenever a reader asks for the text. No
+    /// transaction or store carries it: every participant holding the contract recomputes the
+    /// same text from the same argument and the same component.
+    fn agreement(&self) -> Option<String> { None }
 }
 
 pub trait Choice: ToPayload {
@@ -180,6 +188,9 @@ pub fn tpl_observers<T: Template>(ca: &Payload) -> Result<Vec<Party>, String> {
 }
 pub fn tpl_precond<T: Template>(ca: &Payload) -> Result<(), String> {
     <T as ToPayload>::from_leaves(ca)?.precond()
+}
+pub fn tpl_agreement<T: Template>(ca: &Payload) -> Result<Option<String>, String> {
+    Ok(<T as ToPayload>::from_leaves(ca)?.agreement())
 }
 // The contract argument decodes first in all three, matching `run_choice` below. When
 // both arguments are malformed, every export then reports the same one.

@@ -126,6 +126,22 @@ pub async fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMa
     }
 }
 
+/// The template's agreement text for `contract_arg`, or `None` when it declares none.
+///
+/// Pure, like `precond`: the store is `Mode::Pure`, so a ledger effect traps. A body that fails
+/// is the author's deterministic fault and rejects, worded like a failed precondition.
+pub async fn agreement(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap)
+    -> Result<Option<String>, ExErr>
+{
+    let comp = component(ctx, &code_ref.module)?;
+    let ca = out(code_ref, None, contract_arg)?;
+    let mut store = fresh_store(ctx, Mode::Pure, vec![]);
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    b.call_agreement(&mut store, &to_wit(code_ref), &ca).await
+        .map_err(trap)?
+        .map_err(|msg| ExErr::Reject(format!("Agreement on {code_ref} failed: {msg}")))
+}
+
 struct Resolved { target: ContractId, code_ref: CodeRef, arguments: FieldMap }
 
 async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
@@ -149,6 +165,12 @@ async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
 pub async fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: FieldMap) -> Result<ContractId, ExErr> {
     let empty = FieldMap::default();
     precond(ctx, code_ref, &args).await?;
+    // Evaluated and dropped. The text is a pure function of the argument, so nothing records
+    // it, and a reader recomputes it with `Interpreter::agreement`. Running it here is what
+    // makes a failing agreement reject the create, as Daml's create does, rather than surface
+    // later on a contract already committed. It follows `precond` in Daml's order, so an
+    // unknown template still reports itself as a failed precondition.
+    agreement(ctx, code_ref, &args).await?;
     let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
     let obs = party_list_export(ctx, code_ref, PartyExport::Observers, &args, "", &empty).await?;
     Ok(ctx.builder().record_create(code_ref.clone(), args, sigs, obs))
@@ -298,6 +320,14 @@ impl Interpreter {
     /// the choice's template builds a `Command::Exercise` and gets the check.
     pub async fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
         self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg }]).await
+    }
+
+    /// A contract's agreement text, recomputed from its template and argument. `None` means the
+    /// template declares no agreement. No ledger is reachable from it, so it needs no reader and
+    /// builds no transaction.
+    pub async fn agreement(&self, code_ref: &CodeRef, args: &FieldMap) -> Result<Option<String>, ExErr> {
+        let (ctx, _builder) = self.start(vec![], altcanton_model::Seed::ZERO);
+        agreement(&ctx, code_ref, args).await
     }
 
     /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
