@@ -43,13 +43,13 @@ pub struct ViewVerdict {
 /// `None` skips the coverage check. The apply loop always passes `Some`; the tests of
 /// the other checks pass `None`, so that each isolates its own.
 #[allow(clippy::too_many_arguments)]
-pub fn validate_envelope(
+pub async fn validate_envelope(
     env: &ViewEnvelope,
     domain: &DomainId,
     interp: &Interpreter,
     hosted: &BTreeSet<PartyId>,
     locks: &LockRegistry,
-    store: &dyn LedgerStore,
+    store: &(dyn LedgerStore + Sync),
     declared: Option<&[Hash]>,
 ) -> Result<Vec<ViewVerdict>, StoreError> {
     // Check 1 is per envelope, and it fails the whole envelope: without it no
@@ -86,7 +86,7 @@ pub fn validate_envelope(
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
-            domain, interp, store)?;
+            domain, interp, store).await?;
         push_view_verdicts(&top.view, &mut out);
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
@@ -194,13 +194,13 @@ pub fn validate_envelope(
 /// already covers the whole subtree, so each runs once and its answer belongs to
 /// every view in that subtree. Check 7 does not recurse and runs in the caller's
 /// walk; checks 6 and 8 run there too, check 6 last and only for a passing top.
-fn whole_subtree_checks(
+async fn whole_subtree_checks(
     v: &View,
     is_root: bool,
     env: &ViewEnvelope,
     domain: &DomainId,
     interp: &Interpreter,
-    store: &dyn LedgerStore,
+    store: &(dyn LedgerStore + Sync),
 ) -> Result<Result<(), ViewRejection>, StoreError> {
     // §19 point 12: a view that does not reassemble gets its own code. It failed
     // neither its hash nor its conformance check, because neither ran.
@@ -213,7 +213,7 @@ fn whole_subtree_checks(
         return Ok(Err(ViewRejection::new(ReasonCode::ContractId, format!("{e:?}"))));
     }
     // 3. Conformance. Before check 6, per §9.
-    if let Err(e) = check_view_conformance(interp, v) {
+    if let Err(e) = check_view_conformance(interp, v).await {
         return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}"))));
     }
     // 4. Consistency, against this participant's own store.

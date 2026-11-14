@@ -76,7 +76,6 @@ use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::{codec, transaction as tx};
 use altcanton_store::Neo4jStore;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
@@ -565,25 +564,15 @@ where
         named: Option<DomainId>) -> Result<Prepared, Status>
     {
         let act_as = submitters.clone();
-        // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
-        // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
-        // between is what keeps that legal, and `block_in_place` gives that shape.
-        // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
-        // exactly where tonic serves this.
-        let store = self.store.clone();
-        let components = self.components.clone();
-        let handle = tokio::runtime::Handle::current();
-        let txn = tokio::task::block_in_place(move || {
-            let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
-            let interp = Interpreter::new(components)
-                .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-                .with_reader(reader);
-            interp.run_commands(submitters, seed, &commands).map_err(status_of)
-        })?;
+        // The interpreter awaits: a guest's `fetch` reads the store through
+        // `Neo4jReader`, and this worker serves other requests while it waits.
+        let reader = Arc::new(Neo4jReader::new(Arc::new(self.store.clone())));
+        let interp = Interpreter::new(self.components.clone())
+            .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+            .with_reader(reader);
+        let txn = interp.run_commands(submitters, seed, &commands).await.map_err(status_of)?;
 
-        // §8's third step: build the index this decomposition needs. It reads the
-        // store, so it runs outside `block_in_place` — which holds no borrow
-        // across an await by construction.
+        // §8's third step: build the index this decomposition needs.
         let index = crate::request::contract_index(&self.store, &txn)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;

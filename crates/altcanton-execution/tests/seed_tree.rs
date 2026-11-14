@@ -4,7 +4,7 @@ use altcanton_model::fieldmap::canonical_bytes;
 use altcanton_model::transaction::Action;
 use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, PartyId, Seed};
 use altcanton_model::fm;
-use std::rc::Rc;
+use std::sync::Arc;
 
 fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
 
@@ -19,7 +19,7 @@ fn reader() -> InMemoryContracts {
 
 fn interp() -> Interpreter {
     Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
-        .with_reader(Rc::new(reader()))
+        .with_reader(Arc::new(reader()))
 }
 
 /// Two exercises deep, then a create. Its id must re-derive from the transaction
@@ -29,10 +29,10 @@ fn interp() -> Interpreter {
 /// The party sets and arguments are read off the produced action rather than
 /// written out here. The test then depends on the seed derivation alone, and a
 /// change to the counter guest's signatories cannot make it red.
-#[test]
-fn a_nested_creates_id_walks_the_seed_tree() {
+#[tokio::test]
+async fn a_nested_creates_id_walks_the_seed_tree() {
     let tx = interp()
-        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).unwrap();
+        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).await.unwrap();
 
     let outer = match &tx.roots[0] { Action::Exercise(e) => e, _ => panic!("expected outer exercise") };
     let inner = match &outer.consequences[0] { Action::Exercise(e) => e, _ => panic!("expected nested exercise") };
@@ -59,15 +59,15 @@ fn a_nested_creates_id_walks_the_seed_tree() {
 ///
 /// The `creates` count is the second guard. Without it a transaction holding no
 /// create would pass by reaching no assertion at all.
-#[test]
-fn every_id_re_derives_from_the_transaction_alone() {
+#[tokio::test]
+async fn every_id_re_derives_from_the_transaction_alone() {
     let tx = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
         Command::Fetch { target: "6#0".into(), actors: vec![PartyId("alice".into())] },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(0) },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(7) },
         Command::Exercise { target: "5#0".into(), code_ref: None,
             choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} },
-    ]).unwrap();
+    ]).await.unwrap();
 
     let mut seeds: Vec<Seed> = Vec::new();
     let mut creates = 0;

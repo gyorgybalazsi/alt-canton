@@ -4,14 +4,13 @@ use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
 use altcanton_store::Neo4jStore;
 use altcanton_model::fm;
-use std::rc::Rc;
+use std::sync::Arc;
 use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
 
 // Mirrors e2e.rs's store+reader wiring, and altcanton-store's
 // resolve_contract_reconstructs_original_json (integration.rs) at the interpreter's
 // read boundary: Neo4jReader::resolve is a thin bridge over Neo4jStore::resolve_contract
-// (Task 8's native-property reconstruction), reached via the sync block_in_place path
-// instead of a direct async call.
+// (Task 8's native-property reconstruction), reached through the reader's async trait method.
 #[tokio::test(flavor = "multi_thread")]
 async fn neo4j_reader_resolve_round_trips_native_property_payload() {
     let container = Neo4j::default()
@@ -23,7 +22,7 @@ async fn neo4j_reader_resolve_round_trips_native_property_payload() {
         "neo4j://127.0.0.1:{}",
         container.get_host_port_ipv4(7687).await.unwrap()
     );
-    let store = Rc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
+    let store = Arc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
     store.bootstrap().await.unwrap();
 
     let args = fm!{"amount" => 42i64, "owner" => "alice", "meta_ref" => "r9", "tags" => vec!["x", "y"]};
@@ -34,10 +33,10 @@ async fn neo4j_reader_resolve_round_trips_native_property_payload() {
             arguments: args.clone() })] };
     store.commit(&tx).await.unwrap();
 
-    let reader = Neo4jReader::new(store.clone(), tokio::runtime::Handle::current());
-    let resolved = reader.resolve(&ContractId("cid-reader-rt".into())).unwrap();
+    let reader = Neo4jReader::new(store.clone());
+    let resolved = reader.resolve(&ContractId("cid-reader-rt".into())).await.unwrap();
 
-    assert_eq!(resolved.arguments, args); // byte-identical round-trip through the sync bridge
+    assert_eq!(resolved.arguments, args); // byte-identical round-trip through the reader
     assert_eq!(resolved.code_ref, CodeRef::new("m", "Iou"));
     assert_eq!(resolved.signatories, vec![PartyId("alice".into())]);
     assert!(resolved.active);

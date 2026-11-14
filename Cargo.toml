@@ -16,9 +16,9 @@ members = [
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-# Floor raised from 1.85 to match wasmtime-wasi 45's declared MSRV (linked by altcanton-execution
-# per the 2026-07-12 "link WASI, lock it down" decision). wasmtime 45 already needed a recent Rust.
-rust-version = "1.93"
+# Floor raised to match wasmtime-wasi 50's declared MSRV (linked by altcanton-execution per the
+# 2026-07-12 "link WASI, lock it down" decision). The guests need 1.100, for `wasm32-wasip3`.
+rust-version = "1.97"
 
 [workspace.dependencies]
 chrono = "0.4"
@@ -33,9 +33,9 @@ testcontainers-modules = { version = "0.11", features = ["neo4j"] }
 # hyper-util, so `tokio::time` compiles today without it; the mediator's backstop
 # timer is this workspace's own use of it, and a crate declares what it uses.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
-wasmtime = "45"
+wasmtime = "50"
 anyhow = "1"
-wasmtime-wasi = "45"
+wasmtime-wasi = "50"
 sha2 = "0.10"
 tonic = "0.14"
 prost = "0.14"

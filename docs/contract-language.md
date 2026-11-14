@@ -188,8 +188,10 @@ trusts them and checks authorization against them:
 
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
-A guest is a `cdylib` crate compiled with `cargo component`. It holds the generated `bindings` module
-(from the shared WIT at `crates/altcanton-execution/wit/contract.wit`) and one `guest!` invocation,
+A guest is a `cdylib` crate built for `wasm32-wasip3` with plain `cargo build`; that target links a
+component directly. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
+`bindings` module from the shared WIT at `crates/altcanton-execution/wit/contract.wit` at compile
+time, and the crate holds one `guest!` invocation,
 which derives the seven dispatch exports from your types:
 
 ```rust
@@ -364,7 +366,7 @@ consumed. Daml reaches the same place through propose-and-accept when the holder
 routes correctly but could never commit fails the suite.
 
 **The templates cannot stay in the component crate.** A guest can declare
-`crate-type = ["cdylib", "rlib"]`, and `cargo component` does produce both artifacts. A second guest
+`crate-type = ["cdylib", "rlib"]`, and the build does produce both artifacts. A second guest
 depending on that rlib then fails at link with fourteen duplicate symbols. The rlib carries the first
 package's `export!` symbols, and the second package exports the same WIT names.
 
@@ -637,7 +639,7 @@ it answers, and `run_choice::<C>` uses both.
 ## Build & run
 
 ```sh
-cargo xtask build-contracts      # cargo component build --release → wasm32-wasip1, copies fixtures
+cargo xtask build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
 cargo xtask demo-layer2-up    # start Neo4j, build guests, run the Layer 2 demo end-to-end
 ```
 

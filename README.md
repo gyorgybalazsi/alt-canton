@@ -18,7 +18,7 @@ WASM gives a typed, language-agnostic, air-tight host/guest boundary with fast s
 
 - **Rust** — the whole stack, host and guest, for consistency and safety.
 - **Neo4j** (`neo4rs` + a typed query layer) — the authoritative event graph.
-- **WASM Component Model** (WIT contracts, `cargo component`, Wasmtime) — the smart-contract execution boundary.
+- **WASM Component Model** (WIT contracts, `wit-bindgen`, Wasmtime, WASI 0.3) — the smart-contract execution boundary.
 
 ## Architecture (layered)
 
