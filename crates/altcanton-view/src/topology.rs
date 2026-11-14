@@ -3,31 +3,32 @@
 //! (T10). **Configuration never rebuilds it**: the topology key is the only
 //! topology a configuration names.
 //!
-//! **One `TopologyTransaction` node per accepted transaction**, carrying its
-//! domain, the sequence that ordered it as `offset`, its position among that
-//! sequence's topology transactions, its op, serial, mapping and signature. A
-//! hosting or a party key links to its party with `HOSTS` or `KEYS`, so the
-//! graph answers "which transactions placed alice" without parsing a property.
+//! **One `topology_transaction` record per accepted transaction**, its id
+//! `[domain, offset, position]`: its domain, the sequence that ordered it as
+//! `offset`, and its position among that sequence's topology transactions. It
+//! carries its op, serial, mapping and signature. A hosting or a party key links
+//! to its party with `hosts` or `keys`, so the graph answers "which transactions
+//! placed alice" without parsing a field.
 //!
-//! **Piece 5 stores the consent too** (K14): `co_signatures` is one byte
-//! property of 96-byte `key ‖ signature` records, so `rebuild_topology` can
-//! check every one of them again. A node without it was written before piece
-//! 5, and the rebuild refuses it rather than folding a transaction nobody
+//! **Piece 5 stores the consent too** (K14): `co_signatures` is one bytes
+//! field of 96-byte `key ‖ signature` records, so `rebuild_topology` can
+//! check every one of them again. A record without it was not written by this
+//! code, and the rebuild refuses it rather than folding a transaction nobody
 //! consented to. A rejected
 //! transaction is written nowhere (T11); its sequence still moves the
 //! watermark.
 //!
-//! **The nodes and the watermark move in one transaction.** A crash between
+//! **The records and the watermark move in one transaction.** A crash between
 //! them would either replay a sequence whose transactions are stored, and fold
 //! them twice, or skip one whose transactions are not.
 
-use crate::pipeline::{check_watermark, ApplyOutcome, Position};
+use crate::pipeline::{advance_watermark, check_watermark, ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::topology::{consent_and_fold, CoSignature, SignedTopologyTransaction};
 use altcanton_validation::StoreError;
-use neo4rs::query;
+use altcanton_store::script::{self, bytes, int, opt, rows, string, Script};
 
 fn backend(e: impl std::fmt::Display) -> StoreError { StoreError::Backend(e.to_string()) }
 
@@ -62,46 +63,44 @@ pub async fn apply_topology(
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
     }
-    let s = seq as i64;
-    let mut txn = store.inner.graph.start_txn().await.map_err(backend)?;
-    let result: Result<(), StoreError> = async {
-        for (position, signed) in accepted.iter().enumerate() {
-            let (kind, member_id, member_key, party, participant, party_key) = match &signed.tx.mapping {
-                Mapping::Member { id, key } =>
-                    ("member", Some(id.clone()), key.map(|k| k.to_vec()), None, None, None),
-                Mapping::Hosting { party, participant } =>
-                    ("hosting", None, None, Some(party.0.clone()), Some(participant.clone()), None),
-                Mapping::PartyKey { party, key } =>
-                    ("party_key", None, None, Some(party.0.clone()), None, Some(key.to_vec())),
-            };
-            // The edge's type depends on the mapping, and Cypher cannot take a
-            // relationship type as a parameter, so each kind runs its own MERGE.
-            txn.run(query(
-                "CREATE (t:TopologyTransaction {domain:$d, offset:$s, position:$pos, op:$op, \
-                 serial:$serial, mapping:$kind, member_id:$mid, member_key:$mkey, party:$party, \
-                 participant:$participant, party_key:$pkey, signature:$sig, co_signatures:$co}) \
-                 WITH t \
-                 FOREACH (_ IN CASE WHEN $kind = 'hosting' THEN [1] ELSE [] END | \
-                   MERGE (p:Party {party_id:$party}) MERGE (t)-[:HOSTS]->(p)) \
-                 FOREACH (_ IN CASE WHEN $kind = 'party_key' THEN [1] ELSE [] END | \
-                   MERGE (p:Party {party_id:$party}) MERGE (t)-[:KEYS]->(p))"
-            ).param("d", domain.as_str()).param("s", s).param("pos", position as i64)
-             .param("op", signed.tx.op.as_str()).param("serial", signed.tx.serial as i64)
-             .param("kind", kind).param("mid", member_id).param("mkey", member_key)
-             .param("party", party).param("participant", participant).param("pkey", party_key)
-             .param("sig", signed.signature.to_vec())
-             .param("co", co_signatures_bytes(&signed.co_signatures))).await.map_err(backend)?;
+    let mut sc = Script::transaction();
+    let d = sc.bind(string(domain.as_str()));
+    let off = sc.bind(int(seq as i64));
+    for (position, signed) in accepted.iter().enumerate() {
+        let (kind, member_id, member_key, party, participant, party_key) = match &signed.tx.mapping {
+            Mapping::Member { id, key } =>
+                ("member", Some(id.clone()), key.map(|k| k.to_vec()), None, None, None),
+            Mapping::Hosting { party, participant } =>
+                ("hosting", None, None, Some(party.0.clone()), Some(participant.clone()), None),
+            Mapping::PartyKey { party, key } =>
+                ("party_key", None, None, Some(party.0.clone()), None, Some(key.to_vec())),
+        };
+        let pos = sc.bind(int(position as i64));
+        let op = sc.bind(string(signed.tx.op.as_str()));
+        let serial = sc.bind(int(signed.tx.serial as i64));
+        let k = sc.bind(string(kind));
+        let mid = sc.bind(opt(member_id.map(string)));
+        let mkey = sc.bind(opt(member_key.map(bytes)));
+        let pty = sc.bind(opt(party.clone().map(string)));
+        let ptc = sc.bind(opt(participant.map(string)));
+        let pkey = sc.bind(opt(party_key.map(bytes)));
+        let sig = sc.bind(bytes(signed.signature.to_vec()));
+        let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
+        let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
+        sc.stmt(format!(
+            "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
+             serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
+             participant: {ptc}, party_key: {pkey}, signature: {sig}, co_signatures: {co} }} RETURN NONE"));
+        // The edge's table depends on the mapping: a hosting `hosts` its party, a party
+        // key `keys` it, and a member names no party.
+        let rel = match kind { "hosting" => Some("hosts"), "party_key" => Some("keys"), _ => None };
+        if let (Some(rel), Some(party)) = (rel, party) {
+            let p = sc.party(&party);
+            sc.relate(rel, &t, &p, &[]);
         }
-        txn.run(query("MERGE (c:Counter {name:'applied_seq', domain:$d}) \
-                       SET c.value = $next, c.last_signature = $cursor")
-            .param("d", domain.as_str()).param("next", s + 1).param("cursor", cursor))
-            .await.map_err(backend)?;
-        Ok(())
-    }.await;
-    match result {
-        Ok(()) => txn.commit().await.map_err(backend)?,
-        Err(e) => { let _ = txn.rollback().await; return Err(e); }
     }
+    advance_watermark(&mut sc, domain, seq, cursor);
+    store.inner.run(sc).await?;
     Ok(ApplyOutcome::Applied)
 }
 
@@ -110,55 +109,53 @@ pub async fn apply_topology(
 pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
     -> Result<Vec<(u64, SignedTopologyTransaction)>, StoreError>
 {
-    let mut rows = store.inner.graph.execute(query(
-        "MATCH (t:TopologyTransaction {domain:$d}) \
-         RETURN t.offset AS offset, t.op AS op, t.serial AS serial, t.mapping AS kind, \
-                t.member_id AS mid, t.member_key AS mkey, t.party AS party, \
-                t.participant AS participant, t.party_key AS pkey, t.signature AS sig, \
-                t.co_signatures AS co \
-         ORDER BY t.offset, t.position"
-    ).param("d", domain.as_str())).await.map_err(backend)?;
+    let mut sc = Script::new();
+    let d = sc.bind(string(domain.as_str()));
+    let i = sc.stmt(format!(
+        "SELECT * FROM topology_transaction WHERE domain = {d} ORDER BY offset, position"));
+    let mut response = store.inner.run(sc).await?;
+    let v = script::take(&mut response, i)?;
     let mut out = Vec::new();
-    while let Some(r) = rows.next().await.map_err(backend)? {
-        let offset: i64 = r.get("offset").map_err(backend)?;
-        let op = match r.get::<String>("op").map_err(backend)?.as_str() {
+    for r in rows(&v)? {
+        let offset = r.i64("offset")?;
+        let op = match r.str("op")?.as_str() {
             "replace" => Op::Replace,
             "remove" => Op::Remove,
             other => return Err(backend(format!("a stored topology op is {other:?}"))),
         };
-        let serial: i64 = r.get("serial").map_err(backend)?;
-        let mapping = match r.get::<String>("kind").map_err(backend)?.as_str() {
+        let serial = r.i64("serial")?;
+        let mapping = match r.str("mapping")?.as_str() {
             "member" => {
-                let key: Option<Vec<u8>> = r.get("mkey").map_err(backend)?;
+                let key = r.opt_bytes("member_key")?;
                 Mapping::Member {
-                    id: r.get("mid").map_err(backend)?,
+                    id: r.str("member_id")?,
                     key: key.map(|k| k.as_slice().try_into()
                         .map_err(|_| backend("a stored member key is not 32 bytes"))).transpose()?,
                 }
             }
             "hosting" => Mapping::Hosting {
-                party: PartyId(r.get("party").map_err(backend)?),
-                participant: r.get("participant").map_err(backend)?,
+                party: PartyId(r.str("party")?),
+                participant: r.str("participant")?,
             },
             "party_key" => {
-                let key: Vec<u8> = r.get("pkey").map_err(backend)?;
+                let key = r.bytes("party_key")?;
                 Mapping::PartyKey {
-                    party: PartyId(r.get("party").map_err(backend)?),
+                    party: PartyId(r.str("party")?),
                     key: key.as_slice().try_into().map_err(|_| backend("a stored party key is not 32 bytes"))?,
                 }
             }
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };
-        let sig: Vec<u8> = r.get("sig").map_err(backend)?;
+        let sig = r.bytes("signature")?;
         let signature = sig.as_slice().try_into()
             .map_err(|_| backend("a stored topology signature is not 64 bytes"))?;
-        // **Absent is an error, not an empty list.** A node written before
-        // piece 5 has no `co_signatures`, and reading it as none would fold
-        // a transaction whose consent nobody stored.
-        let co: Option<Vec<u8>> = r.get("co").map_err(backend)?;
+        // **Absent is an error, not an empty list.** A record without
+        // `co_signatures` was not written by this code, and reading it as none
+        // would fold a transaction whose consent nobody stored.
+        let co = r.opt_bytes("co_signatures")?;
         let co = co.ok_or_else(|| backend(format!(
             "the topology transaction stored at sequence {offset} has no co_signatures; \
-             this store was written before piece 5")))?;
+             this code always writes them")))?;
         out.push((offset as u64, SignedTopologyTransaction {
             tx: TopologyTransaction { op, serial: serial as u32, mapping }, signature,
             co_signatures: co_signatures_of(&co)? }));

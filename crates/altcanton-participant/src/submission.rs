@@ -59,7 +59,7 @@ pub async fn wait_for_outcome(
 }
 
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
-use altcanton_execution::neo4j::Neo4jReader;
+use altcanton_execution::store_reader::StoreReader;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
@@ -74,7 +74,7 @@ use altcanton_validation::reassignment::{stakeholder_informees, ReassignmentEnve
 use altcanton_validation::{ContractStatus, ReasonCode};
 use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::{codec, transaction as tx};
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use std::path::PathBuf;
 use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
@@ -285,7 +285,7 @@ pub struct SubmissionService<O> {
     /// One route per domain this node orders on. A client's answer is the
     /// verdict the routed domain's mediator reached, and no other domain's.
     routes: BTreeMap<DomainId, SubmitRoute<O>>,
-    store: Neo4jStore,
+    store: SurrealStore,
     components: Vec<(String, PathBuf)>,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
@@ -306,7 +306,7 @@ impl<O> SubmissionService<O> {
     pub fn new(
         id: String,
         routes: BTreeMap<DomainId, SubmitRoute<O>>,
-        store: Neo4jStore,
+        store: SurrealStore,
         components: Vec<(String, PathBuf)>,
         outcomes: Receiver<ReportedOutcome>,
         topologies: Topologies,
@@ -565,8 +565,8 @@ where
     {
         let act_as = submitters.clone();
         // The interpreter awaits: a guest's `fetch` reads the store through
-        // `Neo4jReader`, and this worker serves other requests while it waits.
-        let reader = Arc::new(Neo4jReader::new(Arc::new(self.store.clone())));
+        // `StoreReader`, and this worker serves other requests while it waits.
+        let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader);

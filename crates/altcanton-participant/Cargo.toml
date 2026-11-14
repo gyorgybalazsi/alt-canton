@@ -46,9 +46,8 @@ altcanton-validation = { path = "../altcanton-validation", features = ["testing"
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
 altcanton-sync = { path = "../altcanton-sync", features = ["testing"] }
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
-neo4rs = { workspace = true }
+altcanton-store = { path = "../altcanton-store", features = ["testing"] }
+surrealdb = { workspace = true }
 # Reading back the JSON the event tests capture. This is the *direct* dependency
 # only: serde_json already builds for this crate through altcanton-model and
 # altcanton-execution, and tracing-subscriber's `json` feature pulls it in to emit

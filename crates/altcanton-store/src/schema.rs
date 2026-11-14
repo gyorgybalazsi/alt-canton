@@ -1,23 +1,61 @@
-/// Idempotent DDL run at startup. Node uniqueness constraints only — these work
-/// in Neo4j Community Edition. Relationship-uniqueness constraints would require
-/// Enterprise and, on read-committed isolation, would not by themselves close the
-/// snapshot-to-commit window. Single-archival (§9) is instead enforced in `commit`
-/// (Task 10) by locking the target and guarding on the absence of a CONSUMES edge.
-pub const CONSTRAINTS: &[&str] = &[
-    "CREATE CONSTRAINT contract_id_unique IF NOT EXISTS \
-     FOR (c:Created) REQUIRE c.contract_id IS UNIQUE",
-    // An offset is unique within one ordering authority, not across them: every
-    // authority numbers its sequences from 0, so two domains meet on the same
-    // integer at their first transaction. `bootstrap` drops the single-property
-    // `tx_offset_unique` this replaced, which a store bootstrapped before piece 2a
-    // still carries.
-    "CREATE CONSTRAINT tx_domain_offset_unique IF NOT EXISTS \
-     FOR (t:Transaction) REQUIRE (t.domain, t.offset) IS UNIQUE",
-    "CREATE CONSTRAINT party_id_unique IF NOT EXISTS \
-     FOR (p:Party) REQUIRE p.party_id IS UNIQUE",
-    // Piece 3. A topology transaction is placed by its domain, the sequence that
-    // ordered it, and its position among the topology transactions of that
-    // sequence, which is the order a restarted participant folds them in.
-    "CREATE CONSTRAINT topology_domain_offset_position_unique IF NOT EXISTS \
-     FOR (t:TopologyTransaction) REQUIRE (t.domain, t.offset, t.position) IS UNIQUE",
-];
+//! Every table, relation and index, defined at startup. Each statement is idempotent.
+//!
+//! **A natural key is a record id**, so the uniqueness Neo4j held as a constraint is the
+//! id itself, and a second `CREATE` of it fails:
+//!
+//! | Table | Record id |
+//! |---|---|
+//! | `created` | the contract id |
+//! | `transaction` | `[domain, offset]`: an offset is unique within one ordering authority, not across them, since every authority numbers from 0 |
+//! | `exercised`, `fetched` | `[domain, offset, preorder index]` |
+//! | `party` | the party id |
+//! | `counter` | `[name]` for Layer 1's offset counter, `[name, domain]` for a participant's watermark |
+//! | `topology_transaction` | `[domain, offset, position]`: piece 3's place of a topology transaction, which is the order a restarted participant folds them in |
+//! | `reassignment` | `[domain, offset]` |
+//!
+//! **An edge's id is `[in, out]`**, with a unique index on `in, out`, so writing an edge
+//! twice is idempotent the way Neo4j's `MERGE` was.
+//!
+//! **`consumes` is unique on `out` alone**, so the schema itself refuses a second
+//! archival of one contract. Neo4j Community Edition has no relationship constraint, and
+//! single archival rested on a lock and a guarded write in `commit`; those remain, and
+//! this index stands behind them. **Never write `consumes` with `INSERT … IGNORE`**:
+//! IGNORE swallows a unique-index violation as well as a duplicate id, measured against
+//! SurrealDB 4.0.1, so the second archival would vanish rather than fail.
+pub const SCHEMA: &str = "
+DEFINE TABLE IF NOT EXISTS transaction TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS created TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS exercised TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS fetched TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS party TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS counter TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS topology_transaction TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS reassignment TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS consequence TYPE RELATION IN exercised OUT created | exercised | fetched SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS target TYPE RELATION IN exercised | fetched OUT created SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS consumes TYPE RELATION IN exercised OUT created SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS signatory TYPE RELATION IN created OUT party SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS observer TYPE RELATION IN created OUT party SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acted TYPE RELATION IN exercised | fetched OUT party SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS choice_observer TYPE RELATION IN exercised OUT party SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS requested TYPE RELATION IN party OUT transaction | reassignment SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS hosts TYPE RELATION IN topology_transaction OUT party SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS keys TYPE RELATION IN topology_transaction OUT party SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS unassigns TYPE RELATION IN reassignment OUT created SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS assigns TYPE RELATION IN reassignment OUT created SCHEMALESS;
+DEFINE INDEX IF NOT EXISTS action_in_out ON action FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS consequence_in_out ON consequence FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS target_in_out ON target FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS consumes_out ON consumes FIELDS out UNIQUE;
+DEFINE INDEX IF NOT EXISTS signatory_in_out ON signatory FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS observer_in_out ON observer FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS acted_in_out ON acted FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS choice_observer_in_out ON choice_observer FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS requested_in_out ON requested FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS hosts_in_out ON hosts FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS keys_in_out ON keys FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS unassigns_in_out ON unassigns FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS assigns_in_out ON assigns FIELDS in, out UNIQUE;
+DEFINE INDEX IF NOT EXISTS topology_domain ON topology_transaction FIELDS domain;
+";

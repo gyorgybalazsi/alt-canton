@@ -2,15 +2,15 @@
 //! worker, and routes each request to the domain its inputs sit on. Piece 2c's steps 6 and 7
 //! move a contract from one domain to the other and exercise it where it arrived.
 //!
-//! 1. Start the databases: `cargo xtask neo4j-layer3` (this demo uses alice's)
+//! 1. Start the server and its databases: `cargo xtask surreal` (this demo uses alice's)
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
 //!    (or `cargo xtask demo-multidomain-up` for both steps at once)
-//! 3. Browse the store at http://localhost:7574 (user `neo4j`, password `password`,
-//!    connect URL `neo4j://localhost:7787`). Every `Transaction` and `Created` node
-//!    carries the `domain` that ordered it, and `MATCH (c:Counter) RETURN c` shows one
-//!    watermark per domain.
+//! 3. Browse the store in Surrealist: `ws://localhost:8000`, namespace `altcanton`,
+//!    database `alice`, user `alice`, password `password`. Every `transaction` and
+//!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter`
+//!    shows one watermark per domain.
 //!
-//! Override the connection with ALICE_STORE_URI, STORE_USER and STORE_PASSWORD.
+//! Override the connection with SURREAL_URL, SURREAL_NAMESPACE and STORE_PASSWORD.
 //!
 //! **Two orderings.** `--ordering grpc`, the default, runs two in-process sequencers, each with
 //! its own mediator, stamping its own domain on everything it delivers. `--ordering solana` runs
@@ -186,11 +186,11 @@ fn outcome(r: &SubmitCommandsResponse) -> String {
 
 /// The id of the active counter created on `domain`.
 async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, BoxError> {
-    let mut rows = store.inner.graph.execute(neo4rs::query(
-        "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id")
-        .param("d", domain)).await?;
-    let row = rows.next().await?.ok_or(format!("no active counter on {domain}"))?;
-    Ok(row.get::<String>("id")?)
+    let mut r = store.inner.db.query(
+        "SELECT VALUE contract_id FROM created WHERE domain = $d AND array::len(<-consumes) = 0")
+        .bind(("d", domain.to_string())).await?;
+    let ids: Vec<String> = r.take(0)?;
+    Ok(ids.into_iter().next().ok_or(format!("no active counter on {domain}"))?)
 }
 
 #[tokio::main]
@@ -201,7 +201,7 @@ async fn main() -> Result<(), BoxError> {
         .from_env_lossy();
     let filter = match std::env::var("RUST_LOG") {
         Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
     };
     tracing_subscriber::fmt()
         .json()
@@ -212,10 +212,14 @@ async fn main() -> Result<(), BoxError> {
         .init();
 
     let (ordering, rpc_url) = args()?;
-    let uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7787".into());
-    let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
-    let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
-    let store = ParticipantStore::connect(NODE, &uri, &user, &pass).await?;
+    let store_cfg = altcanton_store::StoreConfig {
+        url: std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into()),
+        namespace: std::env::var("SURREAL_NAMESPACE").unwrap_or_else(|_| "altcanton".into()),
+        database: "alice".into(),
+        username: "alice".into(),
+        password: std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into()),
+    };
+    let store = ParticipantStore::connect(NODE, &store_cfg).await?;
     store.bootstrap().await?;
 
     // alice-node's member key: it co-signs its admission on each domain (piece 5-1) and signs
@@ -245,7 +249,7 @@ async fn main() -> Result<(), BoxError> {
             }
             let topologies = Topologies::from_genesis(domains.iter().map(|d| (d.name.clone(), d.genesis.clone())));
             println!("Each domain starts with no members.");
-            run_demo(store, domains, opened, node_key, topologies).await
+            run_demo(store, &store_cfg, domains, opened, node_key, topologies).await
         }
         Ordering::Solana => {
             println!("Two counters on one validator at {rpc_url}: domain-a (mediator med-a) and");
@@ -278,7 +282,7 @@ async fn main() -> Result<(), BoxError> {
             // **The demo never returns on its own**: it ends on Ctrl-C or `pkill`. Waiting for
             // either here lets `chains` drop, which removes each relay's batch directory.
             let result = tokio::select! {
-                result = run_demo(store, domains, opened, node_key, topologies) => result,
+                result = run_demo(store, &store_cfg, domains, opened, node_key, topologies) => result,
                 stopped = stop_signal() => stopped,
             };
             drop(chains);
@@ -300,7 +304,8 @@ async fn stop_signal() -> Result<(), BoxError> {
 
 /// The apply worker, the submission service and the scenario: everything that is the same on
 /// either ordering.
-async fn run_demo<O>(store: ParticipantStore, domains: Vec<Domain>, opened: Vec<(Deliveries, O)>,
+async fn run_demo<O>(store: ParticipantStore, store_cfg: &altcanton_store::StoreConfig,
+    domains: Vec<Domain>, opened: Vec<(Deliveries, O)>,
     node_key: Keypair, topologies: Topologies) -> Result<(), BoxError>
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -386,7 +391,8 @@ where
     for d in &domains {
         println!("   {}: applied through sequence {}", d.name, reader.applied_seq(&d.name).await?);
     }
-    println!("\nBrowse the store at http://localhost:7574. Ctrl-C stops the demo.");
+    println!("\nBrowse the store in Surrealist: {}, database {}/alice. Ctrl-C stops the demo.",
+        store_cfg.url, store_cfg.namespace);
     apply.await??;
     Ok(())
 }

@@ -2,7 +2,7 @@
 //!
 //! Needs the WASM fixtures (`cargo xtask build-contracts`): check 3 re-interprets every
 //! view against the real `counter` guest, so a hand-built view could never pass
-//! this file. It needs **no** Neo4j container — the store here is a fake — but
+//! this file. It needs **no** SurrealDB server — the store here is a fake — but
 //! the crate still runs at one thread, because `apply_loop.rs` starts one per
 //! test.
 //!
@@ -116,7 +116,7 @@ impl LedgerStore for FailingStore {
 }
 
 /// A store that answers `remaining` lookups and fails every one after that —
-/// the Neo4j connection dropping partway through one envelope.
+/// the store connection dropping partway through one envelope.
 ///
 /// **It exists to break the store at a chosen depth rather than at the first
 /// lookup.** Check 4 reads the store first, so `FailingStore` above can only

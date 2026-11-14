@@ -1,6 +1,6 @@
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::ContractId;
-use altcanton_store::{Committed, Neo4jStore};
+use altcanton_store::{Committed, SurrealStore};
 use altcanton_validation::{validate, Rejection, StoreError};
 use std::collections::HashSet;
 
@@ -34,7 +34,7 @@ fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
     ids
 }
 
-pub async fn validate_and_commit(store: &Neo4jStore, tx: &Transaction) -> Result<Committed, LedgerError> {
+pub async fn validate_and_commit(store: &SurrealStore, tx: &Transaction) -> Result<Committed, LedgerError> {
     let ids = referenced_existing(tx);
     let snapshot = store.snapshot_for(&ids).await.map_err(LedgerError::Store)?;
     // `validate` reports a broken store as a `StoreError` rather than as a

@@ -7,6 +7,6 @@ pub mod builder;
 pub mod conformance;
 pub mod host;
 pub mod interp;
-pub mod neo4j;
+pub mod store_reader;
 pub mod reader;
 pub mod wire;

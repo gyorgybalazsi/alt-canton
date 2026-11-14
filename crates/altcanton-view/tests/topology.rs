@@ -14,12 +14,13 @@ use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::topology::{co_sign, SignedTopologyTransaction, SigningKey};
 use altcanton_view::{apply_topology, rebuild_topology, stored_topology, ApplyOutcome,
     ParticipantStore};
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::{query, strings, TestServer};
+use altcanton_store::StoreConfig;
 
-async fn start() -> (impl Sized, String, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("alice-node", &uri, "neo4j", "password").await.unwrap();
+async fn start() -> (impl Sized, StoreConfig, ParticipantStore) {
+    let container = TestServer::start().await;
+    let uri = container.database("store").await;
+    let store = ParticipantStore::connect("alice-node", &uri).await.unwrap();
     store.bootstrap().await.unwrap();
     (container, uri, store)
 }
@@ -97,7 +98,7 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
 
     // A second connection is the restarted process.
     drop(store);
-    let again = ParticipantStore::connect("alice-node", &uri, "neo4j", "password").await.unwrap();
+    let again = ParticipantStore::connect("alice-node", &uri).await.unwrap();
     again.bootstrap().await.unwrap();
     let rebuilt = rebuild_topology(&again, &a, Topology::genesis()).await.unwrap();
     for seq in 0..6 {
@@ -124,19 +125,12 @@ async fn topology_is_per_domain_and_a_hosting_links_its_party() {
     assert!(b.members(100).is_empty());
     assert_eq!(store.applied_seq(&d("domain-b")).await.unwrap(), -1);
 
-    let mut rows = store.inner.graph.execute(neo4rs::query(
-        "MATCH (t:TopologyTransaction)-[:HOSTS]->(p:Party) RETURN p.party_id AS p, t.op AS op \
-         ORDER BY t.offset, t.position")).await.unwrap();
-    let mut got = Vec::new();
-    while let Some(r) = rows.next().await.unwrap() {
-        got.push((r.get::<String>("p").unwrap(), r.get::<String>("op").unwrap()));
-    }
-    assert_eq!(got, vec![(party("alice").0, "replace".into()), (party("bob").0, "replace".into()),
-        (party("bob").0, "remove".into())]);
-    let mut rows = store.inner.graph.execute(neo4rs::query(
-        "MATCH (t:TopologyTransaction)-[:KEYS]->(p:Party) RETURN p.party_id AS p")).await.unwrap();
-    let mut keyed = Vec::new();
-    while let Some(r) = rows.next().await.unwrap() { keyed.push(r.get::<String>("p").unwrap()); }
+    let got = strings(&store.inner,
+        "SELECT VALUE s FROM (SELECT out.party_id + ' ' + in.op AS s, in.offset AS o, \
+         in.position AS pos FROM hosts ORDER BY o, pos)").await;
+    assert_eq!(got, vec![format!("{} replace", party("alice").0),
+        format!("{} replace", party("bob").0), format!("{} remove", party("bob").0)]);
+    let keyed = strings(&store.inner, "SELECT VALUE out.party_id FROM keys").await;
     assert_eq!(keyed, vec![party("bob").0]);
 }
 
@@ -185,8 +179,7 @@ async fn a_node_written_before_piece_5_is_refused() {
     let a = a();
     apply_topology(&store, &a, 0, &[signed(Op::Replace, 1, member("p1", 7), 11, &[7])], None)
         .await.unwrap();
-    store.inner.graph.run(neo4rs::query("MATCH (t:TopologyTransaction) REMOVE t.co_signatures"))
-        .await.unwrap();
+    query(&store.inner, "UPDATE topology_transaction UNSET co_signatures").await;
     let err = rebuild_topology(&store, &a, Topology::genesis()).await.unwrap_err();
-    assert!(format!("{err:?}").contains("before piece 5"), "{err:?}");
+    assert!(format!("{err:?}").contains("has no co_signatures"), "{err:?}");
 }

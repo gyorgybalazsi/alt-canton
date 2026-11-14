@@ -1,4 +1,4 @@
-//! The chain reader, `apply_stream` and a Neo4j store, joined.
+//! The chain reader, `apply_stream` and a SurrealDB store, joined.
 //!
 //! **The seventh test group.** It needs a `solana-test-validator` and Docker at once, which no
 //! other group allows, so it runs alone:
@@ -25,8 +25,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::TestServer;
+use altcanton_store::StoreConfig;
 use tokio::sync::broadcast;
 use tonic::transport::Server;
 
@@ -49,10 +49,10 @@ struct Net {
     /// One store handle per id, for assertions. Borrowed, never moved.
     stores: BTreeMap<String, ParticipantStore>,
     /// Each node's bolt URI, so a fresh handle can be connected per apply loop.
-    uris: BTreeMap<String, String>,
+    uris: BTreeMap<String, StoreConfig>,
     outcomes: BTreeMap<String, broadcast::Sender<run::ReportedOutcome>>,
-    /// Held so the containers outlive the test.
-    _containers: Vec<ContainerAsync<Neo4jImage>>,
+    /// Held so the servers outlive the test.
+    _containers: Vec<TestServer>,
     dir: PathBuf,
 }
 
@@ -83,7 +83,7 @@ impl Net {
     /// A handle of this loop's own. **Connected fresh per call**, because a node's apply loop
     /// may start more than once: the resume test stops bob and starts him again.
     async fn connect(&self, id: &str) -> ParticipantStore {
-        ParticipantStore::connect(id, &self.uris[id], "neo4j", "password").await.unwrap()
+        ParticipantStore::connect(id, &self.uris[id]).await.unwrap()
     }
 
     fn outcomes(&self, id: &str) -> broadcast::Sender<run::ReportedOutcome> {
@@ -139,7 +139,7 @@ async fn serve(relay: RelayService) -> String {
     format!("http://{addr}")
 }
 
-/// A relay, an initialized counter, and one funded key and one Neo4j store per id.
+/// A relay, an initialized counter, and one funded key and one SurrealDB store per id.
 ///
 /// `solana_orderer.rs::net` is the shape the chain half copies; the store half copies
 /// `altcanton-view/tests/e2e_multi_participant.rs`.
@@ -169,9 +169,9 @@ async fn net(ids: &[&str]) -> Net {
     let mut outcomes = BTreeMap::new();
     let mut containers = Vec::new();
     for id in ids {
-        let container = Neo4j::default().with_password("password").start().await.unwrap();
-        let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-        let store = ParticipantStore::connect(id, &uri, "neo4j", "password").await.unwrap();
+        let container = TestServer::start().await;
+        let uri = container.database("store").await;
+        let store = ParticipantStore::connect(id, &uri).await.unwrap();
         store.bootstrap().await.unwrap();
         stores.insert((*id).to_string(), store);
         uris.insert((*id).to_string(), uri);
@@ -215,7 +215,7 @@ async fn wait_for_watermark(
     }
 }
 
-/// The join branch 3.2 left to 3.3: an order on the chain reaches a Neo4j store.
+/// The join branch 3.2 left to 3.3: an order on the chain reaches a SurrealDB store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs solana-test-validator and Docker; the seventh group runs it"]
 async fn an_ordered_sequence_reaches_the_store() {

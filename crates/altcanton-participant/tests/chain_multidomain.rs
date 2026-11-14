@@ -1,4 +1,4 @@
-//! Several synchronizers on the chain, end to end: one participant with a Neo4j store reads two
+//! Several synchronizers on the chain, end to end: one participant with a SurrealDB store reads two
 //! counters on one validator through one apply worker, routes, reassigns, and resumes both domains
 //! from their own cursors after a restart.
 //!
@@ -35,8 +35,8 @@ use solana_signer::Signer;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::{count, strings, TestServer};
+use altcanton_store::StoreConfig;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -50,10 +50,10 @@ const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
 struct Net {
     domains: Vec<ChainDomain>,
     node_key: Keypair,
-    uri: String,
+    uri: StoreConfig,
     /// A handle for assertions, never moved into an apply loop.
     store: ParticipantStore,
-    _container: ContainerAsync<Neo4jImage>,
+    _container: TestServer,
 }
 
 /// One run of the participant: the apply loop, the submission service and its client, and the
@@ -84,9 +84,9 @@ async fn net() -> Net {
     }
     let node_key = Keypair::new();
     domains[0].fund(&node_key.pubkey()).await.unwrap();
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(NODE, &uri, "neo4j", "password").await.unwrap();
+    let container = TestServer::start().await;
+    let uri = container.database("store").await;
+    let store = ParticipantStore::connect(NODE, &uri).await.unwrap();
     store.bootstrap().await.unwrap();
     Net { domains, node_key, uri, store, _container: container }
 }
@@ -100,7 +100,7 @@ impl Net {
     /// says, from genesis on a fresh store and after the stored cursor on a persisted one
     /// (`reader::start_from`), and the apply worker rebuilds each topology from the store (T10).
     async fn start(&self) -> Node {
-        let store = ParticipantStore::connect(NODE, &self.uri, "neo4j", "password").await.unwrap();
+        let store = ParticipantStore::connect(NODE, &self.uri).await.unwrap();
         store.bootstrap().await.unwrap();
         let topologies = Topologies::from_genesis(self.domains.iter().map(|d| (d.domain.clone(), d.genesis())));
         let signer = Arc::new(SigningKey::from_bytes(self.node_key.secret_bytes()));
@@ -190,19 +190,17 @@ impl Net {
 
     /// How many active contracts the store holds on `domain`.
     async fn active_on(&self, domain: &str) -> i64 {
-        let mut rows = self.store.inner.graph.execute(neo4rs::query(
-            "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() RETURN count(c) AS n")
-            .param("d", domain)).await.unwrap();
-        rows.next().await.unwrap().unwrap().get::<i64>("n").unwrap()
+        count(&self.store.inner, &format!(
+            "SELECT VALUE id FROM created WHERE domain = '{domain}' AND array::len(<-consumes) = 0"))
+            .await as i64
     }
 
     /// The id of the one active contract on `domain` that `skip` does not name.
     async fn active_id(&self, domain: &str, skip: Option<&str>) -> String {
-        let mut rows = self.store.inner.graph.execute(neo4rs::query(
-            "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() AND c.contract_id <> $skip \
-             RETURN c.contract_id AS id")
-            .param("d", domain).param("skip", skip.unwrap_or(""))).await.unwrap();
-        rows.next().await.unwrap().unwrap().get::<String>("id").unwrap()
+        let ids = strings(&self.store.inner, &format!(
+            "SELECT VALUE contract_id FROM created WHERE domain = '{domain}' \
+             AND array::len(<-consumes) = 0 AND contract_id != '{}'", skip.unwrap_or(""))).await;
+        ids.first().expect("an active contract").clone()
     }
 }
 

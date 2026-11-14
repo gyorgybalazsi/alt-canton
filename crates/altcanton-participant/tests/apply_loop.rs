@@ -1,5 +1,6 @@
 //! The subscribe loop's failure behaviour, against a real sequencer and a real
-//! Neo4j store. Needs Docker, so run with `-- --test-threads=1`.
+//! SurrealDB store, one server per test. Several tests time their waits, so run with
+//! `-- --test-threads=1`.
 
 use altcanton_chain::Delivery;
 use altcanton_model::fm;
@@ -14,8 +15,8 @@ use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{mediator, SequencerHandle, SequencerService};
 use altcanton_validation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict};
 use altcanton_view::ParticipantStore;
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::TestServer;
+use altcanton_store::testing::strings;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::StreamExt;
@@ -90,12 +91,11 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
     (format!("http://{addr}"), handle)
 }
 
-async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+async fn start_store() -> (TestServer, ParticipantStore) {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
-    (container, store)
+    (server, store)
 }
 
 fn a_create(cid: &str) -> Transaction {
@@ -127,7 +127,7 @@ fn a_create(cid: &str) -> Transaction {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_stops_the_loop() {
     let addr = start_sequencer().await;
-    let (container, store) = start_store().await;
+    let (mut container, store) = start_store().await;
 
     // Subscribe before submitting. The sequencer registers before it answers,
     // so this is exact — sleeping and hoping is not, and delivery is live-only.
@@ -146,7 +146,7 @@ async fn a_store_failure_stops_the_loop() {
         topologies.clone()));
 
     // Take the database away, then feed the node a transaction to apply.
-    container.stop().await.unwrap();
+    container.stop();
 
     let mut submitter = client::connect(addr).await.unwrap();
     submitter.submit(SubmitRequest {
@@ -346,21 +346,11 @@ where
 
 /// The one active contract of a template, read from the participant's own graph.
 async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) -> String {
-    let mut rows = store
-        .inner
-        .graph
-        .execute(
-            neo4rs::query(
-                "MATCH (c:Created {template_module:$m, template_name:$n}) \
-                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
-            )
-            .param("m", module)
-            .param("n", name),
-        )
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().expect("exactly one active contract");
-    row.get::<String>("id").unwrap()
+    let sql = format!("SELECT VALUE contract_id FROM created WHERE template_module = '{module}' \
+         AND template_name = '{name}' AND array::len(<-consumes) = 0");
+    let ids = strings(&store.inner, &sql).await;
+    assert_eq!(ids.len(), 1, "exactly one active contract: {ids:?}");
+    ids[0].clone()
 }
 
 fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Command {
@@ -1069,29 +1059,6 @@ fn backlog(cursor: bool) -> Vec<Result<Delivery, tonic::Status>> {
     })).collect()
 }
 
-/// A paused Neo4j container, unpaused on drop. **Pausing makes the store hang rather
-/// than refuse**: the container's processes freeze, its kernel keeps the connection
-/// open, and a query waits. A store that refused would fail the worker, which is the
-/// worker-failure path, not the wait. Unpaused on drop so a failing test still hands
-/// testcontainers a container it can remove.
-struct Paused(String);
-
-impl Paused {
-    fn new(container: &ContainerAsync<Neo4jImage>) -> Paused {
-        let status = std::process::Command::new("docker").args(["pause", container.id()])
-            .stdout(std::process::Stdio::null()).status().unwrap();
-        assert!(status.success(), "docker pause failed");
-        Paused(container.id().to_string())
-    }
-}
-
-impl Drop for Paused {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("docker").args(["unpause", &self.0])
-            .stdout(std::process::Stdio::null()).status();
-    }
-}
-
 /// Drive `apply_stream` over a backlog with `queue_wait` as its bound, and return
 /// what it returned and how long it took. `within` bounds the whole run.
 async fn apply_backlog(store: ParticipantStore, items: Vec<Result<Delivery, tonic::Status>>,
@@ -1118,7 +1085,7 @@ async fn apply_backlog(store: ParticipantStore, items: Vec<Result<Delivery, toni
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backlog_without_cursors_overruns_the_queue() {
     let (container, store) = start_store().await;
-    let _paused = Paused::new(&container);
+    let _paused = container.pause();
     let (returned, _) = apply_backlog(store, backlog(false), std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(30)).await;
     assert_eq!(returned.unwrap_err().to_string(), "participant apply queue overrun");
@@ -1132,7 +1099,7 @@ async fn a_backlog_without_cursors_overruns_the_queue() {
 async fn a_backlog_with_cursors_waits_for_the_queue_and_applies_every_sequence() {
     let (container, store) = start_store().await;
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
-    let paused = Paused::new(&container);
+    let paused = container.pause();
     let release = tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         drop(paused);
@@ -1154,7 +1121,7 @@ async fn a_backlog_with_cursors_waits_for_the_queue_and_applies_every_sequence()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backlog_with_cursors_stops_when_the_worker_makes_no_progress() {
     let (container, store) = start_store().await;
-    let _paused = Paused::new(&container);
+    let _paused = container.pause();
     let wait = std::time::Duration::from_secs(2);
     let (returned, took) = apply_backlog(store, backlog(true), wait, std::time::Duration::from_secs(30)).await;
     assert_eq!(returned.unwrap_err().to_string(),
@@ -1176,7 +1143,7 @@ async fn a_worker_that_fails_while_a_cursor_delivery_waits_stops_the_node_with_i
     let (container, store) = start_store().await;
     let mut items = backlog(true);
     let _missing = items.remove(1);
-    let paused = Paused::new(&container);
+    let paused = container.pause();
     let release = tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         drop(paused);
@@ -1522,10 +1489,8 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"));
     assert_eq!(resp.sequence, 0, "B numbers from 0, whatever A has ordered");
-    let mut rows = reader.inner.graph.execute(neo4rs::query(
-        "MATCH (c:Created) WHERE NOT (c)<-[:CONSUMES]-() RETURN c.domain AS d ORDER BY d")).await.unwrap();
-    let mut domains = Vec::new();
-    while let Some(row) = rows.next().await.unwrap() { domains.push(row.get::<String>("d").unwrap()); }
+    let domains = strings(&reader.inner,
+        "SELECT VALUE domain FROM created WHERE array::len(<-consumes) = 0 ORDER BY domain").await;
     assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string()]);
     assert!(!apply.is_finished());
 }

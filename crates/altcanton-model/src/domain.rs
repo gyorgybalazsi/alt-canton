@@ -41,9 +41,8 @@ impl DomainId {
     pub const DEFAULT: &'static str = "default";
 
     /// The domain Layer 1's commit path writes. That path has one graph and no
-    /// ordering authority, and a `Transaction` without a domain would fall
-    /// outside the store's `(domain, offset)` uniqueness constraint, which
-    /// Neo4j does not apply to a node missing either property.
+    /// ordering authority, but a transaction's record id is `[domain, offset]`,
+    /// so it needs a domain all the same.
     pub const LOCAL: &'static str = "local";
 
     pub fn new(name: impl Into<String>) -> Result<DomainId, DomainIdError> {
