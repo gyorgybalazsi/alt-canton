@@ -125,7 +125,10 @@ pub async fn contracts(store: &ParticipantStore, include_archived: bool)
 pub enum RootAction {
     Create { code_ref: CodeRef, contract_id: String },
     /// `target` is `None` when this participant never witnessed the contract's creation.
-    Exercise { choice: String, consuming: bool, target: Option<String> },
+    /// `archives` is whether the exercise archived its target in this store. A participant's
+    /// `Exercised` node carries no consuming flag, only a `CONSUMES` edge to a target it holds,
+    /// so a consuming exercise on an unseen target reads `false`.
+    Exercise { choice: String, archives: bool, target: Option<String> },
     Fetch { target: Option<String> },
 }
 
@@ -155,7 +158,7 @@ pub async fn transactions(store: &ParticipantStore, limit: i64)
          RETURN t.domain AS domain, t.offset AS offset, t.root_hash AS rh, subs, \
                 collect(CASE WHEN n IS NULL THEN NULL ELSE { \
                   kind: labels(n)[0], module: n.template_module, name: n.template_name, \
-                  cid: n.contract_id, choice: n.choice_name, consuming: n.consuming, \
+                  cid: n.contract_id, choice: n.choice_name, archives: EXISTS { (n)-[:CONSUMES]->() }, \
                   target: c.contract_id } END) AS roots \
          ORDER BY offset DESC, domain"
     ).param("limit", limit)).await?;
@@ -189,7 +192,7 @@ fn root_action(m: &HashMap<String, BoltType>) -> Result<RootAction, StoreError> 
         },
         "Exercised" => RootAction::Exercise {
             choice: text(m, "choice").unwrap_or_default(),
-            consuming: matches!(m.get("consuming"), Some(BoltType::Boolean(b)) if b.value),
+            archives: matches!(m.get("archives"), Some(BoltType::Boolean(b)) if b.value),
             target: text(m, "target"),
         },
         "Fetched" => RootAction::Fetch { target: text(m, "target") },

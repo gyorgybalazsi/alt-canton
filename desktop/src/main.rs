@@ -18,6 +18,7 @@ use iced::widget::{
     button, checkbox, column, container, pick_list, row, rule, scrollable, space, text,
     text_editor, text_input,
 };
+use iced::widget::text::Wrapping;
 use iced::{Element, Fill, Font, Length, Subscription, Task, Theme};
 use ledger::{CommandSpec, Snapshot, Store};
 use std::time::Duration;
@@ -209,10 +210,14 @@ impl App {
             Message::Filter(v) => self.filter = v,
             Message::Select(id) => {
                 self.selected = Some(id);
+                self.result = None;
                 if self.kind == Kind::Create { self.kind = Kind::Exercise; }
             }
             Message::ActAs(p) => self.act_as = Some(p),
-            Message::Kind(k) => self.kind = k,
+            Message::Kind(k) => {
+                self.kind = k;
+                self.result = None;
+            }
             Message::Choice(v) => self.choice = v,
             Message::Module(v) => self.module = v,
             Message::Template(v) => self.template = v,
@@ -370,7 +375,9 @@ impl App {
                     "party_key" => format!("party key of {}", t.party.as_deref().unwrap_or("?")),
                     other => other.to_string(),
                 };
-                format!("{:<10} {:>5}.{:<2} {:<6} serial {:<3} {what}", t.domain, t.offset, t.position, t.op, t.serial)
+                // A position only tells two transactions of one sequence apart.
+                let at = if t.position == 0 { t.offset.to_string() } else { format!("{}.{}", t.offset, t.position) };
+                format!("{:<10} seq {at:<6} {:<7} serial {:<3} {what}", t.domain, t.op, t.serial)
             }).filter(|l| keep(l))),
         };
         column![tabs, content].spacing(10).into()
@@ -446,7 +453,10 @@ impl App {
     fn args_editor(&self) -> Element<'_, Message> {
         column![
             text("arguments, one `name = value` per line").style(text::secondary).size(13),
+            // A party or contract id is one long word, so a line breaks inside it rather than
+            // running past the editor's edge.
             text_editor(&self.args).on_action(Message::Args).font(Font::MONOSPACE).height(140)
+                .wrapping(Wrapping::WordOrGlyph)
                 .placeholder("owner = alice::1220…\namount = 100\ntags = [a, b]"),
         ].spacing(4).into()
     }
@@ -457,10 +467,13 @@ fn labelled<'a>(label: &'a str, input: impl Into<Element<'a, Message>>) -> Eleme
 }
 
 fn field<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-    row![text(label).width(100).style(text::secondary), text(value)].spacing(8).into()
+    row![text(label).width(100).style(text::secondary), text(value).wrapping(Wrapping::WordOrGlyph)]
+        .spacing(8).into()
 }
 
-fn mono<'a>(s: String) -> iced::widget::Text<'a> { text(s).font(Font::MONOSPACE).size(13) }
+fn mono<'a>(s: String) -> iced::widget::Text<'a> {
+    text(s).font(Font::MONOSPACE).size(13).wrapping(Wrapping::WordOrGlyph)
+}
 
 fn lines<'a>(lines: impl Iterator<Item = String>) -> Element<'a, Message> {
     scrollable(column(lines.map(|l| mono(l).into())).spacing(4)).height(Fill).into()
@@ -493,9 +506,9 @@ fn root_line(r: &RootAction) -> String {
     match r {
         RootAction::Create { code_ref, contract_id } =>
             format!("create {}:{} {}", code_ref.module, code_ref.name, short_id(contract_id)),
-        RootAction::Exercise { choice, consuming, target } => format!("{} {choice} on {}",
-            if *consuming { "exercise*" } else { "exercise" },
-            target.as_deref().map(short_id).unwrap_or_else(|| "(unseen)".into())),
+        RootAction::Exercise { choice, archives, target } => format!("exercise {choice} on {}{}",
+            target.as_deref().map(short_id).unwrap_or_else(|| "(unseen)".into()),
+            if *archives { ", archiving it" } else { "" }),
         RootAction::Fetch { target } =>
             format!("fetch {}", target.as_deref().map(short_id).unwrap_or_else(|| "(unseen)".into())),
     }

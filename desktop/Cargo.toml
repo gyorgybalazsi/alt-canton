@@ -1,7 +1,7 @@
 # The optional desktop UI. **A Cargo workspace of its own, on purpose**: Iced brings a GPU and
 # windowing stack the ledger does not need, so the root workspace's build, lint and test groups
-# never compile it, and the root `Cargo.lock` never lists it. Build it from this directory, or with
-# `cargo xtask desktop`.
+# never compile it, and the root `Cargo.lock` never lists it. Build, test and lint it from this
+# directory.
 [workspace]
 
 [package]

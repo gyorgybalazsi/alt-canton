@@ -102,7 +102,7 @@ async fn every_list_reads_back_what_the_apply_path_wrote() {
     assert_eq!(txs[0].submitters, vec!["alice".to_string()]);
     assert_eq!(txs[0].domain.as_deref(), Some(dom.as_str()));
     assert_eq!(txs[0].roots, vec![RootAction::Exercise {
-        choice: "Archive".into(), consuming: true, target: Some("c1".into()) }]);
+        choice: "Archive".into(), archives: true, target: Some("c1".into()) }]);
     assert_eq!(txs[2].roots, vec![RootAction::Create {
         code_ref: CodeRef::new("iou", "Iou"), contract_id: "c0".into() }]);
     assert_eq!(browse::transactions(&store, 1).await.unwrap().len(), 1, "the limit holds");

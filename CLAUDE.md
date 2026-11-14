@@ -49,6 +49,11 @@ to the repository root.
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
   then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
   neo4j-layer3-stop`, and add `&& cargo xtask validator-stop` after a solana run.
+- Desktop UI (optional): `cd desktop && cargo run -- --store-uri neo4j://127.0.0.1:7787 --submission
+  <the submission address a demo prints>`. **`desktop/` is a Cargo workspace of its own**, so no
+  suite group, `cargo xtask lint` or the root `Cargo.lock` sees Iced. Its gates run from inside it:
+  `cargo test` and `cargo clippy --all-targets -- -D warnings`. On Linux the window needs
+  `libxkbcommon-x11` at run time, and `xvfb-run` renders it headless.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -308,7 +313,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Thirteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Thirteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them. Neither does `altcanton-desktop`, the optional Iced window under `desktop/`, which is not a member: it reads one participant's store through `altcanton_view::browse` and submits through the participant's `Submission` service, and holds no ledger state of its own.
 
 | Crate | Owns |
 |---|---|
@@ -318,7 +323,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
 | `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
-| `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline, and piece 3's topology store: a `TopologyTransaction` node per accepted transaction, written with the watermark, and `rebuild_topology`. |
+| `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline, and piece 3's topology store: a `TopologyTransaction` node per accepted transaction, written with the watermark, and `rebuild_topology`. `browse` holds the read-only lists the desktop UI shows: domains, contracts, transactions, topology and parties. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
