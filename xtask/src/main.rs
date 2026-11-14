@@ -443,13 +443,19 @@ fn lint(sh: &Shell) -> Result<()> {
 // `wasm32-wasip3` target links a component directly, so a plain `cargo build` produces each
 // fixture; `cargo component` is no longer involved. Its `Creating component` line is gone with it,
 // so count the `Compiling <crate>` lines to see that a build ran.
+//
+// The fixtures are built stripped. Rust's mangled symbol names carry a per-crate hash that
+// Cargo derives from, among other inputs, the host in `rustc -vV`. So a Mac and the Linux
+// container built different bytes from the same commit, under the same pin, with no local path in
+// either (all six fixtures, measured 2026-11-14). Stripping drops the wasm name section that
+// holds those names. The workspace's release profile stays as it is, so only this build strips.
 fn build_contracts(sh: &Shell) -> Result<()> {
     cmd!(sh, "rustup target add wasm32-wasip3").run()?;
     let fixtures = "crates/altcanton-execution/tests/fixtures";
     sh.create_dir(fixtures)?;
     for (_dir, krate, fixture) in COMPONENTS {
         let package = krate.replace('_', "-");
-        cmd!(sh, "cargo build --release --target wasm32-wasip3 -p {package}").run()?;
+        cmd!(sh, "cargo build --release --target wasm32-wasip3 -p {package} --config profile.release.strip=\"symbols\"").run()?;
         sh.copy_file(
             format!("target/wasm32-wasip3/release/{krate}.wasm"),
             format!("{fixtures}/{fixture}.wasm"),
