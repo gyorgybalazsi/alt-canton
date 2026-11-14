@@ -137,8 +137,9 @@ impl Neo4jStore {
 
 /// Reconstruct a payload `Scalar` leaf from a raw Bolt value. Returns `None` for
 /// Bolt types that never appear as payload leaves (e.g. `Null`), so callers can
-/// filter them out of the reconstructed field map.
-fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Scalar> {
+/// filter them out of the reconstructed field map. `altcanton-view`'s `browse` reads every
+/// payload through it too, so a listing and `resolve_contract` agree on what a leaf is.
+pub fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Scalar> {
     use altcanton_model::fieldmap::Scalar;
     use neo4rs::BoltType as B;
     match v {

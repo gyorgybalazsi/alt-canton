@@ -11,6 +11,7 @@ altcanton-model = { path = "../altcanton-model" }
 altcanton-validation = { path = "../altcanton-validation" }
 altcanton-store = { path = "../altcanton-store" }
 neo4rs = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 # No tracing-subscriber here: this crate has no binary. The dev-dependency below
 # is for the tests that read back the JSON these events produce.

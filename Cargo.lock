@@ -457,6 +457,7 @@ dependencies = [
  "altcanton-validation",
  "chrono",
  "neo4rs",
+ "serde",
  "serde_json",
  "testcontainers",
  "testcontainers-modules",

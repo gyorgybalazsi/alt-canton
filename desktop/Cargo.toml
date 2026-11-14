@@ -1,0 +1,23 @@
+# The optional desktop UI. **A Cargo workspace of its own, on purpose**: Iced brings a GPU and
+# windowing stack the ledger does not need, so the root workspace's build, lint and test groups
+# never compile it, and the root `Cargo.lock` never lists it. Build it from this directory, or with
+# `cargo xtask desktop`.
+[workspace]
+
+[package]
+name = "altcanton-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+altcanton-model = { path = "../crates/altcanton-model" }
+altcanton-proto = { path = "../crates/altcanton-proto" }
+altcanton-validation = { path = "../crates/altcanton-validation" }
+altcanton-view = { path = "../crates/altcanton-view" }
+iced = { version = "0.14", features = ["tokio"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
+tonic = "0.14"
+getrandom = "0.3"
