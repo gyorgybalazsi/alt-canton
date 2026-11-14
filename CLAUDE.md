@@ -130,8 +130,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **A squash merge builds its body from the branch's commit messages, not the PR body.** Each
   subject arrives `*`-prefixed. Every commit message therefore reaches `main`, closing keywords
   included, so write each one with care.
-- **The build is reproducible at one path.** A forced rebuild of the six fixtures produces
-  identical bytes. **An unchanged hash has two causes**: the build reproduced, or it never ran.
+- **The build is reproducible across hosts and paths.** A forced rebuild of the six fixtures produces
+  identical bytes on Linux and on a Mac, at any checkout path, because `build-contracts` strips
+  them: unstripped, the mangled symbol names carry a per-crate hash that follows the host. **An unchanged hash has two causes**: the build reproduced, or it never ran.
   Count the `Compiling <name>-guest v` lines first. Zero lines means the hashes measured nothing.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. The guests
@@ -143,9 +144,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   code that can panic, such as `str::split`. rustc then embeds the local std path instead of
   `/rustc/<hash>/`. Today's guests compile none, so their bytes do not change (issue #30).
 - **The demo rebuilds the fixtures, silently.** `cargo xtask demo-layer3-up` runs `cargo xtask
-  build-contracts` as its second-to-last step. At this checkout's path, under the pin, the
-  rebuild reproduces the committed bytes. Six modified `.wasm` files after a demo run mean the
-  path, the pin, the root `Cargo.lock` or the guest source differs from the commit's. Restore them
+  build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
+  committed bytes. Six modified `.wasm` files after a demo run mean the pin, the root
+  `Cargo.lock` or the guest source differs from the commit's. Restore them
   with `git checkout -- crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
