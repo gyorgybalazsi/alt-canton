@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The runner ships with about 14 GB free, and the workspace build needs more.
       - name: Free disk space
