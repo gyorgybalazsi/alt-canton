@@ -492,3 +492,84 @@ async fn a_call_to_a_frozen_store_fails_at_its_bound() {
     assert!(format!("{err:?}").contains("no answer from SurrealDB within 1s"), "{err:?}");
     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
 }
+
+/// Two connections to one database, as two concurrent Layer 1 writers would hold.
+async fn two_writers() -> (TestServer, SurrealStore, SurrealStore) {
+    let server = TestServer::start().await;
+    let cfg = server.database("ledger").await;
+    let a = SurrealStore::connect(&cfg).await.unwrap();
+    a.bootstrap().await.unwrap();
+    let b = SurrealStore::connect(&cfg).await.unwrap();
+    (server, a, b)
+}
+
+fn create_tx(name: &str) -> Transaction {
+    Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { contract_id: ContractId(name.into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
+    ] }
+}
+
+fn archive_tx(cid: ContractId) -> Transaction {
+    Transaction {
+        seed: altcanton_model::Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
+            target: cid,
+            choice: "Archive".into(), actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })],
+    }
+}
+
+/// Two archivals of one contract, sent at once over two connections: exactly one lands.
+///
+/// Under Neo4j the second waited on the first's lock and then failed its guard. SurrealDB's
+/// transactions do not wait: both read the contract as active, and the later commit fails on
+/// the write it shares with the first (the `_lock` update, and `consumes`' unique index). Either
+/// way one archival lands and one fails. Twenty rounds, because one round may not overlap.
+#[tokio::test]
+async fn two_concurrent_archivals_of_one_contract_land_exactly_once() {
+    let (_s, a, b) = two_writers().await;
+    let mut both_failed = 0;
+    for round in 0..20 {
+        let cid = a.commit(&create_tx(&format!("c{round}"))).await.unwrap().contract_ids[0].clone();
+        let (ta, tb) = (archive_tx(cid.clone()), archive_tx(cid.clone()));
+        let (ra, rb) = tokio::join!(a.commit(&ta), b.commit(&tb));
+        assert!(!(ra.is_ok() && rb.is_ok()), "round {round}: both archivals landed");
+        if ra.is_err() && rb.is_err() {
+            both_failed += 1;
+        }
+        let consumes = q(&a, &format!(
+            "SELECT * FROM consumes WHERE out = type::record('created', '{}')", cid.0)).await;
+        let edges = match consumes { Value::Array(e) => e.len(), other => panic!("{other:?}") };
+        let landed = usize::from(ra.is_ok() || rb.is_ok());
+        assert_eq!(edges, landed, "round {round}: {edges} consumes edges for {landed} archival");
+    }
+    // Both failing is a lost archival, not a double one: allowed, but counted.
+    eprintln!("both archivals failed in {both_failed} of 20 rounds");
+}
+
+/// Two unrelated commits sent at once both take the offset counter. **What SurrealDB does
+/// with that is the measurement**: it may serialize them or fail one on the conflict. Either
+/// way the offsets that land must be distinct and gap-free, because a failed commit rolls back
+/// whole and consumes no offset.
+#[tokio::test]
+async fn concurrent_commits_take_distinct_gap_free_offsets() {
+    let (_s, a, b) = two_writers().await;
+    let mut offsets = Vec::new();
+    let mut failed = 0;
+    for round in 0..20 {
+        let (ta, tb) = (create_tx(&format!("a{round}")), create_tx(&format!("b{round}")));
+        let (ra, rb) = tokio::join!(a.commit(&ta), b.commit(&tb));
+        for r in [ra, rb] {
+            match r {
+                Ok(c) => offsets.push(c.offset.0),
+                Err(e) => { failed += 1; eprintln!("round {round}: {e:?}"); }
+            }
+        }
+    }
+    offsets.sort();
+    let expected: Vec<i64> = (1..=offsets.len() as i64).collect();
+    assert_eq!(offsets, expected, "landed offsets must be 1..=n with no repeat and no gap");
+    eprintln!("{failed} of 40 concurrent commits failed on a conflict");
+}

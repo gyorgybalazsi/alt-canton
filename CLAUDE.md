@@ -121,8 +121,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Every `§N` in this repo names the 3d design spec**,
   `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
-- **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
-  on a local run whose output you paste.
+- **CI runs five of the seven groups.** `.github/workflows/ci.yml` builds the workspace, runs
+  clippy as a report rather than a gate, and runs the five local groups against a `surreal` binary
+  it downloads, on every pull request and every push to `main`. The two Solana groups stay
+  manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
+  rests on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
   rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
   hook in `~/.config/git/hooks-personal/`. It refuses a direct push to `main`, and
