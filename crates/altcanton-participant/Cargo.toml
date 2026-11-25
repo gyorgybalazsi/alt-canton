@@ -14,7 +14,7 @@ altcanton-view = { path = "../altcanton-view" }
 # From 3d the participant runs §9's eight checks over a delivered envelope
 # (`confirm`), and every one of them lives here.
 altcanton-validation = { path = "../altcanton-validation" }
-# From 3c the binary links the interpreter and names Neo4jStore: the submission
+# From 3c the binary links the interpreter and names SurrealStore: the submission
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }

@@ -390,8 +390,8 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     }
 }
 
-/// A choice argument is stored under an `arg.` prefix, so `arg.offset` cannot collide
-/// with anything. The check still tests the **raw** name, because
+/// A choice argument is stored as its own `argument` object, so an `offset` inside it
+/// cannot collide with anything. The check still tests the **raw** name, because
 /// `altcanton-execution` does. Testing the prefixed key here would leave the two
 /// paths disagreeing about the same action: rejected when a guest builds it, accepted
 /// when a peer sends it.

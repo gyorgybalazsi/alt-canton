@@ -21,9 +21,9 @@ pub use crate::script::{scalar_to_value, timestamp_is_storable};
 /// transaction exists.
 ///
 /// **The host rejects these names in every payload, not only a create.** A
-/// choice argument lands under an `arg.` prefix, so it cannot collide today.
-/// That prefix is one writer's detail rather than a guarantee, and an author
-/// should not have to know which payload makes a name legal.
+/// choice argument is its own `argument` object, so it cannot collide. That
+/// layout is one writer's detail rather than a guarantee, and an author should
+/// not have to know which payload makes a name legal.
 ///
 /// **Two names come from one writer each, and both belong here.** This module
 /// sets `_lock` on the target of an exercise or a fetch and removes it at the
@@ -44,8 +44,8 @@ pub use crate::script::{scalar_to_value, timestamp_is_storable};
 /// of either name would overwrite the counter or put the contract in transit.
 ///
 /// **`choice_name` is deliberately absent**, though `altcanton-view` once listed
-/// it. It belongs to an `Exercised` node, whose payload keys all carry the
-/// `arg.` prefix. No writer sets or removes it on a `Created` node.
+/// it. It belongs to an `exercised` record, whose payload is its own `argument`
+/// object. No writer sets or removes it on a `created` record.
 pub const RESERVED_CREATED: &[&str] = &[
     "contract_id", "template_module", "template_name", "offset", "domain", "tmp_offset",
     "tmp_idx", "tmp_tx", "_lock", "reassignment_counter", "reassigned_to",

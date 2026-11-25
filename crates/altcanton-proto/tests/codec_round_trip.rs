@@ -150,9 +150,10 @@ fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
 // A guest's leaves are checked in `altcanton_execution::wire`. A peer's arrive through the
 // codec, and were checked nowhere until these two.
 
-/// An empty field name reaches Neo4j as a property name, and it answers
-/// `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
-/// the node — so one peer could halt every participant with one nameless field.
+/// An empty field name, when the store was Neo4j, reached it as a property name, and it
+/// answered `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error
+/// stops the node — so one peer could halt every participant with one nameless field. The rule
+/// stays, matching the guest boundary's.
 #[test]
 fn an_empty_payload_field_name_is_rejected_on_decode() {
     let p = pb::Transaction {
