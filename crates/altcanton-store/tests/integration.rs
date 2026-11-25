@@ -510,51 +510,21 @@ fn create_tx(name: &str) -> Transaction {
     ] }
 }
 
-fn archive_tx(cid: ContractId) -> Transaction {
-    Transaction {
-        seed: altcanton_model::Seed::ZERO,
-        submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
-            target: cid,
-            choice: "Archive".into(), actors: NonEmpty::one(PartyId("alice".into())),
-            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })],
-    }
-}
-
-/// Two archivals of one contract, sent at once over two connections: exactly one lands.
+/// Two Layer 1 commits sent at once over two connections do not serialize: **one of them
+/// fails.** Both take the offset counter, and SurrealDB's transactions do not wait on each
+/// other the way Neo4j's locks did, so the later commit fails on the write-write conflict.
+/// Measured in CI on 2026-11-25: one commit of every concurrent pair failed, 20 of 40.
 ///
-/// Under Neo4j the second waited on the first's lock and then failed its guard. SurrealDB's
-/// transactions do not wait: both read the contract as active, and the later commit fails on
-/// the write it shares with the first (the `_lock` update, and `consumes`' unique index). Either
-/// way one archival lands and one fails. Twenty rounds, because one round may not overlap.
+/// That conflict is also what stops two concurrent archivals of one contract, before
+/// `commit`'s own guards run: a sabotage run with the `_lock` update and both archival
+/// guards removed, and `consumes` written with `IGNORE`, still let only one archival of
+/// each pair land. So no test here can isolate those guards under concurrency;
+/// `double_archive_is_rejected_by_uniqueness_constraint` tests them in sequence.
+///
+/// Whatever lands takes distinct, gap-free offsets, because a failed commit rolls back
+/// whole and consumes none.
 #[tokio::test]
-async fn two_concurrent_archivals_of_one_contract_land_exactly_once() {
-    let (_s, a, b) = two_writers().await;
-    let mut both_failed = 0;
-    for round in 0..20 {
-        let cid = a.commit(&create_tx(&format!("c{round}"))).await.unwrap().contract_ids[0].clone();
-        let (ta, tb) = (archive_tx(cid.clone()), archive_tx(cid.clone()));
-        let (ra, rb) = tokio::join!(a.commit(&ta), b.commit(&tb));
-        assert!(!(ra.is_ok() && rb.is_ok()), "round {round}: both archivals landed");
-        if ra.is_err() && rb.is_err() {
-            both_failed += 1;
-        }
-        let consumes = q(&a, &format!(
-            "SELECT * FROM consumes WHERE out = type::record('created', '{}')", cid.0)).await;
-        let edges = match consumes { Value::Array(e) => e.len(), other => panic!("{other:?}") };
-        let landed = usize::from(ra.is_ok() || rb.is_ok());
-        assert_eq!(edges, landed, "round {round}: {edges} consumes edges for {landed} archival");
-    }
-    // Both failing is a lost archival, not a double one: allowed, but counted.
-    eprintln!("both archivals failed in {both_failed} of 20 rounds");
-}
-
-/// Two unrelated commits sent at once both take the offset counter. **What SurrealDB does
-/// with that is the measurement**: it may serialize them or fail one on the conflict. Either
-/// way the offsets that land must be distinct and gap-free, because a failed commit rolls back
-/// whole and consumes no offset.
-#[tokio::test]
-async fn concurrent_commits_take_distinct_gap_free_offsets() {
+async fn concurrent_commits_conflict_and_land_on_gap_free_offsets() {
     let (_s, a, b) = two_writers().await;
     let mut offsets = Vec::new();
     let mut failed = 0;
@@ -571,5 +541,7 @@ async fn concurrent_commits_take_distinct_gap_free_offsets() {
     offsets.sort();
     let expected: Vec<i64> = (1..=offsets.len() as i64).collect();
     assert_eq!(offsets, expected, "landed offsets must be 1..=n with no repeat and no gap");
+    // If this fails, concurrent commits now serialize, and the doc above is stale.
+    assert!(failed > 0, "no concurrent commit failed in 20 rounds");
     eprintln!("{failed} of 40 concurrent commits failed on a conflict");
 }
