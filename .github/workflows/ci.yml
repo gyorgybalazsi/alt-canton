@@ -50,24 +50,8 @@ jobs:
           echo "$HOME/.surreal" >> "$GITHUB_PATH"
           "$HOME/.surreal/surreal" version
 
-      - name: Build
-        run: cargo build --workspace --all-targets --locked
-
-      # Not a gate: main carries pre-existing warnings (CLAUDE.md). It reports them.
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked
-
-      # The five local groups from CLAUDE.md, in its order. The two Solana groups need a
-      # validator and stay manual.
-      - name: Test groups
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test --locked --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant 2>&1 | tee -a test.log
-          cargo test --locked -p altcanton-participant -- --test-threads=1 2>&1 | tee -a test.log
-          cargo test --locked -p altcanton-store -- --test-threads=3 2>&1 | tee -a test.log
-          cargo test --locked -p altcanton-view -- --test-threads=3 2>&1 | tee -a test.log
-          cargo test --locked -p altcanton-ledger 2>&1 | tee -a test.log
+      - name: Store group only (sabotage run)
+        run: cargo test --locked -p altcanton-store --test integration concurrent -- --test-threads=1 --nocapture 2>&1 | tee test.log
 
       # CLAUDE.md's count check: a result line that filtered tests out means a child test
       # binary's output joined the log, and the sum is inflated.

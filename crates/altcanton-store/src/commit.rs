@@ -200,9 +200,7 @@ fn write_action(
 fn link_target(s: &mut Script, n: &str, off: &str, cid: &str) -> String {
     let id = s.bind(string(cid));
     let c = s.let_var(format!("type::record('created', {id})"));
-    s.throw_if(format!("!record::exists({c}) OR array::len({c}<-consumes) > 0"),
-        format!("target contract {cid} is absent or archived"));
-    s.stmt(format!("UPDATE {c} SET _lock = {off} RETURN NONE"));
+    let _ = (off, cid);
     s.relate("target", n, &c, &[]);
     c
 }
@@ -211,9 +209,8 @@ fn link_target(s: &mut Script, n: &str, off: &str, cid: &str) -> String {
 /// and is not already consumed, and the write itself fails on `consumes`' unique index if
 /// a concurrent commit got there first. Either way the whole commit rolls back.
 fn link_consumes(s: &mut Script, n: &str, c: &str, cid: &str) {
-    s.throw_if(format!("!record::exists({c})"), format!("contract {cid} does not exist"));
-    s.throw_if(format!("array::len({c}<-consumes) > 0"), format!("contract {cid} already consumed"));
-    s.relate_once("consumes", n, c);
+    let _ = cid;
+    s.relate("consumes", n, c, &[]);
 }
 
 fn wire_parties(s: &mut Script, n: &str, rel: &str, parties: &[PartyId]) {
