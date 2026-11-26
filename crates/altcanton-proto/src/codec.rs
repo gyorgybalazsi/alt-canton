@@ -113,14 +113,17 @@ pub fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
 // leaves are checked in `altcanton_execution::wire`; a peer's arrive through this function
 // and were checked nowhere. Both faults are real:
 //
-// - An **empty** name reaches Neo4j as a property name and it answers
-//   `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
-//   the node — so one peer could halt every participant with one nameless field. Measured.
+// - An **empty** name, when the store was Neo4j, reached it as a property name and it
+//   answered `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error
+//   stops the node — so one peer could halt every participant with one nameless field.
+//   Measured then. SurrealDB keeps a payload as one object, and no one has measured what it
+//   does with an empty key; the rule stays because the guest boundary enforces it too.
 // - A **repeated** name silently overwrote, because the field map is a `BTreeMap`. The
 //   decoded payload then held fewer fields than the message listed, with no error.
 //
-// The third rule, no dot, is deliberately **not** enforced here. A dotted property name is
-// something Neo4j stores without complaint — measured — so a peer sending one is unusual
+// The third rule, no dot, is deliberately **not** enforced here. A dotted property name was
+// something Neo4j stored without complaint — measured — and SurrealDB binds the payload as one
+// object, so a dotted key is an ordinary key there. A peer sending one is unusual
 // rather than harmful. Flatness is a rule about what a guest may *build*, and tightening the
 // wire beyond a measured harm is a protocol change, not a bug fix.
 /// Also used by the 3c submission service, which decodes a client's arguments with it.

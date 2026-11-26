@@ -1,28 +1,19 @@
-use altcanton_execution::neo4j::Neo4jReader;
+use altcanton_execution::store_reader::StoreReader;
 use altcanton_execution::reader::ContractReader;
 use altcanton_model::transaction::{Action, Create, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
-use altcanton_store::Neo4jStore;
 use altcanton_model::fm;
 use std::sync::Arc;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
 
 // Mirrors e2e.rs's store+reader wiring, and altcanton-store's
 // resolve_contract_reconstructs_original_json (integration.rs) at the interpreter's
-// read boundary: Neo4jReader::resolve is a thin bridge over Neo4jStore::resolve_contract
+// read boundary: StoreReader::resolve is a thin bridge over SurrealStore::resolve_contract
 // (Task 8's native-property reconstruction), reached through the reader's async trait method.
 #[tokio::test(flavor = "multi_thread")]
-async fn neo4j_reader_resolve_round_trips_native_property_payload() {
-    let container = Neo4j::default()
-        .with_password("password")
-        .start()
-        .await
-        .unwrap();
-    let uri = format!(
-        "neo4j://127.0.0.1:{}",
-        container.get_host_port_ipv4(7687).await.unwrap()
-    );
-    let store = Arc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
+async fn store_reader_resolve_round_trips_native_payload() {
+    let _server = TestServer::start().await;
+    let store = Arc::new(_server.store("ledger").await);
     store.bootstrap().await.unwrap();
 
     let args = fm!{"amount" => 42i64, "owner" => "alice", "meta_ref" => "r9", "tags" => vec!["x", "y"]};
@@ -33,7 +24,7 @@ async fn neo4j_reader_resolve_round_trips_native_property_payload() {
             arguments: args.clone() })] };
     store.commit(&tx).await.unwrap();
 
-    let reader = Neo4jReader::new(store.clone());
+    let reader = StoreReader::new(store.clone());
     let resolved = reader.resolve(&ContractId("cid-reader-rt".into())).await.unwrap();
 
     assert_eq!(resolved.arguments, args); // byte-identical round-trip through the reader

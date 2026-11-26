@@ -70,7 +70,7 @@ pub trait PayloadScalar: sealed::Scalar + Sized {
 /// May sit inside an `Option`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be nested inside Option or Vec in a payload",
-    note = "a Neo4j list cannot hold null, and Some(None) is indistinguishable from None"
+    note = "a payload list cannot hold an absent element, and Some(None) is indistinguishable from None"
 )]
 pub trait PayloadInner: sealed::Inner + Sized {
     fn to_scalar(&self) -> Scalar;
@@ -297,8 +297,8 @@ macro_rules! choice_result {
 choice_result!(bool, i64, String, PartyId, ContractId, Timestamp);
 choice_result!(Option<bool>, Option<i64>, Option<String>, Option<PartyId>, Option<ContractId>, Option<Timestamp>);
 choice_result!(Vec<bool>, Vec<i64>, Vec<String>, Vec<PartyId>, Vec<ContractId>, Vec<Timestamp>);
-// `None` and `Some(vec![])` must stay distinguishable: an absent Neo4j property and an
-// empty list property are different things, so `Option<Vec<T>>` gets its own impls
+// `None` and `Some(vec![])` must stay distinguishable: an absent leaf and an empty list
+// leaf are different things, so `Option<Vec<T>>` gets its own impls
 // rather than falling out of the two families above.
 choice_result!(
     Option<Vec<bool>>, Option<Vec<i64>>, Option<Vec<String>>,

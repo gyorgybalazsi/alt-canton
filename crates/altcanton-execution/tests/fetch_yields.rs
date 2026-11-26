@@ -1,7 +1,7 @@
 //! A guest's `fetch` yields its thread while the store answers.
 //!
 //! WASI 0.3 made the host async, and the point of that, for this project, is that a
-//! participant interpreting a submission does not hold a runtime worker while Neo4j
+//! participant interpreting a submission does not hold a runtime worker while the store
 //! answers a `fetch`. This pins it on a current-thread runtime, where the interpreter
 //! and a second task share one thread. The reader parks the guest's fetch until the
 //! second task releases it, and the second task can run only if the fetch gave the

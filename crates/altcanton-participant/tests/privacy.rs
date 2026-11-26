@@ -9,7 +9,7 @@
 //! forbids the other thing: a whole top no informee of which this participant
 //! hosts.
 //!
-//! No Neo4j and no tonic. The sequencer's own handle is the seam — its
+//! No store and no tonic. The sequencer's own handle is the seam — its
 //! `subscribe` hands back the delivery channel, and reading two of them is what
 //! shows the two participants receiving different bytes.
 //!

@@ -1,20 +1,21 @@
-//! Demo: commit a few transactions to a persistent Neo4j so you can browse the
-//! event graph in the Neo4j Browser.
+//! Demo: commit a few transactions to a SurrealDB server so you can browse the
+//! event graph in Surrealist.
 //!
-//! 1. Start a Neo4j (matching the default credentials below):
-//!      docker run --rm -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
+//! 1. Start the server and its databases: `cargo xtask surreal`
 //! 2. Run this demo:
-//!      cargo run -p altcanton-ledger --example demo
-//! 3. Open http://localhost:7474 (user `neo4j`, password `password`) and run the
-//!    Cypher queries printed at the end.
+//!    cargo run -p altcanton-ledger --example demo
+//! 3. Connect Surrealist to ws://localhost:8000 (namespace `altcanton`, database
+//!    `ledger`, user `ledger`, password `password`) and run the SurrealQL queries
+//!    printed at the end.
 //!
-//! Override the connection with env vars: NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD.
+//! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE,
+//! SURREAL_DATABASE, SURREAL_USERNAME, SURREAL_PASSWORD.
 //! The ledger is append-only, so re-running mints fresh contracts each time.
 
 use altcanton_ledger::validate_and_commit;
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use altcanton_model::fm;
 use std::env;
 
@@ -24,12 +25,16 @@ fn party(s: &str) -> PartyId {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let uri = env::var("NEO4J_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7687".into());
-    let user = env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".into());
-    let pass = env::var("NEO4J_PASSWORD").unwrap_or_else(|_| "password".into());
+    let cfg = altcanton_store::StoreConfig {
+        url: env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into()),
+        namespace: env::var("SURREAL_NAMESPACE").unwrap_or_else(|_| "altcanton".into()),
+        database: env::var("SURREAL_DATABASE").unwrap_or_else(|_| "ledger".into()),
+        username: env::var("SURREAL_USERNAME").unwrap_or_else(|_| "ledger".into()),
+        password: env::var("SURREAL_PASSWORD").unwrap_or_else(|_| "password".into()),
+    };
 
-    println!("Connecting to {uri} (user {user}) ...");
-    let store = Neo4jStore::connect(&uri, &user, &pass).await?;
+    println!("Connecting to {} ({}/{}, user {}) ...", cfg.url, cfg.namespace, cfg.database, cfg.username);
+    let store = SurrealStore::connect(&cfg).await?;
     store.bootstrap().await?;
 
     // tx1 — Alice creates an Iou (signatory alice, observer bob).
@@ -113,9 +118,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("tx4 @ offset {}: archived Iou {}", c4.offset.0, iou.0);
 
     println!();
-    println!("Done. Open http://localhost:7474 and try:");
-    println!("  MATCH p=()-[:ACTION|CONSEQUENCE|TARGET|CONSUMES|REQUESTED|SIGNATORY|OBSERVER|ACTED|CHOICE_OBSERVER]->() RETURN p   // the event graph");
-    println!("  MATCH (c:Created) WHERE NOT (c)<-[:CONSUMES]-() RETURN c   // active contracts (the Receipt; the Iou is now archived)");
+    println!("Done. In Surrealist, try:");
+    println!("  SELECT id, ->action->? AS actions FROM transaction   -- each transaction's root actions");
+    println!("  SELECT * FROM created WHERE array::len(<-consumes) = 0   -- active contracts (the Receipt; the Iou is now archived)");
 
     Ok(())
 }

@@ -40,7 +40,7 @@ pub enum StoreError {
 }
 
 /// The graph facts the rule engine needs about *committed* contracts.
-/// Implemented by the Neo4j adapter (Cypher) and by the in-memory fake.
+/// Implemented by the SurrealDB adapter and by the in-memory fake.
 pub trait LedgerStore {
     fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError>;
 }

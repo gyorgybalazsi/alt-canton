@@ -1,4 +1,4 @@
-//! §11's two phases, over `ApplyState`. No Neo4j and no tonic: the state
+//! §11's two phases, over `ApplyState`. No store and no tonic: the state
 //! machine reads a `&dyn LedgerStore`, and `altcanton-testkit`'s `FakeStore`
 //! is one. The production path passes a `SnapshotStore` instead, which
 //! `tests/apply_loop.rs` exercises against a real container.

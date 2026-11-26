@@ -4,16 +4,21 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# `testing::TestServer`: a throwaway `surreal start ... memory` server per test, the way
+# canton-event-graph-syncer's integration tests run. Every crate whose tests open a store
+# turns this on as a dev-dependency feature.
+testing = []
+
 [dependencies]
-# BoltDateTime's fields are pub(crate) and its only public constructor is
-# From<DateTime<FixedOffset>>, so a Timestamp leaf cannot be written without chrono.
+# A Timestamp leaf is stored as a SurrealDB datetime, which is built from a chrono value.
 chrono = { workspace = true }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-validation = { path = "../altcanton-validation" }
-neo4rs = { workspace = true }
-serde_json = { workspace = true }
+surrealdb = { workspace = true }
+# A store call that gets no answer is bounded, so it fails rather than hangs.
+tokio = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
+altcanton-store = { path = ".", features = ["testing"] }

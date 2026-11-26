@@ -7,7 +7,7 @@
 //! the same four rules.
 //!
 //! **One rule is about a value, not a name.** A `timestamp` leaf carries an i64, and
-//! the extremes have no Neo4j temporal representation. Left to the write path that is
+//! the extremes have no SurrealDB datetime. Left to the write path that is
 //! a store error, and a store error stops the node, so it is rejected here with the
 //! four name rules.
 //!
@@ -94,13 +94,13 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The one value rule: a timestamp a Neo4j temporal value cannot hold.
+/// The one value rule: a timestamp a SurrealDB datetime cannot hold.
 fn check_value(name: &str, s: &Scalar) -> Result<(), String> {
     match s {
         Scalar::Timestamp(t) if !altcanton_store::commit::timestamp_is_storable(*t) => {
             Err(format!(
                 "payload leaf `{name}` holds timestamp {t}, which is outside the range \
-                 a Neo4j temporal value can hold"
+                 a SurrealDB datetime can hold"
             ))
         }
         _ => Ok(()),
@@ -150,8 +150,8 @@ pub fn payload_from_wit(
 
 /// A host payload crossing out to a guest.
 ///
-/// Fallible, because a nested list has no representation on the wire and Neo4j cannot
-/// store one either. An infallible signature would force a silent substitution, which
+/// Fallible, because a nested list has no representation on the wire and the store refuses
+/// one too. An infallible signature would force a silent substitution, which
 /// hides a host bug instead of reporting it.
 pub fn payload_to_wit(
     code: &CodeRef, choice: Option<&str>, fm: &FieldMap,

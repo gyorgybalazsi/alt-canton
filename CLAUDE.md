@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Goal
 
-`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **Neo4j** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost, no TLS/auth/service-discovery/production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
+`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost, no TLS/auth/service-discovery/production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
 
-The graph database choice is central: Canton's data (contracts, their creation/archival, exercise trees, and the causal ordering between them) is naturally a directed graph, and Neo4j is intended to make that structure explicit rather than encoding it in relational tables.
+The graph database choice is central: Canton's data (contracts, their creation/archival, exercise trees, and the causal ordering between them) is naturally a directed graph, and SurrealDB's graph edges make that structure explicit rather than encoding it in relational tables. The store was Neo4j until the migration to SurrealDB, which followed `canton-event-graph-syncer`'s.
 
 ## Key Decisions
 
 - **Multi-crate Cargo workspace** — thirteen focused crates under `crates/` rather than one, plus the eight guest crates as members. See Architecture Notes for what each owns.
-- **`neo4rs` with a typed query layer** — Neo4j access goes through the `neo4rs` async driver, wrapped in a typed query layer so callers work with domain types rather than raw Cypher strings and untyped rows. Cypher is confined to that layer.
+- **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
@@ -42,19 +42,20 @@ to the repository root.
   Agave 4.2.2; the first run installs Agave itself.
 - Layer 3 demo: `cargo xtask demo-layer3-up` for the gRPC ordering, or
   `cargo xtask demo-layer3-up solana` for the Solana one. Stop it with
-  `pkill -f demo_layer3 && cargo xtask neo4j-layer3-stop`, and add
+  `pkill -f demo_layer3 && cargo xtask surreal-stop`, and add
   `&& cargo xtask validator-stop` after a solana run.
 - Piece 2a demo: `cargo xtask demo-multidomain-up`, one participant against two gRPC synchronizers
   on alice's database, or `cargo xtask demo-multidomain-up solana` against two counters on one
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
   then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
-  neo4j-layer3-stop`, and add `&& cargo xtask validator-stop` after a solana run.
+  surreal-stop`, and add `&& cargo xtask validator-stop` after a solana run.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
-**Run the suite in seven groups, never one command.** Five need Docker, and running two
-Docker groups at once produces `WaitContainer(StartupTimeout)` failures that read like code
-faults. The sixth needs a Solana validator, and the seventh needs both:
+**Run the suite in seven groups, never one command.** Five start SurrealDB servers, and the
+grouping dates from Neo4j, when two Docker groups at once produced `WaitContainer(StartupTimeout)`
+failures. It is kept so a run's counts compare with earlier runs'. The sixth needs a Solana
+validator, and the seventh needs both:
 
 ```sh
 cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant
@@ -69,9 +70,9 @@ cargo test -p altcanton-participant --test chain_resume --test chain_multidomain
 **The sixth group runs two binaries, each with its own validator, one after the other.**
 `solana_orderer.rs` tests the submitter and `chain_reader.rs` the reader.
 
-**The seventh group needs a validator and Docker at once**, which is why no other group holds
-it. `chain_resume.rs` orders 1001 sequences and applies them through two Neo4j containers, one per
-participant. `chain_multidomain.rs` runs one participant against two counters on one validator,
+**The seventh group needs a validator and the `surreal` program at once**, which is why no other
+group holds it. `chain_resume.rs` orders 1001 sequences and applies them through two SurrealDB
+servers, one per participant. `chain_multidomain.rs` runs one participant against two counters on one validator,
 each counter an `altcanton_sync::testing::ChainDomain` (behind that crate's `testing` feature), and
 restarts it to resume both domains from their own cursors.
 
@@ -93,9 +94,15 @@ line also matches that pattern.
 **The workspace group runs the eight guest crates' tests too.** `cargo xtask test-contracts` runs them
 alone, and it is not a suite group.
 
-**`altcanton-participant` runs at one thread.** Its `tests/apply_loop.rs` starts a Neo4j
-container per test. Left in the workspace group they run in parallel,
-which is the startup-timeout failure above.
+**The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
+behind that crate's `testing` feature, starts `surreal start ... memory` on a free port per test and
+kills it on drop. It finds the program on PATH, or at `SURREAL_BIN`, and panics naming both when
+neither holds it. The binary is in the `surrealdb/surrealdb:v4` image at `/surreal`, for a machine
+that cannot download it. `pause()` stops the server with SIGSTOP, so a query hangs rather than
+being refused, and resumes it on drop.
+
+**`altcanton-participant` runs at one thread.** Several tests in its `tests/apply_loop.rs` time
+their waits against a paused store, and parallel tests skew those times.
 
 **Sum the counts with a whole-line pattern.** `rg -o '^test result: ok\. [0-9]+ passed'`.
 An `awk` field split undercounts, because a crate runs several targets, and a quietly low
@@ -114,12 +121,15 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Every `§N` in this repo names the 3d design spec**,
   `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
-- **No CI exists**, and **Copilot review is unavailable** on this repo. Every quality claim rests
-  on a local run whose output you paste.
+- **CI runs five of the seven groups.** `.github/workflows/ci.yml` builds the workspace, runs
+  clippy as a report rather than a gate, and runs the five local groups against a `surreal` binary
+  it downloads, on every pull request and every push to `main`. The two Solana groups stay
+  manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
+  rests on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
   rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
   hook in `~/.config/git/hooks-personal/`. It refuses a direct push to `main`, and
-  `ALLOW_MAIN_PUSH=1` overrides it. No approvals, CI or signed commits exist.
+  `ALLOW_MAIN_PUSH=1` overrides it. No approvals or signed commits exist, and CI cannot be made a required check.
 - **A public interface is not gated here.** The global rule to ask before changing one does not
   apply, because nothing outside this repo consumes the code. Change the signature and fix every
   in-repo caller. Ask the pilot about scope, such as whether a sub-project is in or out. Revisit
@@ -166,8 +176,19 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   A changed message, or a case with a second error, means a case no longer isolates its guard.
 - **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
   `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
-- **The two `scalar_to_bolt` copies are duplicated**, and they differ in style. A new scalar arm
-  goes into both. Spec §19.1 decision 1 covers the dedup.
+- **One `scalar_to_value` serves both writers.** `altcanton-store::script` holds it, and
+  `altcanton-view` calls it, so a new scalar arm goes in one place. Spec §19.1 decision 1 asked for
+  that dedup, and the SurrealDB port made it.
+- **A write is one SurrealQL script, run as `BEGIN … COMMIT`.** The server discards the whole
+  script on the first failing statement, a `THROW` included, so no rollback-on-error path exists to
+  forget. `Script` binds every value as a parameter and names records by natural key:
+  `created:⟨contract id⟩`, `transaction:[domain, offset]`, `exercised:[domain, offset, idx]`.
+  Every edge's id is `[in, out]`, under a unique `in, out` index, and `consumes` is unique on `out`
+  alone, so a second archival of one contract fails at the store. Write `consumes` with
+  `relate_once`, never with `IGNORE`, which would swallow that failure.
+- **Every store call is bounded by `CALL_TIMEOUT`, 30 s.** A killed server refuses the connection
+  and the call fails at once, but a frozen one leaves it waiting forever without the bound.
+  `with_timeout` shortens it for a test, and `a_call_to_a_frozen_store_fails_at_its_bound` pins it.
 - **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
   the default is `info`, so an unconfigured run reports what each node did as well as what went
   wrong. A node that says nothing did nothing. Each binary builds its own subscriber inline in
@@ -183,11 +204,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **All three identity spans — `sequencer`, `participant`, `submit` — are `error_span!`,
   deliberately. Do not lower them.** A span's level says when it should be *recorded*, and a
   node's identity is significant whenever anything is, so no *level* filter drops one.
-- **The default cuts `neo4rs` to WARN, and must not cut it further.** That target talks at INFO
-  about its connection pool, and none of that is about the ledger. Cutting to WARN drops those
-  lines and keeps every warning it raises. Two of them matter: a store URI's embedded credentials
-  being ignored, and its path being ignored. `neo4rs=error` loses both. The directive applies only
-  when `RUST_LOG` is unset, so the variable stays authoritative.
+- **The default cuts `surrealdb` to WARN, and must not cut it further.** A driver's INFO lines are
+  about its connection, not the ledger, and cutting to WARN keeps every warning the client raises.
+  The directive applies only when `RUST_LOG` is unset, so the variable stays authoritative.
 - **Two lines can reach stderr without being JSON.** A config error, or a synchronizer whose
   mediator stopped, leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
   itself. An unparseable `RUST_LOG` makes
@@ -317,7 +336,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
-| `altcanton-store` | Neo4j connection, graph schema, commit and snapshot reads. |
+| `altcanton-store` | SurrealDB connection (`StoreConfig`, `SurrealStore`), schema, the `Script` query layer, commit and snapshot reads, and `testing::TestServer` behind the `testing` feature. |
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline, and piece 3's topology store: a `TopologyTransaction` node per accepted transaction, written with the watermark, and `rebuild_topology`. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
@@ -342,7 +361,7 @@ import, so the payload is the only source; and an export receives a payload the 
 the code ref it is passing, so comparing them compares a value with itself.
 
 **Storage topology.** No single authoritative graph
-exists. Each participant process owns its own Neo4j database. It stores only the
+exists. Each participant process owns its own SurrealDB database. It stores only the
 sub-DAG its hosted parties witness, which is its parties' projection of the
 ledger. The global ledger is the union of those projections, and no process holds
 it. Layers 1 and 2 assumed one shared graph, so read their docs with that in
@@ -354,15 +373,19 @@ ordered it, and a stream delivering another domain's stamp stops the node. A req
 domain its inputs sit on.
 
 **A participant's store is per domain inside.** Each ordering authority numbers
-from 0, so the watermark is `Counter {name:'applied_seq', domain:$d}`, the offset
-constraint is `(t.domain, t.offset)`, and `Transaction` and `Created` nodes carry
+from 0, so the watermark is `counter:['applied_seq', domain]`, a transaction's
+record id is `[domain, offset]`, and `transaction` and `created` records carry
 `domain`. Layer 1 writes the domain `local`. Offsets compare only within one
-domain. A store without per-domain watermarks is refused at bootstrap, never
-migrated. `domain` is a reserved payload name.
+domain. `domain` is a reserved payload name.
+
+**A participant's configuration names its database.** `--store-uri` is a `ws://` URL,
+`--store-ns` defaults to `altcanton`, `--store-db` and `--store-user` to the node's id, and
+`--store-pass` is required. The store signs in as a database user, which `cargo xtask surreal`
+defines for the demos.
 
 `altcanton-view` owns a participant's store and the project → validate → apply
-pipeline. It reuses `altcanton-store` for the Neo4j connection, the graph schema,
-and snapshot reads, so both layers write the same node and edge shapes.
+pipeline. It reuses `altcanton-store` for the connection, the schema, the `Script` layer
+and snapshot reads, so both layers write the same record and edge shapes.
 
 ## Reference
 

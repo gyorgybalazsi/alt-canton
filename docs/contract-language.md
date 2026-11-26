@@ -16,7 +16,7 @@ syntax — the traits *are* the language, deliberately shaped like **Daml's mode
 templates and choices, and never touch the WASM/WIT plumbing underneath.
 
 A contract author's code depends only on `altcanton-contract` (no serde, no JSON, no WASM). It is
-therefore **unit-testable natively** against a mock ledger — no Wasmtime, no Neo4j (see
+therefore **unit-testable natively** against a mock ledger — no Wasmtime, no database (see
 [Testing](#testing)).
 
 ## The three concepts
@@ -609,7 +609,7 @@ not as current status.
 **JSON has left the payload path.** `altcanton-model::transaction` declares `Create.arguments` and
 `Exercise.argument` as `FieldMap`, the same sorted field map that `canonical_bytes` hashes. The guest
 builds leaves through `#[derive(Payload)]`, the host validates them at `crates/altcanton-execution/src/wire.rs`,
-protobuf carries them entry by entry, and the store writes them as native Neo4j properties. No
+protobuf carries them entry by entry, and the store writes them as one SurrealDB object of native values. No
 conversion to or from JSON happens anywhere on that path.
 
 **What that removed.** `fieldmap::lower` and `fieldmap::to_json` are gone, with 126 of `fieldmap.rs`'s
@@ -640,12 +640,12 @@ it answers, and `run_choice::<C>` uses both.
 
 ```sh
 cargo xtask build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
-cargo xtask demo-layer2-up    # start Neo4j, build guests, run the Layer 2 demo end-to-end
+cargo xtask demo-layer2-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
 ```
 
 The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with the interpreter, runs
-create/exercise commands, and commits to Neo4j. See `docs/demo-cypher.md` for queries to explore the
-resulting graph.
+create/exercise commands, and commits to SurrealDB. See `docs/demo-surrealql.md` for queries to explore
+the resulting graph.
 
 ## Testing
 
@@ -698,8 +698,8 @@ either a compile error or a host rejection.
   payload struct does not compile. Payloads are flat.
 - **No maps.** `HashMap<String, _>` is not a payload type, so the "field names are statically known
   from the type" assumption now holds by construction rather than by convention.
-- **No `Vec<Vec<T>>` and no `Vec<Option<T>>`.** A list element must be a scalar: a Neo4j list cannot
-  hold null, and WIT forbids a recursive variant.
+- **No `Vec<Vec<T>>` and no `Vec<Option<T>>`.** A list element must be a scalar: the store refuses a
+  nested list, and WIT forbids a recursive variant.
 - **No `Option<Option<T>>`.** `Some(None)` and `None` would be indistinguishable on the wire.
 - **No tuple structs and no generic structs.** A leaf needs a name, and a wire identity cannot be
   parameterised.
@@ -748,7 +748,7 @@ pinned by the exact message an author sees.
 a **present** leaf holding an empty list. The two are distinguishable, which the JSON encoding could
 not manage — the 2026-07-12 design carried it as Open Point #4.
 
-Payloads are stored as **native Neo4j properties** (not a JSON blob) — see `docs/demo-cypher.md` for the
+Payloads are stored as **one object of native SurrealDB values** (not a JSON blob) — see `docs/demo-surrealql.md` for the
 graph schema and query examples.
 
 ## Contract identity

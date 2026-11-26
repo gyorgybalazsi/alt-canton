@@ -1,7 +1,7 @@
 use crate::interp::{Command, ExErr, Interpreter};
 use altcanton_ledger::{validate_and_commit, LedgerError};
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_store::{Committed, Neo4jStore};
+use altcanton_store::{Committed, SurrealStore};
 use altcanton_validation::view::{CoreKind, ReassemblyError, View};
 
 #[derive(Debug)]
@@ -69,9 +69,9 @@ pub async fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result
 /// was built without a reader (the default `EmptyReader`, see `Interpreter::new`), any
 /// transaction that exercises or fetches an already-committed contract fails re-interpretation
 /// with `ConformanceError::Interp` (unresolvable target) — not a real verdict. Callers
-/// committing to a `Neo4jStore` must construct the interpreter with a `Neo4jReader` over that
+/// committing to a `SurrealStore` must construct the interpreter with a `StoreReader` over that
 /// same store (`Interpreter::with_reader`).
-pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
+pub async fn conformance_and_commit(interp: &Interpreter, store: &SurrealStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
     check_conformance(interp, tx).await?;
     validate_and_commit(store, tx).await.map_err(|e| match e {
         LedgerError::Rejected(r) => ConformanceError::Rejected(r),

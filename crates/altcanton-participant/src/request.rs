@@ -13,7 +13,7 @@ use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
 use altcanton_proto::Envelope;
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use altcanton_validation::signature::{request_hash, sign, Signature};
 use altcanton_validation::topology::SigningKey;
 use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
@@ -60,7 +60,7 @@ impl std::error::Error for IndexError {}
 /// this function left out, and it can only do that because this function
 /// leaves one out rather than inserting an empty entry.
 pub async fn contract_index(
-    store: &Neo4jStore,
+    store: &SurrealStore,
     tx: &Transaction,
 ) -> Result<ContractIndex, IndexError> {
     let created: BTreeSet<String> = tx
@@ -110,7 +110,7 @@ pub async fn contract_index(
 /// `resolve_contract` returns carries no domain, and widening it would move
 /// every interpreter read for one caller.
 pub async fn input_domains(
-    store: &Neo4jStore,
+    store: &SurrealStore,
     tx: &Transaction,
 ) -> Result<BTreeMap<ContractId, Option<DomainId>>, IndexError> {
     let created: BTreeSet<&ContractId> = tx
@@ -155,7 +155,7 @@ pub async fn input_domains(
 /// before this request is ordered. A contract consumed twice is declared once,
 /// and check 4 rejects the transaction at every holder.
 pub async fn consumed_nullifiers(
-    store: &Neo4jStore,
+    store: &SurrealStore,
     tx: &Transaction,
     domain: &DomainId,
 ) -> Result<Vec<Hash>, IndexError> {
