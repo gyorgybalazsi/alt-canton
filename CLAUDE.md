@@ -129,7 +129,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
   rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
   hook in `~/.config/git/hooks-personal/`. It refuses a direct push to `main`, and
-  `ALLOW_MAIN_PUSH=1` overrides it. No approvals, CI or signed commits exist.
+  `ALLOW_MAIN_PUSH=1` overrides it. No approvals or signed commits exist, and CI cannot be made a required check.
 - **A public interface is not gated here.** The global rule to ask before changing one does not
   apply, because nothing outside this repo consumes the code. Change the signature and fix every
   in-repo caller. Ask the pilot about scope, such as whether a sub-project is in or out. Revisit
