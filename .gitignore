@@ -24,3 +24,6 @@ crates/altcanton-execution/src/bindings.rs
 
 # mdBook output (`cargo xtask docs`)
 /docs/book/book/
+
+# An Obsidian vault opened on docs/book/src
+.obsidian/

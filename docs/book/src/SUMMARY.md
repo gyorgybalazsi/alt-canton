@@ -5,7 +5,7 @@
 # Guide
 
 - [Getting started](guide/getting-started.md)
-- [Running the demos](solana/demos.md)
+- [Running the demos](guide/demos.md)
 - [Watching a running network](guide/observing.md)
 
 # Concepts
@@ -22,21 +22,15 @@
 
 # Features
 
-- [Several synchronizers (piece 2a)](pieces/several-synchronizers.md)
-- [Reassignment between domains (piece 2c)](pieces/reassignment.md)
-- [The topology ledger (piece 3)](pieces/topology.md)
-- [Order-time conflicts (piece 4)](pieces/order-time-conflicts.md)
-- [Party keys and signing (piece 5)](pieces/party-keys.md)
-- [Ordering on Solana](solana/ordering.md)
-
-# Tools
-
-- [Ledger explorer](tools/explorer.md)
+- [Several synchronizers](pieces/several-synchronizers.md)
+- [Reassignment between domains](pieces/reassignment.md)
+- [The topology ledger](pieces/topology.md)
+- [Order-time conflicts](pieces/order-time-conflicts.md)
+- [Party keys and signing](pieces/party-keys.md)
+- [Ordering on Solana](pieces/solana-ordering.md)
 
 # Reference
 
 - [Contract language](reference/contract-language.md)
-- [Design documents](reference/design-documents.md)
 - [Glossary](reference/glossary.md)
 - [Code map](architecture/crates.md)
-- [Writing these docs](reference/writing-docs.md)

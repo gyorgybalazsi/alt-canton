@@ -53,6 +53,9 @@ to the repository root.
   `cargo xtask docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
   `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
   `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
+  Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
+  never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
+  mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 

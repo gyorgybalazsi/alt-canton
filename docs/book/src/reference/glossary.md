@@ -22,7 +22,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Hosting.** The topology fact that a participant hosts a party: it validates and stores what that party sees, and confirms on its behalf.
 
-**Informee.** A party entitled to learn about an action. The rules per action kind are in [The Canton ledger model](../concepts/ledger-model.md#informees-witnesses-and-projections).
+**Informee.** A party entitled to learn about an action. The rules per action kind are in [The Canton ledger model](../concepts/ledger-model.md#informees-witnesses-and-divulgence).
 
 **Mediator.** The part of a synchronizer that collects confirmations for a request, decides the verdict, and sends each participant the verdict for the views it took part in.
 
@@ -36,7 +36,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Orderer.** The interface that assigns sequence numbers to batches of envelopes. The in-process sequencer and the Solana submitter both implement it.
 
-**Participant.** A node that hosts parties, runs their contracts, validates what they see, and keeps their projection of the ledger in its own Neo4j database.
+**Participant.** A node that hosts parties, runs their contracts, validates what they see, and keeps their projection of the ledger in its own SurrealDB database.
 
 **Party.** A ledger identity that signs, observes and controls contracts. A participant hosts it.
 

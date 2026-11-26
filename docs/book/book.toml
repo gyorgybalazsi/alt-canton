@@ -1,6 +1,6 @@
 [book]
 title = "alt-canton"
-description = "An alternative implementation of the Canton ledger model, in Rust, with Neo4j as the store and WASM contracts"
+description = "An alternative implementation of the Canton ledger model, in Rust, with SurrealDB as a graph store and contracts compiled to WebAssembly"
 authors = ["György Balázsi"]
 language = "en"
 src = "src"

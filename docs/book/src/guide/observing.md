@@ -1,110 +1,87 @@
 # Watching a running network
 
-A running alt-canton network tells you what it is doing in two places: every node writes a stream
-of JSON events to stderr as it works, and every participant keeps its view of the ledger in its own
-Neo4j database. This page shows how to read both, so you can follow a transaction from submission
-to commit and then see what each participant ended up holding.
+A running network reports what it does in two places. Every node writes JSON events to stderr, and every participant keeps its view of the ledger in a database of its own. This page shows how to read both, and how to see a participant's graph drawn.
 
 ## The event stream
 
-The synchronizer and every participant write one JSON object per line to **stderr**. With no
-configuration they log at `info`, so a run reports what each node did as well as what went wrong.
-**A node that says nothing did nothing.**
-
-A participant reports each message it receives from its synchronizer, each verdict, and each
-transaction it applies. The lines look like this (fields trimmed, values illustrative):
+The synchronizer and every participant write one JSON object per line to **stderr**, at `info` by default, so a run reports what each node did as well as what went wrong. **A node that says nothing did nothing.**
 
 ```text
-{"level":"INFO","fields":{"message":"delivered","node":"alice-node","seq":12,"sender":"alice-node","envelopes":2,"bytes":1840}, ...}
+{"level":"INFO","fields":{"message":"delivered","node":"alice-node","seq":12,"envelopes":2, ...}, ...}
 {"level":"INFO","fields":{"message":"verdict","node":"alice-node","seq":13,"root_hash":"9f3c…","approve":true}, ...}
 {"level":"INFO","fields":{"message":"applied","node":"alice-node","seq":13,"root_hash":"9f3c…","discarded":0}, ...}
 ```
 
 | Event | Who | Meaning |
 |---|---|---|
-| `subscribed` | synchronizer | A participant opened its stream |
 | `delivered` | participant | A sequenced message arrived |
 | `verdict` | mediator, participant | A transaction was approved or rejected |
-| `applied` | participant | The transaction's views were committed to the store |
-| `refused a request`, `discarded a view` | participant | A check failed; the event says which |
+| `applied` | participant | Its views were committed to the store |
+| `refused a request`, `discarded a view` | participant | A check failed; the event names it |
 | `folded a topology transaction` | synchronizer, participant | A member, hosting or party key changed |
 
-## Telling nodes apart
-
-Every event that has a node in scope carries a **`node` field** of its own, at every level: the
-participant's id (such as `alice-node`), or `synchronizer`. Filter on that field, not on span
-context, because a narrow `RUST_LOG` can leave the surrounding span unrecorded.
-
-A submission is wrapped in a `submit` span carrying `node`, `act_as` and, once the synchronizer
-answers, `seq`. That `seq` is how you pair a submission with its `verdict` and `applied` lines
-when several run at once.
+Every event carries a **`node` field**, so filter on it rather than on span context. A submission's `submit` span carries `node`, `act_as` and `seq`, which pairs it with its `verdict` and `applied` lines.
 
 ```sh
-# Follow one participant, with jq
 <run the node> 2>&1 >/dev/null | jq -c 'select(.fields.node == "alice-node")'
 ```
 
-## Choosing what to see
+`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. A configuration error ends a process with a plain `Error: ...` line, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
 
-`RUST_LOG` sets the level, with the usual `tracing` syntax:
+The demos narrate on **stdout** and log to **stderr**, so `2>/dev/null` reads the story alone and `1>/dev/null` the events alone.
 
-```sh
-RUST_LOG=debug ...                     # everything at debug
-RUST_LOG=warn ...                      # problems only
-RUST_LOG=info,altcanton_view=debug ... # one component in more detail
-```
+## A participant's ledger
 
-When `RUST_LOG` is unset, the default also quiets the Neo4j driver's connection-pool chatter to
-`warn`. Keep at least `neo4rs=warn` if you set it yourself: two of its warnings say that a store
-URI's embedded credentials or path are being ignored.
+There is no global ledger database. Each participant stores only what its own parties witnessed, so two participants hold different graphs. The demos put every database on one server, `ws://localhost:8000`, namespace `altcanton`:
 
-Two kinds of line on stderr are not JSON. A configuration error, or a synchronizer whose mediator
-stopped, ends the process with a plain `Error: ...` line. A misspelled `RUST_LOG` prints
-`ignoring ...` and runs at the default.
-
-## Demos: story and events
-
-The demos narrate on **stdout** and send the events to **stderr**, so in a terminal the two
-interleave. Split them when you want one or the other:
-
-```sh
-cargo xtask demo-layer3-up 2>/dev/null   # the story alone
-cargo xtask demo-layer3-up 1>/dev/null   # the events alone
-```
-
-## Looking at a participant's ledger
-
-There is no global ledger database. Each participant stores only what its own parties witnessed,
-so two participants in one network hold different graphs. In the Layer 3 demo, open each in its
-Neo4j browser (login `neo4j` / `password`):
-
-| Participant | Browser | Connect URL |
+| Database | Written by | Sign in as |
 |---|---|---|
-| alice | http://localhost:7574 | `neo4j://localhost:7787` |
-| bob | http://localhost:7575 | `neo4j://localhost:7788` |
+| `ledger` | the Layer 1 and Layer 2 demos | `ledger` / `password` |
+| `alice` | alice's participant | `alice` / `password` |
+| `bob` | bob's participant (Layer 3 demo) | `bob` / `password` |
 
-Each browser loads the demo's stylesheet and plays a guide with ready-made queries as it connects.
-To explore on your own, a few starting points:
+Open a SurrealQL shell on one with:
 
-```text
-MATCH p=(t:Transaction)-[:ACTION|CONSEQUENCE*]->() RETURN p   // transaction trees
-MATCH (c:Created) WHERE NOT (c)<-[:CONSUMES]-() RETURN c      // active contracts
-MATCH (t:TopologyTransaction) RETURN t ORDER BY t.offset      // topology history
-MATCH (c:Counter {name:'applied_seq'}) RETURN c.domain, c     // how far each domain is applied
+```sh
+docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 \
+  -u root -p root --ns altcanton --db alice --multi --pretty
 ```
 
-The nodes are `Transaction`, `Created`, `Exercised`, `Fetched`, `Reassignment`,
-`TopologyTransaction` and `Party`. Edges such as `ACTION`, `CONSEQUENCE`, `TARGET`, `CONSUMES`,
-`SIGNATORY` and `OBSERVER` connect them, and every node carries the `domain` that ordered it.
-Offsets compare only within one domain.
+`--multi` lets a query span lines; without it the shell runs each line as it arrives. Some starting points:
 
-For a point-and-click view of the same data, with filters and the ability to exercise choices,
-see the [ledger explorer](../tools/explorer.md).
+```sql
+SELECT contract_id, template_name, array::len(<-consumes) = 0 AS active FROM created ORDER BY offset;
+SELECT offset AS seq, record::tb(id) AS kind FROM exercised, fetched WHERE array::len(->target) = 0;
+SELECT * FROM topology_transaction ORDER BY offset, position;
+SELECT domain, value - 1 AS applied_through FROM counter WHERE name = 'applied_seq';
+```
+
+The second query lists divulged events: actions this participant witnessed on contracts it does not hold. [The ledger as a graph](../concepts/graph-store.md) describes every record and edge, and [`docs/demo-surrealql.md`](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/demo-surrealql.md) has the full set of guide queries.
+
+## Seeing the graph
+
+[SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its **Canton view** reads the records and edges alt-canton writes. It draws one column per transaction with the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and parties in a column of their own. It can filter by party, template, offset range and text, and follow new transactions as they arrive.
+
+Point it at a participant's database while a demo runs. In the explorer's `config.toml`:
+
+```toml
+[database]
+server = "ws://127.0.0.1:8000"
+user_level = "database"
+username = "alice"
+password = "password"
+namespace = "altcanton"
+database = "alice"
+
+[graph]
+visualization = "canton"
+```
+
+Run a second copy on `bob` beside it to see two projections of one ledger: bob's graph has no `Private` contract, and his `Reveal` exercise points at nothing.
+
+[Surrealist](https://surrealdb.com/surrealist), SurrealDB's own browser, connects the same way and gives tables and a query editor.
 
 ## Further reading
 
-- [crates/altcanton-participant/src/main.rs](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/main.rs)
-- [crates/altcanton-sync/src/main.rs](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-sync/src/main.rs)
-- [crates/altcanton-participant/src/run.rs](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/run.rs)
-- [crates/altcanton-participant/examples/demo_layer3.rs](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_layer3.rs)
-- [CLAUDE.md](https://github.com/gyorgybalazsi/alt-canton/blob/main/CLAUDE.md), the logging notes under "Working in this repo"
+- [`crates/altcanton-participant/src/main.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/main.rs) and [`crates/altcanton-sync/src/main.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-sync/src/main.rs), each building its own log subscriber
+- [SurrealDB Explorer's Canton schema](https://github.com/gyorgybalazsi/surrealdb-explorer/blob/main/src/canton.rs)

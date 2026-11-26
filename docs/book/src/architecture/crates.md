@@ -12,7 +12,7 @@ this page only says where to look.
 | Layer 1 rules (consistency, authorization, projection); the view tree, its hashes, the spine and §9's checks; the mediator's informee tree; reason codes; signatures | `altcanton-validation` |
 | The contract author's API (`Template`, `Choice`, `guest!`) compiled into every WASM guest, and its macros | `altcanton-contract`, `altcanton-contract-macros` |
 | The WASM host and interpreter, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |
-| The Neo4j connection, graph schema, commit and snapshot reads | `altcanton-store` |
+| The SurrealDB connection, schema, the `Script` query layer, commit and snapshot reads | `altcanton-store` |
 | Layer 1's single-graph `validate_and_commit` | `altcanton-ledger` |
 | A participant's store and its project, validate and apply pipeline; the stored topology | `altcanton-view` |
 | The protobuf wire and its untrusted decode path | `altcanton-proto` |

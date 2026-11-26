@@ -1,201 +1,120 @@
 # The ledger as a graph
 
-This page describes how alt-canton stores the ledger in Neo4j: the node labels, relationship types and properties that the store writes, how each participant keeps only its own projection in a database of its own, and how per-domain watermarks and offsets work. It closes with Cypher queries you can paste into the Neo4j browser.
+This page describes how alt-canton stores the ledger in SurrealDB: the records and edges it writes, how each participant keeps only its own projection in a database of its own, and how domains, offsets and watermarks work.
 
 ## Why a graph
 
-A Canton ledger is a graph already. Contracts are created by one transaction and used or archived by later ones, each transaction is a tree of actions, and the happens-before order between transactions is induced by those links. alt-canton writes that structure directly as nodes and relationships rather than encoding it into tables.
+A Canton ledger is a graph already. Each transaction is a tree of actions, a contract is created by one action and archived by at most one other, and the order between transactions follows from those links. A relational schema has to flatten that into tables and rebuild it with joins. alt-canton stores it as it is drawn, so the questions you ask of a ledger become short graph queries: which contracts are active, what a transaction did level by level, which party saw which event.
 
-Two structures live in the same graph (Layer 1 spec, section 4):
+Two structures share the graph. The **tree inside a transaction** is carried by `action` and `consequence` edges. The **causal order between transactions** follows from `target` and `consumes` edges, which point from an action to a contract an earlier transaction created. No happens-before edge is stored; causality is reachability.
 
-- the **within-transaction tree**, carried by `ACTION` and `CONSEQUENCE` edges;
-- the **cross-transaction causal DAG**, induced by `TARGET` and `CONSUMES` edges that point from an action to a contract some earlier transaction created.
+## Records
 
-No happens-before edge is stored. Causality is computed by reachability: an exercise points at a `Created` node, which hangs under the transaction that created it. `docs/theory/ledger-model-foundations.md` (section 0) explains why this normalized event graph presents the same order as the causality graph in Digital Asset's ledger-model theory.
+Every record's id is its **natural key**, so a lookup by key reads one record and a second write of the same key fails.
 
-## Nodes
-
-The single-graph store of Layers 1 and 2 and the per-participant stores of Layer 3 write the same event shapes.
-
-| Label | Key properties | Meaning |
+| Table | Record id | Fields |
 |---|---|---|
-| `Created` | `contract_id`, `template_module`, `template_name`, `domain`, `offset`, then one property per payload leaf | A contract. The node **is** the contract; it never changes after the write, apart from the reassignment fields below. |
-| `Exercised` | `choice_name`, `offset`, then `arg.<field>` per choice-argument leaf | An exercise action. |
-| `Fetched` | `offset` | A fetch action. |
-| `Transaction` | `domain`, `offset`, and either `seed` or `root_hash` plus signature evidence | One transaction, or one participant's slice of it. |
-| `Party` | `party_id` | A party, shared by every edge that names it. |
-| `Counter` | `name`, `value`, and for a participant `domain`, `last_signature` | Bookkeeping, not ledger data. |
-| `Reassignment` | `domain`, `offset`, `kind` (`unassign` or `assign`), `source`, `target`, `counter`, ... | A contract moving between domains (piece 2c). |
-| `TopologyTransaction` | `domain`, `offset`, `position`, `op`, `mapping`, ... | An accepted topology transaction (piece 3). |
+| `created` | the contract id | `contract_id`, `template_module`, `template_name`, `domain`, `offset`, and the payload as one object, `arguments` |
+| `exercised` | `[domain, offset, index]` | `choice_name`, `domain`, `offset`, and the choice argument as one object, `argument` |
+| `fetched` | `[domain, offset, index]` | `domain`, `offset` |
+| `transaction` | `[domain, offset]` | `domain`, `offset`, and either `seed` or, at a participant, `root_hash` with its signatures |
+| `party` | the party id | `party_id` |
+| `reassignment` | `[domain, offset]` | `kind` (unassign or assign), `source`, `target`, `counter`, ... |
+| `topology_transaction` | `[domain, offset, position]` | `op`, `mapping`, its signatures, ... |
+| `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data |
 
-A few property details are worth knowing before you query:
+- **`contract_id` is 64 hex characters**, content-addressed. Query by template, not by id: `WHERE template_module = 'counter' AND template_name = 'Counter'`.
+- **A payload leaf is a typed field** of `arguments`: a bool, an int, a string, a **datetime** for a `Timestamp`, or an array. An `Option` that is `None` writes no field; an empty `Vec` writes an empty array.
+- **There is no `consuming` field.** An exercise is consuming exactly when it has a `consumes` edge.
 
-- **`contract_id` is a 64-character lowercase hex SHA-256**, content-addressed (see [The Canton ledger model](ledger-model.md)). Query contracts by template rather than by id: `MATCH (c:Created {template_module:'counter', template_name:'Counter'})`.
-- **Payloads are native properties.** A leaf `amount: 100` becomes the integer property `amount`. A `Timestamp` becomes a Neo4j `datetime`, so compare it with `datetime(...)`. An `Option` that is `None` writes no property; an empty `Vec` writes an empty list.
-- **An exercise's argument keys carry an `arg.` prefix**, so they need backticks in Cypher: ``WHERE x.`arg.to` = 'bob'``.
-- **There is no `consuming` property.** An exercise is consuming exactly when it has a `CONSUMES` edge. Edges, not properties, carry links (Layer 1 spec, section 5).
-- **Reserved names.** Because payload fields share the node with structural properties, a payload field may never use one of these names: `contract_id`, `template_module`, `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`, `reassignment_counter` and `reassigned_to`. A contract using one is rejected before anything is written. The `tmp_*` and `_lock` properties exist only while a write runs and are removed before it commits, so you never see them.
+## Edges
 
-## Relationships
+Each edge is a record from `in` to `out`, with id `[in, out]` and a unique index on the pair.
 
-| Type | From, to | Meaning |
+| Edge | From, to | Meaning |
 |---|---|---|
-| `ACTION {index}` | `Transaction` to event | A root action of the transaction (or of a participant's pruned slice). |
-| `CONSEQUENCE {index}` | `Exercised` to event | A child action produced by an exercise. `index` is the child's position. |
-| `TARGET` | `Exercised` or `Fetched` to `Created` | The contract acted on. |
-| `CONSUMES` | `Exercised` to `Created` | Archival by a consuming exercise. |
-| `REQUESTED` | `Party` to `Transaction` or `Reassignment` | A submitter. |
-| `SIGNATORY`, `OBSERVER` | `Created` to `Party` | The contract's stakeholders. |
-| `ACTED` | `Exercised` or `Fetched` to `Party` | The actors. |
-| `CHOICE_OBSERVER` | `Exercised` to `Party` | A choice observer. |
-| `UNASSIGNS`, `ASSIGNS` | `Reassignment` to `Created` | The contract a reassignment moves. |
-| `HOSTS`, `KEYS` | `TopologyTransaction` to `Party` | A hosting or party-key mapping. |
-
-Party sets are stored as edges, not as string lists, so "every contract where P is a stakeholder" is a traversal.
+| `action {index}` | `transaction` to an event | A root action |
+| `consequence {index}` | `exercised` to an event | A child action, at position `index` |
+| `target` | `exercised` or `fetched` to `created` | The contract acted on |
+| `consumes` | `exercised` to `created` | Archival |
+| `requested` | `party` to `transaction` or `reassignment` | A submitter |
+| `signatory`, `observer` | `created` to `party` | The stakeholders |
+| `acted`, `choice_observer` | `exercised` or `fetched` to `party` | The actors, and the choice observers |
+| `unassigns`, `assigns` | `reassignment` to `created` | The contract a reassignment moves |
+| `hosts`, `keys` | `topology_transaction` to `party` | A hosting or a party key |
 
 ```text
-(:Party {alice})-[:REQUESTED]->(:Transaction)
-                                    |
-                                 [:ACTION {index:0}]
-                                    v
-     (:Party {alice})<-[:ACTED]-(:Exercised {choice_name:'Increment'})
-                                    |        |
-                     [:TARGET] and [:CONSUMES]   [:CONSEQUENCE {index:0}]
-                                    v        v
-          (:Created {count:4})          (:Created {count:5})-[:SIGNATORY]->(:Party {alice})
+party:alice ─requested→ transaction:[local, 4]
+                           │ action {index: 0}
+                           ↓
+ party:alice ←acted─ exercised {choice_name: 'Increment'}
+                      │ target, consumes        │ consequence {index: 0}
+                      ↓                         ↓
+            created {count: 4}         created {count: 5} ─signatory→ party:alice
 ```
 
-**An active contract is a `Created` node with no incoming `CONSUMES` edge.** That single rule is the whole contract lifecycle: the node appears when the contract is created, and an edge appears when it is archived.
+**An active contract is a `created` record with no incoming `consumes` edge**: `array::len(<-consumes) = 0`. The whole lifecycle of a contract is a record that appears and, later, an edge that points at it. `consumes` is **unique on `out`**, so the schema itself refuses a second archival of one contract.
 
-## Layer 1: one graph, one commit
+## One script per write
 
-Layers 1 and 2 write one shared graph, and that mode still exists for local use and tests. A transaction is validated against a snapshot of the contracts it references, then written as one atomic Neo4j transaction:
+Every write is one SurrealQL script, run as `BEGIN … COMMIT`, with every value bound as a parameter. The server discards the whole script at the first failing statement, so a write lands whole or not at all, with no rollback path to forget.
 
-1. Increment the `Counter {name:'offset'}` allocator to assign the transaction's `offset`.
-2. Create the `Transaction {domain:'local', offset, seed}` node and its `REQUESTED` edges.
-3. Create each action node in preorder, with its payload properties and party edges.
-4. Wire `ACTION` and `CONSEQUENCE` edges from the preorder walk.
-5. Remove the transient `tmp_offset`, `tmp_idx` and `_lock` markers.
+Layers 1 and 2 write one shared graph, the database `ledger`, which still exists for local use and tests. A commit assigns the next offset from `counter:['offset']`, writes the transaction, its actions and their edges, and re-checks every target inside the same script. Two commits sent at once do not wait for each other: one of them fails on SurrealDB's write conflict, and the offsets that land stay gap-free.
 
-When it links a `TARGET` or `CONSUMES` edge, the commit sets `_lock` on the target `Created` node, which takes a write lock, and creates the edge only if the contract has no incoming `CONSUMES`. Two concurrent commits that consume the same contract therefore serialize, and the loser rolls back. This works on Neo4j Community Edition, which has no relationship-uniqueness constraints (Layer 1 spec, section 9).
+Every store call is bounded by a 30-second timeout, because a call to a frozen server would otherwise wait forever.
 
-The store installs node uniqueness constraints only:
+## One database per participant
 
-```cypher
-CREATE CONSTRAINT contract_id_unique IF NOT EXISTS
-  FOR (c:Created) REQUIRE c.contract_id IS UNIQUE;
-CREATE CONSTRAINT tx_domain_offset_unique IF NOT EXISTS
-  FOR (t:Transaction) REQUIRE (t.domain, t.offset) IS UNIQUE;
-CREATE CONSTRAINT party_id_unique IF NOT EXISTS
-  FOR (p:Party) REQUIRE p.party_id IS UNIQUE;
-CREATE CONSTRAINT topology_domain_offset_position_unique IF NOT EXISTS
-  FOR (t:TopologyTransaction) REQUIRE (t.domain, t.offset, t.position) IS UNIQUE;
-```
-
-## Layer 3: one database per participant
-
-From Layer 3 there is **no single authoritative graph**. Each participant process owns its own Neo4j database, and it stores only the sub-DAG its hosted parties witness, which is their projection of the ledger. The global ledger is the union of those projections, and no process holds it. The projection theorem in [The Canton ledger model](ledger-model.md) is what makes the union consistent.
-
-The participant writes the same event shapes, with these differences:
+From Layer 3 there is **no single authoritative graph**. Each participant owns its own database and stores only the sub-graph its hosted parties witness: their projection of the ledger. The global ledger is the union of the projections, and no process holds it.
 
 | | Layer 1 store | Participant store |
 |---|---|---|
-| `Transaction` node | One per committed transaction, carrying `seed` | One per **applied** transaction, holding only the witnessed actions. On the confirmation path it carries `root_hash`, `request_signature`, `party_signers` and `party_signatures` instead of a seed. A transaction the participant witnessed nothing of leaves no node. |
-| `ACTION` edges | Point at the real roots; `index` is the root's position | Point at the roots of the **pruned** sub-forest: a witnessed action whose parent was not witnessed. |
-| `TARGET`, `CONSUMES` | Always written | Written only when this participant holds the target. |
-| `Counter` | `{name:'offset'}`, an allocator | `{name:'applied_seq', domain}`, a watermark per domain |
-| `_lock` | Used during commit | Never: one process is the sole serial writer of its store |
+| `transaction` | One per committed transaction, with `seed` | One per **applied** transaction, holding only the witnessed actions, with `root_hash` and signatures. A transaction it witnessed nothing of leaves no record |
+| `action` edges | Point at the real roots | Point at the roots of the **pruned** tree: witnessed actions whose parent was not witnessed |
+| `target`, `consumes` | Always written | Only when this participant holds the target |
+| `counter` | `['offset']`, an allocator | `['applied_seq', domain]`, a watermark per domain |
 
-**An event node with no `TARGET` is correct, not corruption.** A participant can witness an exercise on a contract it does not hold (divulgence through an ancestor, or being a choice observer). It must not invent a contract it was never shown, so it keeps the event and omits the edge.
+**An event with no `target` is correct, not corruption.** Through divulgence a participant witnesses actions on contracts it does not hold. It must not invent a contract it was never shown, so it keeps the event and omits the edge.
 
-Do not compare `ACTION.index` across stores. A participant reassembles the views it accepted into a transaction of its own, and the index is a position in that reassembled forest, so two participants may write different indices for one action.
+A participant is the only writer of its database, and it applies one message at a time.
 
 ## Domains, offsets and watermarks
 
-A participant can read several ordering authorities, called **domains**, each configured by a `--domain` block (a command line with none reads the one domain `default`). Every domain numbers its sequences from 0, so offsets are only meaningful within one domain:
+A participant can read several ordering authorities, called **domains**. Each numbers its sequences from 0, so an offset means something only within one domain.
 
-- `Transaction` and `Created` nodes carry `domain`, and the uniqueness constraint is on the pair `(domain, offset)`. Layer 1 writes the domain `local`.
-- A transaction's `offset` in a participant store is the sequence at which **this participant applied** it. On the confirmation path that is the verdict's sequence, not the request's. Join stores on `root_hash`, which is the same everywhere, rather than on `offset`.
-- The watermark is `Counter {name:'applied_seq', domain:$d}`. Its `value` holds the **next expected** sequence, so `0` means nothing is applied yet and the last applied sequence is `value - 1`. `last_signature` beside it records the Solana transaction that ordered the last sequence, for a chain-backed domain's reader to resume from.
-- A sequence at or below the watermark is skipped. A sequence that leaves a gap stops the node, because delivery is live-only and the missing messages cannot be recovered.
+- `transaction` and `created` records carry `domain`, and a transaction's id is `[domain, offset]`. Layer 1 writes the domain `local`.
+- A participant's `offset` is the sequence at which **it applied** the transaction: on the confirmation path, the verdict's sequence. Join two participants' stores on `root_hash`, not on `offset`.
+- The watermark `counter:['applied_seq', domain]` holds the **next expected** sequence, so `value - 1` is the last one applied. A sequence at or below it is skipped, and one that leaves a gap stops the node, because a missed message cannot be recovered.
 
-A store written before per-domain watermarks existed holds a counter with no `domain`. A participant refuses to start on such a store rather than guess which domain it counted; point it at a fresh database.
-
-**Reassignment** moves a contract between domains. The unassignment writes `reassigned_to` and `reassignment_counter` on the `Created` node, which puts the contract in transit (not active anywhere). The assignment sets `domain` to the target, bumps the counter and removes `reassigned_to`. A `Created` node's `domain` therefore names where the contract **sits now**, not where it was created.
+A **reassignment** moves a contract between domains. The unassignment sets `reassigned_to` and `reassignment_counter` on the `created` record, putting the contract in transit. The assignment sets `domain` to the target and clears `reassigned_to`. So a contract's `domain` names where it **sits now**.
 
 ## Example queries
 
-All of these run against a participant store from `cargo xtask demo-layer3-up` (browse alice at http://localhost:7574 and bob at http://localhost:7575, user `neo4j`, password `password`). Most also run against a Layer 1 store.
+Run these in a participant's database from `cargo xtask demo-layer3-up` (see [Watching a running network](../guide/observing.md) for how to connect). Most also run against the Layer 1 database.
 
-Active contracts, with their payload:
+```sql
+-- Active contracts, with their payload
+SELECT domain, template_module, template_name, arguments FROM created
+WHERE array::len(<-consumes) = 0 AND reassigned_to IS NONE ORDER BY offset;
 
-```cypher
-MATCH (c:Created)
-WHERE NOT EXISTS { (c)<-[:CONSUMES]-() } AND c.reassigned_to IS NULL
-RETURN c.domain AS domain, c.template_module AS module, c.template_name AS template,
-       c{.*} AS properties
-ORDER BY domain, c.offset
+-- What each consuming exercise archived, and what it created in its place
+SELECT out.contract_id AS archived, in.choice_name AS choice,
+       in->consequence->created.contract_id AS successor FROM consumes;
+
+-- Each transaction's slice in this store, root by root
+SELECT in.offset AS seq, index, record::tb(out) AS root_kind,
+       out->consequence->? AS children FROM action ORDER BY seq, index;
+
+-- Every contract a party is a stakeholder of
+SELECT in.contract_id AS contract, record::tb(id) AS role FROM signatory, observer
+WHERE out.party_id = $party;
 ```
 
-A contract lineage: what a consuming exercise archived and what it created in its place.
-
-```cypher
-MATCH (old:Created)<-[:CONSUMES]-(x:Exercised)-[:CONSEQUENCE]->(new:Created)
-RETURN old.contract_id AS archived, x.choice_name AS choice, new.contract_id AS successor
-```
-
-Each transaction's slice in this store, root by root:
-
-```cypher
-MATCH (t:Transaction)-[a:ACTION]->(root)
-OPTIONAL MATCH (root)-[:CONSEQUENCE]->(child)
-RETURN t.domain AS domain, t.offset AS seq, a.index AS action_index,
-       labels(root)[0] AS root_kind, child.contract_id AS consequence
-ORDER BY domain, seq, action_index
-```
-
-Divulged events, witnessed but pointing at no contract held here:
-
-```cypher
-MATCH (n:Exercised|Fetched) WHERE NOT EXISTS { (n)-[:TARGET]->() }
-RETURN n.offset AS seq, labels(n)[0] AS kind, n{.*} AS properties
-```
-
-Causality by reachability: the transactions whose contracts a given transaction used.
-
-```cypher
-MATCH (t:Transaction {domain:'default', offset:$seq})-[:ACTION]->()-[:CONSEQUENCE*0..]->(e)
-MATCH (e)-[:TARGET]->(c:Created)<-[:CONSEQUENCE*0..]-()<-[:ACTION]-(earlier:Transaction)
-RETURN DISTINCT earlier.domain AS domain, earlier.offset AS seq
-```
-
-Every contract where a party is a stakeholder:
-
-```cypher
-MATCH (c:Created)-[r:SIGNATORY|OBSERVER]->(:Party {party_id:$party})
-RETURN c.contract_id AS contract, type(r) AS role, c.template_name AS template
-```
-
-How far this participant has applied each domain's stream:
-
-```cypher
-MATCH (c:Counter {name:'applied_seq'})
-RETURN c.domain AS domain, c.value - 1 AS applied_through, c.last_signature AS cursor
-```
-
-To start over, clear the database (`MATCH (n) DETACH DELETE n`) or stop the demo's containers with `cargo xtask neo4j-layer3-stop`. Each participant has its own database, so clear each one.
+[`docs/demo-surrealql.md`](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/demo-surrealql.md) has more, each with what to look for.
 
 ## Further reading
 
-- [Layer 1 design spec, sections 4, 5 and 9](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md)
-- [Layer 3 per-participant views design (3b)](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-14-altcanton-layer3-3b-per-participant-views-design.md)
-- [Plural ordering authority design (2a)](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-26-altcanton-2a-plural-ordering-authority-design.md)
-- [Reassignment design (2c)](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-2c-reassignment-design.md)
-- [Ledger-model foundations, section 0](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/theory/ledger-model-foundations.md)
-- [Demo Cypher queries](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/demo-cypher.md)
-- [`crates/altcanton-store/src/commit.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/commit.rs)
-- [`crates/altcanton-store/src/schema.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/schema.rs)
-- [`crates/altcanton-store/src/reads.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/reads.rs)
-- [`crates/altcanton-view/src/store.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/store.rs)
-- [`crates/altcanton-view/src/pipeline.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/pipeline.rs)
-- [`crates/altcanton-view/src/reassign.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/reassign.rs)
+- [`schema.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/schema.rs), [`script.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/script.rs), [`commit.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/commit.rs)
+- [`pipeline.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/pipeline.rs), a participant's write path, and [`reassign.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/reassign.rs)
+- [Layer 1 design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md) and [3b design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-14-altcanton-layer3-3b-per-participant-views-design.md)
+- Issue [#210](https://github.com/gyorgybalazsi/alt-canton/issues/210): embedding SurrealDB in the participant process

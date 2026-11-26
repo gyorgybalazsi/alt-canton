@@ -46,7 +46,7 @@ contract id derives from.
 **An external party never hands its key to a participant.** For such a party the client calls
 `Prepare` instead, which runs steps 2 to 4 and returns the root views and root hash. The party's
 wallet recomputes the root hash from those views, signs it with the party's own key, and calls
-`Execute`, which continues at step 5 ([piece 5][p5]).
+`Execute`, which continues at step 5 ([party keys][p5]).
 
 ## Step 3: decomposition into a view tree
 
@@ -65,13 +65,8 @@ confirmation ([3d §6][3d]).
   contracts (so a non-stakeholder actor can re-run the choice), its informees with their roles, its
   threshold, its subviews, and explicit anchors saying where each piece hangs (§6.3).
 
-**Node seeds make contract ids checkable from inside a view.** A node's seed is derived from its
-parent's seed and its position among the parent's consequences, and a create derives its id from
-its own node seed. With no transaction-wide counter, a participant that sees only one subtree can
-re-derive every id in it (§6.4).
-
 To decompose, the participant reads each input contract from its own store. It also computes one
-**nullifier** per contract the transaction consumes, which piece 4 uses at ordering time.
+**nullifier** per contract the transaction consumes, which the ordering layer uses to refuse a double spend.
 
 ## Step 4: the confirmation request
 
@@ -82,16 +77,14 @@ The request is one batch of **addressed envelopes**:
   include a party that participant hosts. Subviews travel inside their parents, so no view is sent
   twice (§6.5).
 
-Each top view in an envelope carries its own **spine**: the field hashes and subview hashes of
-every ancestor up to the root, which is exactly what the recipient needs to prove where the view
-sits without learning anything about the ancestors' content (see
-[Hashes, views and the wire](hashing.md)).
+Each top view carries a **spine**, which proves where it sits in the tree without revealing the
+ancestors' content ([Hashes, views and the wire](hashing.md)).
 
 The submitter resolves every informee, plain as well as confirming, to its hosting participant
 using the topology. **An informee it cannot place rejects the command locally**, before anything
 is ordered, because otherwise a plain informee would silently receive nothing while the transaction
 committed (§8 step 4). The submitting participant signs the root hash with its member key, and
-every envelope and the informee tree carry that signature ([piece 5][p5]).
+every envelope and the informee tree carry that signature ([party keys][p5]).
 
 ## Steps 5 and 6: ordering and delivery
 
@@ -100,14 +93,14 @@ sequence**, so no two recipients can see its parts in different orders (§7.1).
 
 Before assigning a sequence, the ordering authority checks the declared nullifiers. If any
 contract is already being consumed by a request in flight, the order is refused whole and no
-sequence is assigned. The verdict that settles a request releases its nullifiers ([piece 4][p4]).
+sequence is assigned. The verdict that settles a request releases its nullifiers ([order-time conflicts][p4]).
 
 The sequencer then delivers the sequence to every subscriber, each receiving only the envelopes
 addressed to it. The mediator receives the informee tree.
 
 ## Step 7: what each recipient checks
 
-A recipient first runs **check 0**, added by piece 5: the request signature must verify against the
+A recipient first runs **check 0**, added with party keys: the request signature must verify against the
 sender's member key, and the sender must host every submitter, both as of the request's own
 sequence. After it, the submitter list on the envelope is the sender's own authenticated claim.
 
@@ -128,27 +121,18 @@ produced.
 
 Three more checks sit beside these. **The ninth runs check 4 over every top view together**,
 because two tops of one transaction could each consume the same contract and each pass check 4
-alone (§9). Piece 2a's **domain check** rejects a view whose held contract sits on a different
-domain from the one that delivered the request (`wrong_domain`). Piece 4's **coverage check**
+alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
+domain from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)
 rejects a consume of a held contract that the request did not declare as a nullifier.
 
 ### Why these checks are enough
 
-**Conformance decomposes and authorization does not** (§9). Running a choice is a pure function of
-the target, the actors and the argument, so a nested core can be re-interpreted with no ancestor.
-Authority, though, accrues down the ancestor chain, so a participant holding a pruned subtree
-cannot judge it from the root. Check 6 closes that gap, and it rests on one identity: an exercise
-grows the authorization scope by exactly the parties that confirm its view. A party's authority
-therefore always comes from a view that party is an informee of, which §6.5 has already delivered
-to the participant hosting it. §18.6 proves this.
-
-**The order matters.** Check 7 runs before check 6, because grounding reads the declared informees
-of ancestor views, and check 7 is the only check that recomputes them. Check 6 runs only for a top
-whose other checks all passed.
-
-**Not every check is decisive for every recipient.** Check 4 passes a contract the store does not
-hold, so it is vacuous for a non-stakeholder actor. Only a contract's signatories, who both confirm
-and hold the contract, make it decisive (§9, §18.1).
+**Conformance decomposes and authorization does not** (§9). A nested core can be re-interpreted
+with no ancestor, but authority accrues down the ancestor chain. Check 6 closes that gap: an
+exercise grows the authorization scope by exactly the parties that confirm its view, so a party's
+authority always comes from a view that party is an informee of, which its host has received
+(§18.6). Check 7 runs before check 6, because grounding reads the informees check 7 recomputes.
+Check 4 is decisive only at a contract's signatories, who both confirm and hold it (§18.1).
 
 **A store failure is not a rejection.** If the participant's own database fails during validation,
 the node answers nothing and stops, so no local fault ever reaches the wire as a verdict on the
@@ -217,14 +201,13 @@ the mediator dropped or altered. A verdict that fails the audit is treated as a 
 with a warning per discarded view. A discarded view takes its subviews with it, a conservative
 approximation of Canton's valid-subtransaction rule that never keeps anything this participant
 rejected. If a kept view consumes a contract a discarded view created, the participant names that
-contract in a warning of its own ([tolerated inputs][ti]). The write is one Neo4j transaction that
-records the root hash and the signatures as evidence on the `Transaction` node and advances the
+contract in a warning of its own ([tolerated inputs][ti]). The write is one SurrealDB script that
+records the root hash and the signatures as evidence on the `transaction` record and advances the
 domain's watermark. **On reject**, it writes nothing. Either way it releases its locks.
 
-A participant that received nothing in a sequence still advances its watermark, so a gap in the
-sequence numbers always means a missed message, and a node that misses one stops rather than run
-on quietly wrong. A failed write after an approve also stops the node: it is behind a transaction
-the network committed and has no way to catch up.
+A participant that received nothing in a sequence still advances its watermark, so a gap always
+means a missed message, and the node stops rather than run on quietly wrong. So does a failed write
+after an approve.
 
 ## Step 12: the answer
 
