@@ -38,12 +38,14 @@ fn parses_submit_flag() {
 #[test]
 fn parses_store_flags() {
     let cfg = ParticipantConfig::parse(
-        ["--id","p1","--synchronizer","http://x","--topology-key","11111111111111111111111111111111","--store-uri","neo4j://127.0.0.1:7687", "--signing-keypair", "k.json","--store-user","neo4j","--store-pass","pw","--component","c=/a.wasm"]
+        ["--id","p1","--synchronizer","http://x","--topology-key","11111111111111111111111111111111","--store-uri","ws://127.0.0.1:8000", "--signing-keypair", "k.json","--store-user","alice_user","--store-pass","pw","--store-ns","ns1","--store-db","db1","--component","c=/a.wasm"]
             .into_iter().map(String::from),
     ).unwrap();
-    assert_eq!(cfg.store_uri.as_deref(), Some("neo4j://127.0.0.1:7687"));
-    assert_eq!(cfg.store_user.as_deref(), Some("neo4j"));
+    assert_eq!(cfg.store_uri.as_deref(), Some("ws://127.0.0.1:8000"));
+    assert_eq!(cfg.store_user.as_deref(), Some("alice_user"));
     assert_eq!(cfg.store_pass.as_deref(), Some("pw"));
+    assert_eq!(cfg.store_ns.as_deref(), Some("ns1"));
+    assert_eq!(cfg.store_db.as_deref(), Some("db1"));
 }
 
 #[test]
@@ -62,7 +64,7 @@ fn parses_listen_and_repeated_components() {
     let cfg = ParticipantConfig::parse(
         [
             "--id", "p1", "--synchronizer", "http://127.0.0.1:50051",
-            "--store-uri", "bolt://127.0.0.1:7687", "--signing-keypair", "k.json", "--listen", "127.0.0.1:50061",
+            "--store-uri", "ws://127.0.0.1:8000", "--signing-keypair", "k.json", "--listen", "127.0.0.1:50061",
             "--topology-key", "11111111111111111111111111111111",
             "--component", "counter=/tmp/counter.wasm",
             "--component", "iou=/tmp/iou.wasm",
@@ -118,7 +120,7 @@ fn listen_without_store_uri_is_rejected() {
 fn listen_without_a_component_is_rejected() {
     let err = parse_err(&[
         "--id", "p1", "--synchronizer", "http://x",
-        "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--listen", "127.0.0.1:1",
+        "--store-uri", "ws://x", "--signing-keypair", "k.json", "--listen", "127.0.0.1:1",
     ]);
     assert!(err.contains("--component"), "{err}");
 }
@@ -130,7 +132,7 @@ fn listen_without_a_component_is_rejected() {
 fn store_uri_requires_a_component() {
     let err = parse_err(&[
         "--id", "p1", "--synchronizer", "http://x", "--topology-key", KEY,
-        "--store-uri", "neo4j://127.0.0.1:7687", "--signing-keypair", "k.json",
+        "--store-uri", "ws://127.0.0.1:8000", "--signing-keypair", "k.json",
     ]);
     assert!(err.contains("--component"), "{err}");
 }
@@ -140,7 +142,7 @@ fn store_uri_requires_a_component() {
 #[test]
 fn a_component_without_listen_is_now_accepted() {
     let cfg = ParticipantConfig::parse(
-        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--store-uri", "neo4j://127.0.0.1:7687", "--signing-keypair", "k.json", "--component", "pkg=/tmp/x.wasm",
+        ["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--store-uri", "ws://127.0.0.1:8000", "--signing-keypair", "k.json", "--component", "pkg=/tmp/x.wasm",
             "--topology-key", KEY]
             .map(String::from),
     )
@@ -232,7 +234,7 @@ fn ordering_solana_requires_a_store() {
 
 #[test]
 fn ordering_solana_requires_a_keypair() {
-    let e = ParticipantConfig::parse(chain_args(&["--ordering", "solana", "--store-uri", "bolt://x", "--signing-keypair", "k.json",
+    let e = ParticipantConfig::parse(chain_args(&["--ordering", "solana", "--store-uri", "ws://x", "--signing-keypair", "k.json",
         "--component", "c=/a.wasm", "--topology-key", KEY])).unwrap_err();
     assert_eq!(e, "--ordering solana requires --keypair");
 }
@@ -313,7 +315,7 @@ fn write_keypair(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 fn solana_args(key: &std::path::Path, extra: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = [
         "--id", "p1",
-        "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm", "--topology-key", KEY,
         "--ordering", "solana",
         "--rpc-url", "http://127.0.0.1:8899",
         "--relay", "http://127.0.0.1:50051",
@@ -350,7 +352,7 @@ fn the_timing_flags_default_to_the_values_the_design_names() {
 fn submit_with_a_store_is_refused_before_the_store_is_touched() {
     let e = ParticipantConfig::parse(chain_args(&[
         "--synchronizer", "http://x",
-        "--store-uri", "neo4j://127.0.0.1:7687", "--signing-keypair", "k.json",
+        "--store-uri", "ws://127.0.0.1:8000", "--signing-keypair", "k.json",
         "--component", "pkg=/tmp/pkg.wasm",
         "--submit", "hello",
     ]))
@@ -375,7 +377,7 @@ fn a_command_line_with_no_domain_is_one_default_domain() {
 #[test]
 fn two_domain_blocks_parse_in_order() {
     let cfg = ParticipantConfig::parse(args(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
         "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a",
         "--topology-key", KEY,
         "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b",
@@ -402,7 +404,7 @@ fn a_node_flag_after_a_block_stays_the_nodes() {
 #[test]
 fn a_domain_given_twice_is_refused() {
     let e = parse_err(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
         "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1",
         "--domain", "domain-a", "--synchronizer", "http://b", "--mediator", "m2",
     ]);
@@ -414,7 +416,7 @@ fn a_domain_given_twice_is_refused() {
 #[test]
 fn two_domains_sharing_a_mediator_name_are_refused() {
     let e = parse_err(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
         "--domain", "domain-a", "--synchronizer", "http://a", "--topology-key", KEY,
         "--domain", "domain-b", "--synchronizer", "http://b", "--topology-key", KEY,
     ]);
@@ -433,7 +435,7 @@ fn a_domain_flag_before_the_first_domain_is_refused() {
 #[test]
 fn a_blocks_own_error_names_its_domain() {
     let e = parse_err(&[
-        "--id", "p1", "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
         "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1", "--topology-key", KEY,
         "--domain", "domain-b", "--mediator", "m2", "--topology-key", KEY,
     ]);
@@ -471,7 +473,7 @@ fn two_chain_domains_sharing_a_relay_key_are_refused() {
             "--keypair", key.to_str().unwrap(), "--topology-key", KEY,
         ].iter().map(|s| s.to_string()).collect()
     };
-    let mut v = args(&["--id", "p1", "--store-uri", "bolt://x", "--signing-keypair", "k.json",
+    let mut v = args(&["--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json",
         "--component", "c=/a.wasm"]);
     v.extend(block("domain-a", "m1"));
     v.extend(block("domain-b", "m2"));
@@ -486,7 +488,7 @@ fn two_chain_domains_sharing_a_relay_key_are_refused() {
 #[test]
 fn store_uri_requires_a_topology_key() {
     let e = parse_err(&[
-        "--id", "p1", "--synchronizer", "http://x", "--store-uri", "bolt://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--id", "p1", "--synchronizer", "http://x", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
     ]);
     assert!(e.contains("--topology-key"), "{e}");
 }
@@ -511,14 +513,14 @@ fn the_parties_flag_is_gone() {
 #[test]
 fn a_store_on_a_grpc_domain_requires_a_signing_keypair() {
     let e = parse_err(&["--id", "p1", "--synchronizer", "http://x", "--topology-key", KEY,
-        "--store-uri", "bolt://x", "--component", "c=/a.wasm"]);
+        "--store-uri", "ws://x", "--component", "c=/a.wasm"]);
     assert!(e.starts_with("--store-uri requires --signing-keypair"), "{e}");
 }
 
 #[test]
 fn the_signing_keypair_takes_the_value_its_flag_carries() {
     let cfg = ParticipantConfig::parse(["--id", "p1", "--synchronizer", "http://x", "--topology-key", KEY,
-        "--store-uri", "bolt://x", "--component", "c=/a.wasm", "--signing-keypair", "/keys/p1.json"]
+        "--store-uri", "ws://x", "--component", "c=/a.wasm", "--signing-keypair", "/keys/p1.json"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.signing_keypair, Some(PathBuf::from("/keys/p1.json")));
 }

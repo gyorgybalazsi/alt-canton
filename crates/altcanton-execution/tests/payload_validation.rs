@@ -66,9 +66,9 @@ fn a_leaf_named_domain_is_rejected() {
     assert!(err.contains("domain") && err.contains("reserved"), "{err}");
 }
 
-/// The rule holds for a choice argument too, though its keys land under an `arg.`
-/// prefix and cannot collide today. That prefix is one writer's detail rather than a
-/// guarantee, and an author should not have to know which payload makes a name legal.
+/// The rule holds for a choice argument too, though the store keeps it as its own
+/// `argument` object and it cannot collide. That layout is one writer's detail rather than
+/// a guarantee, and an author should not have to know which payload makes a name legal.
 #[test]
 fn a_reserved_leaf_name_is_rejected_in_a_choice_payload_too() {
     let mut p = payload(vec![leaf("offset")]);

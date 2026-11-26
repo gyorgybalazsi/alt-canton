@@ -1,6 +1,6 @@
 //! End-to-end proof of the 3b claim: the ledger is the union of per-participant
 //! projections. One real tonic sequencer orders four transactions; two
-//! participants, each with its OWN Neo4j database, apply what their parties
+//! participants, each with its OWN SurrealDB database, apply what their parties
 //! witness. The two stores end up holding different graphs, neither holds the
 //! whole ledger, and no contract is active in one store and archived in the
 //! other.
@@ -14,7 +14,8 @@ use altcanton_proto::{
 };
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::{apply_sequenced, ApplyOutcome, ParticipantStore};
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
+use altcanton_store::testing::{count, query};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -38,12 +39,12 @@ async fn start_sequencer() -> String {
     format!("http://{addr}")
 }
 
-/// One participant's own Neo4j database. The container handle is returned so the
+/// One participant's own SurrealDB database. The server handle is returned so the
 /// caller keeps it alive for the length of the test.
 async fn start_store(node: &str) -> (impl Sized, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect(node, &uri, "neo4j", "password").await.unwrap();
+    let container = TestServer::start().await;
+    let uri = container.database("store").await;
+    let store = ParticipantStore::connect(node, &uri).await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
@@ -71,20 +72,19 @@ async fn drain_and_apply(
 /// `Some(true)` when the participant holds `cid` and it is active, `Some(false)`
 /// when it holds it archived, `None` when the participant never saw it.
 async fn status(store: &ParticipantStore, cid: &str) -> Option<bool> {
-    let mut r = store.inner.graph.execute(
-        neo4rs::query("MATCH (c:Created {contract_id:$cid}) RETURN NOT EXISTS { (c)<-[:CONSUMES]-() } AS active")
-            .param("cid", cid)).await.unwrap();
-    match r.next().await.unwrap() {
-        Some(row) => Some(row.get::<bool>("active").unwrap()),
-        None => None,
+    let sql = format!("SELECT VALUE array::len(<-consumes) = 0 FROM type::record('created', '{cid}')");
+    match query(&store.inner, &sql).await {
+        surrealdb::types::Value::Array(a) => match a.first() {
+            Some(surrealdb::types::Value::Bool(b)) => Some(*b),
+            None => None,
+            other => panic!("{sql}: {other:?}"),
+        },
+        other => panic!("{sql}: {other:?}"),
     }
 }
 
-async fn count_label(store: &ParticipantStore, label: &str) -> i64 {
-    let mut r = store.inner.graph
-        .execute(neo4rs::query(&format!("MATCH (n:{label}) RETURN count(n) AS c")))
-        .await.unwrap();
-    r.next().await.unwrap().unwrap().get::<i64>("c").unwrap()
+async fn count_label(store: &ParticipantStore, table: &str) -> i64 {
+    count(&store.inner, &format!("SELECT VALUE id FROM {table}")).await as i64
 }
 
 fn create_c0() -> Transaction {
@@ -180,20 +180,20 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
     // would hold c0 active for ever and the union below would contain one
     // contract in two states.
     assert_eq!(status(&bob_store, "c0").await, Some(false));
-    assert_eq!(count_label(&bob_store, "Exercised").await, 1);
+    assert_eq!(count_label(&bob_store, "exercised").await, 1);
 
     // Privacy. Bob is not a stakeholder of c1, so he sees neither its creation
     // nor its archival, and the two stores genuinely differ.
     assert_eq!(status(&bob_store, "c1").await, None);
-    assert_eq!(count_label(&alice_store, "Created").await, 2);
-    assert_eq!(count_label(&alice_store, "Exercised").await, 2);
-    assert_eq!(count_label(&bob_store, "Created").await, 1);
+    assert_eq!(count_label(&alice_store, "created").await, 2);
+    assert_eq!(count_label(&alice_store, "exercised").await, 2);
+    assert_eq!(count_label(&bob_store, "created").await, 1);
 
     // Union = the virtual ledger. Every action is witnessed by someone, so the
     // two stores together reconstruct all four transactions, and neither holds
     // them alone. No contract is active in one store and archived in the other.
-    assert_eq!(count_label(&alice_store, "Transaction").await, 4);
-    assert_eq!(count_label(&bob_store, "Transaction").await, 2);
+    assert_eq!(count_label(&alice_store, "transaction").await, 4);
+    assert_eq!(count_label(&bob_store, "transaction").await, 2);
 
     // Both participants processed the same ordered stream to the same point.
     assert_eq!(alice_store.applied_seq(&dom()).await.unwrap(), 3);

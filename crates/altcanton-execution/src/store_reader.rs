@@ -1,20 +1,20 @@
 use crate::reader::{ContractReader, ReadError, ResolvedContract};
 use altcanton_model::{ContractId, PartyId};
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use std::sync::Arc;
 
-pub struct Neo4jReader {
-    store: Arc<Neo4jStore>,
+pub struct StoreReader {
+    store: Arc<SurrealStore>,
 }
 
-impl Neo4jReader {
-    pub fn new(store: Arc<Neo4jStore>) -> Self { Self { store } }
+impl StoreReader {
+    pub fn new(store: Arc<SurrealStore>) -> Self { Self { store } }
 }
 
 #[async_trait::async_trait]
-impl ContractReader for Neo4jReader {
+impl ContractReader for StoreReader {
     async fn resolve(&self, id: &ContractId) -> Result<ResolvedContract, ReadError> {
-        // Awaits the store, so a guest's `fetch` frees its worker while Neo4j answers.
+        // Awaits the store, so a guest's `fetch` frees its worker while the store answers.
         let row = self.store.resolve_contract(id).await
             .map_err(|e| ReadError::Backend(format!("{e:?}")))?;
         match row {

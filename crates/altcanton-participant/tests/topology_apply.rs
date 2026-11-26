@@ -1,6 +1,6 @@
 //! Piece 3 through the apply loop: a topology transaction arrives on the stream, the node folds
 //! it, stores it beside the watermark, and a restarted node rebuilds it from the store (T10).
-//! Needs Docker, so run with `-- --test-threads=1`.
+//! One SurrealDB server per test, so run with `-- --test-threads=1` like the rest of this crate.
 
 use altcanton_chain::Delivery;
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
@@ -15,8 +15,8 @@ use altcanton_view::{stored_topology, ParticipantStore};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::time::Duration;
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::TestServer;
+use altcanton_store::StoreConfig;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -30,12 +30,12 @@ fn party(name: &str) -> PartyId { PartyId::with_fingerprint(name, &p1_key().pubk
 
 fn alice() -> PartyId { party("alice") }
 
-async fn start_store() -> (ContainerAsync<Neo4jImage>, String) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+async fn start_store() -> (TestServer, StoreConfig) {
+    let server = TestServer::start().await;
+    let uri = server.database("p1").await;
+    let store = ParticipantStore::connect("p1", &uri).await.unwrap();
     store.bootstrap().await.unwrap();
-    (container, uri)
+    (server, uri)
 }
 
 /// One topology transaction, signed for the default domain by `key` and co-signed by `co`.
@@ -57,10 +57,10 @@ fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status
 
 /// An apply loop over a channel the test feeds, checking topology against `key`. The sender
 /// comes back so the test decides when the stream ends.
-async fn start_loop(uri: &str, key: [u8; 32], topologies: Topologies)
+async fn start_loop(uri: &StoreConfig, key: [u8; 32], topologies: Topologies)
     -> mpsc::Sender<Result<Delivery, tonic::Status>>
 {
-    let store = ParticipantStore::connect("p1", uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect("p1", uri).await.unwrap();
     let (tx, rx) = mpsc::channel(16);
     let mut routes = run::default_route("mediator".to_string(), SequencerHandle::spawn(16), altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1"));
     routes.values_mut().for_each(|r| r.topology_key = key);
@@ -112,7 +112,7 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     {
         feed.send(d).await.unwrap();
     }
-    let reader = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    let reader = ParticipantStore::connect("p1", &uri).await.unwrap();
     for _ in 0..600 {
         if reader.applied_seq(&dom()).await.unwrap() >= 5 { break; }
         tokio::time::sleep(Duration::from_millis(50)).await;

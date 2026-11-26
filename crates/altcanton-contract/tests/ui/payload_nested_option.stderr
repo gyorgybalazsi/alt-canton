@@ -4,7 +4,7 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 12 | pub struct Bad { pub x: Option<Option<String>> }
    |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
@@ -27,7 +27,7 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 11 | #[derive(Payload)]
    |          ^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
@@ -52,7 +52,7 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 12 | pub struct Bad { pub x: Option<Option<String>> }
    |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId

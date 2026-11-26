@@ -1,6 +1,6 @@
 //! §19 point 19: the submitter reads each input contract from its own store.
 //!
-//! Needs Docker, so this crate runs with `-- --test-threads=1`.
+//! Starts a SurrealDB server, and this crate runs with `-- --test-threads=1`.
 
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
@@ -8,8 +8,7 @@ use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_participant::request::{contract_index, IndexError};
 use altcanton_validation::decompose;
 use altcanton_view::ParticipantStore;
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::TestServer;
 
 /// The domain a node runs when its configuration names none, which is every
 /// node these tests start.
@@ -17,12 +16,11 @@ fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domai
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
-async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+async fn start_store() -> (TestServer, ParticipantStore) {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
-    (container, store)
+    (server, store)
 }
 
 /// One create, applied, so the store holds the contract the next transaction

@@ -1,20 +1,22 @@
-use altcanton_store::Neo4jStore;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
+use altcanton_store::SurrealStore;
+use surrealdb::types::Value;
 
-async fn start() -> (impl Sized, Neo4jStore) {
-    let container = Neo4j::default()
-        .with_password("password")
-        .start()
-        .await
-        .unwrap();
-    let uri = format!(
-        "neo4j://127.0.0.1:{}",
-        container.get_host_port_ipv4(7687).await.unwrap()
-    );
-    let store = Neo4jStore::connect(&uri, "neo4j", "password")
-        .await
-        .unwrap();
-    (container, store)
+/// A fresh database on its own throwaway server. The server handle comes back so the
+/// test holds it, and the server lives as long as the test.
+async fn start() -> (TestServer, SurrealStore) {
+    let server = TestServer::start().await;
+    let store = SurrealStore::connect(&server.database("ledger").await).await.unwrap();
+    (server, store)
+}
+
+/// Runs raw SurrealQL against the store and returns its last statement's value.
+async fn q(store: &SurrealStore, sql: &str) -> Value {
+    let mut r = store.db.query(sql).await.unwrap();
+    let errors = r.take_errors();
+    assert!(errors.is_empty(), "{sql}: {errors:?}");
+    let last = r.num_statements() - 1;
+    r.take::<Value>(last).unwrap()
 }
 
 #[tokio::test]
@@ -31,16 +33,18 @@ use altcanton_validation::{ContractStatus, LedgerStore};
 async fn reads_active_and_archived_and_unknown() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
-    // Seed one active and one archived contract directly via Cypher.
-    store.graph.run(neo4rs::query(
-        "CREATE (c:Created {contract_id:'a1', template_name:'m#T', offset:1}) \
-         CREATE (p:Party {party_id:'alice'}) MERGE (c)-[:SIGNATORY]->(p)"
-    )).await.unwrap();
-    store.graph.run(neo4rs::query(
-        "CREATE (c:Created {contract_id:'a2', template_name:'m#T', offset:1}) \
-         CREATE (e:Exercised {choice_name:'Archive', offset:2}) \
-         MERGE (e)-[:TARGET]->(c) MERGE (e)-[:CONSUMES]->(c)"
-    )).await.unwrap();
+    // Seed one active and one archived contract directly via SurrealQL.
+    q(&store,
+        "CREATE created:a1 SET contract_id = 'a1', template_name = 'm#T', offset = 1; \
+         CREATE party:alice SET party_id = 'alice'; \
+         RELATE created:a1->signatory->party:alice;"
+    ).await;
+    q(&store,
+        "CREATE created:a2 SET contract_id = 'a2', template_name = 'm#T', offset = 1; \
+         CREATE exercised:['local', 2, 0] SET choice_name = 'Archive', offset = 2; \
+         RELATE exercised:['local', 2, 0]->target->created:a2; \
+         RELATE exercised:['local', 2, 0]->consumes->created:a2;"
+    ).await;
 
     let snap = store.snapshot_for(&[
         ContractId("a1".into()), ContractId("a2".into()), ContractId("zzz".into()),
@@ -118,20 +122,33 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
             choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })],
     };
     store.commit(&archive(cid.clone())).await.unwrap();
-    // Second archive of the same contract must fail on the CONSUMES uniqueness constraint.
-    assert!(store.commit(&archive(cid)).await.is_err());
+    // Second archive of the same contract must fail, and roll back whole: the counter
+    // it bumped is not bumped, so the next commit takes the very next offset.
+    let before = store.commit(&archive(cid.clone())).await.unwrap_err();
+    assert!(format!("{before:?}").contains("is absent or archived"), "{before:?}");
 
-    // Sanity check that the store is still usable after a rejected archival — NOT a
-    // regression guard for the rollback fix itself: this test runs sequentially on a
-    // single pooled connection, so deadpool's checkout-time `RESET` would absorb an
-    // un-rolled-back transaction here too, masking a missing `txn.rollback()`. Rollback
-    // correctness is established by code review of the explicit commit-or-rollback
-    // branch in `Neo4jStore::commit()`, not by this assertion.
+    // The store is still usable after a rejected archival, and nothing of the rejected
+    // transaction landed: the next commit takes the offset the rejected one would have.
     let another = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
     ] };
-    assert!(store.commit(&another).await.is_ok());
+    let next = store.commit(&another).await.unwrap();
+    assert_eq!(next.offset.0, 3, "the rejected archival consumed no offset");
+}
+
+/// The schema alone refuses a second archival: `consumes` is unique on `out`. The guard
+/// in `commit` stops one first, so this writes the edges directly, past every guard, to
+/// prove the index is not a control that could be deleted without a test noticing.
+#[tokio::test]
+async fn the_schema_refuses_a_second_consumes_edge_on_one_contract() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    q(&store, "CREATE created:c; CREATE exercised:['local', 1, 0]; CREATE exercised:['local', 2, 0]; \
+        RELATE exercised:['local', 1, 0]->consumes->created:c;").await;
+    let mut r = store.db.query("RELATE exercised:['local', 2, 0]->consumes->created:c").await.unwrap();
+    let errors = r.take_errors();
+    assert!(errors.values().any(|e| e.message().contains("consumes_out")), "{errors:?}");
 }
 
 use altcanton_model::transaction::{Exercise, Fetch};
@@ -207,18 +224,22 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
     assert_eq!(committed.contract_ids[0].0, "c1");
     assert_eq!(committed.contract_ids[1].0, "c2");
 
-    // The Exercised node (this txn's root) has two CONSEQUENCE edges to the two Created
+    // The Exercised record (this txn's root) has two CONSEQUENCE edges to the two Created
     // children, ordered by `index` 0,1 and pointing at the preorder-matching contract_ids.
-    let mut rows = store.graph.execute(neo4rs::query(
-        "MATCH (t:Transaction {offset:$o})-[:ACTION]->(e:Exercised)-[r:CONSEQUENCE]->(c:Created) \
-         RETURN r.index AS idx, c.contract_id AS cid ORDER BY r.index"
-    ).param("o", offset)).await.unwrap();
-    let mut got = Vec::new();
-    while let Some(row) = rows.next().await.unwrap() {
-        let idx: i64 = row.get("idx").unwrap();
-        let cid: String = row.get("cid").unwrap();
-        got.push((idx, cid));
-    }
+    let got = q(&store, &format!(
+        "SELECT index, out.contract_id AS cid FROM consequence \
+         WHERE in IN (SELECT VALUE out FROM action WHERE in = transaction:['local', {offset}]) \
+         ORDER BY index"
+    )).await;
+    let got: Vec<(i64, String)> = match got {
+        Value::Array(a) => a.iter().map(|r| {
+            let Value::Object(o) = r else { panic!("{r:?}") };
+            let Some(Value::Number(surrealdb::types::Number::Int(i))) = o.get("index") else { panic!("{o:?}") };
+            let Some(Value::String(c)) = o.get("cid") else { panic!("{o:?}") };
+            (*i, c.clone())
+        }).collect(),
+        other => panic!("{other:?}"),
+    };
     assert_eq!(got, vec![
         (0, "c1".to_string()),
         (1, "c2".to_string()),
@@ -227,10 +248,10 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
 
 #[tokio::test]
 async fn resolve_contract_reconstructs_the_payload_including_a_timestamp() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     // `at` is the reason this test names a timestamp. The write path stores it as a
-    // Neo4j temporal value, so a read path with no DateTime arm drops the leaf
+    // SurrealDB datetime, so a read path with no DateTime arm drops the leaf
     // entirely and the round trip loses a field without erroring.
     let args = fm!{
         "amount" => 100i64, "owner" => "alice", "tags" => vec!["x", "y"],
@@ -269,12 +290,11 @@ async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted
     assert!(store.resolve_contract(&ContractId("cid-farfuture".into())).await.unwrap().is_none());
 }
 
-/// Neo4j refuses a collection inside a collection. A peer can build one, because the
-/// codec recurses into `ValueList` and nothing flattens it now that `lower` is gone from
-/// this path. The store names the fault itself rather than passing Neo4j something it will
-/// refuse with `Neo.ClientError.Statement.TypeError`.
+/// A list inside a list is no payload value: the wire refuses one. A peer can still build
+/// one, because the codec recurses into `ValueList`, so the store names the fault itself
+/// rather than storing what no reader expects.
 #[tokio::test]
-async fn a_nested_list_is_reported_rather_than_handed_to_neo4j() {
+async fn a_nested_list_is_reported_rather_than_stored() {
     use altcanton_model::Scalar;
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
@@ -289,8 +309,8 @@ async fn a_nested_list_is_reported_rather_than_handed_to_neo4j() {
 }
 
 #[tokio::test]
-async fn created_node_has_native_typed_properties() {
-    let (_c, store) = start().await; // `start()` is the existing testcontainer helper at integration.rs:4
+async fn created_record_has_native_typed_arguments() {
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
@@ -300,27 +320,26 @@ async fn created_node_has_native_typed_properties() {
         })] };
     store.commit(&tx).await.unwrap();
 
-    // amount comes back as a native integer; meta.ref as a native string; no blob.
-    let mut rows = store.graph.execute(neo4rs::query(
-        "MATCH (c:Created {contract_id:'cid-native'}) \
-         RETURN c.amount AS amount, c.meta_ref AS meta_ref, c.create_arguments AS blob, \
-                c.template_module AS module, c.template_name AS name"
-    )).await.unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<i64>("amount").unwrap(), 100);
-    assert_eq!(row.get::<String>("meta_ref").unwrap(), "r1");
-    assert!(row.get::<Option<String>>("blob").unwrap().is_none());
-    // Directional: reading the two properties by name is what pins which one
+    // amount comes back as a native integer and meta_ref as a native string, inside
+    // the `arguments` object, which a SurrealQL reader can query into.
+    let row = q(&store,
+        "SELECT arguments.amount AS amount, arguments.meta_ref AS meta_ref, \
+                template_module AS module, template_name AS name \
+         FROM ONLY created:⟨cid-native⟩"
+    ).await;
+    let Value::Object(row) = row else { panic!("{row:?}") };
+    assert_eq!(row.get("amount"), Some(&Value::Number(surrealdb::types::Number::Int(100))));
+    assert_eq!(row.get("meta_ref"), Some(&Value::String("r1".into())));
+    // Directional: reading the two fields by name is what pins which one
     // holds which half of the code ref. `resolve_contract` round-trips both, so
-    // it passes even if the write and the read swap them. `template_name` now
-    // holds a template name, which is what it always claimed to.
-    assert_eq!(row.get::<String>("module").unwrap(), "m");
-    assert_eq!(row.get::<String>("name").unwrap(), "Iou");
+    // it passes even if the write and the read swap them.
+    assert_eq!(row.get("module"), Some(&Value::String("m".into())));
+    assert_eq!(row.get("name"), Some(&Value::String("Iou".into())));
 }
 
 #[tokio::test]
 async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
@@ -343,7 +362,7 @@ async fn create_payload_field_colliding_with_reserved_name_is_rejected() {
 
 #[tokio::test]
 async fn create_payload_field_colliding_with_transient_name_is_rejected() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
@@ -355,8 +374,8 @@ async fn create_payload_field_colliding_with_transient_name_is_rejected() {
 }
 
 #[tokio::test]
-async fn exercised_node_has_native_arg_properties() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+async fn exercised_record_has_native_typed_argument() {
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let create = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
@@ -371,48 +390,43 @@ async fn exercised_node_has_native_arg_properties() {
             argument: fm!{"to" => "bob", "qty" => 3i64}, consuming: false, consequences: vec![] })] };
     store.commit(&exercise).await.unwrap();
 
-    // arg.to/arg.qty come back as native typed properties; no choice_argument blob.
-    let mut rows = store.graph.execute(neo4rs::query(
-        "MATCH (e:Exercised {choice_name:'Transfer'}) \
-         RETURN e.`arg.to` AS arg_to, e.`arg.qty` AS arg_qty, e.choice_argument AS blob"
-    )).await.unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<String>("arg_to").unwrap(), "bob");
-    assert_eq!(row.get::<i64>("arg_qty").unwrap(), 3);
-    assert!(row.get::<Option<String>>("blob").unwrap().is_none());
+    // to/qty come back as native typed values inside the `argument` object.
+    let row = q(&store,
+        "SELECT argument.to AS to, argument.qty AS qty FROM ONLY exercised \
+         WHERE choice_name = 'Transfer' LIMIT 1"
+    ).await;
+    let Value::Object(row) = row else { panic!("{row:?}") };
+    assert_eq!(row.get("to"), Some(&Value::String("bob".into())));
+    assert_eq!(row.get("qty"), Some(&Value::Number(surrealdb::types::Number::Int(3))));
 }
 
-/// A `Created` node written before the two-property split has no
-/// `template_module`. neo4rs deserializes a null column into unit and `String`
-/// rejects it, so the read is loud rather than yielding an empty module. That
-/// separates a stale node from `Ok(None)`, which means no node at all.
+/// A `created` record with no `template_module` is a record no writer here produced.
+/// The read is loud rather than yielding an empty module, which separates a damaged
+/// record from `Ok(None)`, which means no record at all.
 #[tokio::test]
-async fn resolve_contract_rejects_a_node_with_no_template_module() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+async fn resolve_contract_rejects_a_record_with_no_template_module() {
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
-    store.graph.run(neo4rs::query(
-        "CREATE (c:Created {contract_id:'old-shape', template_name:'m#T', offset:0})"
-    )).await.unwrap();
+    q(&store,
+        "CREATE created:⟨old-shape⟩ SET contract_id = 'old-shape', template_name = 'm#T', offset = 0"
+    ).await;
     let got = store.resolve_contract(&ContractId("old-shape".into())).await;
-    // Every `row.get` in `resolve_contract` maps its error to `Backend`, so the
-    // variant alone would not say which column failed. neo4rs does not name it,
-    // so `resolve_contract` prefixes the property onto the message.
+    // Every field read in `resolve_contract` maps its error to `Backend`, so the
+    // variant alone would not say which field failed; the message names it.
     let Err(altcanton_validation::StoreError::Backend(msg)) = got else {
         panic!("expected a Backend error, got {got:?}")
     };
     assert!(msg.contains("template_module"), "the error should name the property, got: {msg}");
 }
 
-/// `_lock` is not a structural property a reader sees, so it is easy to miss.
-/// This module sets it on the target of an exercise or a fetch and removes it at
-/// the end of the commit. Before it joined the reserved list, a contract created
-/// with a `_lock` payload field kept the field until something targeted it, and
-/// the first exercise deleted it: `resolve_contract` returned
-/// `FieldMap({"v": Int(1)})` where the payload held `_lock` too. The id was
-/// hashed from the payload that still had it.
+/// `_lock` is not a structural field a reader sees, so it is easy to miss. This
+/// module sets it on the target of an exercise or a fetch and removes it at the end
+/// of the commit. Under Neo4j a payload field of that name was deleted by the first
+/// exercise; the payload is its own object now, and the name stays reserved (see
+/// `RESERVED_CREATED`).
 #[tokio::test]
 async fn a_payload_field_named_lock_is_rejected_rather_than_silently_deleted() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
@@ -423,12 +437,11 @@ async fn a_payload_field_named_lock_is_rejected_rather_than_silently_deleted() {
     assert!(format!("{err:?}").contains("_lock"), "{err:?}");
 }
 
-/// `tmp_tx` marks an `altcanton-view` `Transaction` node, and that module strips
-/// it from every node in the transaction. This module never writes it, so the
-/// guard here protects a contract the other writer would later damage.
+/// `tmp_tx` was `altcanton-view`'s transient marker under Neo4j. Nothing writes it
+/// now, and the name stays reserved (see `RESERVED_CREATED`).
 #[tokio::test]
 async fn a_payload_field_named_tmp_tx_is_rejected() {
-    let (_c, store) = start().await; // testcontainer helper at integration.rs:4
+    let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create {
@@ -439,13 +452,12 @@ async fn a_payload_field_named_tmp_tx_is_rejected() {
     assert!(format!("{err:?}").contains("tmp_tx"), "{err:?}");
 }
 
-/// The 3c submission service holds one store and clones it into an `Rc` per request,
-/// so a clone must share the connection pool rather than open a second one. This
-/// proves a clone can read what the original committed; it does not by itself prove
-/// the pool is shared — a clone that opened a second pool against the same database
-/// would pass it identically. The real guarantee is `Neo4jStore`'s `#[derive(Clone)]`
-/// over `neo4rs::Graph`, which is reference-counted over a `deadpool` pool, and
-/// `Clone` is a sync trait, so no implementation of it could open a connection.
+/// The 3c submission service holds one store and clones it into an `Arc` per request,
+/// so a clone must share the connection rather than open a second one. This proves a
+/// clone can read what the original committed; it does not by itself prove the
+/// connection is shared. The real guarantee is `SurrealStore`'s `#[derive(Clone)]` over
+/// `Surreal<Any>`, a handle onto one client, and `Clone` is a sync trait, so no
+/// implementation of it could open a connection.
 #[tokio::test]
 async fn a_cloned_store_reads_what_the_original_wrote() {
     let (_c, store) = start().await;
@@ -462,4 +474,74 @@ async fn a_cloned_store_reads_what_the_original_wrote() {
     let twin = store.clone();
     let row = twin.resolve_contract(&cid).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"x" => 1i64});
+}
+
+/// A server that stops answering fails the call once the bound passes, rather than leaving it
+/// waiting. A killed server refuses at once, so only a frozen one tests the bound: `pause`
+/// stops the process, and the kernel keeps its socket open.
+#[tokio::test]
+async fn a_call_to_a_frozen_store_fails_at_its_bound() {
+    let (server, store) = start().await;
+    let store = store.with_timeout(std::time::Duration::from_secs(1));
+    let _paused = server.pause();
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(std::time::Duration::from_secs(20), store.bootstrap())
+        .await
+        .expect("the bound must end the call, not the test's own timeout")
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("no answer from SurrealDB within 1s"), "{err:?}");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+}
+
+/// Two connections to one database, as two concurrent Layer 1 writers would hold.
+async fn two_writers() -> (TestServer, SurrealStore, SurrealStore) {
+    let server = TestServer::start().await;
+    let cfg = server.database("ledger").await;
+    let a = SurrealStore::connect(&cfg).await.unwrap();
+    a.bootstrap().await.unwrap();
+    let b = SurrealStore::connect(&cfg).await.unwrap();
+    (server, a, b)
+}
+
+fn create_tx(name: &str) -> Transaction {
+    Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Create(Create { contract_id: ContractId(name.into()), code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![], arguments: fm!{} })
+    ] }
+}
+
+/// Two Layer 1 commits sent at once over two connections do not serialize: **one of them
+/// fails.** Both take the offset counter, and SurrealDB's transactions do not wait on each
+/// other the way Neo4j's locks did, so the later commit fails on the write-write conflict.
+/// Measured in CI on 2026-11-25: one commit of every concurrent pair failed, 20 of 40.
+///
+/// That conflict is also what stops two concurrent archivals of one contract, before
+/// `commit`'s own guards run: a sabotage run with the `_lock` update and both archival
+/// guards removed, and `consumes` written with `IGNORE`, still let only one archival of
+/// each pair land. So no test here can isolate those guards under concurrency;
+/// `double_archive_is_rejected_by_uniqueness_constraint` tests them in sequence.
+///
+/// Whatever lands takes distinct, gap-free offsets, because a failed commit rolls back
+/// whole and consumes none.
+#[tokio::test]
+async fn concurrent_commits_conflict_and_land_on_gap_free_offsets() {
+    let (_s, a, b) = two_writers().await;
+    let mut offsets = Vec::new();
+    let mut failed = 0;
+    for round in 0..20 {
+        let (ta, tb) = (create_tx(&format!("a{round}")), create_tx(&format!("b{round}")));
+        let (ra, rb) = tokio::join!(a.commit(&ta), b.commit(&tb));
+        for r in [ra, rb] {
+            match r {
+                Ok(c) => offsets.push(c.offset.0),
+                Err(e) => { failed += 1; eprintln!("round {round}: {e:?}"); }
+            }
+        }
+    }
+    offsets.sort();
+    let expected: Vec<i64> = (1..=offsets.len() as i64).collect();
+    assert_eq!(offsets, expected, "landed offsets must be 1..=n with no repeat and no gap");
+    // If this fails, concurrent commits now serialize, and the doc above is stale.
+    assert!(failed > 0, "no concurrent commit failed in 20 rounds");
+    eprintln!("{failed} of 40 concurrent commits failed on a conflict");
 }
