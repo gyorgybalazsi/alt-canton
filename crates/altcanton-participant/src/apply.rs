@@ -131,14 +131,14 @@ impl ApplyState {
     /// `domain` is the domain that delivered the envelope. The domain check
     /// reads it, and the pending entry is filed under it.
     #[allow(clippy::too_many_arguments)]
-    pub fn on_envelope(
+    pub async fn on_envelope(
         &mut self,
         node: &str,
         domain: &DomainId,
         env: &ViewEnvelope,
         interp: &Interpreter,
         hosted: &BTreeSet<PartyId>,
-        store: &dyn LedgerStore,
+        store: &(dyn LedgerStore + Sync),
         declared: Option<&[Hash]>,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
         // §11: two in-flight requests can share a root hash, because §6.6
@@ -159,7 +159,7 @@ impl ApplyState {
             return Ok(refusal(node, env, hosted, &r));
         }
 
-        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store, declared)?;
+        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store, declared).await?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the

@@ -4,7 +4,7 @@
 //! loop. Sub-project 3d adds the mediator to that path, so the span that ties the
 //! three together is what makes a wrong verdict readable.
 //!
-//! Needs Docker and the WASM fixtures (`cargo xtask build-contracts`). One test in this
+//! Needs the `surreal` program and the WASM fixtures (`cargo xtask build-contracts`). One test in this
 //! file on purpose: `set_global_default` takes effect once per process.
 //!
 //! The harness helpers below are copied from `apply_loop.rs` rather than shared
@@ -19,8 +19,7 @@ use altcanton_sync::{mediator, SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::TestServer;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -97,12 +96,11 @@ async fn start_sequencer() -> String {
     format!("http://{addr}")
 }
 
-async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+async fn start_store() -> (TestServer, ParticipantStore) {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
-    (container, store)
+    (server, store)
 }
 
 /// A participant with both halves running: the apply loop, and the submission
@@ -198,7 +196,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // Scoped to this project's targets rather than a bare max level. These
     // assertions match on `fields.message` alone, so an unscoped capture would be
     // correct only for as long as no dependency emits an event by the same name.
-    // It also keeps the buffer small: bollard, hyper, h2, tonic, neo4rs and a
+    // It also keeps the buffer small: hyper, h2, tonic, surrealdb and a
     // wasmtime compile all run under this subscriber.
     let subscriber = tracing_subscriber::fmt()
         .json()

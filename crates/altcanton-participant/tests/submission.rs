@@ -1,7 +1,7 @@
 //! The submission service's request validation and its status mapping.
 //!
 //! These need no Docker and no sequencer: they stop before the interpreter runs.
-//! The paths that do reach Neo4j are covered by the integration tests this file's
+//! The paths that do reach the store are covered by the integration tests this file's
 //! sibling module drives; see the plan's Task 6 integration step.
 
 use altcanton_participant::submission::{status_of, validate_request};

@@ -11,17 +11,17 @@
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, PartyId, Seed};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Exercise `probes#Ticker.Malformed`, which creates a contract from a payload the
 /// derive could not have built. `which` selects the malformation.
-fn malformed(which: i64) -> String {
+async fn malformed(which: i64) -> String {
     let mut reader = InMemoryContracts::new();
     reader.insert("c0", CodeRef::new("probes", "Ticker"),
                   fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
-        .with_reader(Rc::new(reader));
+        .with_reader(Arc::new(reader));
     let err = interp.run_commands(
         vec![PartyId("alice".into())],
         Seed::ZERO,
@@ -31,31 +31,31 @@ fn malformed(which: i64) -> String {
             choice: "Malformed".into(),
             arg: fm!{"which" => which},
         }],
-    ).unwrap_err();
+    ).await.unwrap_err();
     format!("{err:?}")
 }
 
-#[test]
-fn a_guest_that_names_one_leaf_twice_is_rejected() {
-    let err = malformed(0);
+#[tokio::test]
+async fn a_guest_that_names_one_leaf_twice_is_rejected() {
+    let err = malformed(0).await;
     assert!(err.contains("`owner` twice"), "{err}");
 }
 
-#[test]
-fn a_guest_that_sends_an_unnamed_leaf_is_rejected() {
-    let err = malformed(1);
+#[tokio::test]
+async fn a_guest_that_sends_an_unnamed_leaf_is_rejected() {
+    let err = malformed(1).await;
     assert!(err.contains("empty name"), "{err}");
 }
 
-#[test]
-fn a_guest_that_sends_a_dotted_leaf_name_is_rejected() {
-    let err = malformed(2);
+#[tokio::test]
+async fn a_guest_that_sends_a_dotted_leaf_name_is_rejected() {
+    let err = malformed(2).await;
     assert!(err.contains("owner.inner") && err.contains("flat"), "{err}");
 }
 
-#[test]
-fn a_guest_that_sends_a_reserved_leaf_name_is_rejected() {
-    let err = malformed(3);
+#[tokio::test]
+async fn a_guest_that_sends_a_reserved_leaf_name_is_rejected() {
+    let err = malformed(3).await;
     assert!(err.contains("_lock") && err.contains("reserved"), "{err}");
 }
 
@@ -63,14 +63,14 @@ fn a_guest_that_sends_a_reserved_leaf_name_is_rejected() {
 /// exercised `Tick`, which builds its payload through `#[derive(Payload)]`, so it
 /// shared no line with the four tests above and proved nothing about them. `which = 4`
 /// sends a well-formed payload through `Malformed` itself.
-#[test]
-fn the_same_hand_built_path_succeeds_on_a_well_formed_payload() {
+#[tokio::test]
+async fn the_same_hand_built_path_succeeds_on_a_well_formed_payload() {
     let mut reader = InMemoryContracts::new();
     reader.insert("c0", CodeRef::new("probes", "Ticker"),
                   fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
-        .with_reader(Rc::new(reader));
+        .with_reader(Arc::new(reader));
     let tx = interp.run_commands(
         vec![PartyId("alice".into())],
         Seed::ZERO,
@@ -80,6 +80,6 @@ fn the_same_hand_built_path_succeeds_on_a_well_formed_payload() {
             choice: "Malformed".into(),
             arg: fm!{"which" => 4i64},
         }],
-    );
+    ).await;
     assert!(tx.is_ok(), "a well-formed hand-built payload must commit: {tx:?}");
 }

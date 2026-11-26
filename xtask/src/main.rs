@@ -14,24 +14,18 @@ use xshell::{Shell, cmd};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const NEO4J_IMAGE: &str = "neo4j:5";
-const NEO4J_NAME: &str = "altcanton-neo4j";
-const NEO4J_AUTH: &str = "neo4j/password";
-// Layer 3 gives every participant its own database, so the demo needs two.
-const NEO4J_ALICE: &str = "altcanton-neo4j-alice";
-const NEO4J_BOB: &str = "altcanton-neo4j-bob";
-// The demo serves each browser its own guide from this port.
-const GUIDE_PORT: &str = "8474";
+// Every demo's store: one SurrealDB 4 server, holding one database per store. The Layer 1 and
+// Layer 2 demos write `ledger`, and Layer 3 gives every participant its own database, `alice` and
+// `bob`. Each database has a user of its own name, which is what a node signs in as, as the
+// canton-event-graph-syncer does: a node never signs in as root.
+const SURREAL_IMAGE: &str = "surrealdb/surrealdb:v4";
+const SURREAL_NAME: &str = "altcanton-surreal";
+const SURREAL_PORT: u16 = 8000;
+const SURREAL_NS: &str = "altcanton";
+const SURREAL_DATABASES: &[&str] = &["ledger", "alice", "bob"];
+const SURREAL_PASSWORD: &str = "password";
 
-// The Layer 3 demo's four published ports. **They deliberately avoid Neo4j's defaults**, 7474 and
-// 7687, which the `neo4j` task above and any local Neo4j — a Desktop instance, say — already use.
-// `refuse_shadowed_ports` explains why sharing them fails silently rather than loudly.
-const BROWSER_ALICE: u16 = 7574;
-const BROWSER_BOB: u16 = 7575;
-const BOLT_ALICE: u16 = 7787;
-const BOLT_BOB: u16 = 7788;
-
-// The demo's chain. It mirrors `neo4j-layer3`: one task starts it, one stops it, and
+// The demo's chain. It mirrors `surreal`: one task starts it, one stops it, and
 // `demo-layer3-up solana` calls the first. The ledger goes under the system temporary
 // directory, so `validator-stop` can delete it by name.
 const VALIDATOR_LEDGER: &str = "altcanton-demo-ledger";
@@ -70,22 +64,20 @@ const COMPONENTS: &[(&str, &str, &str)] = &[
 ];
 
 const TASKS: &[(&str, &str)] = &[
-    ("neo4j", "Start a local Neo4j for the demo (browser: http://localhost:7474, login neo4j/password)"),
-    ("neo4j-stop", "Stop the local Neo4j started by `neo4j`"),
-    ("demo", "Run the demo against an already-running Neo4j (see `neo4j`)"),
-    ("demo-up", "One-shot: start Neo4j, wait until it accepts connections, then run the demo"),
-    ("demo-layer2", "Run the Layer 2 (WASM execution) demo against an already-running Neo4j with fixtures already built"),
-    ("demo-layer2-up", "One-shot: start Neo4j, wait until it accepts connections, build the guest fixtures, then run the Layer 2 demo"),
-    ("neo4j-layer3", "Start the Layer 3 demo's two databases (browsers: 7574 alice, 7575 bob)"),
-    ("neo4j-layer3-stop", "Stop the two databases started by `neo4j-layer3`"),
-    ("demo-layer3", "Run the Layer 3 demo against already-running databases, with the guest fixtures already built"),
-    ("demo-layer3-up", "One-shot: start both databases, wait until they accept connections, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
-    ("demo-multidomain-up", "One-shot: start the databases, then run piece 2a's demo: one participant, two synchronizers. Takes the ordering, grpc or solana, defaulting to grpc"),
+    ("surreal", "Start a fresh local SurrealDB for every demo (ws://localhost:8000, namespace altcanton, databases ledger, alice and bob, each with a user of its name and password `password`)"),
+    ("surreal-stop", "Stop the SurrealDB started by `surreal`, and its data with it"),
+    ("demo", "Run the Layer 1 demo against an already-running SurrealDB (see `surreal`)"),
+    ("demo-up", "One-shot: start SurrealDB, wait until it accepts connections, then run the demo"),
+    ("demo-layer2", "Run the Layer 2 (WASM execution) demo against an already-running SurrealDB with fixtures already built"),
+    ("demo-layer2-up", "One-shot: start SurrealDB, build the guest fixtures, then run the Layer 2 demo"),
+    ("demo-layer3", "Run the Layer 3 demo against an already-running SurrealDB, with the guest fixtures already built"),
+    ("demo-layer3-up", "One-shot: start SurrealDB, then run the Layer 3 demo. Takes the ordering, grpc or solana, defaulting to grpc"),
+    ("demo-multidomain-up", "One-shot: start SurrealDB, then run piece 2a's demo: one participant, two synchronizers. Takes the ordering, grpc or solana, defaulting to grpc"),
     ("topology", "Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>` or `... party-key <party> <key>`, each with a `--sign <keypair>` per consenting key"),
     ("party", "An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, or `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`"),
     ("validator", "Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)"),
     ("validator-stop", "Stop the validator started by `validator` and delete its ledger"),
-    ("test", "Run the full workspace test suite (needs Docker for the integration tests)"),
+    ("test", "Run the full workspace test suite (needs the `surreal` program for the store tests)"),
     ("test-contracts", "Run the guest crates' own tests on the host target, alone"),
     ("lint", "Clippy over the workspace, the guests at -D warnings, and the Anchor programs"),
     ("build-contracts", "Build the example-contract WASM components and copy them into the execution crate's test fixtures"),
@@ -114,25 +106,19 @@ fn run() -> Result<()> {
     let task = std::env::args().nth(1);
     match task.as_deref() {
         None | Some("help" | "--help" | "-h") => list(),
-        Some("neo4j") => neo4j(&sh)?,
-        Some("neo4j-stop") => neo4j_stop(&sh),
+        Some("surreal") => surreal(&sh)?,
+        Some("surreal-stop") => surreal_stop(&sh),
         Some("demo") => cmd!(sh, "cargo run -p altcanton-ledger --example demo").run()?,
         Some("demo-up") => {
-            neo4j(&sh)?;
-            println!("Waiting for Neo4j to accept connections...");
-            wait_for_neo4j(&sh, &[NEO4J_NAME])?;
+            surreal(&sh)?;
             cmd!(sh, "cargo run -p altcanton-ledger --example demo").run()?;
         }
         Some("demo-layer2") => cmd!(sh, "cargo run -p altcanton-execution --example demo").run()?,
         Some("demo-layer2-up") => {
-            neo4j(&sh)?;
-            println!("Waiting for Neo4j to accept connections...");
-            wait_for_neo4j(&sh, &[NEO4J_NAME])?;
+            surreal(&sh)?;
             build_contracts(&sh)?;
             cmd!(sh, "cargo run -p altcanton-execution --example demo").run()?;
         }
-        Some("neo4j-layer3") => neo4j_layer3(&sh)?,
-        Some("neo4j-layer3-stop") => neo4j_layer3_stop(&sh),
         Some("demo-layer3") => {
             cmd!(sh, "cargo run -p altcanton-participant --example demo_layer3").run()?
         }
@@ -144,9 +130,7 @@ fn run() -> Result<()> {
             if ordering != "grpc" && ordering != "solana" {
                 return Err(format!("demo-layer3-up takes grpc or solana, not {ordering}").into());
             }
-            neo4j_layer3(&sh)?;
-            println!("Waiting for both Neo4j databases to accept connections...");
-            wait_for_neo4j(&sh, &[NEO4J_ALICE, NEO4J_BOB])?;
+            surreal(&sh)?;
             if ordering == "solana" {
                 validator(&sh)?;
             }
@@ -156,15 +140,12 @@ fn run() -> Result<()> {
         }
         Some("demo-multidomain-up") => {
             // Piece 2a's demo: two in-process synchronizers, or with `solana` two counters on one
-            // validator. It uses alice's database, which `neo4j-layer3` recreates fresh, because
-            // a store written before 2a is refused.
+            // validator. It uses alice's database, which `surreal` recreates fresh.
             let ordering = std::env::args().nth(2).unwrap_or_else(|| "grpc".to_string());
             if ordering != "grpc" && ordering != "solana" {
                 return Err(format!("demo-multidomain-up takes grpc or solana, not {ordering}").into());
             }
-            neo4j_layer3(&sh)?;
-            println!("Waiting for both Neo4j databases to accept connections...");
-            wait_for_neo4j(&sh, &[NEO4J_ALICE, NEO4J_BOB])?;
+            surreal(&sh)?;
             if ordering == "solana" {
                 validator(&sh)?;
             }
@@ -208,8 +189,8 @@ fn list() {
 // Names every process that listens on loopback alone, given one `lsof` listing.
 //
 // **A loopback-only bind is the whole fault.** Docker publishes on the wildcard address and a
-// local app such as Neo4j Desktop binds `127.0.0.1`. The two are different addresses, so both
-// binds succeed and neither call errors. A client then dials `127.0.0.1`, the kernel prefers the
+// local app — a Neo4j Desktop then, a local `surreal start` now — binds `127.0.0.1`. The two are
+// different addresses, so both binds succeed and neither call errors. A client then dials `127.0.0.1`, the kernel prefers the
 // more specific bind, and the connection reaches the app rather than the container. Measured
 // 2026-09-20: `com.docke` held `*:7787` while `java` held `127.0.0.1:7687`.
 //
@@ -280,67 +261,50 @@ fn refuse_shadowed_ports(sh: &Shell, ports: &[u16]) -> Result<()> {
     .into())
 }
 
-fn neo4j(sh: &Shell) -> Result<()> {
-    refuse_shadowed_ports(sh, &[7474, 7687])?;
-    let auth = format!("NEO4J_AUTH={NEO4J_AUTH}");
-    cmd!(sh, "docker run -d --rm --name {NEO4J_NAME} -p 7474:7474 -p 7687:7687 -e {auth} {NEO4J_IMAGE}")
+// Starts the demos' SurrealDB server fresh, waits until it answers, and defines the namespace,
+// each database and its user, as an administrator does once. **Fresh every run**: an earlier
+// server is removed first, and the server keeps its data in memory, so no demo meets another run's
+// records. The root login exists only inside this task; every demo signs in as a database user.
+fn surreal(sh: &Shell) -> Result<()> {
+    surreal_stop(sh);
+    refuse_shadowed_ports(sh, &[SURREAL_PORT])?;
+    let publish = format!("{SURREAL_PORT}:8000");
+    cmd!(sh, "docker run -d --rm --name {SURREAL_NAME} -p {publish} {SURREAL_IMAGE} start --log warn --user root --pass root --bind 0.0.0.0:8000 memory")
         .run()?;
+    println!("Waiting for SurrealDB to accept connections...");
+    let mut ready = false;
+    for _ in 0..40 {
+        let out = cmd!(sh, "docker exec {SURREAL_NAME} /surreal is-ready --endpoint http://localhost:8000")
+            .quiet()
+            .ignore_status()
+            .output()?;
+        if out.status.success() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    if !ready {
+        return Err("SurrealDB did not become ready within 20 s; see `docker logs altcanton-surreal`".into());
+    }
+    let mut setup = format!("DEFINE NAMESPACE IF NOT EXISTS {SURREAL_NS}; USE NS {SURREAL_NS};\n");
+    for db in SURREAL_DATABASES {
+        setup.push_str(&format!(
+            "DEFINE DATABASE IF NOT EXISTS {db}; USE DB {db}; \
+             DEFINE USER IF NOT EXISTS {db} ON DATABASE PASSWORD '{SURREAL_PASSWORD}' ROLES EDITOR;\n"
+        ));
+    }
+    cmd!(sh, "docker exec -i {SURREAL_NAME} /surreal sql --endpoint http://localhost:8000 -u root -p root --hide-welcome")
+        .stdin(setup)
+        .quiet()
+        .run()?;
+    println!("ready: ws://localhost:{SURREAL_PORT}, namespace {SURREAL_NS}, databases {}", SURREAL_DATABASES.join(", "));
     Ok(())
 }
 
 // A failed stop is ignored: no container to remove is not an error here.
-fn neo4j_stop(sh: &Shell) {
-    let _ = cmd!(sh, "docker rm -f {NEO4J_NAME}").run();
-}
-
-// Polls each container until cypher-shell answers, 40 tries 3 s apart. It goes on after the last
-// try whether or not one answered, and the task's next step then reports the failure.
-fn wait_for_neo4j(sh: &Shell, names: &[&str]) -> Result<()> {
-    for _ in 0..40 {
-        let mut ready = true;
-        for name in names {
-            let out = cmd!(sh, "docker exec {name} cypher-shell -u neo4j -p password 'RETURN 1'")
-                .quiet()
-                .ignore_status()
-                .output()?;
-            ready &= out.status.success();
-        }
-        if ready {
-            println!("ready");
-            break;
-        }
-        thread::sleep(Duration::from_secs(3));
-    }
-    Ok(())
-}
-
-// Starts one Layer 3 database, whose browser loads the demo's guide for `party`.
-fn start_participant_db(sh: &Shell, name: &str, party: &str, browser_port: u16, bolt_port: u16) -> Result<()> {
-    let guide = format!("http://localhost:{GUIDE_PORT}");
-    let browser = format!("{browser_port}:7474");
-    let bolt = format!("{bolt_port}:7687");
-    let auth = format!("NEO4J_AUTH={NEO4J_AUTH}");
-    let connect = format!("NEO4J_browser_post__connect__cmd=style {guide}/demo.grass; play {guide}/{party}.html");
-    let whitelist = format!("NEO4J_browser_remote__content__hostname__whitelist={guide}");
-    cmd!(sh, "docker run -d --rm --name {name} -p {browser} -p {bolt} -e {auth} -e {connect} -e {whitelist} {NEO4J_IMAGE}")
-        .run()?;
-    Ok(())
-}
-
-// Restart these for a clean run: bootstrap() never clears data, and a Created node written before
-// the template_module/template_name split fails to read.
-// alice: browser http://localhost:7574, bolt neo4j://localhost:7787
-// bob:   browser http://localhost:7575, bolt neo4j://localhost:7788
-// These no longer collide with `neo4j`, so the two tasks can run at once.
-fn neo4j_layer3(sh: &Shell) -> Result<()> {
-    refuse_shadowed_ports(sh, &[BROWSER_ALICE, BROWSER_BOB, BOLT_ALICE, BOLT_BOB])?;
-    start_participant_db(sh, NEO4J_ALICE, "alice", BROWSER_ALICE, BOLT_ALICE)?;
-    start_participant_db(sh, NEO4J_BOB, "bob", BROWSER_BOB, BOLT_BOB)
-}
-
-fn neo4j_layer3_stop(sh: &Shell) {
-    let _ = cmd!(sh, "docker rm -f {NEO4J_ALICE}").run();
-    let _ = cmd!(sh, "docker rm -f {NEO4J_BOB}").run();
+fn surreal_stop(sh: &Shell) {
+    let _ = cmd!(sh, "docker rm -f {SURREAL_NAME}").quiet().ignore_stderr().run();
 }
 
 // **`--reset` and a named ledger.** The demo starts from sequence 0 every run, and the relay
@@ -445,18 +409,25 @@ fn lint(sh: &Shell) -> Result<()> {
     Ok(())
 }
 
-// The guests are root workspace members, so each build lands in the root `target/`.
+// The guests are root workspace members, so each build lands in the root `target/`. Rust's
+// `wasm32-wasip3` target links a component directly, so a plain `cargo build` produces each
+// fixture; `cargo component` is no longer involved. Its `Creating component` line is gone with it,
+// so count the `Compiling <crate>` lines to see that a build ran.
+//
+// The fixtures are built stripped. Rust's mangled symbol names carry a per-crate hash that
+// Cargo derives from, among other inputs, the host in `rustc -vV`. So a Mac and the Linux
+// container built different bytes from the same commit, under the same pin, with no local path in
+// either (all six fixtures, measured 2026-11-14). Stripping drops the wasm name section that
+// holds those names. The workspace's release profile stays as it is, so only this build strips.
 fn build_contracts(sh: &Shell) -> Result<()> {
-    cmd!(sh, "rustup target add wasm32-wasip1").run()?;
+    cmd!(sh, "rustup target add wasm32-wasip3").run()?;
     let fixtures = "crates/altcanton-execution/tests/fixtures";
     sh.create_dir(fixtures)?;
-    for (dir, krate, fixture) in COMPONENTS {
-        {
-            let _dir = sh.push_dir(dir);
-            cmd!(sh, "cargo component build --release").run()?;
-        }
+    for (_dir, krate, fixture) in COMPONENTS {
+        let package = krate.replace('_', "-");
+        cmd!(sh, "cargo build --release --target wasm32-wasip3 -p {package} --config profile.release.strip=\"symbols\"").run()?;
         sh.copy_file(
-            format!("target/wasm32-wasip1/release/{krate}.wasm"),
+            format!("target/wasm32-wasip3/release/{krate}.wasm"),
             format!("{fixtures}/{fixture}.wasm"),
         )?;
     }

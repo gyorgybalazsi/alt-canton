@@ -8,7 +8,7 @@ use altcanton_participant::submission::{SubmissionService, SubmitRoute};
 use altcanton_participant::topology::Topologies;
 use altcanton_proto::participant::submission_server::SubmissionServer;
 use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,12 +29,10 @@ async fn main() -> Result<(), BoxError> {
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::INFO.into())
         .from_env_lossy();
-    // neo4rs talks at INFO about its connection pool — eight lines per demo run
-    // about pool sizes and new connections, none of them about the ledger. This
-    // cuts that target to WARN, which keeps every warning it raises: the
-    // client-side-routing notice, and the two that matter, telling an operator that
-    // a store URI's embedded credentials and its path are being ignored. An earlier
-    // revision used `neo4rs=error` here and lost those two.
+    // The SurrealDB client's own events are about its connection, not the ledger.
+    // This cuts its target to WARN, which keeps every warning it raises and drops
+    // the rest. Neo4j's client needed the same cut for its pool chatter; `=error`
+    // would lose the client's warnings too, so it stays at WARN.
     //
     // Applied only when RUST_LOG carries directives, so the variable stays
     // authoritative. Tested for a non-empty value rather than for presence:
@@ -43,7 +41,7 @@ async fn main() -> Result<(), BoxError> {
     // for a shell wrapper or a compose file that exports the name empty.
     let filter = match std::env::var("RUST_LOG") {
         Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
     };
     tracing_subscriber::fmt()
         .json()
@@ -163,13 +161,15 @@ async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topolog
 }
 
 async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<ParticipantStore, BoxError> {
-    let store = ParticipantStore::connect(
-        &cfg.id,
-        uri,
-        cfg.store_user.as_deref().unwrap_or("neo4j"),
-        cfg.store_pass.as_deref().unwrap_or("neo4j"),
-    )
-    .await?;
+    let store_cfg = altcanton_store::StoreConfig {
+        url: uri.to_string(),
+        namespace: cfg.store_ns.clone().unwrap_or_else(|| "altcanton".to_string()),
+        database: cfg.store_db.clone().unwrap_or_else(|| cfg.id.clone()),
+        username: cfg.store_user.clone().unwrap_or_else(|| cfg.id.clone()),
+        password: cfg.store_pass.clone()
+            .ok_or("--store-uri needs --store-pass: the store signs in as a database user")?,
+    };
+    let store = ParticipantStore::connect(&cfg.id, &store_cfg).await?;
     store.bootstrap().await?;
     Ok(store)
 }
@@ -244,9 +244,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     }
 
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
-    // Taken before `store` moves into the apply loop. `Neo4jStore` clones as a
-    // handle onto one pool, so the service opens no second connection.
-    let submission_store: Neo4jStore = store.inner.clone();
+    // Taken before `store` moves into the apply loop. `SurrealStore` clones as a
+    // handle onto one client, so the service opens no second connection.
+    let submission_store: SurrealStore = store.inner.clone();
 
     // The apply loop takes the sender itself, not a clone, so it holds the last
     // one. A broadcast channel closes only when every sender drops, and a sender

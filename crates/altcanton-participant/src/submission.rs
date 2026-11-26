@@ -59,7 +59,7 @@ pub async fn wait_for_outcome(
 }
 
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
-use altcanton_execution::neo4j::Neo4jReader;
+use altcanton_execution::store_reader::StoreReader;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
@@ -74,9 +74,8 @@ use altcanton_validation::reassignment::{stakeholder_informees, ReassignmentEnve
 use altcanton_validation::{ContractStatus, ReasonCode};
 use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::{codec, transaction as tx};
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
@@ -286,7 +285,7 @@ pub struct SubmissionService<O> {
     /// One route per domain this node orders on. A client's answer is the
     /// verdict the routed domain's mediator reached, and no other domain's.
     routes: BTreeMap<DomainId, SubmitRoute<O>>,
-    store: Neo4jStore,
+    store: SurrealStore,
     components: Vec<(String, PathBuf)>,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
@@ -307,7 +306,7 @@ impl<O> SubmissionService<O> {
     pub fn new(
         id: String,
         routes: BTreeMap<DomainId, SubmitRoute<O>>,
-        store: Neo4jStore,
+        store: SurrealStore,
         components: Vec<(String, PathBuf)>,
         outcomes: Receiver<ReportedOutcome>,
         topologies: Topologies,
@@ -565,25 +564,15 @@ where
         named: Option<DomainId>) -> Result<Prepared, Status>
     {
         let act_as = submitters.clone();
-        // `Interpreter` is not `Send`: it holds `Rc<ComponentRegistry>` and
-        // `Rc<dyn ContractReader>`. Building it and dropping it with no await in
-        // between is what keeps that legal, and `block_in_place` gives that shape.
-        // `Neo4jReader::resolve` needs a multi-thread worker thread, which is
-        // exactly where tonic serves this.
-        let store = self.store.clone();
-        let components = self.components.clone();
-        let handle = tokio::runtime::Handle::current();
-        let txn = tokio::task::block_in_place(move || {
-            let reader = Rc::new(Neo4jReader::new(Rc::new(store), handle));
-            let interp = Interpreter::new(components)
-                .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-                .with_reader(reader);
-            interp.run_commands(submitters, seed, &commands).map_err(status_of)
-        })?;
+        // The interpreter awaits: a guest's `fetch` reads the store through
+        // `StoreReader`, and this worker serves other requests while it waits.
+        let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
+        let interp = Interpreter::new(self.components.clone())
+            .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+            .with_reader(reader);
+        let txn = interp.run_commands(submitters, seed, &commands).await.map_err(status_of)?;
 
-        // §8's third step: build the index this decomposition needs. It reads the
-        // store, so it runs outside `block_in_place` — which holds no borrow
-        // across an await by construction.
+        // §8's third step: build the index this decomposition needs.
         let index = crate::request::contract_index(&self.store, &txn)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;

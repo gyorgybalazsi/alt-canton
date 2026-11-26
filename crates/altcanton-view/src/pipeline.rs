@@ -16,7 +16,8 @@
 //! roots — see the tree-wiring step below.
 
 use crate::store::ParticipantStore;
-use altcanton_store::commit::{scalar_to_bolt, RESERVED_CREATED};
+use altcanton_store::commit::RESERVED_CREATED;
+use altcanton_store::script::{bytes, fieldmap_to_value, int, opt, string, strings, Script};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -24,7 +25,6 @@ use altcanton_validation::{
     check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, ReasonCode,
     StoreError, ViewRejection,
 };
-use neo4rs::query;
 use std::collections::BTreeSet;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -92,9 +92,9 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             Action::Fetch(_) => continue,
         };
         for (k, v) in args.0.iter() {
-            // Neo4j: `Neo.ClientError.Schema.TokenNameError`. The codec rejects this on
-            // the way in, so a peer's transaction cannot carry one; this keeps the rule
-            // with its two neighbours for a locally-built transaction.
+            // No field has an empty name. The codec rejects this on the way in, so a
+            // peer's transaction cannot carry one; this keeps the rule with its two
+            // neighbours for a locally-built transaction.
             if k.is_empty() {
                 return Err("a payload field has an empty name".to_string());
             }
@@ -113,18 +113,19 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             {
                 return Err(format!(
                     "payload field `{key}` holds timestamp {t}, which is outside the \
-                     range a Neo4j temporal value can hold"
+                     range a SurrealDB datetime can hold"
                 ));
             }
-            // Neo4j refuses a collection inside a collection, and a peer can send one:
-            // `proto_to_scalar` recurses into `ValueList`. Same reasoning as above — a
-            // store error stops the node, so this rejects the transaction instead.
+            // A list inside a list is no payload value — the wire refuses one, and the
+            // store refuses to write one — but a peer can send one: `proto_to_scalar`
+            // recurses into `ValueList`. Same reasoning as above — a store error stops
+            // the node, so this rejects the transaction instead.
             if let altcanton_model::fieldmap::Scalar::List(items) = v
                 && items.iter().any(|i| matches!(i, altcanton_model::fieldmap::Scalar::List(_)))
             {
                 return Err(format!(
-                    "payload field `{key}` holds a nested list, which Neo4j cannot store \
-                     as a property"
+                    "payload field `{key}` holds a nested list, which is not a payload \
+                     value"
                 ));
             }
             // Same reason as the reserved names: left to the write path an unrepresentable
@@ -233,7 +234,7 @@ pub async fn apply_sequenced(
 /// `SnapshotStore` the recipient's checks can read.
 ///
 /// **This is what gives §9's checks a store at all.** They take a
-/// `&dyn LedgerStore`; `Neo4jStore` and `ParticipantStore` do not implement it,
+/// `&dyn LedgerStore`; `SurrealStore` and `ParticipantStore` do not implement it,
 /// and `SnapshotStore` does. Every B1 caller was a test passing a fake, so this
 /// gap only appears once a production caller exists.
 ///
@@ -387,7 +388,7 @@ pub(crate) async fn check_watermark(store: &ParticipantStore, domain: &DomainId,
     if applied >= 0 && seq as i64 > applied + 1 {
         // Named here, because the apply loop reports every `StoreError` under one
         // label, `store error`. This one is not the store's fault, and an operator
-        // reading that label alone goes to Neo4j for a delivery problem.
+        // reading that label alone goes to the database for a delivery problem.
         //
         // `node` comes from the store rather than the surrounding span. A filter
         // that names targets — `RUST_LOG=altcanton_view=debug` — disables every
@@ -443,24 +444,35 @@ pub async fn record_skipped(store: &ParticipantStore, domain: &DomainId, seq: u6
 /// names the chain transaction that ordered the sequence the watermark covers,
 /// so a cursor left behind by an earlier write would name another sequence.
 pub(crate) async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
-    store
-        .inner
-        .graph
-        .run(query("MERGE (c:Counter {name:'applied_seq', domain:$d}) SET c.value = $v, c.last_signature = $sig")
-            .param("d", domain.as_str()).param("v", seq as i64 + 1).param("sig", cursor))
-        .await
-        .map_err(|e| StoreError::Backend(e.to_string()))
+    let mut s = Script::new();
+    advance_watermark(&mut s, domain, seq, cursor);
+    store.inner.run(s).await.map(|_| ())
+}
+
+/// The statement that moves `domain`'s watermark past `seq`, for a script to carry. Every
+/// write that applies a sequence carries it in the same transaction.
+pub(crate) fn advance_watermark(s: &mut Script, domain: &DomainId, seq: u64, cursor: Option<&str>) {
+    let w = crate::store::watermark(s, domain);
+    let d = s.bind(string(domain.as_str()));
+    let next = s.bind(int(seq as i64 + 1));
+    let sig = s.bind(opt(cursor.map(string)));
+    s.stmt(format!(
+        "UPSERT {w} SET name = 'applied_seq', domain = {d}, value = {next}, last_signature = {sig} \
+         RETURN NONE"));
 }
 
 /// Materialize the witnessed sub-DAG.
 ///
-/// **`request` selects the `Transaction` node's shape, per §19 point 10.**
-/// `Some` is the participant's B2 node: it carries the transaction's root hash,
+/// **`request` selects the `Transaction` record's shape, per §19 point 10.**
+/// `Some` is the participant's B2 record: it carries the transaction's root hash,
 /// the submitting participant's request signature as evidence (piece 5-2, K14),
 /// and no seed, because a `ViewEnvelope` carries no transaction seed and this
 /// path could only write a lie there. `None` is today's shape, and
 /// `apply_sequenced` is its only caller — a test-only entry point the pilot
 /// kept on 2026-09-06.
+///
+/// **One script, one transaction.** Every record, every edge and the watermark
+/// commit together or not at all.
 #[allow(clippy::too_many_arguments)]
 async fn write_projection(
     store: &ParticipantStore,
@@ -472,12 +484,9 @@ async fn write_projection(
     request: Option<(altcanton_validation::Hash, Evidence)>,
     cursor: Option<&str>,
 ) -> Result<(), StoreError> {
-    let s = seq as i64;
-    let mut txn = store.inner.graph.start_txn().await.map_err(|e| StoreError::Backend(e.to_string()))?;
-
-    // neo4rs 0.8 `Txn` does NOT roll back on drop (see commit.rs): run the body in
-    // an inner future, then commit on Ok / rollback on Err.
-    let result: Result<(), StoreError> = async {
+    let mut sc = Script::transaction();
+    let d = sc.bind(string(domain.as_str()));
+    let off = sc.bind(int(seq as i64));
     let nodes = tx.preorder_nodes();
     // Contracts this transaction creates and P witnesses. They are absent from
     // the snapshot, because the snapshot only prefetches ids the transaction does
@@ -490,171 +499,139 @@ async fn write_projection(
             _ => None,
         })
         .collect();
-    // 1. the participant's own node for this transaction. It groups this
+    // 1. the participant's own record for this transaction. It groups this
     //    participant's slice and nothing more: the events below are only the
     //    witnessed ones. `offset` is the sequence the delivering domain gave
-    //    it, so `(domain, offset)` identifies the transaction in this store: two
+    //    it, so `[domain, offset]` identifies the transaction in this store: two
     //    domains number from 0 alike.
+    let t = sc.let_var(format!("type::record('transaction', [{d}, {off}])"));
     match request {
-        // The party signatures are two properties in step: the signers in
+        // The party signatures are two fields in step: the signers in
         // order, and their signatures concatenated, 64 bytes each.
         Some((h, evidence)) => {
             let signers: Vec<String> = evidence.party_signatures.iter().map(|(p, _)| p.0.clone()).collect();
             let signatures: Vec<u8> = evidence.party_signatures.iter().flat_map(|(_, s)| s.to_vec()).collect();
-            txn.run(query(
-                "CREATE (t:Transaction {domain:$d, offset:$s, root_hash:$rh, request_signature:$sig, \
-                 party_signers:$signers, party_signatures:$psigs, tmp_offset:$s, tmp_tx:true})",
-            )
-            .param("d", domain.as_str())
-            .param("s", s)
-            .param("rh", h.0.to_vec())
-            .param("sig", evidence.request_signature.to_vec())
-            .param("signers", signers)
-            .param("psigs", signatures))
-            .await
-            .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let rh = sc.bind(bytes(h.0.to_vec()));
+            let sig = sc.bind(bytes(evidence.request_signature.to_vec()));
+            let signers = sc.bind(strings(signers));
+            let psigs = sc.bind(bytes(signatures));
+            sc.stmt(format!(
+                "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, root_hash: {rh}, \
+                 request_signature: {sig}, party_signers: {signers}, party_signatures: {psigs} }} RETURN NONE"));
         }
         None => {
-            txn.run(query(
-                "CREATE (t:Transaction {domain:$d, offset:$s, seed:$seed, tmp_offset:$s, tmp_tx:true})",
-            )
-            .param("d", domain.as_str())
-            .param("s", s)
-            .param("seed", tx.seed.0.to_vec()))
-            .await
-            .map_err(|e| StoreError::Backend(e.to_string()))?;
+            let seed = sc.bind(bytes(tx.seed.0.to_vec()));
+            sc.stmt(format!(
+                "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, seed: {seed} }} RETURN NONE"));
         }
     }
-    // 2. create the witnessed event nodes with transient markers
+    // 2. the witnessed event records. `vars` names each one for the wiring below.
+    let mut vars = std::collections::HashMap::new();
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
-        match n.action {
+        let i = sc.bind(int(n.index as i64));
+        let v = match n.action {
             Action::Create(c) => {
-                txn.run(query(
-                    "CREATE (n:Created {contract_id:$cid, template_module:$module, template_name:$name, \
-                     domain:$d, offset:$s, tmp_offset:$s, tmp_idx:$i})"
-                ).param("cid", c.contract_id.0.clone())
-                 .param("d", domain.as_str())
-                 .param("module", c.code_ref.module.clone())
-                 .param("name", c.code_ref.name.clone())
-                 .param("s", s).param("i", n.index as i64)).await
-                 .map_err(|e| StoreError::Backend(e.to_string()))?;
-                write_props(&mut txn, s, n.index, "", &c.arguments).await?;
-                wire_parties(&mut txn, s, n.index, "SIGNATORY", &c.signatories).await?;
-                wire_parties(&mut txn, s, n.index, "OBSERVER", &c.observers).await?;
+                let cid = sc.bind(string(c.contract_id.0.clone()));
+                let module = sc.bind(string(c.code_ref.module.clone()));
+                let name = sc.bind(string(c.code_ref.name.clone()));
+                let args = sc.bind(payload(&c.arguments)?);
+                let v = sc.let_var(format!("type::record('created', {cid})"));
+                sc.stmt(format!(
+                    "CREATE {v} CONTENT {{ contract_id: {cid}, template_module: {module}, \
+                     template_name: {name}, domain: {d}, offset: {off}, arguments: {args} }} RETURN NONE"));
+                wire_parties(&mut sc, &v, "signatory", &c.signatories);
+                wire_parties(&mut sc, &v, "observer", &c.observers);
+                v
             }
             Action::Exercise(e) => {
-                txn.run(query(
-                    "CREATE (n:Exercised {choice_name:$ch, offset:$s, tmp_offset:$s, tmp_idx:$i})"
-                ).param("ch", e.choice.clone()).param("s", s).param("i", n.index as i64)).await
-                 .map_err(|er| StoreError::Backend(er.to_string()))?;
-                write_props(&mut txn, s, n.index, "arg.", &e.argument).await?;
-                wire_parties(&mut txn, s, n.index, "ACTED", &e.actors).await?;
-                wire_parties(&mut txn, s, n.index, "CHOICE_OBSERVER", &e.choice_observers).await?;
-                link_target_if_held(&mut txn, s, n.index, &e.target, e.consuming, snapshot, &created_here).await?;
+                let ch = sc.bind(string(e.choice.clone()));
+                let arg = sc.bind(payload(&e.argument)?);
+                let v = sc.let_var(format!("type::record('exercised', [{d}, {off}, {i}])"));
+                sc.stmt(format!(
+                    "CREATE {v} CONTENT {{ choice_name: {ch}, domain: {d}, offset: {off}, \
+                     argument: {arg} }} RETURN NONE"));
+                wire_parties(&mut sc, &v, "acted", &e.actors);
+                wire_parties(&mut sc, &v, "choice_observer", &e.choice_observers);
+                link_target_if_held(&mut sc, &v, &e.target, e.consuming, snapshot, &created_here)?;
+                v
             }
             Action::Fetch(f) => {
-                txn.run(query("CREATE (n:Fetched {offset:$s, tmp_offset:$s, tmp_idx:$i})")
-                    .param("s", s).param("i", n.index as i64)).await
-                    .map_err(|er| StoreError::Backend(er.to_string()))?;
-                wire_parties(&mut txn, s, n.index, "ACTED", &f.actors).await?;
-                link_target_if_held(&mut txn, s, n.index, &f.target, false, snapshot, &created_here).await?;
+                let v = sc.let_var(format!("type::record('fetched', [{d}, {off}, {i}])"));
+                sc.stmt(format!("CREATE {v} CONTENT {{ domain: {d}, offset: {off} }} RETURN NONE"));
+                wire_parties(&mut sc, &v, "acted", &f.actors);
+                link_target_if_held(&mut sc, &v, &f.target, false, snapshot, &created_here)?;
+                v
             }
-        }
+        };
+        vars.insert(n.index, v);
     }
-    // 3. wire the tree. A CONSEQUENCE edge joins two witnessed events. A node
+    // 3. wire the tree. A CONSEQUENCE edge joins two witnessed events. A record
     //    whose parent this participant did not witness is a root of the pruned
-    //    sub-forest, so the Transaction node points at it with an ACTION edge
+    //    sub-forest, so the Transaction record points at it with an ACTION edge
     //    whose `index` is the action's preorder position in the ORIGINAL
     //    transaction — pruning must not renumber where an action really sat.
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
         let parent_witnessed = n.parent.is_some_and(|p| witnessed.contains(&p));
         if !parent_witnessed {
-            txn.run(query(
-                "MATCH (t:Transaction {tmp_offset:$s, tmp_tx:true}), (n {tmp_offset:$s, tmp_idx:$i}) \
-                 MERGE (t)-[:ACTION {index:$i}]->(n)"
-            ).param("s", s).param("i", n.index as i64))
-             .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+            sc.relate("action", &t, &vars[&n.index], &[("index", int(n.index as i64))]);
         }
         if let Some(parent) = n.parent {
             if witnessed.contains(&parent) {
-                txn.run(query(
-                    "MATCH (p {tmp_offset:$s, tmp_idx:$pi}), (c {tmp_offset:$s, tmp_idx:$ci}) MERGE (p)-[:CONSEQUENCE {index:$pos}]->(c)"
-                ).param("s", s).param("pi", parent as i64).param("ci", n.index as i64).param("pos", n.child_pos as i64))
-                 .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+                sc.relate("consequence", &vars[&parent], &vars[&n.index],
+                    &[("index", int(n.child_pos as i64))]);
             }
         }
     }
     // 4. record who asked for the transaction. Root authorization is judged
     //    against the submitters, so the graph should say who they were.
     for p in &tx.submitters {
-        txn.run(query(
-            "MATCH (t:Transaction {tmp_offset:$s, tmp_tx:true}) \
-             MERGE (pa:Party {party_id:$pid}) MERGE (pa)-[:REQUESTED]->(t)"
-        ).param("s", s).param("pid", p.0.clone()))
-         .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        let pv = sc.party(&p.0);
+        sc.relate("requested", &pv, &t, &[]);
     }
-    // 5. strip transient markers, set watermark (next expected sequence)
-    txn.run(query("MATCH (n {tmp_offset:$s}) REMOVE n.tmp_offset, n.tmp_idx, n.tmp_tx").param("s", s)).await
-        .map_err(|e| StoreError::Backend(e.to_string()))?;
-    txn.run(query("MERGE (c:Counter {name:'applied_seq', domain:$d}) SET c.value = $next, c.last_signature = $sig")
-        .param("d", domain.as_str()).param("next", s + 1).param("sig", cursor)).await
-        .map_err(|e| StoreError::Backend(e.to_string()))?;
-    Ok(())
-    }.await;
-    match result {
-        Ok(()) => txn.commit().await.map_err(|e| StoreError::Backend(e.to_string())),
-        Err(e) => { let _ = txn.rollback().await; Err(e) }
-    }
+    // 5. the watermark (next expected sequence), in the same transaction.
+    advance_watermark(&mut sc, domain, seq, cursor);
+    store.inner.run(sc).await.map(|_| ())
 }
 
-async fn wire_parties(txn: &mut neo4rs::Txn, s: i64, idx: usize, rel: &str, parties: &[PartyId]) -> Result<(), StoreError> {
+fn wire_parties(sc: &mut Script, n: &str, rel: &str, parties: &[PartyId]) {
     for p in parties {
-        txn.run(query(&format!(
-            "MATCH (n {{tmp_offset:$s, tmp_idx:$i}}) MERGE (pa:Party {{party_id:$pid}}) MERGE (n)-[:{rel}]->(pa)"
-        )).param("s", s).param("i", idx as i64).param("pid", p.0.clone()))
-        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        let pv = sc.party(&p.0);
+        sc.relate(rel, n, &pv, &[]);
     }
-    Ok(())
 }
 
 /// Archive/link the target only if P holds it: the snapshot says Active or
 /// Archived, or this transaction creates it and P witnesses that create.
 /// Divulged targets are not in P's graph, so the edge is omitted.
-async fn link_target_if_held(
-    txn: &mut neo4rs::Txn, s: i64, idx: usize, target: &ContractId, consuming: bool,
+///
+/// **CONSUMES is written once.** A second archival of one contract fails on
+/// `consumes`' unique index and stops the node, where Neo4j's `MERGE` would have
+/// let it land; the consistency check rejects one before it gets here.
+fn link_target_if_held(
+    sc: &mut Script, n: &str, target: &ContractId, consuming: bool,
     snapshot: &altcanton_store::SnapshotStore, created_here: &std::collections::HashSet<String>,
 ) -> Result<(), StoreError> {
     let held = created_here.contains(&target.0)
         || matches!(snapshot.contract_info(target)?.status, ContractStatus::Active | ContractStatus::Archived);
     if !held { return Ok(()); } // divulged target — omit edge
-    txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_offset:$s, tmp_idx:$i}) MERGE (n)-[:TARGET]->(c)")
-        .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
-        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+    let cid = sc.bind(string(target.0.clone()));
+    let c = sc.let_var(format!("type::record('created', {cid})"));
+    sc.relate("target", n, &c, &[]);
     if consuming {
-        txn.run(query("MATCH (c:Created {contract_id:$cid}), (n {tmp_offset:$s, tmp_idx:$i}) MERGE (n)-[:CONSUMES]->(c)")
-            .param("cid", target.0.clone()).param("s", s).param("i", idx as i64))
-            .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+        sc.relate_once("consumes", n, &c);
     }
     Ok(())
 }
 
-/// SET a payload's leaves as node properties (keys prefixed by `prefix`, e.g. "arg."
-/// for exercises). Mirrors altcanton-store's payload write: build one props map and
-/// `SET n += $props`.
-async fn write_props(txn: &mut neo4rs::Txn, s: i64, idx: usize, prefix: &str, fm: &altcanton_model::FieldMap) -> Result<(), StoreError> {
-    if fm.0.is_empty() { return Ok(()); }
-    let mut props: std::collections::HashMap<String, neo4rs::BoltType> = std::collections::HashMap::new();
-    for (k, scalar) in fm.0.iter() {
+/// A payload as the object a record stores. The reserved names are refused here too,
+/// as the write path always did, though `check_payloads` rejects them first.
+fn payload(fm: &altcanton_model::FieldMap) -> Result<surrealdb::types::Value, StoreError> {
+    for k in fm.0.keys() {
         if RESERVED_CREATED.contains(&k.as_str()) {
             return Err(StoreError::Backend(format!("payload key `{k}` collides with a structural property")));
         }
-        let key = format!("{prefix}{k}");
-        props.insert(key, scalar_to_bolt(scalar)?);
     }
-    txn.run(query("MATCH (n {tmp_offset:$s, tmp_idx:$i}) SET n += $props")
-        .param("s", s).param("i", idx as i64).param("props", props))
-        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-    Ok(())
+    fieldmap_to_value(fm)
 }

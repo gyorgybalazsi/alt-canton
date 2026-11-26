@@ -1,65 +1,152 @@
 # alt-canton
 
-An alternative implementation of the Canton ledger model, in **Rust**, with **Neo4j** as the authoritative store and **Rust→WASM** modules as smart contracts.
+An alternative implementation of the [Canton](https://www.digitalasset.com/canton) ledger model, in **Rust**, with **SurrealDB** as a graph store and **Rust compiled to WebAssembly** as the smart-contract language.
 
-The Canton ledger is fundamentally a causal, privacy-aware event graph — contracts, their creation and archival, exercise trees, and the happens-before relationships between them. `alt-canton` represents that graph *directly* in Neo4j rather than encoding it into relational tables, and treats a ledger update as an append-only addition of event nodes and relationships.
+> **Status: a work-in-progress proof of concept.** It is not audited and not meant for production. Its cryptography, networking and storage are written to study the ledger model, not to hold value. It is not affiliated with or endorsed by Digital Asset, the company behind Canton and Daml.
 
-## Documentation
+**Documentation.** [The alt-canton book](docs/book/src/SUMMARY.md) explains the ledger model, the architecture, each feature and the demos in more depth than this page. Preview it with `cargo xtask docs serve` (needs `cargo install mdbook --version ^0.4`).
 
-The book under [`docs/book/`](docs/book/src/SUMMARY.md) explains the system: the ledger model, the architecture, every feature, and how to run the demos. Preview it with `cargo xtask docs serve` (needs `cargo install mdbook --version ^0.4`).
+## Why this architecture
 
-## Why WASM
+Canton is written in Scala on the JVM, stores a participant's ledger in relational tables, and runs contracts written in Daml. alt-canton keeps Canton's ledger model and changes those three choices. Each change has a reason:
 
-Smart contracts are Rust compiled to WebAssembly, run as sandboxed guests over the WASM Component Model. The motivation:
+### Rust instead of the JVM
+
+- **A participant, the synchronizer and the contracts are native code.** There is no garbage collector to pause a node, no JVM to start and no JIT to warm up, and memory is freed when its owner goes out of scope rather than when a collector gets to it.
+- **One language covers the node, the contracts, the client and the Solana ordering program.** A type defined once is used by all of them, with no serialization layer or code generator between them.
+- **The compiler enforces what the JVM checks at run time.** Ownership rules out data races in the concurrent apply and confirmation pipelines, and a payload field of the wrong type fails to compile rather than failing on the ledger.
+
+This repository has not been benchmarked against Canton, so it makes no claims about throughput numbers.
+
+### A graph store that matches the event graph
+
+The [Canton ledger model](https://docs.daml.com/concepts/ledger-model/index.html) describes a ledger as a graph:
+- transactions are trees of actions;
+- an exercise has consequences;
+- a contract is created by one action and archived by at most one other;
+- parties are linked to the actions they sign, observe or witness.
+
+A relational schema has to flatten that graph into tables and rebuild it with joins. Here it is stored as it is drawn:
+
+```text
+transaction ─action→ created | exercised | fetched
+exercised ─consequence→ created | exercised | fetched     (the transaction tree, in order)
+exercised ─consumes→ created                             (archival: at most one, enforced by a unique index)
+exercised | fetched ─target→ created
+created ─signatory / observer→ party,   exercised ─acted / choice_observer→ party
+```
+
+The questions you ask of a ledger then become one-line graph queries:
+- which contracts are active;
+- what a transaction did, level by level;
+- which party saw which event.
+
+The demos print these queries, and [`docs/demo-surrealql.md`](docs/demo-surrealql.md) explains each one. Each participant stores only its own parties' projection of the ledger in a database of its own, as Canton's privacy model requires. No process holds the whole graph.
+
+### Contracts in Rust instead of Daml
+
+In Daml, contracts and the applications that use them are written in different languages. A Java, TypeScript or Rust client gets its types from a code generator that reads the compiled Daml package. Those generated types are a second copy of the contract's types, and that copy is only as current as the last time the generator ran.
+
+Here a contract is a plain Rust crate. You write templates and choices against a small trait vocabulary (`Template`, `Choice`, `Ledger`) shaped like Daml's model layer. The client imports the **same crate**:
+
+```rust
+use altcanton_contract::create_args;
+use token_lib::Token;                       // the contract's own type, not a generated copy
+
+let create = create_args(
+    &Token { issuer: "acme".into(), owner: "alice".into(), amount: 3 },
+    |module, name, leaves| Command::Create { code_ref: CodeRef::new(module, name), args: leaves.into() },
+);
+```
+
+Change a field, and every client that builds it stops compiling. The contract compiles to a WebAssembly component and runs sandboxed in Wasmtime. The host keeps control of every effect, and the WIT boundary is language-neutral, so another Component Model language could write contracts too. The [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction:
 
 > If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language.
->
-> — [*Polyglot Canton White Paper*](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf)
 
-WASM gives a typed, language-agnostic, air-tight host/guest boundary with fast startup and no GC pauses — letting contract authors write ordinary Rust (or any Component-Model language) while the ledger host retains full control over I/O and the security policy.
+[`docs/contract-language.md`](docs/contract-language.md) is the contract author's reference.
 
-## Stack
+## What is built
 
-- **Rust** — the whole stack, host and guest, for consistency and safety.
-- **Neo4j** (`neo4rs` + a typed query layer) — the authoritative event graph.
-- **WASM Component Model** (WIT contracts, `cargo component`, Wasmtime) — the smart-contract execution boundary.
+- **Layer 1, the ledger model.**
+  - The consistency, authorization and privacy-projection checks.
+  - Commits to the graph store.
+  - Contract ids derived from content.
+- **Layer 2, contract execution.**
+  - A Wasmtime host on WASI 0.3, with an interpreter that runs a command through the contracts.
+  - The conformance check: a validator re-runs a view and compares the result with what was submitted.
+- **Layer 3, a distributed ledger.** Participants and a synchronizer run as separate processes over gRPC.
+  - **Canton's confirmation protocol.** A transaction is split into views. Each participant receives only the views its parties may see. A mediator collects the confirmations and returns a verdict.
+  - **Several synchronizers (domains).** A participant can connect to more than one, and contracts can be **reassigned** between them.
+  - **A topology ledger per domain.** It records members, hosting relations and party keys.
+  - **Party keys and external parties.** An external party signs its own transactions with a wallet.
+  - **Order-time conflict detection.**
+- **Pluggable ordering.** The synchronizer's sequencer can be the built-in gRPC service or an Anchor program on Solana.
 
-## Architecture (layered)
+## Repository map
 
-The ledger is built in layers, each with its own spec/plan/implementation cycle:
+| Path | What it holds |
+|---|---|
+| `crates/altcanton-model` | The transaction tree, contract and party ids, topology |
+| `crates/altcanton-validation` | Layer 1's checks, the view tree, hashes, signatures |
+| `crates/altcanton-contract`, `-contract-macros` | The contract author's surface |
+| `crates/altcanton-execution` | The Wasmtime host, the interpreter, the conformance check |
+| `crates/altcanton-store`, `altcanton-view` | The SurrealDB store and a participant's apply pipeline |
+| `crates/altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes |
+| `crates/altcanton-chain`, `solana-programs/` | The ordering interface and its Solana implementation |
+| `example-contracts/` | Example packages: `iou`, `counter`, `token`, `market`, `disclosure` |
+| `docs/superpowers/specs/` | The design documents, one for each piece of work |
 
-1. **Core ledger model + graph store** — validate and commit ledger updates against the Neo4j event graph. *(Implemented — see the [spec](docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md); try the [demo](#run-the-demo).)*
-2. **Command processing / WASM execution** — run Rust→WASM smart contracts to produce ledger updates; home of the conformance check.
-3. **Multi-participant synchronization** — global/commit ordering and cross-node causality.
-4. **Client API** — a Ledger-API-like submission/streaming surface.
+## Run the demos
 
-## Run the demo
-
-See Layer 1 populate a real Neo4j you can click around in.
-
-One command starts Neo4j, waits for it, and runs the demo. `cargo xtask` alone lists every task:
+You need the Rust toolchain that `rust-toolchain.toml` pins, which rustup installs by itself, and Docker for the demos' SurrealDB. `cargo xtask` lists every task.
 
 ```sh
-cargo xtask demo-up      # then open http://localhost:7474 (neo4j / password)
-cargo xtask neo4j-stop   # tear the container down when done
+cargo xtask demo-up              # Layer 1: commit a few transactions to the `ledger` database
+cargo xtask demo-layer2-up       # Layer 2: run commands through the WASM contracts
+cargo xtask demo-layer3-up       # Layer 3: alice's and bob's participants and a synchronizer
+cargo xtask demo-multidomain-up  # one participant, two synchronizers, a reassignment between them
 ```
 
-Or manually:
+Each `-up` task starts a fresh SurrealDB container first: `ws://localhost:8000`, namespace `altcanton`, databases `ledger`, `alice` and `bob`. Each demo prints its queries when it finishes. To browse a database, open a SurrealQL shell:
 
 ```sh
-# 1. Start Neo4j (matching the demo's default credentials)
-docker run --rm -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
-
-# 2. Commit a few transactions (create → non-consuming exercise w/ consequence → fetch → archive)
-cargo run -p altcanton-ledger --example demo
-
-# 3. Open http://localhost:7474 (neo4j / password) and run the Cypher the demo prints, e.g.
-#    MATCH p=()-->() RETURN p                                    // the event graph
-#    MATCH (c:Created) WHERE NOT (c)<-[:CONSUMES]-() RETURN c     // active contracts
+docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 \
+  -u root -p root --ns altcanton --db alice --multi --pretty
 ```
 
-Override the connection with `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD`. The ledger is append-only, so re-running mints fresh contracts each time. (The integration test suite uses ephemeral testcontainers Neo4j instead, so `cargo test` leaves nothing to browse.)
+### See the event graph
 
-## Roadmap
+[SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its Canton view reads the tables and edges listed above: one column per transaction, the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and a filter for each party's projection. Point it at one participant's database while a demo runs. In its `config.toml`:
 
-- **Solana sync for the alt-Canton Network.** Eventually, sync the ledger with Solana. Solana was chosen for its high TPS and for stack consistency — it is also a Rust ecosystem, keeping the whole platform in one language.
+```toml
+[database]
+server = "ws://127.0.0.1:8000"
+user_level = "database"
+username = "alice"        # or bob, or ledger for the Layer 1 and 2 demos
+password = "password"
+namespace = "altcanton"
+database = "alice"
+
+[graph]
+visualization = "canton"
+```
+
+Open `bob` next to it to see what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger.
+
+Stop with `pkill -f demo_layer3 && cargo xtask surreal-stop` (or `demo_multidomain`). Add `solana` to the Layer 3 or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2. Stop that one with `cargo xtask validator-stop`.
+
+## Tests
+
+```sh
+cargo test --workspace --exclude altcanton-store --exclude altcanton-view --exclude altcanton-ledger --exclude altcanton-participant
+cargo test -p altcanton-participant -- --test-threads=1
+cargo test -p altcanton-store -- --test-threads=3
+cargo test -p altcanton-view  -- --test-threads=3
+cargo test -p altcanton-ledger
+```
+
+The store tests start an in-memory `surreal` server of their own, so they need the [SurrealDB 4](https://github.com/surrealdb/surrealdb/releases) `surreal` program on `PATH` (or `SURREAL_BIN`), but no Docker. GitHub Actions runs these five groups on every pull request. Two more groups need a Solana validator. [`CLAUDE.md`](CLAUDE.md) lists them, together with the rules this codebase is built under.
+
+## Licence
+
+Apache-2.0; see [`LICENSE`](LICENSE). Parts of this project reimplement logic from Canton, which is Apache-2.0 as well, and [`NOTICE`](NOTICE) credits it. The `surrealdb` crate this project depends on is under the Business Source License 1.1, which becomes Apache-2.0 on 2030-11-03.

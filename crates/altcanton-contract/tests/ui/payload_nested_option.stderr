@@ -4,7 +4,7 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 12 | pub struct Bad { pub x: Option<Option<String>> }
    |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
@@ -27,7 +27,7 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 11 | #[derive(Payload)]
    |          ^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
@@ -44,7 +44,6 @@ note: required by a bound in `to_leaf`
    |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::to_leaf`
    |     /// `None` writes no leaf. Absence is how an optional field says `None`.
    |     fn to_leaf(&self) -> Option<Scalar>;
-   |        ------- required by a bound in this associated function
    = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payload
@@ -53,7 +52,7 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 12 | pub struct Bad { pub x: Option<Option<String>> }
    |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
@@ -70,4 +69,4 @@ note: required by a bound in `from_leaf`
    |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::from_leaf`
 ...
    |     fn from_leaf(s: Option<&Scalar>) -> Result<Self, String>;
-   |        --------- required by a bound in this associated function
+   |

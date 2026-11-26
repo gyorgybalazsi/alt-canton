@@ -611,20 +611,14 @@ where
                     let snapshot = snapshot_for_subtrees(&store, &subtrees)
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
-                    // `Interpreter` is not `Send`: it holds `Rc`s. Building it
-                    // and dropping it with no await in between is what keeps
-                    // that legal, and `block_in_place` gives that shape —
-                    // `submission.rs`'s pattern, and §12's.
-                    let components = components.clone();
-                    let answered = tokio::task::block_in_place(|| {
-                        let interp = Interpreter::new(components)
-                            .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
-                        state
-                            .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot,
-                                declared.as_deref())
-                            .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
-                                msg.sequence))
-                    })?;
+                    let interp = Interpreter::new(components.clone())
+                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                    let answered = state
+                        .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot,
+                            declared.as_deref())
+                        .await
+                        .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
+                            msg.sequence))?;
                     if let Some(response) = answered {
                         respond(route, domain, &id, msg.sequence, &response);
                     }

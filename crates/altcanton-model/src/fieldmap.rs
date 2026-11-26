@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 /// One payload leaf's value.
 ///
 /// `Timestamp` is a distinct case rather than an `Int`, because the store writes it as a
-/// Neo4j temporal value and `canonical_bytes` tags it separately. An `i64` of micros that
+/// SurrealDB datetime and `canonical_bytes` tags it separately. An `i64` of micros that
 /// merely *means* a time would hash like any other integer.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Scalar { Int(i64), Bool(bool), Str(String), List(Vec<Scalar>), Timestamp(i64) }

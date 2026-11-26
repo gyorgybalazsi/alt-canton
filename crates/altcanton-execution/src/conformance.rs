@@ -1,7 +1,7 @@
 use crate::interp::{Command, ExErr, Interpreter};
 use altcanton_ledger::{validate_and_commit, LedgerError};
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_store::{Committed, Neo4jStore};
+use altcanton_store::{Committed, SurrealStore};
 use altcanton_validation::view::{CoreKind, ReassemblyError, View};
 
 #[derive(Debug)]
@@ -43,8 +43,8 @@ fn error_of(e: ExErr) -> ConformanceError {
 
 /// Conformance verdict (spec §4/§5): re-run `tx`'s roots and require the produced
 /// transaction to equal `tx`. Pure Layer-2 — no Layer-1 dependency.
-pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), ConformanceError> {
-    match interp.reinterpret(tx) {
+pub async fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), ConformanceError> {
+    match interp.reinterpret(tx).await {
         Ok(produced) => {
             if produced == *tx {
                 Ok(())
@@ -69,10 +69,10 @@ pub fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result<(), C
 /// was built without a reader (the default `EmptyReader`, see `Interpreter::new`), any
 /// transaction that exercises or fetches an already-committed contract fails re-interpretation
 /// with `ConformanceError::Interp` (unresolvable target) — not a real verdict. Callers
-/// committing to a `Neo4jStore` must construct the interpreter with a `Neo4jReader` over that
+/// committing to a `SurrealStore` must construct the interpreter with a `StoreReader` over that
 /// same store (`Interpreter::with_reader`).
-pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
-    check_conformance(interp, tx)?;
+pub async fn conformance_and_commit(interp: &Interpreter, store: &SurrealStore, tx: &Transaction) -> Result<Committed, ConformanceError> {
+    check_conformance(interp, tx).await?;
     validate_and_commit(store, tx).await.map_err(|e| match e {
         LedgerError::Rejected(r) => ConformanceError::Rejected(r),
         LedgerError::Store(s) => ConformanceError::Store(s),
@@ -91,7 +91,7 @@ pub async fn conformance_and_commit(interp: &Interpreter, store: &Neo4jStore, tx
 /// does. A changed command input produces a subtree that agrees with the
 /// change. §6.6's view hash is what binds those, and §9 runs check 1 before
 /// this one for that reason.
-pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), ConformanceError> {
+pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), ConformanceError> {
     let top = view.topmost().map_err(ConformanceError::Reassembly)?;
     let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
     let action = &view.core[top];
@@ -103,7 +103,7 @@ pub fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), C
             code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
         CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
     };
-    match interp.run_core(action.node_seed, &command, &view.inputs_deep()) {
+    match interp.run_core(action.node_seed, &command, &view.inputs_deep()).await {
         Ok(produced) if produced == expected => Ok(()),
         Ok(produced) => Err(ConformanceError::ViewNonconformant {
             recorded: Box::new(expected), produced: Box::new(produced) }),

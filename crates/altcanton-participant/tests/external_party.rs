@@ -1,5 +1,5 @@
 //! Piece 5-3, K4 and K5 end to end: an external party submits through `Prepare` and `Execute`,
-//! its wallet holding the only copy of its key. Needs Docker, so run with `-- --test-threads=1`.
+//! its wallet holding the only copy of its key. Run with `-- --test-threads=1`.
 
 use altcanton_chain::Delivery;
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
@@ -20,7 +20,8 @@ use altcanton_validation::testing::{keyed, member_key, signer, topology_key, top
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::{query, TestServer};
+use altcanton_store::StoreConfig;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::StreamExt;
@@ -51,7 +52,7 @@ fn topology() -> Topology {
 
 /// The default domain with its mediator, p1's apply loop, and p1's submission service, after
 /// alice's request at 0, so carol is hosted.
-async fn start(uri: &str) -> (ParticipantStore, SubmissionClient<Channel>) {
+async fn start(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Channel>) {
     let (store, mut client) = start_cold(uri).await;
     let r = client.submit_commands(create_counter(&PartyId("alice".into()), 0)).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
@@ -59,7 +60,7 @@ async fn start(uri: &str) -> (ParticipantStore, SubmissionClient<Channel>) {
 }
 
 /// [`start`], with nothing ordered yet.
-async fn start_cold(uri: &str) -> (ParticipantStore, SubmissionClient<Channel>) {
+async fn start_cold(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Channel>) {
     let map = topology();
     let handle = SequencerHandle::spawn_on(dom(), "mediator", 1024);
     let cfg = MediatorConfig {
@@ -78,7 +79,7 @@ async fn start_cold(uri: &str) -> (ParticipantStore, SubmissionClient<Channel>) 
     tokio::spawn(Server::builder().add_service(SequencerServer::new(SequencerService::new(handle)))
         .serve_with_incoming(TcpListenerStream::new(listener)));
 
-    let store = ParticipantStore::connect(NODE, uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect(NODE, uri).await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let mut c = client::connect(format!("http://{addr}")).await.unwrap();
@@ -103,10 +104,10 @@ async fn start_cold(uri: &str) -> (ParticipantStore, SubmissionClient<Channel>) 
     (reader, SubmissionClient::connect(format!("http://{svc_addr}")).await.unwrap())
 }
 
-async fn neo4j() -> (impl Sized, String) {
-    let c = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", c.get_host_port_ipv4(7687).await.unwrap());
-    (c, uri)
+async fn surreal() -> (TestServer, StoreConfig) {
+    let server = TestServer::start().await;
+    let uri = server.database("store").await;
+    (server, uri)
 }
 
 /// A counter owned by `owner`, submitted as `owner`.
@@ -127,7 +128,7 @@ fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
 /// **The wallet's signature is what commits carol's request, and the store keeps it** (K14).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_external_party_submits_through_prepare_and_execute() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (store, mut client) = start(&uri).await;
 
     let (reviewed, r) = wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key())
@@ -137,12 +138,12 @@ async fn an_external_party_submits_through_prepare_and_execute() {
     assert_eq!(wallet::summary(&reviewed).len(), 1);
     assert!(wallet::summary(&reviewed)[0].starts_with("create counter:Counter as "));
 
-    let mut rows = store.inner.graph.execute(neo4rs::query(
-        "MATCH (t:Transaction {offset:$o}) RETURN t.party_signers AS signers, t.party_signatures AS sigs")
-        .param("o", r.verdict_sequence as i64)).await.unwrap();
-    let row = rows.next().await.unwrap().expect("the transaction is stored");
-    assert_eq!(row.get::<Vec<String>>("signers").unwrap(), vec![carol().0]);
-    let sigs: Vec<u8> = row.get::<neo4rs::BoltBytes>("sigs").unwrap().value.to_vec();
+    let stored = query(&store.inner, &format!(
+        "SELECT party_signers, party_signatures FROM transaction WHERE offset = {}", r.verdict_sequence)).await;
+    let rows = altcanton_store::script::rows(&stored).unwrap();
+    assert_eq!(rows.len(), 1, "the transaction is stored");
+    assert_eq!(rows[0].strs("party_signers").unwrap(), vec![carol().0]);
+    let sigs: Vec<u8> = rows[0].bytes("party_signatures").unwrap();
     let sig: [u8; 64] = sigs.try_into().expect("one 64-byte signature");
     let hash = altcanton_validation::signature::party_hash(&dom(), &reviewed.root_hash);
     assert!(altcanton_validation::signature::verify(&carol_key().verifying_key().to_bytes(), &hash, &sig),
@@ -153,7 +154,7 @@ async fn an_external_party_submits_through_prepare_and_execute() {
 /// path is unchanged.
 #[tokio::test(flavor = "multi_thread")]
 async fn submit_commands_refuses_an_external_submitter() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (_store, mut client) = start(&uri).await;
 
     let refused = client.submit_commands(create_counter(&carol(), 1)).await.unwrap_err();
@@ -169,7 +170,7 @@ async fn submit_commands_refuses_an_external_submitter() {
 /// the request prepared for the wallet to sign again.
 #[tokio::test(flavor = "multi_thread")]
 async fn execute_refuses_any_signature_but_the_external_submitters_own() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (_store, mut client) = start(&uri).await;
     let prepared = client.prepare(create_counter(&carol(), 1)).await.unwrap().into_inner();
     let reviewed = wallet::review(&prepared).unwrap();
@@ -194,7 +195,7 @@ async fn execute_refuses_any_signature_but_the_external_submitters_own() {
 /// **A wallet signs nothing whose root hash its views do not produce.**
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wallet_refuses_a_root_hash_its_views_do_not_produce() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (_store, mut client) = start(&uri).await;
     let mut prepared = client.prepare(create_counter(&carol(), 1)).await.unwrap().into_inner();
     assert!(wallet::review(&prepared).is_ok());
@@ -213,7 +214,7 @@ async fn a_wallet_refuses_a_root_hash_its_views_do_not_produce() {
 /// verdict would ever report it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (_store, mut client) = start_cold(&uri).await;
     let (_, r) = tokio::time::timeout(std::time::Duration::from_secs(60),
         wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key()))

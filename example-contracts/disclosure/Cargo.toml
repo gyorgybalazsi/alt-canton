@@ -9,11 +9,4 @@ crate-type = ["cdylib"]
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 disclosure-lib = { path = "../disclosure-lib" }
-wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
-
-[package.metadata.component]
-package = "alt:contract"
-
-[package.metadata.component.target]
-path = "../../crates/altcanton-execution/wit"
-world = "contract"
+wit-bindgen = "0.63"

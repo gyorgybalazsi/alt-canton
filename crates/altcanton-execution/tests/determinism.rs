@@ -3,29 +3,29 @@ use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::PartyId;
 use altcanton_model::fm;
-use std::rc::Rc;
+use std::sync::Arc;
 
-fn tick() -> altcanton_model::transaction::Transaction {
+async fn tick() -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
     r.insert("1#0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
-        .with_reader(Rc::new(r))
-        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", fm!{}).unwrap()
+        .with_reader(Arc::new(r))
+        .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", fm!{}).await.unwrap()
 }
 
-#[test]
-fn two_runs_produce_the_same_transaction() {
+#[tokio::test]
+async fn two_runs_produce_the_same_transaction() {
     // Structural equality, not a byte comparison: the tree no longer derives serde,
     // because nothing serializes it and the client-facing wire is protobuf. Every
     // contract id in the tree is content-addressed, so two equal trees were built
     // from equal payload bytes.
-    assert_eq!(tick(), tick(), "interpretation must be deterministic");
+    assert_eq!(tick().await, tick().await, "interpretation must be deterministic");
 }
 
-#[test]
-fn mutable_global_does_not_leak_across_calls() {
+#[tokio::test]
+async fn mutable_global_does_not_leak_across_calls() {
     // If the wasm instance were reused, the second Tick's SEQ would be 2, not 1.
-    let t = tick();
+    let t = tick().await;
     match &t.roots[0] {
         altcanton_model::transaction::Action::Exercise(ex) => match &ex.consequences[0] {
             altcanton_model::transaction::Action::Create(c) => assert_eq!(c.arguments.0["seq"], altcanton_model::Scalar::Int(1)),
