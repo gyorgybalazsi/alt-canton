@@ -1,6 +1,6 @@
 # alt-canton
 
-An alternative implementation of the [Canton](https://www.digitalasset.com/canton) ledger model, in **Rust**, with **SurrealDB** as a graph store and **Rust compiled to WebAssembly** as the smart-contract language.
+An alternative implementation of the [Canton](https://www.canton.network) ledger model, in **Rust**, with **SurrealDB** as a graph store and **Rust compiled to WebAssembly** as the smart-contract language.
 
 > **Status: a work-in-progress proof of concept.** It is not audited and not meant for production. Its cryptography, networking and storage are written to study the ledger model, not to hold value. It is not affiliated with or endorsed by Digital Asset, the company behind Canton and Daml.
 

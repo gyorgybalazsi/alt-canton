@@ -1,6 +1,6 @@
 # alt-canton
 
-alt-canton is an alternative implementation of the [Canton](https://docs.digitalasset.com/) ledger model, written in Rust. It keeps each participant's ledger in [SurrealDB](https://surrealdb.com/) as an explicit graph, runs smart contracts written in Rust as sandboxed WebAssembly components, and runs participants and synchronizers as separate processes that talk over gRPC. A domain can also be ordered by a program on a local Solana validator.
+alt-canton is an alternative implementation of the [Canton](https://www.canton.network) ledger model, written in Rust. It keeps each participant's ledger in [SurrealDB](https://surrealdb.com/) as an explicit graph, runs smart contracts written in Rust as sandboxed WebAssembly components, and runs participants and synchronizers as separate processes that talk over gRPC. A domain can also be ordered by a program on a local Solana validator.
 
 > **A work-in-progress proof of concept.** It is not audited and not meant for production, and it is not affiliated with or endorsed by Digital Asset.
 
