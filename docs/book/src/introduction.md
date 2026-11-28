@@ -4,21 +4,22 @@ alt-canton is an alternative implementation of the [Canton](https://www.canton.n
 
 > **A work-in-progress proof of concept.** It is not audited and not meant for production, and it is not affiliated with or endorsed by Digital Asset.
 
-## What is built
+## What it does
 
-The project was built in three layers, then in numbered pieces on top of them. All of it is merged and runs.
+Everything below is implemented and runs in the demos.
 
-| Part | What it adds |
+| Component | What it does |
 |---|---|
-| Layer 1 | The ledger model: consistency, authorization and privacy projection, and the graph store |
-| Layer 2 | Contracts in Rust, compiled to WASM components and run by a Wasmtime host |
-| Layer 3 | Participant and synchronizer processes, per-participant views, a submission service, and Canton's confirmation protocol with a mediator |
-| [Several synchronizers](pieces/several-synchronizers.md) | One participant reading several domains at once |
+| [Ledger model](concepts/ledger-model.md) | Checks every transaction for consistency and authorization, and computes what each party may see |
+| [Graph store](concepts/graph-store.md) | Keeps each participant's part of the ledger in SurrealDB as an explicit event graph |
+| [Smart contracts](concepts/contracts.md) | Contracts written in Rust, compiled to WebAssembly components and run in a sandboxed Wasmtime host |
+| [Participants and synchronizers](architecture/overview.md) | Separate processes over gRPC: participants submit and validate, a synchronizer orders messages, and a mediator turns confirmations into one verdict |
+| [Several synchronizers](pieces/several-synchronizers.md) | One participant connected to several domains at once |
 | [Reassignment](pieces/reassignment.md) | Moving a contract from one domain to another |
-| [Topology ledger](pieces/topology.md) | Members, hostings and party keys as signed transactions each domain orders |
-| [Order-time conflicts](pieces/order-time-conflicts.md) | A double spend refused by the ordering layer, before validation |
-| [Party keys](pieces/party-keys.md) | Signed requests, responses and verdicts, and external parties with their own wallet |
-| [Solana ordering](pieces/solana-ordering.md) | A domain whose order lives on a chain every node reads for itself |
+| [Topology ledger](pieces/topology.md) | Membership, party hosting and party keys, changed only by signed transactions each domain orders |
+| [Order-time conflicts](pieces/order-time-conflicts.md) | A double spend refused by the ordering layer, before anyone validates it |
+| [Party keys](pieces/party-keys.md) | Signed requests, responses and verdicts, and external parties that sign for themselves with their own wallet |
+| [Solana ordering](pieces/solana-ordering.md) | A domain whose message order lives on a Solana chain that every node reads for itself |
 
 ## How to read it
 
