@@ -2,11 +2,11 @@
 
 ## Contracts in WebAssembly
 
-The external prompt came from the Canton Network's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf), which says: "If Canton were developed today, it would likely take advantage of Wasm from the outset." That suggested a question: what would Daml-style contracts look like if WebAssembly were their only runtime?
+The external prompt came from Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) (February 2025), which says: "If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language." That suggested a question: what would Daml-style contracts look like if WebAssembly were their only runtime?
 
 alt-canton answers it with contracts written in Rust. Rust macros (`#[template]`, `#[choice]`, `#[derive(Payload)]`) give a template the shape of a Daml template, with signatories, observers and choices, and the crate compiles to a WebAssembly component that a Wasmtime host runs in a sandbox.
 
-The white paper takes a related path from the other side. It keeps Canton and Daml, and adds a Wasm runtime, Chicory, chosen because it runs on the JVM that Canton already uses. Contracts written in languages such as Rust are compiled to Wasm and can call Daml contracts, and the paper also looks at Solidity. alt-canton instead re-implements the ledger model itself in Rust, so WebAssembly is the only contract runtime and no Daml is involved.
+The white paper starts from the same place and takes a different route. It keeps Canton and Daml, and hosts a second interpreter, the Chicory Wasm runtime, beside Daml's own, chosen partly because it runs on the JVM. Its Rust contracts implement a `Template` trait, and can create and exercise Daml contracts. The paper does not use macros. Its value codecs, the functions the host calls for signatories, observers and each choice, and the template ids for calls into Daml are all written by hand, and it names code generation as the future fix. In alt-canton the macros do that job: they generate the codecs and the exported functions from the template itself. Where the paper calls for a common interface description, so that every language can call every other, alt-canton's contract interface is a WIT file, the component model's own interface language. Its exports (`signatories`, `observers`, `controllers`, `consuming`, `precond`, `exercise-choice`) are close to the list the paper sets out. The larger difference is that alt-canton re-implements the ledger model in Rust, so WebAssembly is the only contract runtime and no Daml is involved.
 
 ## The ledger as a graph
 
@@ -19,6 +19,6 @@ The internal motivation is an observation about the data. A Canton ledger is an 
 
 ## What remains open
 
-The approach brings hard problems of its own. The largest is equivalence: once contracts can be written in several languages, how does anyone know that two implementations of the same contract logic behave the same? Daml gives one answer by having one language. A polyglot ledger needs another, and the Polyglot Canton white paper faces the same question.
+The approach brings hard problems of its own. The largest is equivalence: once contracts can be written in several languages, how does anyone know that two implementations of the same contract logic behave the same? Daml sidesteps the question by having one language, and one compiler whose deterministic output lets anyone check a package id against its sources. The white paper does not raise it. It gives a Wasm package the hash of its module's bytes as its id, as Daml does, but a hash names one build of one implementation. It says nothing about whether a Rust template and an AssemblyScript template do the same thing, and its proposed interface description would make their signatures match, not their behaviour.
 
-That problem and others, such as upgrading a contract's code, are not solved here. They are left for further work.
+That problem and others, such as upgrading a contract's code, are not solved here either. They are left for further work.
