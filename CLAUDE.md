@@ -26,29 +26,30 @@ session did. The history of a piece of work lives in its pull request's body and
 
 ## Commands
 
-Verified, not aspirational. `cargo xtask` lists the full set, and `xtask/src/main.rs` holds it.
-The alias lives in `.cargo/config.toml`, and cargo finds it only from inside the repository. Without
-a `cd`, run `cargo run --manifest-path <repo>/Cargo.toml -p xtask -- <task>`. The task moves itself
-to the repository root.
+Verified, not aspirational. `just` lists the full set. The root `justfile` holds it, and its
+longer recipes live in `scripts/tasks.nu`, in Nushell, as in the canton-event-graph-demo repo. Both
+need `just` and `nu` (0.117 or newer) on PATH. just finds the `justfile` from any folder inside the
+repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Every recipe runs
+from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `cargo xtask lint` — clippy over the workspace, which includes the eight guest crates, plus a
+- Lint: `just lint` — clippy over the workspace, which includes the eight guest crates, plus a
   `-D warnings` pass over those eight and one over the Anchor programs.
-- Guest fixtures: `cargo xtask build-contracts` — builds the six WASM components for
+- Guest fixtures: `just build-contracts` — builds the six WASM components for
   `wasm32-wasip3` with plain `cargo build` (no `cargo component`) and copies them into
   `crates/altcanton-execution/tests/fixtures/`.
-- Program fixtures: `cargo xtask build-program` — builds the ordering program and its test probe with Anchor and copies
+- Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
-- Layer 3 demo: `cargo xtask demo-layer3-up` for the gRPC ordering, or
-  `cargo xtask demo-layer3-up solana` for the Solana one. Stop it with
-  `pkill -f demo_layer3 && cargo xtask surreal-stop`, and add
-  `&& cargo xtask validator-stop` after a solana run.
-- Piece 2a demo: `cargo xtask demo-multidomain-up`, one participant against two gRPC synchronizers
-  on alice's database, or `cargo xtask demo-multidomain-up solana` against two counters on one
+- Layer 3 demo: `just demo-layer3-up` for the gRPC ordering, or
+  `just demo-layer3-up solana` for the Solana one. Stop it with
+  `pkill -f demo_layer3 && just surreal-stop`, and add
+  `&& just validator-stop` after a solana run.
+- Piece 2a demo: `just demo-multidomain-up`, one participant against two gRPC synchronizers
+  on alice's database, or `just demo-multidomain-up solana` against two counters on one
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
-  then exercised where it arrived. Stop it with `pkill -f demo_multidomain && cargo xtask
-  surreal-stop`, and add `&& cargo xtask validator-stop` after a solana run.
+  then exercised where it arrived. Stop it with `pkill -f demo_multidomain && just
+  surreal-stop`, and add `&& just validator-stop` after a solana run.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -91,7 +92,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the eight guest crates' tests too.** `cargo xtask test-contracts` runs them
+**The workspace group runs the eight guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -153,7 +154,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
   code that can panic, such as `str::split`. rustc then embeds the local std path instead of
   `/rustc/<hash>/`. Today's guests compile none, so their bytes do not change (issue #30).
-- **The demo rebuilds the fixtures, silently.** `cargo xtask demo-layer3-up` runs `cargo xtask
+- **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
   build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
   committed bytes. Six modified `.wasm` files after a demo run mean the pin, the root
   `Cargo.lock` or the guest source differs from the commit's. Restore them
@@ -161,11 +162,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
-  Only `cargo xtask build-contracts` catches drift from wit-bindgen's real output.
+  Only `just build-contracts` catches drift from wit-bindgen's real output.
 - **The guest crates are root workspace members, listed by name**, so rust-analyzer's references
-  reach every guest. A new guest needs a `members` entry in the root `Cargo.toml` and an entry in `GUESTS` in
-  `xtask/src/main.rs`, which `lint` and `test-contracts` read. A component guest also needs a row
-  in `COMPONENTS`, which `build-contracts` reads. Without
+  reach every guest. A new guest needs a `members` entry in the root `Cargo.toml` and an entry in `guests` in
+  `scripts/tasks.nu`, which `lint` and `test-contracts` read. A component guest also needs a row
+  in `components`, which `build-contracts` reads. Without
   the `members` entry, cargo refuses to build the guest.
 - **`findReferences` misses calls that `guest!` and `#[derive(Payload)]` make.** The global
   `CLAUDE.md` gives the rule. Here, the anchored patterns are
@@ -194,7 +195,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   wrong. A node that says nothing did nothing. Each binary builds its own subscriber inline in
   `main`; there is no shared helper, and the three copies are identical.
 - **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
-  `cargo xtask demo-layer3-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+  `just demo-layer3-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
   event that has a node in scope carries `node` as a field of its own — at every level, not
   only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names
@@ -226,7 +227,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
   `ComponentRegistry::new` (`altcanton-execution::host`) compiles every guest through one cache,
   shared across the process behind a `OnceLock`. Over the six fixtures, a cold run took 1.476 s
-  and a warm one 57.0 ms, at `1af24a1` on Darwin arm64. `cargo xtask build-contracts` rewrites every fixture's bytes, so it
+  and a warm one 57.0 ms, at `1af24a1` on Darwin arm64. `just build-contracts` rewrites every fixture's bytes, so it
   makes the next run cold again.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
@@ -247,7 +248,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
   and genesis fixtures keep plain names. A fixture that folds a `Hosting` or a `PartyKey` needs
   the full id, under the key that creates the party: the host's member key for a local party,
-  the party's own key for an external one. `cargo xtask topology` completes a plain name the same way.
+  the party's own key for an external one. `just topology` completes a plain name the same way.
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
   hash is what makes reading them safe.
@@ -284,13 +285,14 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `Anchor.toml` keeps the address, and why `the_three_copies_of_the_program_address_agree` exists.
 - **avm installs a Solana CLI per project**, from `Anchor.toml`'s `[toolchain] solana_version`.
   Without that pin, Anchor 1.2.0 gets Solana 3.1.10. **Never run `anchor` outside
-  `solana-programs/ordering`**: it switches the machine's active Solana to 3.1.10. `cargo xtask
+  `solana-programs/ordering`**: it switches the machine's active Solana to 3.1.10. `just
   build-program` switches it back, and puts Agave's bin directory on PATH itself.
 - **The program's errors are numbered by declaration order**, from 6000, and the tests pin the
   numbers. A new variant goes at the end of `OrderingError`.
-- **`cargo xtask` builds itself before it runs**, so it waits whenever another cargo process or
-  rust-analyzer holds the lock on `target/`. After an edit to the root `Cargo.toml`, rust-analyzer
-  re-checks the whole workspace, and the wait can run to minutes.
+- **`scripts/tasks.nu` holds a fourth copy of the ordering program's address**, which
+  `just validator` preloads. `the_four_copies_of_the_program_address_agree` reads that file too.
+- **`just self-test` checks the scripts' one parser**, the `lsof` reading behind `just surreal`'s
+  refusal of a loopback-only listener on port 8000. No suite group runs it.
 - **The program's LiteSVM tests run in the workspace group.** They need no validator and no Docker.
 - **At `--ticks-per-slot 8` a slot takes about 73 ms, not the 50 ms the design derived.** One
   submit took 2.39 to 2.73 s from call to finalized sequence, and a send that never reached the
@@ -380,7 +382,7 @@ domain. `domain` is a reserved payload name.
 
 **A participant's configuration names its database.** `--store-uri` is a `ws://` URL,
 `--store-ns` defaults to `altcanton`, `--store-db` and `--store-user` to the node's id, and
-`--store-pass` is required. The store signs in as a database user, which `cargo xtask surreal`
+`--store-pass` is required. The store signs in as a database user, which `just surreal`
 defines for the demos.
 
 `altcanton-view` owns a participant's store and the project → validate → apply

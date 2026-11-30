@@ -1,7 +1,7 @@
 //! Demo: commit a few transactions to a SurrealDB server so you can browse the
 //! event graph in Surrealist.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal`
+//! 1. Start the server and its databases: `just surreal`
 //! 2. Run this demo:
 //!    cargo run -p altcanton-ledger --example demo
 //! 3. Connect Surrealist to ws://localhost:8000 (namespace `altcanton`, database

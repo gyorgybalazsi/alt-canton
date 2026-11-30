@@ -39,12 +39,10 @@ impl From<SequencedMessage> for Delivery {
 }
 
 /// The ordering program's address, in base58. **It has exactly four copies**: this constant, the
-/// program's `declare_id!`, its `Anchor.toml` entry, and `xtask/src/main.rs`, where
-/// `cargo xtask validator` preloads the program. `tests/program.rs` checks that all four agree.
+/// program's `declare_id!`, its `Anchor.toml` entry, and `scripts/tasks.nu`, where
+/// `just validator` preloads the program. `tests/program.rs` checks that all four agree.
 /// `anchor build` rewrites a `declare_id!` that disagrees with `Anchor.toml`, so the
-/// `Anchor.toml` copy cannot be dropped. **xtask repeats it rather than depending on this
-/// crate**, because that edge takes xtask's tree from 3 crates to 692 and `cargo xtask` builds
-/// itself before every dev task.
+/// `Anchor.toml` copy cannot be dropped.
 pub const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";
 
 /// Why the caller got no sequence for a batch.

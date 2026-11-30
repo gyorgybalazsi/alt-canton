@@ -1,8 +1,8 @@
 //! Layer 2 demo: run Rust→WASM guest contracts through the interpreter and commit
 //! the resulting transactions to a live SurrealDB server.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal`
-//! 2. Build the example-contract fixtures (once): `cargo xtask build-contracts`
+//! 1. Start the server and its databases: `just surreal`
+//! 2. Build the example-contract fixtures (once): `just build-contracts`
 //! 3. Run this demo:
 //!    cargo run -p altcanton-execution --example demo
 //! 4. Browse the graph in Surrealist: ws://localhost:8000, namespace `altcanton`,

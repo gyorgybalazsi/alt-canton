@@ -21,7 +21,7 @@
 //! second top. `disclosure` gives the plain informee and no consuming choice,
 //! and `counter` gives the consuming choice and no plain informee.
 //!
-//! Needs the WASM fixtures (`cargo xtask build-contracts`): check 3 re-interprets
+//! Needs the WASM fixtures (`just build-contracts`): check 3 re-interprets
 //! every view against the real `disclosure` guest, so a hand-built view could
 //! never pass this file.
 

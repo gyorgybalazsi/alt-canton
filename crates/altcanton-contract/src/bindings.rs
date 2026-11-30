@@ -22,7 +22,7 @@ pub trait Guest {
 pub mod alt { pub mod contract { pub mod ledger {
     // wit-bindgen derives `Clone` and hand-writes `Debug`, and derives nothing
     // else. Offering more here would let this crate compile something no guest
-    // can, and only `cargo xtask build-contracts` would notice.
+    // can, and only `just build-contracts` would notice.
     #[derive(Clone, Debug)]
     pub struct CodeRef { pub module: String, pub name: String }
     #[derive(Clone, Debug)]

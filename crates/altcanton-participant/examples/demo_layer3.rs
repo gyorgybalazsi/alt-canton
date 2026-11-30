@@ -1,9 +1,9 @@
 //! Layer 3 (3b) demo: two participants build different views of one ordered
 //! stream, each in its own SurrealDB database.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal`
+//! 1. Start the server and its databases: `just surreal`
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_layer3`
-//!    (or `cargo xtask demo-layer3-up` for both steps at once)
+//!    (or `just demo-layer3-up` for both steps at once)
 //! 3. Browse the two stores in Surrealist (https://app.surrealdb.com, or the desktop
 //!    app): connect to `ws://localhost:8000`, namespace `altcanton`, database `alice`
 //!    or `bob`, signing in as the database user of the same name with password
@@ -14,8 +14,8 @@
 //! STORE_PASSWORD. Each participant signs in as its own database's user.
 //!
 //! `--ordering solana` runs the same scenario on a local Solana validator instead
-//! of the in-process sequencer: `cargo xtask validator` starts the chain and
-//! `cargo xtask demo-layer3-up solana` does both steps at once. The demo then
+//! of the in-process sequencer: `just validator` starts the chain and
+//! `just demo-layer3-up solana` does both steps at once. The demo then
 //! generates every key it needs, funds each from the validator's faucet, creates
 //! the ordering counter, and runs the relay in this process. `--rpc-url` points it
 //! at another endpoint than http://127.0.0.1:8899. No key is committed.
@@ -35,8 +35,8 @@
 //! The demo submits every command to alice's own 3c submission service, which runs the
 //! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
 //! sets, the consuming flags and the content-addressed ids are all the contracts' own
-//! work rather than this file's. Run `cargo xtask build-contracts` first, or use
-//! `cargo xtask demo-layer3-up`, which does it for you.
+//! work rather than this file's. Run `just build-contracts` first, or use
+//! `just demo-layer3-up`, which does it for you.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
 //! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
@@ -96,7 +96,7 @@ const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
 const MEDIATOR: &str = "mediator";
 
 /// Where `--ordering solana` looks for the chain when `--rpc-url` is absent. It is the port
-/// `cargo xtask validator` binds.
+/// `just validator` binds.
 const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
 
 /// The demo's two flags. **It takes neither `--keypair` nor `--member-keys`**, the seven other
@@ -200,7 +200,7 @@ async fn active_contract_id(
 /// derived from each host's member key.
 ///
 /// `carol` is the external party and her wallet's key. Her one step goes through `Prepare` and
-/// `Execute`, as `cargo xtask party submit` does.
+/// `Execute`, as `just party submit` does.
 async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore, alice: &str, bob: &str,
     carol: (&PartyId, &SigningKey)) -> Result<Scenario, BoxError>
 {
@@ -565,7 +565,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     let mediator = config(mediator_key);
 
     println!("chain:         {rpc_url}");
-    // **Before anything else touches the RPC endpoint.** `cargo xtask validator` returns as soon
+    // **Before anything else touches the RPC endpoint.** `just validator` returns as soon
     // as it has spawned the validator, and neither the airdrop below nor `initialize_if_absent`
     // retries a chain that is not there yet.
     wait_for_chain(&alice).await?;
@@ -645,7 +645,7 @@ async fn wait_for_chain(chain: &ChainConfig) -> Result<(), BoxError> {
             return Ok(());
         }
         if started.elapsed() > Duration::from_secs(60) {
-            return Err("the validator did not finalize a slot within 60 s; is `cargo xtask validator` running?".into());
+            return Err("the validator did not finalize a slot within 60 s; is `just validator` running?".into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -805,7 +805,7 @@ async fn describe(
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The demo's own narration stays on stdout as `println!`. This stream is
-    // separate and goes to stderr, so `cargo xtask demo-layer3-up 2>/dev/null` reads as a
+    // separate and goes to stderr, so `just demo-layer3-up 2>/dev/null` reads as a
     // story on its own. Left together in a terminal the two interleave, which is
     // the price of the INFO default.
     //
@@ -921,7 +921,7 @@ async fn main() -> Result<(), BoxError> {
             let alice_orderer = chain.alice.orderer("alice-node", &alice_members)?;
             let bob_orderer = chain.bob.orderer("bob-node", &bob_members)?;
             let fetch_timeout = chain.alice.fetch_timeout;
-            // Both stores are fresh every run — `cargo xtask surreal` recreates the server —
+            // Both stores are fresh every run — `just surreal` recreates the server —
             // so both readers start from genesis, as a fresh store in the binary
             // does (T9). The binary is what resumes; `reader::start_from` holds that decision.
             let alice_stream = reader::read(chain.alice.reader("alice-node", altcanton_model::DomainId::DEFAULT,
@@ -1075,7 +1075,7 @@ where
     println!("Browse them in Surrealist: connect to {}, namespace {}, database alice or bob,", alice_cfg.url, alice_cfg.namespace);
     println!("signing in as the database user of the same name. The guide:");
     println!("{}", guide());
-    println!("Press Ctrl-C to stop. The databases outlive it; `cargo xtask surreal-stop` clears them.");
+    println!("Press Ctrl-C to stop. The databases outlive it; `just surreal-stop` clears them.");
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }
