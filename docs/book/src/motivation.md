@@ -31,13 +31,15 @@ Canton is used today mostly for financial workflows: assets, settlement and the 
 
 ### Choices decided by an LLM
 
-A choice can be exercised on the strength of a language model's decision: approve this claim, pick this supplier, flag this payment. The ledger model sets one hard rule for this. Every participant that hosts an informee re-runs the choice and must reach the same result, so a choice body cannot call a model, whose answer may differ from run to run. The decision therefore happens outside the ledger, before submission, and enters the choice as an argument:
+Canton can already act on a language model's decision, but only from outside the ledger: a client calls the model and submits a choice with the answer as an argument. The ledger then trusts that one party's word for what the model said. The new idea is to make the model's decision part of validation itself, so that it stands only if every confirming party's own model agrees.
 
-1. An agent acting for a party calls the model and gets its answer.
-2. The party submits the choice with that answer as an argument, and can record evidence beside it, such as the model's name and hashes of the prompt and the output.
-3. The choice body checks the answer against the rules the contract states, such as bounds, allowed values and required signatories, and every participant re-runs that check deterministically.
+The obstacle is determinism. Every participant that hosts an informee re-runs a choice and must reach the same result, and a model can answer differently from run to run. The way around it is to split the exact part from the judgement:
 
-The ledger model then works as the guardrail an AI agent needs. An agent can exercise only the choices its party controls, every effect needs the authority of the contract's signatories, and every decision stays in the event graph, linked to the contracts it used and the ones it created.
+1. **The answer is recorded once.** The submitter calls the model and puts its answer into the transaction. Re-running the choice uses that recorded answer, so the contracts it creates, and the hashes over them, stay identical everywhere.
+2. **Each confirmer judges it.** Every confirming participant calls the same model, which the contract pins together with the prompt. It approves only if its own answer is equivalent to the recorded one under a rule the template declares, such as the same label, a number within a tolerance or a similarity threshold, instead of byte equality.
+3. **The vote decides.** The mediator combines the votes as for any other check. A decision that confirmers' models do not reproduce is rejected, atomically and with a reason.
+
+Canton's confirmation protocol, which alt-canton follows, already has the shape this needs: per-view votes combined by a mediator. What neither system has today is a check that accepts "equivalent" instead of "identical". The open problems are real: equivalence is easy for labels and numbers but hard for free text; a model must be pinned by its weights, and even then may differ across hardware; every confirmer pays for inference; and the prompt's data reaches whoever runs the model.
 
 ### Ontology use cases
 
