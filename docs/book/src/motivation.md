@@ -41,32 +41,10 @@ The ledger model then works as the guardrail an AI agent needs. An agent can exe
 
 ### Ontology use cases
 
-The second direction is the class of problems Palantir addresses with its [Ontology](https://www.palantir.com/docs/foundry/architecture-center/ontology-system), which it describes as designed "to represent the complex, interconnected decisions of an enterprise, not simply the data". It pairs the "nouns" (objects, properties and links) with "verbs" (actions), and integrates data, logic, action and security. The two models line up closely:
+The second direction is the class of problems Palantir addresses with its [Ontology](https://www.palantir.com/docs/foundry/architecture-center/ontology-system). Palantir puts the idea this way:
 
-| Palantir Ontology | Canton ledger model |
-|---|---|
-| Object type | Template |
-| Object, with its properties | Contract, with its arguments |
-| Link between objects | A contract id held in another contract's arguments, and the edges of the event graph |
-| Action: a typed, parameterized edit of one or more objects, applied as one transaction | Choice: a typed, parameterized operation that archives and creates contracts in one atomic transaction |
-| Submission criteria on an action | The choice's controllers, and the checks in its body |
-| Function backing an action | The choice body |
-| Read-only function | A non-consuming choice, or a query over the ledger |
-| Action log | The ledger itself: every transaction, its actors and its effects |
-| Automation | Client-side automation: an application that watches the transaction stream and exercises choices |
+> The data objects, or "nouns", however, must be complemented by "verbs" in order to model decisions; semantics must be paired with kinetics. The Ontology is designed to model the full range of actions, from simple transactions to complex multi-step updates that must be written back to operational and edge systems in real time.
 
-**Functions** compare to two things in Canton. A function that only reads objects and computes from them is like a non-consuming choice, or a query a participant runs over its store. A function that backs an action holds the logic of the edit, which is exactly what a choice body is. The difference is where the logic sits by default: an action is usually declarative rules, with code added when needed, while a choice is always code.
+Canton was built on the same pairing. Its nouns are contracts and their payloads; its verbs are choices, the only way a contract changes. This holds for Canton and for alt-canton alike. Palantir's actions are the verbs most directly: each is one transaction over one or more objects, as a choice is. Its functions supply the logic behind actions, as a choice body does, and its automations act on conditions from outside, as a Canton client does when it exercises choices for its party.
 
-**Actions** are the closest match. Palantir defines an action as "a single transaction that changes the properties of one or more objects, based on a user-defined logic", which describes a choice just as well. Both are named operations with typed parameters, and both are checked before they apply. Palantir also names "an LLM-driven function" among the kinds of logic behind an action, which is the first direction again.
-
-**Automations** are the equivalent of client-side automation in Canton. An automation watches for a condition, such as an object entering a set or a schedule firing, and runs an action as its owner. A Canton client does the same: it reads its party's transaction stream, and when a condition holds it exercises a choice as that party. Neither lives inside the ledger, and in both the automation can do only what its owner is allowed to do. One of an automation's effects is running an AIP Logic function, Palantir's LLM-backed logic.
-
-#### Where they differ
-
-- **One owner, or many.** The Ontology serves one organization, on one platform, with permissions its administrators grant. Canton is built for parties that do not trust a common operator: each party's participant validates what it sees, and an edit needs the authority of every signatory.
-- **Mutable or immutable.** An Ontology object is edited in place. A Canton contract never changes: a choice archives it and creates its successor, and the history is part of the ledger.
-- **Freedom or determinism.** An Ontology function can call external systems and language models. A choice must give the same result wherever it runs.
-- **Access control or data minimization.** The Ontology keeps all objects in one store and filters who may see them. In Canton a party's data exists only on the participants of the parties entitled to it.
-- **View or record.** Ontology objects are mostly a model mapped onto datasets that other systems own. Canton contracts are the record itself.
-
-The opportunity is the combination: ontology-style operational models shared across organizations, where no one owns the database and each organization sees only its part. alt-canton's graph store makes that combination concrete, because its ledger is already a graph of linked objects.
+The difference is who the model serves. The Ontology is one organization's model, on one platform: its objects are edited in place, and access is filtered in a shared store. Canton is a model several organizations share without a common operator: contracts never change but are replaced, every edit needs the authority of the parties involved, and each party holds only its own part. The opportunity is to bring ontology-style operational models to that setting, and alt-canton's graph store fits it naturally, because its ledger is already a graph of linked objects.
