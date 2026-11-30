@@ -35,7 +35,3 @@
 - [Contract language](reference/contract-language.md)
 - [Glossary](reference/glossary.md)
 - [Code map](architecture/crates.md)
-
----
-
-[Future use cases](vision.md)
