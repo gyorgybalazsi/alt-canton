@@ -251,9 +251,12 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
   hash is what makes reading them safe.
-- **Check 6 grounds a party against ancestor views the recipient holds in full.** It never grounds
-  against a spine step. A step carries `informee_hash`, and nothing reads a party out of a hash.
-  The check concedes for a party this participant does not host. §18.6 bounds that concession.
+- **Authorization is Canton's one-level rule, since 2026-11-30.** The submitters authorize the root
+  actions. An exercise's consequences are authorized by its target's signatories and its actors,
+  and by nothing inherited from above. `authorization.rs` (Layer 1) and check 6 (`grounding.rs`)
+  both follow it. Check 6 judges every parent-child edge of a top's subtree for every party, and
+  for a top below the root applies Canton's gap rule: no required authorizer of the top's action
+  may be hosted here. It reads no spine step and no declared informee list.
 - **`altcanton-sync` depends on `altcanton-validation` and `altcanton-model`.** §10 has the
   mediator recompute every view hash it is given, so the dependency is what that check needs.
 - **`altcanton-sync`'s own clippy gate cannot use `--all-targets`.**

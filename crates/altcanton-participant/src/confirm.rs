@@ -1,18 +1,13 @@
 //! §9's eight checks over one delivered envelope. They run in §9's order with
 //! one exception: check 6 runs last, after 7 and 8.
 //!
-//! **The order is the point.** Every check here already existed and had tests;
-//! none had a caller, so nothing enforced their sequence. Check 7 runs before
-//! check 6, because check 6 grounds a party against ancestor views whose
-//! *declared* informee sets it never recomputes, and check 7 is the only check
-//! that recomputes them. A caller that reorders the two gets a grounding answer
-//! resting on unchecked informee data.
-//!
-//! **Check 6 runs per top, and only for a top that passed.** `passing` below is
-//! the gate. `check_top_grounding` states the exact precondition — check 7 must
-//! have passed for every view of the top that has a subview — and the gate
-//! covers every way that can fail, plus rejections it does not need to cover.
-//! Issue #90 carries what the extra coverage costs. The call site says the rest.
+//! **Check 6 runs last, per top, and only for a top that passed.** `passing`
+//! below is the gate. Until 2026-11-30 the gate was a precondition: check 6
+//! grounded a party against ancestor views' *declared* informee sets, which only
+//! check 7 recomputes. Since Canton's one-level rule (3d §19, point 20) check 6
+//! reads no declared informee list, so the gate is no longer needed for
+//! soundness. It stays, because it costs only diagnosis: the top is rejected
+//! either way. Issue #90 carries that cost.
 //!
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
@@ -129,25 +124,19 @@ pub async fn validate_envelope(
         }
         // Check 6, last, and only for a top every earlier check passed.
         //
-        // **The gate is not tidiness, it is the precondition.**
-        // `check_top_grounding` reads a held ancestor's declared informees
-        // without recomputing them, and check 7 is what makes reading them safe.
-        // Two ways a top loses that guarantee: check 7 failed for a view with a
-        // subview, or check 7 never ran at all, because `whole_subtree_checks`
-        // failed and `continue`s above the walk. Grounding a party either way
-        // would answer `Ok` for a descendant view on the strength of a list this
-        // participant has just contradicted.
+        // **The gate is no longer a precondition.** Before 2026-11-30 check 6
+        // read held ancestors' declared informees, and check 7 was what made
+        // reading them safe. Under Canton's one-level rule it judges each edge
+        // from the parent's content and input contracts, and reads no declared
+        // list. The gate stays because it fires only on a top that is already
+        // rejected, so it loses diagnosis and never safety. Issue #90 carries
+        // the cost.
         //
-        // **The gate is broader than that, and issue #90 carries the cost.** It
-        // fires on any rejection — a check-8 conflict, or a check 7 that failed
-        // on a leaf, whose informees ground nothing. The extra suppression loses
-        // diagnosis and never safety: the top is rejected either way.
-        //
-        // **Per top, not per envelope.** `check_view` extends its ancestor chain
-        // only with views below the same top, so no top's answer reads another's
-        // informees. Folding into `out[first..]` is what check 8 above already
-        // does, and it is what §19 point 11 asks for: a failure applies to every
-        // view below it, not to every view in the envelope.
+        // **Per top, not per envelope.** `check_top_grounding` reads one top's
+        // subtree, so no top's answer depends on another's. Folding into
+        // `out[first..]` is what check 8 above already does, and it is what §19
+        // point 11 asks for: a failure applies to every view below it, not to
+        // every view in the envelope.
         let passing = out[first..].iter().all(|v| v.outcome.is_ok());
         if passing && let Err(r) = check_top_grounding(top, &env.submitters, hosted, store)? {
             // The same `is_ok` guard check 8 uses above. It is a no-op while
