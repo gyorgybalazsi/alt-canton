@@ -47,6 +47,20 @@ The second direction is the class of problems Palantir addresses with its [Ontol
 
 > The data objects, or "nouns", however, must be complemented by "verbs" in order to model decisions; semantics must be paired with kinetics. The Ontology is designed to model the full range of actions, from simple transactions to complex multi-step updates that must be written back to operational and edge systems in real time.
 
-Canton was built on the same pairing. Its nouns are contracts and their payloads; its verbs are choices, the only way a contract changes. This holds for Canton and for alt-canton alike. Palantir's actions are the verbs most directly: each is one transaction over one or more objects, as a choice is. Its functions supply the logic behind actions, as a choice body does, and its automations act on conditions from outside, as a Canton client does when it exercises choices for its party.
+Canton was built on the same pairing, and alt-canton keeps it:
 
-The difference is who the model serves. The Ontology is one organization's model, on one platform: its objects are edited in place, and access is filtered in a shared store. Canton is a model several organizations share without a common operator: contracts never change but are replaced, every edit needs the authority of the parties involved, and each party holds only its own part. The opportunity is to bring ontology-style operational models to that setting, and alt-canton's graph store fits it naturally, because its ledger is already a graph of linked objects.
+- **Nouns** are contracts and their payloads.
+- **Verbs** are choices, the only way a contract changes.
+
+Palantir's other building blocks map onto these:
+
+- **Actions** are the verbs most directly: each is one transaction over one or more objects, as a choice is.
+- **Functions** supply the logic behind an action, as a choice body does.
+- **Automations** act on conditions from outside, as a Canton client does when it exercises choices for its party.
+
+The difference is who the model serves:
+
+- **The Ontology** is one organization's model on one platform. Its objects are edited in place, and access is filtered in a shared store.
+- **Canton** is a model several organizations share without a common operator. Contracts are replaced, never edited, every change needs the authority of the parties involved, and each party holds only its own part.
+
+The opportunity is to bring ontology-style operational models to that shared setting. alt-canton's graph store fits it naturally, because its ledger is already a graph of linked objects.
