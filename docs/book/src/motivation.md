@@ -4,7 +4,7 @@
 
 The first inspiration came from Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) (February 2025), which says: "If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language." That suggested a question: what would Daml-style contracts look like if WebAssembly were their only runtime?
 
-alt-canton answers it with contracts written in Rust. Rust macros (`#[template]`, `#[choice]`, `#[derive(Payload)]`) give a template the shape of a Daml template, with signatories, observers and choices, and the crate compiles to a WebAssembly component that a Wasmtime host runs in a sandbox.
+alt-canton answers it with contracts written in Rust. Rust macros (`#[template]`, `#[choice]`, `#[derive(Payload)]`) give a template the shape of a Daml template, with signatories, observers and choices, and the crate compiles to a WebAssembly component that a Wasmtime host runs in a sandbox. Rust is not the only possible choice: the host sees only a component's interface, so in principle any language that compiles to a WebAssembly component could implement contracts. Rust's macro system makes it an especially good fit, though, and alt-canton does not explore the alternatives.
 
 Beyond the shared idea of WebAssembly as the contract runtime, alt-canton takes a different route from the one the white paper suggests. The paper keeps Canton and Daml, and adds a Wasm interpreter (Chicory, on the JVM) beside Daml's, so Rust contracts can live next to Daml ones and call them. alt-canton re-implements the ledger model itself in Rust, so WebAssembly is the only contract runtime and there is no Daml at all. The paper's aim is many languages side by side on one Canton; alt-canton gives that up for a single runtime, and is polyglot only in principle.
 
@@ -16,7 +16,7 @@ The second came from the data itself. A Canton ledger is an event graph: transac
 
 ## What this gives
 
-- **No gap between the contract language and the client language.** In Daml, a Java, TypeScript or Rust client gets the contract's types from a code generator, a second copy that is only as current as its last run. Here a client imports the contract's own crate, so a changed field breaks the client at compile time and no code generator exists. Rust serves both sides today. Since the host speaks the WebAssembly component model, a contract could in principle come from any language that targets it, though a client in that language would need its own equivalent of the Rust macros.
+- **No gap between the contract language and the client language.** In Daml, a Java, TypeScript or Rust client gets the contract's types from a code generator, a second copy that is only as current as its last run. Here a client imports the contract's own crate, so a changed field breaks the client at compile time and no code generator exists. The same would hold for any other language used on both sides, given its own equivalent of the Rust macros.
 - **A ledger you read the way you think about it.** Each participant's store is its part of the event graph, so the questions people ask ("who created this contract?", "what consumed it?", "what can bob see?") are graph traversals, and a graph viewer shows the ledger as the model describes it.
 
 ## What remains open
