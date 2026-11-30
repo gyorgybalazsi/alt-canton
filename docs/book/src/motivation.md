@@ -1,5 +1,7 @@
 # Motivation
 
+> The source code is on GitHub: [github.com/gyorgybalazsi/alt-canton](https://github.com/gyorgybalazsi/alt-canton).
+
 ## Contracts in WebAssembly
 
 The first inspiration came from Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) (February 2025), which says: "If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language." That suggested a question: what would Daml-style contracts look like if WebAssembly were their only runtime?
