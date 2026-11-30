@@ -26,7 +26,7 @@ The [Canton ledger model](https://docs.daml.com/concepts/ledger-model/index.html
 - a contract is created by one action and archived by at most one other;
 - parties are linked to the actions they sign, observe or witness.
 
-A relational schema has to flatten that graph into tables and rebuild it with joins. Here it is stored as it is drawn:
+Canton itself keeps a participant's ledger in a relational database, PostgreSQL, so it has to flatten that graph into tables and rebuild it with joins. Here it is stored as it is drawn:
 
 ```text
 transaction ─action→ created | exercised | fetched
