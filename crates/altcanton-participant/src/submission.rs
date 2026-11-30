@@ -130,6 +130,15 @@ fn command_of(c: ProtoCommand) -> Result<Command, Status> {
     }
 }
 
+/// The change a request makes: its command id and the parties it acts as.
+/// An empty command id is refused, as Canton refuses one.
+pub fn change_of(req: &SubmitCommandsRequest) -> Result<crate::dedup::ChangeId, Status> {
+    if req.command_id.is_empty() {
+        return Err(Status::invalid_argument("command_id is empty: name the change this request makes"));
+    }
+    Ok(crate::dedup::ChangeId::new(&req.command_id, &req.act_as))
+}
+
 /// Everything checkable before the interpreter runs. `hosted` is every party
 /// the topology ledger places on this node, on any domain (T7).
 pub fn validate_request(
@@ -157,6 +166,25 @@ pub fn validate_request(
     let commands =
         req.commands.into_iter().map(command_of).collect::<Result<Vec<_>, Status>>()?;
     Ok((req.act_as.into_iter().map(PartyId).collect(), Seed(seed), commands))
+}
+
+/// Records a definite answer for a deduplicated change: an accepted request
+/// keeps it refused for the window, and a rejected one frees it for a retry.
+fn settle(pending: crate::dedup::Pending<'_>, response: &SubmitCommandsResponse) {
+    if response.outcome == Outcome::Applied as i32 || response.outcome == Outcome::PartiallyApplied as i32 {
+        pending.accepted(response.sequence);
+    } else {
+        pending.rejected();
+    }
+}
+
+fn prepare_response(p: &Prepared) -> PrepareResponse {
+    PrepareResponse {
+        root_hash: p.root_hash.0.to_vec(),
+        domain: p.domain.as_str().to_string(),
+        submitters: p.submitters.iter().map(|s| s.0.clone()).collect(),
+        views: p.views.iter().map(altcanton_proto::confirmation::encode_full_view).collect(),
+    }
 }
 
 /// §7.3. The response names which verdict settled this request and where that
@@ -298,6 +326,8 @@ pub struct SubmissionService<O> {
     /// `PrepareReassign`'s unassignments, by source and root hash, until
     /// `ExecuteReassign` orders them (K13). `PREPARED_CAPACITY` bounds each map.
     prepared_reassign: std::sync::Mutex<BTreeMap<(DomainId, Hash), ReassignmentEnvelope>>,
+    /// Command deduplication over `SubmitCommands` and `Execute`.
+    dedup: crate::dedup::Dedup,
 }
 
 impl<O> SubmissionService<O> {
@@ -313,7 +343,14 @@ impl<O> SubmissionService<O> {
     ) -> Self {
         assert!(!routes.is_empty(), "a submission service needs at least one route");
         Self { id, topologies, routes, store, components, outcomes, prepared: Default::default(),
-            prepared_reassign: Default::default() }
+            prepared_reassign: Default::default(), dedup: Default::default() }
+    }
+
+    /// The same service, remembering an accepted change for `window` rather
+    /// than [`crate::dedup::DEFAULT_WINDOW`].
+    pub fn with_dedup_window(mut self, window: std::time::Duration) -> Self {
+        self.dedup = crate::dedup::Dedup::new(window);
+        self
     }
 }
 
@@ -543,6 +580,7 @@ where
 /// keeps for `Execute`, and what `SubmitCommands` orders at once.
 #[derive(Clone)]
 struct Prepared {
+    change: crate::dedup::ChangeId,
     domain: DomainId,
     root_hash: Hash,
     views: Vec<altcanton_validation::View>,
@@ -560,7 +598,8 @@ where
 {
     /// §8's first four steps: interpret, index, route, decompose. Nothing is
     /// ordered, and the root hash is the one the request will carry.
-    async fn prepare(&self, (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
+    async fn prepare(&self, change: crate::dedup::ChangeId,
+        (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
         named: Option<DomainId>) -> Result<Prepared, Status>
     {
         let act_as = submitters.clone();
@@ -597,7 +636,7 @@ where
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters).root_hash;
-        Ok(Prepared { domain, root_hash, views, submitters: txn.submitters, nullifiers })
+        Ok(Prepared { change, domain, root_hash, views, submitters: txn.submitters, nullifiers })
     }
 
     /// The prepared request's external submitters and their keys, on its domain
@@ -648,17 +687,22 @@ where
     /// `Prepare` (K5): the request kept, and what its wallet signs over.
     async fn prepare_inner(&self, mut request: SubmitCommandsRequest) -> Result<PrepareResponse, Status> {
         let named = request.domain.take();
+        let change = change_of(&request)?;
+        // A change already accepted, or in flight, is refused before any work.
+        self.dedup.check(&change)?;
+        // A change already prepared answers with what was prepared, so a wallet
+        // that asks again signs the same root hash, and the table gains no entry.
+        let existing = self.prepared.lock().expect("not poisoned").values()
+            .find(|p| p.change == change).map(prepare_response);
+        if let Some(response) = existing {
+            return Ok(response);
+        }
         let hosted_parties = self.topologies.hosted_anywhere(&self.id);
         let hosted: Vec<&str> = hosted_parties.iter().map(|p| p.0.as_str()).collect();
         let validated = validate_request(request, &hosted)?;
         let named = named_domain(named, &self.routes)?;
-        let p = self.prepare(validated, named).await?;
-        let response = PrepareResponse {
-            root_hash: p.root_hash.0.to_vec(),
-            domain: p.domain.as_str().to_string(),
-            submitters: p.submitters.iter().map(|s| s.0.clone()).collect(),
-            views: p.views.iter().map(altcanton_proto::confirmation::encode_full_view).collect(),
-        };
+        let p = self.prepare(change, validated, named).await?;
+        let response = prepare_response(&p);
         let mut prepared = self.prepared.lock().expect("not poisoned");
         if prepared.len() >= PREPARED_CAPACITY {
             return Err(Status::resource_exhausted(format!(
@@ -703,7 +747,20 @@ where
             return Err(Status::invalid_argument(why));
         }
         let sequenced_at = std::sync::Mutex::new(None::<u64>);
-        self.order_prepared(p, &signatures, &sequenced_at).await
+        let pending = match self.dedup.begin(&p.change, &sequenced_at) {
+            Ok(pending) => pending,
+            Err(refused) => {
+                // In flight elsewhere: the client may execute again once that
+                // one answers. A duplicate can never be executed, so it goes.
+                if refused.code() == tonic::Code::Aborted {
+                    self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
+                }
+                return Err(refused);
+            }
+        };
+        let response = self.order_prepared(p, &signatures, &sequenced_at).await?;
+        settle(pending, &response);
+        Ok(response)
     }
 }
 
@@ -827,7 +884,8 @@ where
             // `status_of` maps `ExErr::Reject` to `InvalidArgument`, the same code a
             // malformed request carries, and the interpreter raises `Reject` for a
             // guest that fails a precondition or returns a bad result.
-            let validated = validate_request(request, &hosted)
+            let validated = change_of(&request)
+                .and_then(|change| Ok((change, validate_request(request, &hosted)?)))
                 .and_then(|v| Ok((v, named_domain(named, &self.routes)?)));
             let from_client = validated.is_err();
             // The sequence, once one exists. `request failed` carries it as a field
@@ -843,8 +901,10 @@ where
 
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
-            let (validated, named) = validated?;
-            let prepared = self.prepare(validated, named).await?;
+            let ((change, validated), named) = validated?;
+            // In flight from here until this request has its answer.
+            let pending = self.dedup.begin(&change, &sequenced_at)?;
+            let prepared = self.prepare(change, validated, named).await?;
             // Piece 5-3 (K5): an external submitter's key never reaches this node,
             // so its request goes through Prepare and Execute, where its wallet signs.
             if let Some(party) = self.external(&prepared).first() {
@@ -852,7 +912,9 @@ where
                     "party {} is external on domain {}: submit through Prepare and Execute, where its own \
                      key signs", party.0 .0, prepared.domain)));
             }
-            self.order_prepared(prepared, &[], &sequenced_at).await.map(Response::new)
+            let response = self.order_prepared(prepared, &[], &sequenced_at).await?;
+            settle(pending, &response);
+            Ok(Response::new(response))
             }
             .await;
             // Four faults end this path, and each one is a `Status`: a request that

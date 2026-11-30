@@ -191,6 +191,7 @@ fn submit(commands: Vec<altcanton_proto::participant::Command>, seed: u8)
     -> altcanton_proto::participant::SubmitCommandsRequest
 {
     altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],

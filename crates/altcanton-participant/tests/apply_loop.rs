@@ -198,6 +198,7 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
 
     let first = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![7u8; 32],
@@ -227,6 +228,7 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
 
     let second = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![8u8; 32],
@@ -401,6 +403,7 @@ async fn a_second_command_targets_what_the_first_created() {
 
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![1u8; 32],
@@ -424,6 +427,7 @@ async fn a_second_command_targets_what_the_first_created() {
 
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![2u8; 32],
@@ -452,6 +456,7 @@ async fn a_reused_client_seed_still_creates_a_fresh_contract() {
     for attempt in 0..2 {
         let resp = client
             .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+                command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None,
                 act_as: vec!["alice".into()],
                 seed: vec![9u8; 32],
@@ -468,6 +473,33 @@ async fn a_reused_client_seed_still_creates_a_fresh_contract() {
     let ids = strings(&reader.inner, sql).await;
     assert_eq!(ids.len(), 2, "two distinct active contracts: {ids:?}");
     assert_ne!(ids[0], ids[1]);
+}
+
+/// **A client that resends a command it has no answer for commits it once.** The
+/// second request carries the first one's command id, so the node refuses it as a
+/// duplicate, and the ledger holds one counter.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resent_command_is_refused_as_a_duplicate() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+
+    let request = altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: "create-alices-counter".into(),
+        domain: None,
+        act_as: vec!["alice".into()],
+        seed: vec![9u8; 32],
+        commands: vec![create_counter("alice", 0)],
+    };
+    let first = client.submit_commands(request.clone()).await.unwrap().into_inner();
+    assert_eq!(first.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    let resent = client.submit_commands(request).await.unwrap_err();
+    assert_eq!(resent.code(), tonic::Code::AlreadyExists, "{}", resent.message());
+    assert!(resent.message().contains(&format!("accepted at sequence {}", first.sequence)),
+        "{}", resent.message());
+    active_contract_id(&reader, "counter", "Counter").await;
 }
 
 /// Piece 4 through the real route. Another request in flight holds the
@@ -488,6 +520,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
 
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![1u8; 32],
@@ -505,6 +538,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
 
     let err = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![2u8; 32],
@@ -547,6 +581,7 @@ async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
         start_participant_with(&addr, store, components, responder, submitter, false).await;
 
     let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
     let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
@@ -572,6 +607,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
 
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![3u8; 32],
@@ -587,6 +623,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
 
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![4u8; 32],
@@ -605,6 +642,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
     // activeness, so this reaches the sequencer and Layer 1 rejects it on apply.
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![5u8; 32],
@@ -667,6 +705,7 @@ async fn a_reserved_field_name_is_rejected_on_the_clients_route() {
 
     let err = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![7u8; 32],
@@ -697,6 +736,7 @@ async fn a_stopped_apply_loop_aborts_the_request() {
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![8u8; 32],
@@ -776,6 +816,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     let mut submitted = tokio::spawn(async move {
         client
             .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+                command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None,
                 act_as: vec!["alice".into()],
                 seed: vec![9u8; 32],
@@ -937,6 +978,7 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
     let mut submitted = tokio::spawn(async move {
         client
             .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+                command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None,
                 act_as: vec!["alice".into()],
                 seed: vec![10u8; 32],
@@ -1055,6 +1097,7 @@ async fn an_applied_verdict_writes_its_cursor() {
     let (mut client, _apply) = start_participant_responding_through(&addr, store, components, responder, true).await;
     let resp = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![11u8; 32],
@@ -1347,6 +1390,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
 
     let mut submitted = tokio::spawn(async move {
         client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
             seed: vec![12u8; 32],
@@ -1481,6 +1525,7 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     // Refused as the client's error, naming the domain. Without the check, the
     // confirmation request fails instead, as FAILED_PRECONDITION.
     let err = client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("domain-a".into()),
         act_as: vec!["bob".into()],
         seed: vec![9; 32],
@@ -1490,6 +1535,7 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     assert!(err.message().contains("party bob on domain domain-a"), "{err}");
 
     let req = |domain: Option<&str>, seed: u8, command| SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
@@ -1598,6 +1644,7 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
     let (mut client, _apply) = start_participant(&addr, store, components).await;
     let mut submitted = tokio::spawn(async move {
         client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![13u8; 32],
             commands: vec![create_counter("alice", 0)],
         }).await

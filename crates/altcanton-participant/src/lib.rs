@@ -5,6 +5,7 @@
 pub mod apply;
 pub mod client;
 pub mod config;
+pub mod dedup;
 pub mod confirm;
 pub mod request;
 pub mod run;

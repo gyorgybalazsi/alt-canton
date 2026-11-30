@@ -90,6 +90,12 @@ message SubmitCommandsRequest {
   // to their domain, and one naming another is refused. A request with no
   // inputs needs it only when this participant orders on several domains.
   optional string domain = 4;
+  // Required. With act_as, names the change this request makes: the node
+  // commits one change at most once, so a client resends a request it has no
+  // answer for under the same id. A change is refused while an earlier
+  // submission of it is in flight (ABORTED), and for the node's deduplication
+  // window after one was accepted (ALREADY_EXISTS). A rejection frees it.
+  string command_id = 5;
 }
 
 message Command {
