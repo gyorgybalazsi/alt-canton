@@ -41,7 +41,7 @@ The ledger model then works as the guardrail an AI agent needs. An agent can exe
 
 ### Ontology use cases
 
-The second direction is the class of problems Palantir addresses with its [Ontology](https://www.palantir.com/docs/foundry/architecture-center/ontology-system): an operational model of an organization, made of objects linked to each other, with typed operations that change them. The two models line up closely:
+The second direction is the class of problems Palantir addresses with its [Ontology](https://www.palantir.com/docs/foundry/architecture-center/ontology-system), which it describes as designed "to represent the complex, interconnected decisions of an enterprise, not simply the data". It pairs the "nouns" (objects, properties and links) with "verbs" (actions), and integrates data, logic, action and security. The two models line up closely:
 
 | Palantir Ontology | Canton ledger model |
 |---|---|
@@ -57,9 +57,9 @@ The second direction is the class of problems Palantir addresses with its [Ontol
 
 **Functions** compare to two things in Canton. A function that only reads objects and computes from them is like a non-consuming choice, or a query a participant runs over its store. A function that backs an action holds the logic of the edit, which is exactly what a choice body is. The difference is where the logic sits by default: an action is usually declarative rules, with code added when needed, while a choice is always code.
 
-**Actions** are the closest match. Both are named operations with typed parameters, both are checked before they apply, and both apply as one transaction over one or more records.
+**Actions** are the closest match. Palantir defines an action as "a single transaction that changes the properties of one or more objects, based on a user-defined logic", which describes a choice just as well. Both are named operations with typed parameters, and both are checked before they apply. Palantir also names "an LLM-driven function" among the kinds of logic behind an action, which is the first direction again.
 
-**Automations** are the equivalent of client-side automation in Canton. An automation watches for a condition, such as an object entering a set or a schedule firing, and runs an action as its owner. A Canton client does the same: it reads its party's transaction stream, and when a condition holds it exercises a choice as that party. Neither lives inside the ledger, and in both the automation can do only what its owner is allowed to do. Automations already run model-backed logic in the Ontology, which is the first direction again.
+**Automations** are the equivalent of client-side automation in Canton. An automation watches for a condition, such as an object entering a set or a schedule firing, and runs an action as its owner. A Canton client does the same: it reads its party's transaction stream, and when a condition holds it exercises a choice as that party. Neither lives inside the ledger, and in both the automation can do only what its owner is allowed to do. One of an automation's effects is running an AIP Logic function, Palantir's LLM-backed logic.
 
 #### Where they differ
 
