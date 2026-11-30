@@ -224,10 +224,11 @@ def "main validator-stop" [] {
 
 # --- Demos and admin clients ---
 
-# One-shot for a Layer 3 example: start SurrealDB (and with `solana` the validator), build the
-# guest fixtures, then run the example with that ordering.
+# One-shot for a participant example (the network or the multi-domain demo): start SurrealDB
+# (and with `solana` the validator), build the guest fixtures, then run the example with that
+# ordering.
 @category demo
-@example "the Layer 3 demo on the chain" { nu scripts/tasks.nu demo-up demo_layer3 solana }
+@example "the network demo on the chain" { nu scripts/tasks.nu demo-up demo_network solana }
 def "main demo-up" [example: string, ordering: string] {
     cd $root
     if $ordering not-in [grpc solana] {

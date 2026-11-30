@@ -483,7 +483,7 @@ package's library crate: `altcanton-contract` for the helpers, `altcanton-model`
 cost of the helpers living in the authoring crate rather than beside `Command`.
 
 **The Layer 3 demo does exactly this, and it is the first thing most readers run.**
-`crates/altcanton-participant/examples/demo_layer3.rs` builds all five of its commands from
+`crates/altcanton-participant/examples/demo_network.rs` builds all five of its commands from
 `disclosure-lib`'s types, and registers the component under `Shared::MODULE` rather than a literal.
 No package, template or choice name is written by hand anywhere in it. That is why the `disclosure`
 package is split into a library crate and a component: a submitter can only name a type that lives
@@ -640,7 +640,7 @@ it answers, and `run_choice::<C>` uses both.
 
 ```sh
 just build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
-just demo-layer2-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
+just demo-contracts-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
 ```
 
 The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with the interpreter, runs
@@ -804,7 +804,7 @@ Update this document when any of these change:
 - in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
   document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
 - in `example-contracts/disclosure-lib` and `disclosure`, or in
-  `crates/altcanton-participant/examples/demo_layer3.rs`: this document asserts that the demo names
+  `crates/altcanton-participant/examples/demo_network.rs`: this document asserts that the demo names
   no package, template or choice as a string, and teaches the split rule from that package. Fold the
   library crate back in, or put a literal back in the demo, and both claims here go stale;
 - in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, which a client assembles from

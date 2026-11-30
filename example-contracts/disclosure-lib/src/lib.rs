@@ -7,7 +7,7 @@
 //! exercise on a contract it is not a stakeholder of, and so learns of the contract that exercise
 //! creates.
 //!
-//! **The templates live here so a submitter can name them.** `demo_layer3.rs` builds the demo's
+//! **The templates live here so a submitter can name them.** `demo_network.rs` builds the demo's
 //! commands with `altcanton_contract::create_args` and `exercise_args`, which take the template and
 //! choice *types*. A client can only name a type that lives in a plain library crate: a guest
 //! declaring `crate-type = ["cdylib", "rlib"]` does produce an rlib, and a second crate depending

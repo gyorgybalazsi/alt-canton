@@ -41,9 +41,9 @@ from the repository root.
 - Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
-- Layer 3 demo: `just demo-layer3-up` for the gRPC ordering, or
-  `just demo-layer3-up solana` for the Solana one. Stop it with
-  `pkill -f demo_layer3 && just surreal-stop`, and add
+- Network demo (Layer 3): `just demo-network-up` for the gRPC ordering, or
+  `just demo-network-up solana` for the Solana one. Stop it with
+  `pkill -f demo_network && just surreal-stop`, and add
   `&& just validator-stop` after a solana run.
 - Piece 2a demo: `just demo-multidomain-up`, one participant against two gRPC synchronizers
   on alice's database, or `just demo-multidomain-up solana` against two counters on one
@@ -154,7 +154,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
   code that can panic, such as `str::split`. rustc then embeds the local std path instead of
   `/rustc/<hash>/`. Today's guests compile none, so their bytes do not change (issue #30).
-- **The demo rebuilds the fixtures, silently.** `just demo-layer3-up` runs `just
+- **The demo rebuilds the fixtures, silently.** `just demo-network-up` runs `just
   build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
   committed bytes. Six modified `.wasm` files after a demo run mean the pin, the root
   `Cargo.lock` or the guest source differs from the commit's. Restore them
@@ -195,7 +195,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   wrong. A node that says nothing did nothing. Each binary builds its own subscriber inline in
   `main`; there is no shared helper, and the three copies are identical.
 - **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
-  `just demo-layer3-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+  `just demo-network-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
   event that has a node in scope carries `node` as a field of its own — at every level, not
   only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names

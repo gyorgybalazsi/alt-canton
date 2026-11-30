@@ -2,8 +2,8 @@
 //! stream, each in its own SurrealDB database.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_layer3`
-//!    (or `just demo-layer3-up` for both steps at once)
+//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_network`
+//!    (or `just demo-network-up` for both steps at once)
 //! 3. Browse the two stores in Surrealist (https://app.surrealdb.com, or the desktop
 //!    app): connect to `ws://localhost:8000`, namespace `altcanton`, database `alice`
 //!    or `bob`, signing in as the database user of the same name with password
@@ -15,7 +15,7 @@
 //!
 //! `--ordering solana` runs the same scenario on a local Solana validator instead
 //! of the in-process sequencer: `just validator` starts the chain and
-//! `just demo-layer3-up solana` does both steps at once. The demo then
+//! `just demo-network-up solana` does both steps at once. The demo then
 //! generates every key it needs, funds each from the validator's faucet, creates
 //! the ordering counter, and runs the relay in this process. `--rpc-url` points it
 //! at another endpoint than http://127.0.0.1:8899. No key is committed.
@@ -36,7 +36,7 @@
 //! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
 //! sets, the consuming flags and the content-addressed ids are all the contracts' own
 //! work rather than this file's. Run `just build-contracts` first, or use
-//! `just demo-layer3-up`, which does it for you.
+//! `just demo-network-up`, which does it for you.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
 //! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
@@ -805,7 +805,7 @@ async fn describe(
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The demo's own narration stays on stdout as `println!`. This stream is
-    // separate and goes to stderr, so `just demo-layer3-up 2>/dev/null` reads as a
+    // separate and goes to stderr, so `just demo-network-up 2>/dev/null` reads as a
     // story on its own. Left together in a terminal the two interleave, which is
     // the price of the INFO default.
     //

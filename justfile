@@ -22,27 +22,27 @@ surreal:
 surreal-stop:
     @{{tasks}} surreal-stop
 
-# Run the Layer 1 demo against an already-running SurrealDB (see `surreal`)
-demo:
+# Run the ledger demo (Layer 1: validate and commit transactions, no contracts or network) against an already-running SurrealDB (see `surreal`)
+demo-ledger:
     cargo run -p altcanton-ledger --example demo
 
-# One-shot: start SurrealDB, wait until it accepts connections, then run the Layer 1 demo
-demo-up: surreal demo
+# One-shot: start SurrealDB, wait until it accepts connections, then run the ledger demo
+demo-ledger-up: surreal demo-ledger
 
-# Run the Layer 2 (WASM execution) demo against an already-running SurrealDB, with the guest fixtures already built
-demo-layer2:
+# Run the contracts demo (Layer 2: commands run through the WASM contracts) against an already-running SurrealDB, with the guest fixtures already built
+demo-contracts:
     cargo run -p altcanton-execution --example demo
 
-# One-shot: start SurrealDB, build the guest fixtures, then run the Layer 2 demo
-demo-layer2-up: surreal build-contracts demo-layer2
+# One-shot: start SurrealDB, build the guest fixtures, then run the contracts demo
+demo-contracts-up: surreal build-contracts demo-contracts
 
-# Run the Layer 3 demo against an already-running SurrealDB, with the guest fixtures already built
-demo-layer3:
-    cargo run -p altcanton-participant --example demo_layer3
+# Run the network demo (Layer 3: alice's and bob's participant processes and a synchronizer) against an already-running SurrealDB, with the guest fixtures already built
+demo-network:
+    cargo run -p altcanton-participant --example demo_network
 
-# One-shot: start SurrealDB, then run the Layer 3 demo; `ordering` is grpc or solana
-demo-layer3-up ordering="grpc":
-    @{{tasks}} demo-up demo_layer3 {{ordering}}
+# One-shot: start SurrealDB, then run the network demo; `ordering` is grpc or solana
+demo-network-up ordering="grpc":
+    @{{tasks}} demo-up demo_network {{ordering}}
 
 # One-shot: start SurrealDB, then run piece 2a's demo, one participant against two synchronizers; `ordering` is grpc or solana
 demo-multidomain-up ordering="grpc":

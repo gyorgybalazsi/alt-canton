@@ -99,9 +99,9 @@ Change a field, and every client that builds it stops compiling. The contract co
 You need the Rust toolchain that `rust-toolchain.toml` pins, which rustup installs by itself, Docker for the demos' SurrealDB, [just](https://github.com/casey/just) (`brew install just`) and [Nushell](https://www.nushell.sh) 0.117 or newer (`brew install nushell`): the tasks are a `justfile` whose longer recipes live in `scripts/tasks.nu`. `just` lists every task.
 
 ```sh
-just demo-up              # Layer 1: commit a few transactions to the `ledger` database
-just demo-layer2-up       # Layer 2: run commands through the WASM contracts
-just demo-layer3-up       # Layer 3: alice's and bob's participants and a synchronizer
+just demo-ledger-up       # Layer 1: commit a few transactions to the `ledger` database
+just demo-contracts-up    # Layer 2: run commands through the WASM contracts
+just demo-network-up      # Layer 3: alice's and bob's participants and a synchronizer
 just demo-multidomain-up  # one participant, two synchronizers, a reassignment between them
 ```
 
@@ -131,7 +131,7 @@ visualization = "canton"
 
 Open `bob` next to it to see what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger.
 
-Stop with `pkill -f demo_layer3 && just surreal-stop` (or `demo_multidomain`). Add `solana` to the Layer 3 or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2. Stop that one with `just validator-stop`.
+Stop with `pkill -f demo_network && just surreal-stop` (or `demo_multidomain`). Add `solana` to the network or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2. Stop that one with `just validator-stop`.
 
 ## Tests
 

@@ -1,6 +1,6 @@
 # SurrealQL queries for the demos
 
-Handy queries for exploring the records the demos produce. Run `just demo-layer2-up` (or
+Handy queries for exploring the records the demos produce. Run `just demo-contracts-up` (or
 `just surreal` + `just build-contracts` + `cargo run -p altcanton-execution --example demo`),
 then open a SurrealQL shell on the Layer 1/2 store, the database `ledger`:
 
@@ -196,7 +196,7 @@ that serves them. The submitter runs them in WASM through the Layer 2 interprete
 and the content-addressed ids are the contracts' own work — and it builds its commands from those
 same Rust types, so no package, template or choice name is written by hand anywhere in the demo.
 
-Run `just demo-layer3-up`. Both participants share one SurrealDB server, each with a database
+Run `just demo-network-up`. Both participants share one SurrealDB server, each with a database
 of its own: **alice** is the database `alice` and **bob** the database `bob`, in the namespace
 `altcanton`. Open a shell on each:
 
@@ -342,4 +342,4 @@ holds. Every one of those party sets came from the contract code, not from the d
 ## Reset between runs
 
 Each participant has its own database. The server keeps everything in memory, so
-`just surreal-stop` drops both, and the next `just demo-layer3-up` starts clean.
+`just surreal-stop` drops both, and the next `just demo-network-up` starts clean.
