@@ -215,6 +215,10 @@ def validator-ledger [] { $nu.temp-dir | path join $validator_ledger }
 @category solana
 def "main solana-validator" [] {
     cd $root
+    # A validator left by an earlier run holds the ports and the ledger path, and the start check
+    # below would find it by that path and report the new one as starting. Stop it first, as
+    # `surreal` stops its predecessor.
+    main solana-validator-stop
     $env.PATH = ($env.PATH | prepend (agave-bin))
     if (which solana-test-validator | is-empty) {
         die $"solana-test-validator is neither on PATH nor in (agave-bin); the demo needs Agave 4.2.2"
@@ -238,7 +242,7 @@ def "main solana-validator" [] {
     print $"Its ledger is ($ledger); `just solana-validator-stop` removes both."
 }
 
-# Stops the validator started by `validator` and deletes its ledger. The pattern matches the
+# Stops the validator started by `solana-validator` and deletes its ledger. The pattern matches the
 # ledger path, which is what makes it this demo's validator rather than any other. No validator
 # to kill is not an error here.
 @category solana
@@ -352,9 +356,15 @@ def "main demo-up" [example: string, ordering: string] {
     let stores = (if $example == "demo_network" { [alice bob] } else { [alice] })
     main surreal
     if $ordering == "solana" { main solana-validator }
+    # The explorer is a view, not part of the demo: a failed install (offline, or a machine
+    # without its GUI libraries) warns and the demo runs without it.
     if ($env.DEMO_EXPLORER? | default "1") != "0" {
         main explorer-stop
-        for db in $stores { main explorer $db }
+        try {
+            for db in $stores { main explorer $db }
+        } catch {|err|
+            print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer alice` retries."
+        }
     }
     main build-contracts
     ^cargo run -p altcanton-participant --example $example -- --ordering $ordering
@@ -386,7 +396,7 @@ def --wrapped wallet [...args] {
 @category admin
 def --wrapped "main topology" [...args] {
     cd $root
-    topology ...($args | each { into string })
+    topology ...$args
 }
 
 # Piece 5-3, K5: an external party's wallet. `register` orders the party's key and then its
@@ -396,8 +406,6 @@ def --wrapped "main topology" [...args] {
 @category admin
 def --wrapped "main party" [...args] {
     cd $root
-    # Arguments that look like numbers or booleans arrive typed: back to text.
-    let args = ($args | each { into string })
     if ($args | length) == 6 and $args.0 == "register" {
         let url = $args.1
         let name = $args.2

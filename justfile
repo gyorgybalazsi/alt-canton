@@ -64,13 +64,20 @@ explorer-stop:
 
 # --- Admin clients ---
 
+# These two hand every argument over unchanged, through `sh` rather than a `nu -c` line, which would
+# parse the arguments again: a value with a space would split, and `007` would arrive as 7.
+
 # Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>` or `... party-key <party> <key>`, each with a `--sign <keypair>` per consenting key
+[positional-arguments]
 topology *args:
-    @{{tasks}} topology {{args}}
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" topology "$@"
 
 # An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`
+[positional-arguments]
 party *args:
-    @{{tasks}} party {{args}}
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" party "$@"
 
 # --- The Solana validator ---
 

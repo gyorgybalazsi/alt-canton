@@ -24,3 +24,6 @@ crates/altcanton-execution/src/bindings.rs
 
 # The demos install SurrealDB Explorer here, with its settings and logs.
 /.demo/
+
+# A local `surreal sql` writes its shell history to the folder it runs in.
+history.txt
