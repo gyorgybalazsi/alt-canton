@@ -33,6 +33,15 @@ const surreal_password = "password"
 # directory, so `validator-stop` can delete it by name.
 const validator_ledger = "altcanton-demo-ledger"
 const validator_rpc_port = 8899
+# The validator's gossip port defaults to 8000, which `surreal` already publishes. On a Mac the two
+# binds can coexist (see `loopback-listeners`), but on Linux the validator panics with "gossip_addr
+# bind_to port 8000: Address already in use" and the demo waits 60 s for a slot (measured
+# 2026-11-30). The test harness sets its own gossip port for the same reason.
+const validator_gossip_port = 8901
+
+# Where Agave's installer puts `solana-test-validator`. A shell that never sourced the installer's
+# PATH line still finds it here.
+def agave-bin [] { $env.HOME | path join .local/share/solana/install/active_release/bin }
 
 # The ordering program's address, which `validator` preloads the program at. A fourth copy of
 # `altcanton_chain::ORDERING_PROGRAM_ID`, and `the_four_copies_of_the_program_address_agree`
@@ -197,8 +206,9 @@ def validator-ledger [] { $nu.temp-dir | path join $validator_ledger }
 @category solana
 def "main validator" [] {
     cd $root
+    $env.PATH = ($env.PATH | prepend (agave-bin))
     if (which solana-test-validator | is-empty) {
-        die "solana-test-validator is not on PATH; the demo needs Agave 4.2.2"
+        die $"solana-test-validator is neither on PATH nor in (agave-bin); the demo needs Agave 4.2.2"
     }
     let ledger = (validator-ledger)
     let log = $"($ledger).log"
@@ -206,8 +216,15 @@ def "main validator" [] {
     # The one job Nushell can't do: start a process that outlives it. `sh` only backgrounds it.
     (^sh -c 'exec "$@" < /dev/null > "$0" 2>&1 &' $log
         solana-test-validator --reset --quiet --ledger $ledger
-        --bind-address 127.0.0.1 --rpc-port $validator_rpc_port
+        --bind-address 127.0.0.1 --rpc-port $validator_rpc_port --gossip-port $validator_gossip_port
         --ticks-per-slot 8 --bpf-program $ordering_program_id $so)
+    # A validator that cannot bind its ports dies within a second or two. Say so now, with its
+    # log, rather than leave the demo to time out a minute later.
+    sleep 3sec
+    if (^pgrep -f $ledger | complete).exit_code != 0 {
+        print -e (open --raw $log | decode utf-8 | lines | last 15 | str join "\n")
+        die $"solana-test-validator exited at start; see ($log) and ($ledger | path join validator.log)"
+    }
     print $"solana-test-validator starting on http://127.0.0.1:($validator_rpc_port)"
     print $"Its ledger is ($ledger); `just validator-stop` removes both."
 }
@@ -357,7 +374,7 @@ def "main build-program" [] {
         cd solana-programs/ordering
         let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo))
         $env.PATH = ($env.PATH | prepend [
-            ($env.HOME | path join .local/share/solana/install/active_release/bin)
+            (agave-bin)
             ($cargo_home | path join bin)
             ($env.HOME | path join .avm/bin)
         ])
