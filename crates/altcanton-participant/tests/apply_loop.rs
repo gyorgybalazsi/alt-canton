@@ -437,6 +437,39 @@ async fn a_second_command_targets_what_the_first_created() {
         "the second request is submitted after the first one settled");
 }
 
+/// The participant derives the transaction seed with its own entropy, so a
+/// client that sends one seed twice still gets two contracts. Taking the
+/// client's seed as is gave the second create the first one's id, and the
+/// store refused it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reused_client_seed_still_creates_a_fresh_contract() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+
+    for attempt in 0..2 {
+        let resp = client
+            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+                domain: None,
+                act_as: vec!["alice".into()],
+                seed: vec![9u8; 32],
+                commands: vec![create_counter("alice", 0)],
+            })
+            .await
+            .unwrap_or_else(|e| panic!("submission {attempt} failed: {e}"))
+            .into_inner();
+        assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+            "submission {attempt} applied");
+    }
+    let sql = "SELECT VALUE contract_id FROM created WHERE template_module = 'counter' \
+         AND template_name = 'Counter' AND array::len(<-consumes) = 0";
+    let ids = strings(&reader.inner, sql).await;
+    assert_eq!(ids.len(), 2, "two distinct active contracts: {ids:?}");
+    assert_ne!(ids[0], ids[1]);
+}
+
 /// Piece 4 through the real route. Another request in flight holds the
 /// counter's nullifier, so the ordering authority refuses this node's consume of
 /// the same contract, and the client reads `ABORTED` naming §7.2's `conflict`.

@@ -83,7 +83,8 @@ message ReassignResponse {
 
 message SubmitCommandsRequest {
   repeated string act_as = 1;      // the parties the client acts as
-  bytes seed = 2;                  // exactly 32 bytes, client-supplied
+  bytes seed = 2;                  // exactly 32 bytes, client-supplied; the participant
+                                   // mixes in its own entropy and never uses it as is
   repeated Command commands = 3;   // at least one
   // Piece 2a. The domain to order on. Optional: a request with inputs is routed
   // to their domain, and one naming another is refused. A request with no

@@ -570,6 +570,13 @@ where
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader);
+        // The client's seed is mixed in, never trusted: this participant draws its
+        // own entropy per request, so a reused or guessable seed still gives fresh,
+        // blinded contract ids (`derive_transaction_seed` names Canton's source).
+        let mut entropy = [0u8; 32];
+        getrandom::fill(&mut entropy)
+            .map_err(|e| Status::unavailable(format!("no randomness for the transaction seed: {e}")))?;
+        let seed = altcanton_model::ids::derive_transaction_seed(&seed, &self.id, &entropy);
         let txn = interp.run_commands(submitters, seed, &commands).await.map_err(status_of)?;
 
         // §8's third step: build the index this decomposition needs.

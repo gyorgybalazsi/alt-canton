@@ -1,0 +1,297 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Watching a running network - alt-canton</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="An alternative implementation of the Canton ledger model, in Rust, with SurrealDB as a graph store and contracts compiled to WebAssembly">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">alt-canton</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton/edit/main/docs/book/src/guide/observing.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="watching-a-running-network"><a class="header" href="#watching-a-running-network">Watching a running network</a></h1>
+<p>A running network reports what it does in two places. Every node writes JSON events to stderr, and every participant keeps its view of the ledger in a database of its own. This page shows how to read both, and how to see a participant's graph drawn.</p>
+<h2 id="the-event-stream"><a class="header" href="#the-event-stream">The event stream</a></h2>
+<p>The synchronizer and every participant write one JSON object per line to <strong>stderr</strong>, at <code>info</code> by default, so a run reports what each node did as well as what went wrong. <strong>A node that says nothing did nothing.</strong></p>
+<pre><code class="language-text">{"level":"INFO","fields":{"message":"delivered","node":"alice-node","seq":12,"envelopes":2, ...}, ...}
+{"level":"INFO","fields":{"message":"verdict","node":"alice-node","seq":13,"root_hash":"9f3c…","approve":true}, ...}
+{"level":"INFO","fields":{"message":"applied","node":"alice-node","seq":13,"root_hash":"9f3c…","discarded":0}, ...}
+</code></pre>
+<div class="table-wrapper"><table><thead><tr><th>Event</th><th>Who</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>delivered</code></td><td>participant</td><td>A sequenced message arrived</td></tr>
+<tr><td><code>verdict</code></td><td>mediator, participant</td><td>A transaction was approved or rejected</td></tr>
+<tr><td><code>applied</code></td><td>participant</td><td>Its views were committed to the store</td></tr>
+<tr><td><code>refused a request</code>, <code>discarded a view</code></td><td>participant</td><td>A check failed; the event names it</td></tr>
+<tr><td><code>folded a topology transaction</code></td><td>synchronizer, participant</td><td>A member, hosting or party key changed</td></tr>
+</tbody></table>
+</div>
+<p>Every event carries a <strong><code>node</code> field</strong>, so filter on it rather than on span context. A submission's <code>submit</code> span carries <code>node</code>, <code>act_as</code> and <code>seq</code>, which pairs it with its <code>verdict</code> and <code>applied</code> lines.</p>
+<pre><code class="language-sh">&lt;run the node&gt; 2&gt;&amp;1 &gt;/dev/null | jq -c 'select(.fields.node == "alice-node")'
+</code></pre>
+<p><code>RUST_LOG</code> sets the level with the usual <code>tracing</code> syntax (<code>RUST_LOG=info,altcanton_view=debug</code>). When it is unset, the default also cuts the <code>surrealdb</code> client to <code>warn</code>. A configuration error ends a process with a plain <code>Error: ...</code> line, and a misspelled <code>RUST_LOG</code> prints <code>ignoring ...</code> and runs at the default.</p>
+<p>The demos narrate on <strong>stdout</strong> and log to <strong>stderr</strong>, so <code>2&gt;/dev/null</code> reads the story alone and <code>1&gt;/dev/null</code> the events alone.</p>
+<h2 id="a-participants-ledger"><a class="header" href="#a-participants-ledger">A participant's ledger</a></h2>
+<p>There is no global ledger database. Each participant stores only what its own parties witnessed, so two participants hold different graphs. The demos put every database on one server, <code>ws://localhost:8000</code>, namespace <code>altcanton</code>:</p>
+<div class="table-wrapper"><table><thead><tr><th>Database</th><th>Written by</th><th>Sign in as</th></tr></thead><tbody>
+<tr><td><code>ledger</code></td><td>the Layer 1 and Layer 2 demos</td><td><code>ledger</code> / <code>password</code></td></tr>
+<tr><td><code>alice</code></td><td>alice's participant</td><td><code>alice</code> / <code>password</code></td></tr>
+<tr><td><code>bob</code></td><td>bob's participant (Layer 3 demo)</td><td><code>bob</code> / <code>password</code></td></tr>
+</tbody></table>
+</div>
+<p>Open a SurrealQL shell on one with:</p>
+<pre><code class="language-sh">docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 \
+  -u root -p root --ns altcanton --db alice --multi --pretty
+</code></pre>
+<p><code>--multi</code> lets a query span lines; without it the shell runs each line as it arrives. Some starting points:</p>
+<pre><code class="language-sql">SELECT contract_id, template_name, array::len(&lt;-consumes) = 0 AS active FROM created ORDER BY offset;
+SELECT offset AS seq, record::tb(id) AS kind FROM exercised, fetched WHERE array::len(-&gt;target) = 0;
+SELECT * FROM topology_transaction ORDER BY offset, position;
+SELECT domain, value - 1 AS applied_through FROM counter WHERE name = 'applied_seq';
+</code></pre>
+<p>The second query lists divulged events: actions this participant witnessed on contracts it does not hold. <a href="../concepts/graph-store.html">The ledger as a graph</a> describes every record and edge, and <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/demo-surrealql.md"><code>docs/demo-surrealql.md</code></a> has the full set of guide queries.</p>
+<h2 id="seeing-the-graph"><a class="header" href="#seeing-the-graph">Seeing the graph</a></h2>
+<p><a href="https://github.com/gyorgybalazsi/surrealdb-explorer">SurrealDB Explorer</a> is a desktop app that draws a SurrealDB database as a graph. Its <strong>Canton view</strong> reads the records and edges alt-canton writes. It draws one column per transaction with the event tree indented under it, <code>consumes</code> and <code>target</code> arrows, archived contracts faded, and parties in a column of their own. It can filter by party, template, offset range and text, and follow new transactions as they arrive.</p>
+<p>Point it at a participant's database while a demo runs. In the explorer's <code>config.toml</code>:</p>
+<pre><code class="language-toml">[database]
+server = "ws://127.0.0.1:8000"
+user_level = "database"
+username = "alice"
+password = "password"
+namespace = "altcanton"
+database = "alice"
+
+[graph]
+visualization = "canton"
+</code></pre>
+<p>Run a second copy on <code>bob</code> beside it to see two projections of one ledger: bob's graph has no <code>Private</code> contract, and his <code>Reveal</code> exercise points at nothing.</p>
+<p><a href="https://surrealdb.com/surrealist">Surrealist</a>, SurrealDB's own browser, connects the same way and gives tables and a query editor.</p>
+<h2 id="further-reading"><a class="header" href="#further-reading">Further reading</a></h2>
+<ul>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/main.rs"><code>crates/altcanton-participant/src/main.rs</code></a> and <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-sync/src/main.rs"><code>crates/altcanton-sync/src/main.rs</code></a>, each building its own log subscriber</li>
+<li><a href="https://github.com/gyorgybalazsi/surrealdb-explorer/blob/main/src/canton.rs">SurrealDB Explorer's Canton schema</a></li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../guide/demos.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../concepts/ledger-model.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../guide/demos.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../concepts/ledger-model.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

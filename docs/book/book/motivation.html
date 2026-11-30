@@ -1,0 +1,283 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Motivation - alt-canton</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="An alternative implementation of the Canton ledger model, in Rust, with SurrealDB as a graph store and contracts compiled to WebAssembly">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon.svg">
+        <link rel="shortcut icon" href="favicon.png">
+        <link rel="stylesheet" href="css/variables.css">
+        <link rel="stylesheet" href="css/general.css">
+        <link rel="stylesheet" href="css/chrome.css">
+        <link rel="stylesheet" href="css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">alt-canton</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton/edit/main/docs/book/src/motivation.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="motivation"><a class="header" href="#motivation">Motivation</a></h1>
+<p>alt-canton grew from two ideas: writing Daml-style contracts for WebAssembly, and keeping the ledger in a graph database. This chapter explains where each idea came from, what the two give together, what they leave open, and where they could lead.</p>
+<blockquote>
+<p>The source code is on GitHub: <a href="https://github.com/gyorgybalazsi/alt-canton">github.com/gyorgybalazsi/alt-canton</a>.</p>
+</blockquote>
+<h2 id="contracts-in-webassembly"><a class="header" href="#contracts-in-webassembly">Contracts in WebAssembly</a></h2>
+<p>The first inspiration came from Digital Asset's <a href="https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf">Polyglot Canton white paper</a> (February 2025), which says: "If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language." That suggested a question: what would Daml-style contracts look like if WebAssembly were their only runtime?</p>
+<p>alt-canton answers it with contracts written in Rust. Rust macros (<code>#[template]</code>, <code>#[choice]</code>, <code>#[derive(Payload)]</code>) give a template the shape of a Daml template, with signatories, observers and choices, and the crate compiles to a WebAssembly component that a Wasmtime host runs in a sandbox. Rust is not the only possible choice: the host sees only a component's interface, so in principle any language that compiles to a WebAssembly component could implement contracts. Rust's macro system makes it an especially good fit, though, and alt-canton does not explore the alternatives.</p>
+<p>Beyond the shared idea of WebAssembly as the contract runtime, alt-canton takes a different route from the one the white paper suggests. The paper keeps Canton and Daml, and adds a Wasm interpreter (Chicory, on the JVM) beside Daml's, so Rust contracts can live next to Daml ones and call them. alt-canton re-implements the ledger model itself in Rust, so WebAssembly is the only contract runtime and there is no Daml at all. The paper's aim is many languages side by side on one Canton; alt-canton gives that up for a single runtime, and is polyglot only in principle.</p>
+<p>Two things the paper leaves for later are already here. The paper writes its contracts' data conversions and host-facing functions by hand and names code generation as the fix; in alt-canton the macros generate them from the template. The paper calls for a common interface description shared by every contract language; alt-canton's is a WIT file, the WebAssembly component model's own interface language.</p>
+<h2 id="the-ledger-as-a-graph"><a class="header" href="#the-ledger-as-a-graph">The ledger as a graph</a></h2>
+<p>The second came from the data itself. A Canton ledger is an event graph: transactions hold trees of create, exercise and fetch events, and edges link each contract to the event that created it, the events that used it and the one that archived it. The natural place to keep a graph is a graph database. That idea came first in the author's earlier project, <a href="https://github.com/gyorgybalazsi/canton-event-graph-syncer">canton-event-graph-syncer</a>, which streams a real Canton ledger into SurrealDB and is explored with <a href="https://github.com/gyorgybalazsi/surrealdb-explorer">SurrealDB Explorer</a>. alt-canton is the next step: instead of copying a ledger into a graph, it keeps the ledger in one.</p>
+<h2 id="what-this-gives"><a class="header" href="#what-this-gives">What this gives</a></h2>
+<ul>
+<li><strong>No gap between the contract language and the client language.</strong> In Daml, a Java, TypeScript or Rust client gets the contract's types from a code generator, a second copy that is only as current as its last run. Here a client imports the contract's own crate, so a changed field breaks the client at compile time and no code generator exists. The same would hold for any other language used on both sides, given its own equivalent of the Rust macros.</li>
+<li><strong>A ledger you read the way you think about it.</strong> Each participant's store is its part of the event graph, so the questions people ask ("who created this contract?", "what consumed it?", "what can bob see?") are graph traversals, and a graph viewer shows the ledger as the model describes it.</li>
+</ul>
+<h2 id="what-remains-open"><a class="header" href="#what-remains-open">What remains open</a></h2>
+<p>The approach brings hard problems of its own. The largest is equivalence: once contracts can be written in several languages, how does anyone know that two implementations of the same contract logic behave the same? Daml sidesteps the question by having one language, and one compiler whose deterministic output lets anyone check a package id against its sources. The white paper does not raise it. It gives a Wasm package the hash of its module's bytes as its id, as Daml does, but a hash names one build of one implementation. It says nothing about whether a Rust template and an AssemblyScript template do the same thing, and its proposed interface description would make their signatures match, not their behaviour.</p>
+<p>That problem and others, such as upgrading a contract's code, are not solved here either. They are left for further work.</p>
+<h2 id="future-use-cases-ai-decisions-and-ontologies"><a class="header" href="#future-use-cases-ai-decisions-and-ontologies">Future use cases: AI decisions and ontologies</a></h2>
+<p>Canton is used today mostly for financial workflows: assets, settlement and the obligations between institutions. The same ledger model fits a wider class of problems, and two directions look especially promising. Neither is built here yet.</p>
+<h3 id="choices-decided-by-an-llm"><a class="header" href="#choices-decided-by-an-llm">Choices decided by an LLM</a></h3>
+<p>Canton can already act on a language model's decision, but only from outside the ledger: a client calls the model and submits a choice with the answer as an argument. The ledger then trusts that one party's word for what the model said. The new idea is to make the model's decision part of validation itself, so that it stands only if every confirming party's own model agrees.</p>
+<p>The obstacle is determinism. Every participant that hosts an informee re-runs a choice and must reach the same result, and a model can answer differently from run to run. The way around it is to split the exact part from the judgement:</p>
+<ol>
+<li><strong>The answer is recorded once.</strong> The submitter calls the model and puts its answer into the transaction. Re-running the choice uses that recorded answer, so the contracts it creates, and the hashes over them, stay identical everywhere.</li>
+<li><strong>Each confirmer judges it.</strong> Every confirming participant calls the same model, which the contract pins together with the prompt. It approves only if its own answer is equivalent to the recorded one under a rule the template declares, such as the same label, a number within a tolerance or a similarity threshold, instead of byte equality.</li>
+<li><strong>The vote decides.</strong> The mediator combines the votes as for any other check. A decision that confirmers' models do not reproduce is rejected, atomically and with a reason.</li>
+</ol>
+<p>Canton's confirmation protocol, which alt-canton follows, already has the shape this needs: per-view votes combined by a mediator. What neither system has today is a check that accepts "equivalent" instead of "identical". The open problems are real: equivalence is easy for labels and numbers but hard for free text; a model must be pinned by its weights, and even then may differ across hardware; every confirmer pays for inference; and the prompt's data reaches whoever runs the model.</p>
+<h3 id="ontology-use-cases"><a class="header" href="#ontology-use-cases">Ontology use cases</a></h3>
+<p>The second direction is the class of problems Palantir addresses with its <a href="https://www.palantir.com/docs/foundry/architecture-center/ontology-system">Ontology</a>. Palantir puts the idea this way:</p>
+<blockquote>
+<p>The data objects, or "nouns", […] must be complemented by "verbs" in order to model decisions; semantics must be paired with kinetics. The Ontology is designed to model the full range of actions, from simple transactions to complex multi-step updates that must be written back to operational and edge systems in real time.</p>
+</blockquote>
+<p>Canton was built on the same pairing, and alt-canton keeps it:</p>
+<ul>
+<li><strong>Nouns</strong> are contracts and their payloads.</li>
+<li><strong>Verbs</strong> are choices, the only way a contract changes.</li>
+</ul>
+<p>Palantir's other building blocks map onto these:</p>
+<ul>
+<li><strong>Actions</strong> are the verbs most directly: each is one transaction over one or more objects, as a choice is.</li>
+<li><strong>Functions</strong> supply the logic behind an action, as a choice body does.</li>
+<li><strong>Automations</strong> act on conditions from outside, as a Canton client does when it exercises choices for its party.</li>
+</ul>
+<p>What Canton adds is a second dimension: several organizations. The model stays the same, nouns and verbs, but it no longer has to belong to one of them:</p>
+<ul>
+<li><strong>The Ontology</strong> is one organization's model on one platform. Its objects are edited in place, and access is filtered in a shared store.</li>
+<li><strong>Canton</strong> extends that model across organizations with no common operator. Contracts are replaced, never edited, every change needs the authority of the parties involved, and each party holds only its own part.</li>
+</ul>
+<p>The opportunity is to bring ontology-style operational models to that multi-party setting. alt-canton's graph store fits it naturally, because its ledger is already a graph of linked objects.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+
+                            <a rel="next prefetch" href="introduction.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+
+                    <a rel="next prefetch" href="introduction.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr.min.js"></script>
+        <script src="mark.min.js"></script>
+        <script src="searcher.js"></script>
+
+        <script src="clipboard.min.js"></script>
+        <script src="highlight.js"></script>
+        <script src="book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

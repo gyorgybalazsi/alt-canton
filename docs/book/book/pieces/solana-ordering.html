@@ -1,0 +1,290 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Ordering on Solana - alt-canton</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="An alternative implementation of the Canton ledger model, in Rust, with SurrealDB as a graph store and contracts compiled to WebAssembly">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">alt-canton</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton/edit/main/docs/book/src/pieces/solana-ordering.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="ordering-on-solana"><a class="header" href="#ordering-on-solana">Ordering on Solana</a></h1>
+<p>A domain can be ordered by a Solana program instead of an in-process sequencer. The program assigns every sequence, a relay delivers the payloads, and every node reads the order from the chain itself and checks each payload against it. The relay can delay a batch but cannot reorder, forge or alter one. The chain is a local <code>solana-test-validator</code> running Agave, the validator software mainnet runs; the system reaches no public cluster.</p>
+<h2 id="why-a-chain"><a class="header" href="#why-a-chain">Why a chain</a></h2>
+<p>A Canton sequencer orders every message and delivers each to its recipients, and every node trusts it for both. The long-term aim here is ordering no single operator controls. A chain can order but cannot deliver privately, so the two jobs part:</p>
+<pre><code class="language-text">   ordering                                delivery
+ +---------------------------+        +----------------------------+
+ | Solana ordering program   |        | relay, in the synchronizer |
+ | one counter per domain    |        | stores batches on disk,    |
+ | orders 32-byte roots      |        | serves each member its part|
+ +---------------------------+        +----------------------------+
+        ^ order     | read                 ^ store       | fetch
+ +----------------------------------------------------------------+
+ | participants and mediator: each signs its own orders, reads    |
+ | the chain itself, and checks every payload against the root    |
+ +----------------------------------------------------------------+
+</code></pre>
+<p>The rest of the protocol is unchanged: both orderings sit behind the <code>Orderer</code> trait, and the same tests run against both.</p>
+<h2 id="the-guarantee"><a class="header" href="#the-guarantee">The guarantee</a></h2>
+<p><strong>A node believes the chain about order, and nobody else.</strong></p>
+<ol>
+<li><strong>Each node signs its own order.</strong> The chain records the signer, so who ordered each sequence is authenticated by Solana.</li>
+<li><strong>The relay must prove it holds a batch before it can be ordered.</strong> Storing a batch returns the relay's signature over <code>root ‖ submitter</code>, and the program refuses an order without that receipt. A node that later cannot fetch an ordered batch knows the relay is at fault.</li>
+<li><strong>Each member's delivery is proven against the ordered root.</strong> The root is a Merkle tree with one salted leaf per member, plus one for broadcasts, so a withheld envelope cannot pass as "nothing for you".</li>
+</ol>
+<h2 id="the-program-and-the-batch"><a class="header" href="#the-program-and-the-batch">The program and the batch</a></h2>
+<p>The program keeps one counter per relay key. Its <code>order</code> instruction takes a 32-byte root and returns the counter's value as the sequence, from 0. It requires the submitter's signature and the relay's receipt in the same transaction, refuses a call from another program, and refuses any instruction after <code>order</code>, since either could erase the returned sequence. The counter's address derives from the relay key, so a new relay key starts a fresh counter. <a href="order-time-conflicts.html">Order-time conflicts</a> add the lock rules.</p>
+<p>Every member has a leaf in every batch, empty if nothing is addressed to it, so the tree's shape follows the member list every node knows and no proof of absence is needed. Each leaf is salted with a value only its member receives, so a sibling hash in a proof reveals nothing. The member list comes from the <a href="topology.html">topology ledger</a> as of the sequence the batch names. A member checks both its own leaf and the broadcast leaf against the root, because every verdict is a broadcast.</p>
+<h2 id="submitting-and-reading"><a class="header" href="#submitting-and-reading">Submitting and reading</a></h2>
+<p>The submitter stores its batch with the relay, gets the receipt, sends <code>[receipt check, order(root)]</code> signed by itself, and waits for <strong>finalized</strong> commitment, because nothing in the system can undo a lock or a write after a rollback. A retry is not idempotent: fresh salts give a new root.</p>
+<p>Every participant and the mediator then:</p>
+<ol>
+<li>pages the counter's history at finalized, newer than the last transaction it processed;</li>
+<li>accepts only a successful <code>order</code> call of this program on this counter;</li>
+<li>sorts by the sequence the program returned, and delivers only the consecutive run from the next expected one;</li>
+<li>fetches its leaves from the relay, checks them against the root, and hands them to the ordinary apply pipeline.</li>
+</ol>
+<p>A participant stores the last transaction it applied beside its watermark, so a restart resumes exactly there. A failed proof, a relay that will not serve an ordered batch, an unreadable chain, a gap, or a ledger reset each <strong>stops the node</strong>, because applying past a gap would apply what the chain never ordered.</p>
+<h2 id="timing"><a class="header" href="#timing">Timing</a></h2>
+<p>Measured on the development machine, validator at <code>--ticks-per-slot 8</code>: a slot takes about 73 ms; one order takes 2.39 to 2.73 s from call to finalized sequence; and an order of 10 nullifiers uses 60,868 to 69,868 compute units of the 200,000 default.</p>
+<h2 id="configuration"><a class="header" href="#configuration">Configuration</a></h2>
+<p>A participant and a synchronizer take <code>--ordering solana</code>, <code>--rpc-url</code>, <code>--relay</code>, <code>--relay-key</code> (which also fixes the counter's address) and <code>--keypair</code> (on a participant, its member key there). The synchronizer also takes <code>--relay-keypair</code> and <code>--batch-dir</code>, and under Solana its <code>--keypair</code> is the domain's topology key. <code>cargo xtask demo-layer3-up solana</code> and <code>cargo xtask demo-multidomain-up solana</code> run it.</p>
+<h2 id="compared-with-canton"><a class="header" href="#compared-with-canton">Compared with Canton</a></h2>
+<p>In Canton the sequencer orders and delivers encrypted batches, and nodes trust it for both. Here the order is on a chain every node reads itself, and the relay is trusted only for availability. This split is the project's own design. ("Validator" here always means a Solana block producer.)</p>
+<h2 id="limits"><a class="header" href="#limits">Limits</a></h2>
+<ul>
+<li><strong>The chain publishes a graph of activity.</strong> Who ordered each sequence is public, and requests, responses and verdicts on nearby sequences can be grouped. Accepted for a local validator.</li>
+<li>The relay is trusted for availability, one relay serves each domain, and its batch directory is never pruned.</li>
+<li>A wrong relay key looks like a counter not created yet, so the reader idles.</li>
+</ul>
+<h2 id="further-reading"><a class="header" href="#further-reading">Further reading</a></h2>
+<ul>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-12-altcanton-solana-ordering-design.md">Design</a></li>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/solana-programs/ordering/programs/altcanton-ordering/src/lib.rs">The program</a>, <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-validation/src/batch.rs"><code>batch.rs</code></a>, <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-chain/src/reader.rs"><code>reader.rs</code></a>, <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-sync/src/relay.rs"><code>relay.rs</code></a></li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../pieces/party-keys.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../reference/contract-language.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../pieces/party-keys.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../reference/contract-language.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

@@ -1,0 +1,424 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Life of a transaction - alt-canton</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="An alternative implementation of the Canton ledger model, in Rust, with SurrealDB as a graph store and contracts compiled to WebAssembly">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">alt-canton</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/gyorgybalazsi/alt-canton/edit/main/docs/book/src/architecture/transaction-lifecycle.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="life-of-a-transaction"><a class="header" href="#life-of-a-transaction">Life of a transaction</a></h1>
+<p>A transaction starts as commands sent to one participant, becomes a tree of views that each
+recipient sees only in part, and commits only when a mediator has collected an approval from every
+party whose authority the transaction uses. No participant ever holds enough state to judge the
+whole transaction, so the verdict combines partial judgements; the 3d design puts it as "the vote
+is the price of privacy, not a consequence of distribution" (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §2</a>). This page follows one
+transaction through the twelve steps of <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §8</a>, and says what each check guarantees and why.</p>
+<h2 id="the-protocol-at-a-glance"><a class="header" href="#the-protocol-at-a-glance">The protocol at a glance</a></h2>
+<pre><code class="language-text"> client        submitting participant     sequencer        mediator      recipient participants
+   |                    |                     |               |                  |
+ 1 |-- SubmitCommands -&gt;|                     |               |                  |
+   |                 2  | interpret (WASM)    |               |                  |
+   |                 3  | decompose into views|               |                  |
+   |                 4  | build request       |               |                  |
+   |                 5  |-- one batch -------&gt;|               |                  |
+   |                    |                  6  |-- informee tree -&gt;|              |
+   |                    |                     |-- view envelope (each its own) -&gt;|
+   |                    |                     |               |              7   | check, lock
+   |                    |                     |&lt;-- confirmation responses ----8--|
+   |                    |                     |--------------&gt;| 9 aggregate      |
+   |                    |                     |&lt;-- verdict ---| 10               |
+   |                    |&lt;--------------------+-- verdict (addressed) -----------&gt;|
+   |                 11 | audit, apply        |               |              11  | audit, apply
+   |&lt;- verdict ------12-|                     |               |                  |
+</code></pre>
+<p>Every arrow between processes goes through the sequencer. That gives the mediator and every
+participant one total order, and it means no second transport is needed (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §8</a>).</p>
+<h2 id="steps-1-and-2-commands-become-a-transaction"><a class="header" href="#steps-1-and-2-commands-become-a-transaction">Steps 1 and 2: commands become a transaction</a></h2>
+<p>A client calls <code>SubmitCommands</code> on its participant, naming the parties it acts as, a 32-byte seed,
+and one or more create, exercise or fetch commands. This is the submission service that 3c added
+(<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-23-altcanton-3c-submission-service-design.md">3c</a>).</p>
+<p>The participant checks first that it hosts every acting party, then interprets the commands
+against its own store. Contracts are WASM components, so interpretation
+runs the guest code under Wasmtime and records every action the guest performs, including nested
+exercises, as a Layer 1 transaction tree. The client's seed becomes the transaction seed that every
+contract id derives from.</p>
+<p><strong>An external party never hands its key to a participant.</strong> For such a party the client calls
+<code>Prepare</code> instead, which runs steps 2 to 4 and returns the root views and root hash. The party's
+wallet recomputes the root hash from those views, signs it with the party's own key, and calls
+<code>Execute</code>, which continues at step 5 (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-5-party-keys-design.md">party keys</a>).</p>
+<h2 id="step-3-decomposition-into-a-view-tree"><a class="header" href="#step-3-decomposition-into-a-view-tree">Step 3: decomposition into a view tree</a></h2>
+<p>The participant splits the transaction into <strong>views</strong>, which are the unit of privacy and of
+confirmation (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §6</a>).</p>
+<ul>
+<li><strong>One view per action, merged by informee role.</strong> A view's core holds an action without its
+consequences, and its subviews are the views of those consequences. A child folds into its
+parent's core when the two have exactly the same informees with the same roles (§6.1).</li>
+<li><strong>Confirming parties are the parties with authority.</strong> A create is confirmed by its signatories,
+an exercise or fetch by the target's signatories together with the actors. Every other informee
+of a view is a plain informee, which receives and checks the view but never votes (§6.2).</li>
+<li><strong>The threshold is all of them.</strong> Every confirming party must approve. Canton supports weights
+and lower thresholds; this project does not.</li>
+<li><strong>A view carries what a stranger needs to check it</strong>: one node seed per core action, its input
+contracts (so a non-stakeholder actor can re-run the choice), its informees with their roles, its
+threshold, its subviews, and explicit anchors saying where each piece hangs (§6.3).</li>
+</ul>
+<p>To decompose, the participant reads each input contract from its own store. It also computes one
+<strong>nullifier</strong> per contract the transaction consumes, which the ordering layer uses to refuse a double spend.</p>
+<h2 id="step-4-the-confirmation-request"><a class="header" href="#step-4-the-confirmation-request">Step 4: the confirmation request</a></h2>
+<p>The request is one batch of <strong>addressed envelopes</strong>:</p>
+<ul>
+<li>one <strong>informee tree</strong> for the mediator, holding hashes and informee data but never content;</li>
+<li>one <strong>view envelope</strong> per recipient participant, holding the maximal views whose informees
+include a party that participant hosts. Subviews travel inside their parents, so no view is sent
+twice (§6.5).</li>
+</ul>
+<p>Each top view carries a <strong>spine</strong>, which proves where it sits in the tree without revealing the
+ancestors' content (<a href="hashing.html">Hashes, views and the wire</a>).</p>
+<p>The submitter resolves every informee, plain as well as confirming, to its hosting participant
+using the topology. <strong>An informee it cannot place rejects the command locally</strong>, before anything
+is ordered, because otherwise a plain informee would silently receive nothing while the transaction
+committed (§8 step 4). The submitting participant signs the root hash with its member key, and
+every envelope and the informee tree carry that signature (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-5-party-keys-design.md">party keys</a>).</p>
+<h2 id="steps-5-and-6-ordering-and-delivery"><a class="header" href="#steps-5-and-6-ordering-and-delivery">Steps 5 and 6: ordering and delivery</a></h2>
+<p>The participant submits the batch to its domain's ordering authority. <strong>The whole batch gets one
+sequence</strong>, so no two recipients can see its parts in different orders (§7.1).</p>
+<p>Before assigning a sequence, the ordering authority checks the declared nullifiers. If any
+contract is already being consumed by a request in flight, the order is refused whole and no
+sequence is assigned. The verdict that settles a request releases its nullifiers (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-4-order-time-conflicts-design.md">order-time conflicts</a>).</p>
+<p>The sequencer then delivers the sequence to every subscriber, each receiving only the envelopes
+addressed to it. The mediator receives the informee tree.</p>
+<h2 id="step-7-what-each-recipient-checks"><a class="header" href="#step-7-what-each-recipient-checks">Step 7: what each recipient checks</a></h2>
+<p>A recipient first runs <strong>check 0</strong>, added with party keys: the request signature must verify against the
+sender's member key, and the sender must host every submitter, both as of the request's own
+sequence. After it, the submitter list on the envelope is the sender's own authenticated claim.</p>
+<p>It then runs <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §9</a>'s eight checks on every view it received. <strong>A recipient always sees a
+whole subtree, never a fragment</strong>, so it can always compare a core against everything that core
+produced.</p>
+<div class="table-wrapper"><table><thead><tr><th>#</th><th>Check</th><th>What it guarantees</th><th>Reason code</th></tr></thead><tbody>
+<tr><td>1</td><td><strong>Hash</strong></td><td>Recompute each view hash from content, then walk the spine to the envelope's root hash. This is an inclusion proof: the view really belongs to this transaction, at this place.</td><td><code>view_hash</code></td></tr>
+<tr><td>2</td><td><strong>Contract ids and node seeds</strong></td><td>Every create's id re-derives from its node seed, and every node seed re-derives from its parent's wherever the parent is held. Only the topmost seed of a received subtree is taken as given, bound by its view hash.</td><td><code>contract_id</code></td></tr>
+<tr><td>3</td><td><strong>Conformance</strong></td><td>Re-interpret the core in WASM and compare with the subtree. The claimed consequences really are what the contract code produces.</td><td><code>conformance</code></td></tr>
+<tr><td>4</td><td><strong>Consistency</strong></td><td>Against the participant's own store: inputs are active, nothing is consumed twice.</td><td><code>consistency</code></td></tr>
+<tr><td>5</td><td><strong>Root authorization</strong></td><td>At a root view, every required authorizer is a submitter. The base case of authorization.</td><td><code>root_authorization</code></td></tr>
+<tr><td>6</td><td><strong>Grounding</strong></td><td>For each action and each required authorizer, the party is a submitter or confirms a strict action-ancestor. The inductive case of authorization.</td><td><code>grounding</code></td></tr>
+<tr><td>7</td><td><strong>Informees</strong></td><td>Recompute the view's informees and roles from its core and inputs, and compare with what it declares.</td><td><code>informees</code></td></tr>
+<tr><td>8</td><td><strong>Conflict</strong></td><td>Reject a view consuming a contract already locked for another request in flight.</td><td><code>conflict</code></td></tr>
+</tbody></table>
+</div>
+<p>Three more checks sit beside these. <strong>The ninth runs check 4 over every top view together</strong>,
+because two tops of one transaction could each consume the same contract and each pass check 4
+alone (§9). The <strong>domain check</strong> of <a href="../pieces/several-synchronizers.html">several synchronizers</a> rejects a view whose held contract sits on a different
+domain from the one that delivered the request (<code>wrong_domain</code>). The <strong>coverage check</strong> of <a href="../pieces/order-time-conflicts.html">order-time conflicts</a>
+rejects a consume of a held contract that the request did not declare as a nullifier.</p>
+<h3 id="why-these-checks-are-enough"><a class="header" href="#why-these-checks-are-enough">Why these checks are enough</a></h3>
+<p><strong>Conformance decomposes and authorization does not</strong> (§9). A nested core can be re-interpreted
+with no ancestor, but authority accrues down the ancestor chain. Check 6 closes that gap: an
+exercise grows the authorization scope by exactly the parties that confirm its view, so a party's
+authority always comes from a view that party is an informee of, which its host has received
+(§18.6). Check 7 runs before check 6, because grounding reads the informees check 7 recomputes.
+Check 4 is decisive only at a contract's signatories, who both confirm and hold it (§18.1).</p>
+<p><strong>A store failure is not a rejection.</strong> If the participant's own database fails during validation,
+the node answers nothing and stops, so no local fault ever reaches the wire as a verdict on the
+transaction (§11).</p>
+<p>Having checked, the participant <strong>locks</strong> each contract consumed by views it would apply and that it
+holds, and records the request as pending, keyed by its root hash. A second in-flight request with
+the same root hash is rejected as <code>duplicate_request</code>.</p>
+<h2 id="step-8-confirmation-responses"><a class="header" href="#step-8-confirmation-responses">Step 8: confirmation responses</a></h2>
+<p>A participant that hosts a confirming party of any view it received sends <strong>one batched response</strong>
+to the mediator through the sequencer, with an entry per view it confirms, approving or rejecting
+with a reason code. The response is signed with the participant's member key. A participant that
+hosts no confirming party sends nothing; it still validates, and it will filter what it writes.</p>
+<h2 id="steps-9-and-10-the-mediators-verdict"><a class="header" href="#steps-9-and-10-the-mediators-verdict">Steps 9 and 10: the mediator's verdict</a></h2>
+<p>The mediator learns the transaction from the informee tree, and checks it before aggregating
+(<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §10</a>):</p>
+<ol>
+<li><strong>The request signature</strong> must verify against the submitting participant's key.</li>
+<li><strong>Every view hash is recomputed</strong> from the three opaque field hashes and the informee data in
+the clear. This is what stops a submitter declaring one confirming set to the mediator and
+another to the recipients.</li>
+<li><strong>The tree's shape</strong>: not empty, no repeated view hash, every parent commits to its children,
+and the declared root hash is the one the hashes compute.</li>
+<li><strong>Answerability</strong>: every view has a confirming party, its threshold equals the number of
+confirming parties, and the topology resolves every confirming party to a host as of the
+request's own sequence.</li>
+</ol>
+<p>Topology is always read <strong>at the request's sequence, never later</strong>, so a submitter cannot move the
+expected set of voters by waiting.</p>
+<p>It then aggregates. A view approves when every confirming party has approved, counting a vote only
+from the participant the topology says hosts that party. The transaction approves when every view
+approves. <strong>One rejection settles a reject at once</strong>, which releases everybody's locks sooner. A
+deadline, configured on the synchronizer as a sequence offset with a wall-clock backstop, turns
+silence into a <code>timeout</code> reject. The mediator remembers the verdict of every recent root, so a
+replayed tree cannot draw a second, contradictory verdict.</p>
+<p>The verdict is signed with the domain's topology key and ordered through the sequencer.</p>
+<h3 id="verdict-privacy"><a class="header" href="#verdict-privacy">Verdict privacy</a></h3>
+<p>A broadcast verdict would tell every subscriber which parties confirmed which views. So the
+mediator <strong>addresses</strong> each verdict only to the participants that received views, and <strong>narrows</strong>
+each copy to the counted responses for the views that participant holds. The free-text reason is
+kept only for a recipient that holds the rejecting view; everyone else still gets the reason code,
+from a closed set that names no party (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-08-altcanton-verdict-privacy-design.md">verdict privacy</a>). All copies go out as one batch, so
+every recipient reads the verdict at the same sequence. A broadcast <strong>settlement notice</strong> beside it
+lets any other node holding a pending request for that root release its locks.</p>
+<h2 id="step-11-audit-and-apply"><a class="header" href="#step-11-audit-and-apply">Step 11: audit and apply</a></h2>
+<p>Each recipient <strong>audits the verdict</strong> against what it knows before acting on it (§11). On an
+approve: no counted entry rejects; every confirming party of every view it holds and the verdict
+mentions appears, approving; and its own answers are present and unaltered. If the narrowed
+verdict does not mention a held view at all, the top view containing it is not written, and the participant warns that its party
+map and the synchronizer's disagree. On a reject only the first check applies, because
+the mediator stops reading at the first rejection. The own-answer check is what detects a response
+the mediator dropped or altered. A verdict that fails the audit is treated as a reject
+(<code>verdict_evidence</code>).</p>
+<p><strong>On approve</strong>, the participant writes the views that passed its own checks and discards the rest,
+with a warning per discarded view. A discarded view takes its subviews with it, a conservative
+approximation of Canton's valid-subtransaction rule that never keeps anything this participant
+rejected. If a kept view consumes a contract a discarded view created, the participant names that
+contract in a warning of its own (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-10-altcanton-tolerated-inputs-after-verdict-design.md">tolerated inputs</a>). The write is one SurrealDB script that
+records the root hash and the signatures as evidence on the <code>transaction</code> record and advances the
+domain's watermark. <strong>On reject</strong>, it writes nothing. Either way it releases its locks.</p>
+<p>A participant that received nothing in a sequence still advances its watermark, so a gap always
+means a missed message, and the node stops rather than run on quietly wrong. So does a failed write
+after an approve.</p>
+<h2 id="step-12-the-answer"><a class="header" href="#step-12-the-answer">Step 12: the answer</a></h2>
+<p>The submitting participant's apply loop reports its outcome for the root hash, and
+<code>SubmitCommands</code> returns it to the client: the request's sequence, the verdict's sequence, the root
+hash, the domain, and whether the transaction was applied, partly applied, or rejected with a
+reason (<a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d §7.3</a>).</p>
+<h2 id="further-reading"><a class="header" href="#further-reading">Further reading</a></h2>
+<ul>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md">3d design: the confirmation protocol and the mediator</a>, especially §6, §8, §9, §10, §11 and §18</li>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-08-23-altcanton-3c-submission-service-design.md">3c design: the submission service</a></li>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-08-altcanton-verdict-privacy-design.md">Verdict privacy design</a></li>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-10-altcanton-tolerated-inputs-after-verdict-design.md">Tolerated inputs after the verdict</a></li>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-4-order-time-conflicts-design.md">Piece 4: conflict detection at order time</a></li>
+<li><a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-5-party-keys-design.md">Piece 5: keys and signatures for parties</a></li>
+<li>Source: <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/confirm.rs"><code>confirm.rs</code></a> (the recipient's checks), <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-sync/src/mediator.rs"><code>mediator.rs</code></a>, <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/apply.rs"><code>apply.rs</code></a> (pending state and the verdict audit), <a href="https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/submission.rs"><code>submission.rs</code></a></li>
+<li><a href="hashing.html">Hashes, views and the wire</a></li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../architecture/overview.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../architecture/hashing.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../architecture/overview.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../architecture/hashing.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
