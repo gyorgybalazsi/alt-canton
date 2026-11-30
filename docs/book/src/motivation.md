@@ -49,7 +49,7 @@ Canton's confirmation protocol, which alt-canton follows, already has the shape 
 
 The second direction is the class of problems Palantir addresses with its [Ontology](https://www.palantir.com/docs/foundry/architecture-center/ontology-system). Palantir puts the idea this way:
 
-> The data objects, or "nouns", however, must be complemented by "verbs" in order to model decisions; semantics must be paired with kinetics. The Ontology is designed to model the full range of actions, from simple transactions to complex multi-step updates that must be written back to operational and edge systems in real time.
+> The data objects, or "nouns", […] must be complemented by "verbs" in order to model decisions; semantics must be paired with kinetics. The Ontology is designed to model the full range of actions, from simple transactions to complex multi-step updates that must be written back to operational and edge systems in real time.
 
 Canton was built on the same pairing, and alt-canton keeps it:
 
