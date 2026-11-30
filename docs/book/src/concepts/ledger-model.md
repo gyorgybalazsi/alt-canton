@@ -86,7 +86,7 @@ The whole ledger is consistent if and only if every party's projection is consis
 
 ## What alt-canton adds
 
-**Contract ids are content-addressed.** An id is a SHA-256 over the contract's template, arguments, signatories and observers, and a **node seed** derived from its parent's seed and its position in the tree. An id therefore cannot be forged, and a participant that sees only one branch of a transaction can still re-derive every id in it.
+**Contract ids are one hash, not two.** Canton builds an id in two parts: a discriminator hashed from the create's node seed, the submission time and the stakeholders, and a suffix the submitting participant computes over the contract's contents, which authenticates the id. alt-canton folds both into a single SHA-256 over the node seed, the template, the arguments, the signatories and the observers. As in Canton, a node seed derives from its parent's seed and its position in the tree, so an id cannot be forged, and a participant that sees only one branch of a transaction can still re-derive every id in it.
 
 **Payloads are flat and typed.** A contract's arguments are named scalars (booleans, integers, strings, timestamps, parties, contract ids, and lists of them), with one canonical byte form that the id hashes.
 
