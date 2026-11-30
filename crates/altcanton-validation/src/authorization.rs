@@ -24,6 +24,14 @@ fn reject(msg: impl Into<String>) -> Rejection {
 /// the parent's input-contract signatory and the parent's actor, and nothing
 /// from above them.
 ///
+/// Canton's engine sets the same context in
+/// `community/daml-lf/interpreter/src/main/scala/com/digitalasset/daml/lf/speedy/PartialTransaction.scala`,
+/// `ExercisesContextInfo.authorizers` (`actingParties union signatories`), and
+/// checks each node against it in `AuthorizationChecker.scala`, read on
+/// 2026-11-30 at canton `3694e3f`. Its other arm, a choice's explicit
+/// `choiceAuthorizers`, has no counterpart here: this language has no such
+/// declaration.
+///
 /// Until 2026-11-30 the scope here was cumulative: a consequence also carried
 /// every ancestor's context and the submitters. That let a template's code two
 /// levels down act with authority its own signatories never delegated to it.

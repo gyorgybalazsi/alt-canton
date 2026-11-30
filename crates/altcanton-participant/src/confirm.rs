@@ -92,7 +92,7 @@ pub async fn validate_envelope(
             // Unreachable once check 3 has passed for this top, which reassembles
             // the whole subtree. Rejected rather than unwrapped all the same,
             // because this reads attacker-influenced data — the same reason
-            // `grounding.rs`'s `check_view` gives for its own arm.
+            // `grounding.rs`'s `check_top_grounding` gives for its reassembly arm.
             let subtree = match v.subtree() {
                 Ok(sub) => sub,
                 Err(e) => {
@@ -138,7 +138,7 @@ pub async fn validate_envelope(
         // point 11 asks for: a failure applies to every view below it, not to
         // every view in the envelope.
         let passing = out[first..].iter().all(|v| v.outcome.is_ok());
-        if passing && let Err(r) = check_top_grounding(top, &env.submitters, hosted, store)? {
+        if passing && let Err(r) = check_top_grounding(top, hosted, store)? {
             // The same `is_ok` guard check 8 uses above. It is a no-op while
             // `passing` holds, and it is here for the day #90 narrows the gate:
             // a per-view gate lets check 6 run beside a check-7 rejection, and

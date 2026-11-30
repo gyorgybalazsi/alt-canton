@@ -83,7 +83,8 @@ pub fn scope_increment(action: &Action, store: &dyn LedgerStore, locals: &LocalI
 
 /// §9's check 6 over one envelope. Every top, and every view below it.
 ///
-/// **It reads `submitters` and the views, and never a spine step.** The whole
+/// **It reads the views, and never a spine step or the submitters.** The
+/// root's own action against the submitters is check 5's. The whole
 /// envelope is the argument because a caller holds one, and because narrowing
 /// it would hide that the spine is deliberately unused here. `check_inclusion`
 /// is what makes the nesting trustworthy, and this walks the nesting.
@@ -102,7 +103,7 @@ pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
     store: &dyn LedgerStore) -> Result<Result<(), ViewRejection>, StoreError>
 {
     for top in &env.tops {
-        if let Err(r) = check_top_grounding(top, &env.submitters, hosted, store)? {
+        if let Err(r) = check_top_grounding(top, hosted, store)? {
             return Ok(Err(r));
         }
     }
@@ -114,7 +115,7 @@ pub fn check_envelope_grounding(env: &ViewEnvelope, hosted: &BTreeSet<PartyId>,
 ///
 /// A top is the root when its spine is empty, which is how the recipient
 /// pipeline tells check 5 to run.
-pub fn check_top_grounding(top: &TopView, submitters: &[PartyId],
+pub fn check_top_grounding(top: &TopView,
     hosted: &BTreeSet<PartyId>, store: &dyn LedgerStore)
     -> Result<Result<(), ViewRejection>, StoreError>
 {
@@ -150,7 +151,7 @@ pub fn check_top_grounding(top: &TopView, submitters: &[PartyId],
     let mut index = ContractIndex::new();
     for c in v.inputs_deep() { index.insert(c); }
     let layered = crate::checks::LayeredStore { inputs: &index, store };
-    let locals = index_local_stakeholders(&crate::checks::shell(&subtree, submitters));
+    let locals = index_local_stakeholders(&crate::checks::shell(&subtree, &[]));
     check_internal(&subtree, &layered, &locals)
 }
 

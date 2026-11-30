@@ -285,8 +285,9 @@ async fn a_view_consuming_an_archived_contract_reports_consistency() {
 /// `view_checks.rs`'s
 /// `a_root_action_whose_actor_is_not_a_submitter_is_rejected_by_check_five`.
 ///
-/// Check 6 would also reject this envelope — alice is grounded by nothing once
-/// she is not a submitter — so the assertion is about which of the two answers.
+/// Only check 5 rejects this envelope. Check 6 judges the edges inside the
+/// subtree, and alice's exercise of her own counter is internally authorized,
+/// so the root's own action against the submitters is check 5's alone.
 #[tokio::test]
 async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
     let env = envelope_for(&two_views().await, &[p("mallory")], &hosted(&["alice"]));

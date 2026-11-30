@@ -1469,7 +1469,7 @@ it. A tampered core fails.
 with nested exercises, each exercise's scope increment equals its own view's confirming
 parties. A party ungrounded at the view it is asked to confirm, which check 6 rejects and
 which §15 criterion 8 names. **The identity test asserts the two sets rather than an
-outcome**, because it must turn red when somebody edits §6.2 or `authorization.rs:50`. An
+outcome**, because it must turn red when somebody edits §6.2 or `authorize`'s `child_scope` in `authorization.rs`. An
 outcome test would stay green while the theorem's load-bearing step drifted.
 
 **A positive case, and it is the one that catches a check 6 that is too strict.** A valid nested
@@ -1487,10 +1487,10 @@ and the same top with its authorizer hosted elsewhere is the gap rule's control.
 
 **A view that is not an ancestor must not ground a party.** The participant holds two
 disjoint top views, and the party confirms only the first. Check 6 rejects the second,
-because the first view is not among the second's ancestors at all — the ancestor chain
-§6.5 delivers with the second view never includes it, so the first view is not a candidate
-to check against. **That is the attack of reusing authority from a sibling branch, and the
-ancestor chain is what forecloses it.** A recipient holds sibling subtrees routinely, by §6.5,
+because each edge is judged against its own parent alone, and the first view is never the
+second's parent. Under Canton's one-level rule no view other than an action's own parent is a
+candidate to authorize it, sibling or ancestor. **That is the attack of reusing authority from
+a sibling branch, and judging each edge against its own parent is what forecloses it.** A recipient holds sibling subtrees routinely, by §6.5,
 so the case is ordinary rather than contrived.
 
 **Identity and collision.** A tree whose declared `root_hash` does not match the hashes below
@@ -1914,7 +1914,7 @@ the hypothesis keeps its place in the argument rather than moving out of it.
 
 **Items 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests item 3 directly, and it
 is the weakest of the eight: a two-line set equality that changes meaning if anybody edits §6.2
-or `authorization.rs:50`.
+or `authorize`'s `child_scope` in `authorization.rs`.
 
 ### 18.6 Obligation 3, discharged
 

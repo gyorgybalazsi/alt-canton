@@ -285,7 +285,7 @@ fn a_sibling_branch_does_not_ground_a_party() {
 /// §16 and §18.3: the identity the whole argument stands on. An exercise's
 /// scope increment equals its own view's confirming parties. **The test asserts
 /// the two sets and not an outcome**, so it turns red when somebody edits §6.2
-/// or `authorization.rs:50`.
+/// or `authorize`'s `child_scope` in `authorization.rs`.
 #[test]
 fn an_exercises_scope_increment_equals_its_views_confirming_parties() {
     let roots = folded();
