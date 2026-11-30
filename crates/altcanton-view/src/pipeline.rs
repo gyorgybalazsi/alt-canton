@@ -518,6 +518,9 @@ async fn write_projection(
             sc.stmt(format!(
                 "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, root_hash: {rh}, \
                  request_signature: {sig}, party_signers: {signers}, party_signatures: {psigs} }} RETURN NONE"));
+            // The submitting node's deduplication record, if this node submitted
+            // it: accepted in the same transaction, so a restart cannot lose it.
+            crate::dedup::accept_in(&mut sc, &d, &off, &rh, &t);
         }
         None => {
             let seed = sc.bind(bytes(tx.seed.0.to_vec()));

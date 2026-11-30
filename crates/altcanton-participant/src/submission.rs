@@ -170,11 +170,12 @@ pub fn validate_request(
 
 /// Records a definite answer for a deduplicated change: an accepted request
 /// keeps it refused for the window, and a rejected one frees it for a retry.
-fn settle(pending: crate::dedup::Pending<'_>, response: &SubmitCommandsResponse) {
+/// An accepted request's transaction is applied at its verdict's sequence.
+async fn settle(pending: crate::dedup::Pending<'_>, response: &SubmitCommandsResponse) {
     if response.outcome == Outcome::Applied as i32 || response.outcome == Outcome::PartiallyApplied as i32 {
-        pending.accepted(response.sequence);
+        pending.accepted(response.verdict_sequence).await;
     } else {
-        pending.rejected();
+        pending.rejected().await;
     }
 }
 
@@ -342,14 +343,15 @@ impl<O> SubmissionService<O> {
         topologies: Topologies,
     ) -> Self {
         assert!(!routes.is_empty(), "a submission service needs at least one route");
+        let dedup = crate::dedup::Dedup::new(crate::dedup::DEFAULT_WINDOW, store.clone());
         Self { id, topologies, routes, store, components, outcomes, prepared: Default::default(),
-            prepared_reassign: Default::default(), dedup: Default::default() }
+            prepared_reassign: Default::default(), dedup }
     }
 
     /// The same service, remembering an accepted change for `window` rather
     /// than [`crate::dedup::DEFAULT_WINDOW`].
     pub fn with_dedup_window(mut self, window: std::time::Duration) -> Self {
-        self.dedup = crate::dedup::Dedup::new(window);
+        self.dedup = crate::dedup::Dedup::new(window, self.store.clone());
         self
     }
 }
@@ -689,7 +691,7 @@ where
         let named = request.domain.take();
         let change = change_of(&request)?;
         // A change already accepted, or in flight, is refused before any work.
-        self.dedup.check(&change)?;
+        self.dedup.check(&change).await?;
         // A change already prepared answers with what was prepared, so a wallet
         // that asks again signs the same root hash, and the table gains no entry.
         let existing = self.prepared.lock().expect("not poisoned").values()
@@ -747,7 +749,7 @@ where
             return Err(Status::invalid_argument(why));
         }
         let sequenced_at = std::sync::Mutex::new(None::<u64>);
-        let pending = match self.dedup.begin(&p.change, &sequenced_at) {
+        let mut pending = match self.dedup.begin(&p.change, &sequenced_at).await {
             Ok(pending) => pending,
             Err(refused) => {
                 // In flight elsewhere: the client may execute again once that
@@ -758,8 +760,9 @@ where
                 return Err(refused);
             }
         };
+        pending.record(&p.domain, &p.root_hash).await?;
         let response = self.order_prepared(p, &signatures, &sequenced_at).await?;
-        settle(pending, &response);
+        settle(pending, &response).await;
         Ok(response)
     }
 }
@@ -903,7 +906,7 @@ where
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
             let ((change, validated), named) = validated?;
             // In flight from here until this request has its answer.
-            let pending = self.dedup.begin(&change, &sequenced_at)?;
+            let mut pending = self.dedup.begin(&change, &sequenced_at).await?;
             let prepared = self.prepare(change, validated, named).await?;
             // Piece 5-3 (K5): an external submitter's key never reaches this node,
             // so its request goes through Prepare and Execute, where its wallet signs.
@@ -912,8 +915,9 @@ where
                     "party {} is external on domain {}: submit through Prepare and Execute, where its own \
                      key signs", party.0 .0, prepared.domain)));
             }
+            pending.record(&prepared.domain, &prepared.root_hash).await?;
             let response = self.order_prepared(prepared, &[], &sequenced_at).await?;
-            settle(pending, &response);
+            settle(pending, &response).await;
             Ok(Response::new(response))
             }
             .await;

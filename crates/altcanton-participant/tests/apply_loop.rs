@@ -497,9 +497,48 @@ async fn a_resent_command_is_refused_as_a_duplicate() {
     assert_eq!(first.outcome, altcanton_proto::participant::Outcome::Applied as i32);
     let resent = client.submit_commands(request).await.unwrap_err();
     assert_eq!(resent.code(), tonic::Code::AlreadyExists, "{}", resent.message());
-    assert!(resent.message().contains(&format!("accepted at sequence {}", first.sequence)),
-        "{}", resent.message());
+    assert!(resent.message().contains(&format!("committed at offset {} on domain default",
+        first.verdict_sequence)), "{}", resent.message());
     active_contract_id(&reader, "counter", "Counter").await;
+}
+
+/// **A restarted participant still refuses a command it accepted.** The table
+/// lives in the participant's database, so a submission service started afresh
+/// on that database, with nothing in memory, refuses the resend. Its outcome
+/// channel is closed, so a resend it let through would fail with another code
+/// rather than wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_participant_still_refuses_an_accepted_command() {
+    use altcanton_proto::participant::submission_server::Submission;
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let inner = store.inner.clone();
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (mut client, _apply) = start_participant(&addr, store, components.clone()).await;
+
+    let request = altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: "create-alices-counter".into(),
+        domain: None,
+        act_as: vec!["alice".into()],
+        seed: vec![9u8; 32],
+        commands: vec![create_counter("alice", 0)],
+    };
+    let first = client.submit_commands(request.clone()).await.unwrap().into_inner();
+    assert_eq!(first.outcome, altcanton_proto::participant::Outcome::Applied as i32);
+
+    let (_, closed) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let restarted = altcanton_participant::submission::SubmissionService::new(
+        "p1".to_string(),
+        altcanton_participant::submission::one_route(dom(), "mediator".to_string(),
+            client::connect(addr.clone()).await.unwrap(), altcanton_validation::testing::signer("p1")),
+        inner,
+        components,
+        closed,
+        alice_on_p1(&["default"]));
+    let resent = restarted.submit_commands(tonic::Request::new(request)).await.unwrap_err();
+    assert_eq!(resent.code(), tonic::Code::AlreadyExists, "{}", resent.message());
+    assert!(resent.message().contains(&format!("committed at offset {}", first.verdict_sequence)),
+        "{}", resent.message());
 }
 
 /// Piece 4 through the real route. Another request in flight holds the
