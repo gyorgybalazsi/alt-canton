@@ -340,7 +340,10 @@ def "main build-contracts" [] {
 # and only this one needs avm's anchor-cli 1.2.0, Agave 4.2.2 and platform-tools v1.57. Both `.so`
 # files are committed, because the build reproduces byte for byte (measured 2026-09-15).
 #
-# The PATH prefix is there because avm's `anchor` proxy calls `agave-install`, and a shell without
+# The PATH prefix is there for two programs. avm installs its `anchor` proxy in Cargo's bin
+# directory, which `cargo xtask` found because rustup's `cargo` proxy put that directory on the
+# PATH of every process it started, and a shell started by `just` does not get it (`Command
+# \`anchor\` not found`, 2026-11-30). And the proxy calls `agave-install`, so a shell without
 # Agave's bin directory fails the build. `--ignore-keys` silences a warning about the deploy
 # keypair `anchor build` writes to `target/deploy`. Nothing deploys these programs: a test loads
 # the `.so`.
@@ -354,7 +357,15 @@ def "main build-program" [] {
     cd $root
     do {
         cd solana-programs/ordering
-        $env.PATH = ($env.PATH | prepend ($env.HOME | path join .local/share/solana/install/active_release/bin))
+        let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo))
+        $env.PATH = ($env.PATH | prepend [
+            ($env.HOME | path join .local/share/solana/install/active_release/bin)
+            ($cargo_home | path join bin)
+            ($env.HOME | path join .avm/bin)
+        ])
+        if (which anchor | is-empty) {
+            die "anchor is not on PATH, nor in Cargo's bin directory or ~/.avm/bin; install avm and anchor-cli 1.2.0"
+        }
         hide-env --ignore-errors RUSTUP_TOOLCHAIN
         ^anchor build --ignore-keys
     }
