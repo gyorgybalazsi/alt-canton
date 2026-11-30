@@ -10,4 +10,3 @@ crate-type = ["cdylib"]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 token-lib = { path = "../token-lib" }
 wit-bindgen = "0.63"
-serde = { version = "1", features = ["derive"] }
