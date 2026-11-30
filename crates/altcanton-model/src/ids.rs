@@ -102,7 +102,8 @@ pub const TX_SEED_DS: &[u8] = b"altcanton-tx-seed-v1";
 /// fresh ids, and a non-witness cannot test a guessed contract against one.
 ///
 /// Derived from Canton, read 2026-11-30 at commit 3694e3f: the participant draws
-/// the submission seed itself (`SubmissionSeed.generate`, ledger-api-core), and
+/// the submission seed itself (`SubmissionSeed.generate`, ledger-api-core's
+/// `platform/apiserver/SubmissionSeed.scala`), and
 /// `Hash.deriveTransactionSeed` (daml-lf `crypto/Hash.scala`) keys it with the
 /// participant id and the preparation time. alt-canton has no preparation time,
 /// so the participant's fresh entropy alone carries the freshness. Canton's
@@ -321,9 +322,6 @@ mod tests {
         assert_ne!(derive_node_seed(&Seed([1u8; 32]), 0), derive_node_seed(&Seed([2u8; 32]), 0));
     }
 
-    /// Pins the byte format, the way `derive_contract_id_byte_format_is_pinned` does.
-    /// The literals cannot prove the field order is right, only that no later edit
-    /// changes it.
     #[test]
     fn transaction_seed_changes_with_each_input() {
         let (c, e) = (Seed([1u8; 32]), [2u8; 32]);
@@ -347,6 +345,9 @@ mod tests {
         assert_eq!(derive_transaction_seed(&Seed([1u8; 32]), "p1", &[2u8; 32]), Seed(want));
     }
 
+    /// Pins the byte format, the way `derive_contract_id_byte_format_is_pinned` does.
+    /// The literals cannot prove the field order is right, only that no later edit
+    /// changes it.
     #[test]
     fn node_seed_byte_format_is_pinned() {
         let parent = Seed([7u8; 32]);
