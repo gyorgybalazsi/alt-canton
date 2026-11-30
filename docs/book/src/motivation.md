@@ -58,9 +58,9 @@ Palantir's other building blocks map onto these:
 - **Functions** supply the logic behind an action, as a choice body does.
 - **Automations** act on conditions from outside, as a Canton client does when it exercises choices for its party.
 
-The difference is who the model serves:
+What Canton adds is a second dimension: several organizations. The model stays the same, nouns and verbs, but it no longer has to belong to one of them:
 
 - **The Ontology** is one organization's model on one platform. Its objects are edited in place, and access is filtered in a shared store.
-- **Canton** is a model several organizations share without a common operator. Contracts are replaced, never edited, every change needs the authority of the parties involved, and each party holds only its own part.
+- **Canton** extends that model across organizations with no common operator. Contracts are replaced, never edited, every change needs the authority of the parties involved, and each party holds only its own part.
 
-The opportunity is to bring ontology-style operational models to that shared setting. alt-canton's graph store fits it naturally, because its ledger is already a graph of linked objects.
+The opportunity is to bring ontology-style operational models to that multi-party setting. alt-canton's graph store fits it naturally, because its ledger is already a graph of linked objects.
