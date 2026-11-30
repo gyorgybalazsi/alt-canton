@@ -1,5 +1,7 @@
 # Motivation
 
+alt-canton grew from two ideas: writing Daml-style contracts for WebAssembly, and keeping the ledger in a graph database. This chapter explains where each idea came from, what the two give together, what they leave open, and where they could lead.
+
 > The source code is on GitHub: [github.com/gyorgybalazsi/alt-canton](https://github.com/gyorgybalazsi/alt-canton).
 
 ## Contracts in WebAssembly
