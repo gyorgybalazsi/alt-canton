@@ -294,18 +294,15 @@ def "main test-contracts" [] {
     ^cargo test ...(guest-flags)
 }
 
-# The workspace line reaches the eight guest crates, but it cannot carry `-D warnings`: seven
-# warnings stand there on purpose, and the `altcanton-sync` clippy note in CLAUDE.md counts them.
-# The second line holds the guests to `-D warnings`, so this task fails on a new guest warning.
-# Three unused imports once shipped from a guest when no lint line reached the guests, and
-# `cargo clippy` exits 0 on warnings. `--no-deps` keeps the flag off `altcanton-contract`, which
-# the guests depend on and which the workspace line already lints. The third line lints the
-# Anchor programs. They are a workspace of their own, so the first line never reaches them.
+# Both lines run at `-D warnings`, because `cargo clippy` exits 0 on warnings: three unused
+# imports once shipped from a guest when no lint line reached the guests. The workspace line
+# reaches every crate and the eight guests; it carried pre-existing warnings until 2026-11-30, when
+# the last four went. The second line lints the Anchor programs. They are a workspace of their own,
+# so the first line never reaches them.
 @category build
 def "main lint" [] {
     cd $root
-    ^cargo clippy --workspace --all-targets
-    ^cargo clippy --no-deps ...(guest-flags) --all-targets -- -D warnings
+    ^cargo clippy --workspace --all-targets -- -D warnings
     ^cargo clippy --manifest-path solana-programs/ordering/Cargo.toml --workspace --all-targets -- -D warnings
 }
 

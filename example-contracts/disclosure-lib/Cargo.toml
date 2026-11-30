@@ -2,6 +2,7 @@
 name = "disclosure-lib"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 # No [lib] crate-type: this is a plain rlib, not a component. A guest cannot be
 # depended on as a library — its `export!` symbols collide with the importer's.

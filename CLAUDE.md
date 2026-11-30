@@ -33,8 +33,8 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy over the workspace, which includes the eight guest crates, plus a
-  `-D warnings` pass over those eight and one over the Anchor programs.
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the eight guest
+  crates, and over the Anchor programs.
 - Guest fixtures: `just build-contracts` — builds the six WASM components for
   `wasm32-wasip3` with plain `cargo build` (no `cargo component`) and copies them into
   `crates/altcanton-execution/tests/fixtures/`.
@@ -123,7 +123,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 - **CI runs five of the seven groups.** `.github/workflows/ci.yml` builds the workspace, runs
-  clippy as a report rather than a gate, and runs the five local groups against a `surreal` binary
+  clippy at `-D warnings` as a gate, and runs the five local groups against a `surreal` binary
   it downloads, on every pull request and every push to `main`. The two Solana groups stay
   manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
@@ -257,12 +257,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   The check concedes for a party this participant does not host. §18.6 bounds that concession.
 - **`altcanton-sync` depends on `altcanton-validation` and `altcanton-model`.** §10 has the
   mediator recompute every view hash it is given, so the dependency is what that check needs.
-- **`altcanton-sync`'s own clippy gate cannot use `--all-targets`.**
-  `cargo clippy -p altcanton-sync --all-targets -- -D warnings` builds that crate's tests. Those
-  tests dev-depend on `altcanton-participant`, which depends on `altcanton-ledger` and
-  `altcanton-view`, and both carry pre-existing warnings. The
-  gate that holds is `cargo clippy -p altcanton-sync -- -D warnings`, plus the workspace-wide
-  location count.
+- **The workspace carries no clippy warnings**, and `just lint` and CI both hold it there at
+  `-D warnings`. The four that stood in `altcanton-ledger`, `altcanton-view` and
+  `altcanton-execution`'s tests were nested `if`s, collapsed on 2026-11-30.
 - **A crate's own `--lib` unit tests cannot use `altcanton-testkit`**, because that crate depends
   on `altcanton-validation`. A crate inside that dependency, pulling its own dev-dependency back
   in, builds two distinct copies of itself. A fake store built against one copy does not satisfy

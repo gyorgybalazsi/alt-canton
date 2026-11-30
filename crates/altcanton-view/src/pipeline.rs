@@ -58,10 +58,9 @@ fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
             Action::Fetch(f) => Some(&f.target),
             Action::Create(_) => None,
         };
-        if let Some(cid) = target {
-            if !created.contains(&cid.0) {
-                ids.push(cid.clone());
-            }
+        if let Some(cid) = target
+            && !created.contains(&cid.0) {
+            ids.push(cid.clone());
         }
     }
     ids
@@ -577,11 +576,10 @@ async fn write_projection(
         if !parent_witnessed {
             sc.relate("action", &t, &vars[&n.index], &[("index", int(n.index as i64))]);
         }
-        if let Some(parent) = n.parent {
-            if witnessed.contains(&parent) {
-                sc.relate("consequence", &vars[&parent], &vars[&n.index],
-                    &[("index", int(n.child_pos as i64))]);
-            }
+        if let Some(parent) = n.parent
+            && witnessed.contains(&parent) {
+            sc.relate("consequence", &vars[&parent], &vars[&n.index],
+                &[("index", int(n.child_pos as i64))]);
         }
     }
     // 4. record who asked for the transaction. Root authorization is judged
