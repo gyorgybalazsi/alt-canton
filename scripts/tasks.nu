@@ -319,8 +319,10 @@ def "main explorer" [db: string = "alice"] {
         ^kill (open --raw $pid_file | str trim) | complete | ignore
         rm -f $pid_file
     }
-    # As with the validator, `sh` only backgrounds it, from the database's own folder.
-    ^sh -c 'cd "$0" && "$1" < /dev/null > explorer.log 2>&1 & echo $! > pid' $dir (explorer-bin)
+    # As with the validator, `sh` only backgrounds it, from the database's own folder. The `cd`
+    # stands alone: in `cd && app &` the whole list goes to the background, so the pid file would
+    # land in the repository root.
+    ^sh -c 'cd "$0" || exit 1; "$1" < /dev/null > explorer.log 2>&1 & echo $! > pid' $dir (explorer-bin)
     print $"SurrealDB Explorer is opening on ($surreal_ns)/($db); its log is ($dir | path join explorer.log)"
 }
 
