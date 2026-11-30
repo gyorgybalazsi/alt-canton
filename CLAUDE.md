@@ -42,14 +42,17 @@ from the repository root.
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
 - Network demo (Layer 3): `just demo-network-up` for the gRPC ordering, or
-  `just demo-network-up solana` for the Solana one. Stop it with
-  `pkill -f demo_network && just surreal-stop`, and add
-  `&& just validator-stop` after a solana run.
+  `just demo-network-up solana` for the Solana one. It opens a SurrealDB Explorer window on
+  alice's and on bob's database first (`DEMO_EXPLORER=0` skips them). Stop everything with
+  `just demo-stop`: Ctrl-C reaches neither SurrealDB's container nor the Solana validator.
 - Piece 2a demo: `just demo-multidomain-up`, one participant against two gRPC synchronizers
   on alice's database, or `just demo-multidomain-up solana` against two counters on one
   validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
-  then exercised where it arrived. Stop it with `pkill -f demo_multidomain && just
-  surreal-stop`, and add `&& just validator-stop` after a solana run.
+  then exercised where it arrived. It opens an explorer on alice's database. Stop it with
+  `just demo-stop`.
+- Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
+  database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
+  (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -287,7 +290,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The program's errors are numbered by declaration order**, from 6000, and the tests pin the
   numbers. A new variant goes at the end of `OrderingError`.
 - **`scripts/tasks.nu` holds a fourth copy of the ordering program's address**, which
-  `just validator` preloads. `the_four_copies_of_the_program_address_agree` reads that file too.
+  `just solana-validator` preloads. `the_four_copies_of_the_program_address_agree` reads that file too.
 - **`just self-test` checks the scripts' one parser**, the `lsof` reading behind `just surreal`'s
   refusal of a loopback-only listener on port 8000. No suite group runs it.
 - **The program's LiteSVM tests run in the workspace group.** They need no validator and no Docker.

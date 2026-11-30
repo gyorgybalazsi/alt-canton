@@ -40,7 +40,7 @@ impl From<SequencedMessage> for Delivery {
 
 /// The ordering program's address, in base58. **It has exactly four copies**: this constant, the
 /// program's `declare_id!`, its `Anchor.toml` entry, and `scripts/tasks.nu`, where
-/// `just validator` preloads the program. `tests/program.rs` checks that all four agree.
+/// `just solana-validator` preloads the program. `tests/program.rs` checks that all four agree.
 /// `anchor build` rewrites a `declare_id!` that disagrees with `Anchor.toml`, so the
 /// `Anchor.toml` copy cannot be dropped.
 pub const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";

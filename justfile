@@ -40,13 +40,27 @@ demo-contracts-up: surreal build-contracts demo-contracts
 demo-network:
     cargo run -p altcanton-participant --example demo_network
 
-# One-shot: start SurrealDB, then run the network demo; `ordering` is grpc or solana
+# One-shot: start SurrealDB, open SurrealDB Explorer on alice's and bob's stores, then run the network demo; `ordering` is grpc or solana
 demo-network-up ordering="grpc":
     @{{tasks}} demo-up demo_network {{ordering}}
 
-# One-shot: start SurrealDB, then run piece 2a's demo, one participant against two synchronizers; `ordering` is grpc or solana
+# One-shot: start SurrealDB, open SurrealDB Explorer on alice's store, then run piece 2a's demo, one participant against two synchronizers; `ordering` is grpc or solana
 demo-multidomain-up ordering="grpc":
     @{{tasks}} demo-up demo_multidomain {{ordering}}
+
+# Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
+demo-stop:
+    @{{tasks}} demo-stop
+
+# --- SurrealDB Explorer ---
+
+# Open SurrealDB Explorer's Canton view on one demo database (alice, bob or ledger) in the background, installing it into .demo/ on the first run
+explorer db="alice":
+    @{{tasks}} explorer {{db}}
+
+# Close every explorer window that `explorer` opened
+explorer-stop:
+    @{{tasks}} explorer-stop
 
 # --- Admin clients ---
 
@@ -61,12 +75,12 @@ party *args:
 # --- The Solana validator ---
 
 # Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)
-validator:
-    @{{tasks}} validator
+solana-validator:
+    @{{tasks}} solana-validator
 
-# Stop the validator started by `validator` and delete its ledger
-validator-stop:
-    @{{tasks}} validator-stop
+# Stop the validator started by `solana-validator` and delete its ledger
+solana-validator-stop:
+    @{{tasks}} solana-validator-stop
 
 # --- Builds, tests and lints ---
 

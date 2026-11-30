@@ -5,8 +5,9 @@
 //! 2. Build the example-contract fixtures (once): `just build-contracts`
 //! 3. Run this demo:
 //!    cargo run -p altcanton-execution --example demo
-//! 4. Browse the graph in Surrealist: ws://localhost:8000, namespace `altcanton`,
-//!    database `ledger`, user `ledger`, password `password`.
+//! 4. Browse the graph in SurrealDB Explorer with `just explorer ledger`:
+//!    ws://localhost:8000, namespace `altcanton`, database `ledger`, user `ledger`,
+//!    password `password`.
 //!
 //! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE,
 //! SURREAL_DATABASE, SURREAL_USERNAME, SURREAL_PASSWORD.
@@ -131,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
     assert_eq!(amount, Some(999), "expected value-dependent branch to yield amount 999");
 
     println!();
-    println!("Done. Browse the graph in Surrealist: ws://localhost:8000, altcanton/ledger (ledger/password).");
+    println!("Done. Browse the graph with `just explorer ledger`: ws://localhost:8000, altcanton/ledger (ledger/password).");
 
     Ok(())
 }

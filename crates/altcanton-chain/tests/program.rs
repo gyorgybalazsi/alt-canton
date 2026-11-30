@@ -316,7 +316,7 @@ fn the_four_copies_of_the_program_address_agree() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../solana-programs/ordering");
     let source = std::fs::read_to_string(format!("{root}/programs/altcanton-ordering/src/lib.rs")).unwrap();
     let anchor = std::fs::read_to_string(format!("{root}/Anchor.toml")).unwrap();
-    // **The fourth copy.** `just validator` preloads the program from a constant in
+    // **The fourth copy.** `just solana-validator` preloads the program from a constant in
     // `scripts/tasks.nu`, which no Rust build can share. Repeating it is only safe because this
     // assertion exists.
     let tasks = std::fs::read_to_string(

@@ -4,17 +4,18 @@
 //! 1. Start the server and its databases: `just surreal`
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_network`
 //!    (or `just demo-network-up` for both steps at once)
-//! 3. Browse the two stores in Surrealist (https://app.surrealdb.com, or the desktop
-//!    app): connect to `ws://localhost:8000`, namespace `altcanton`, database `alice`
-//!    or `bob`, signing in as the database user of the same name with password
-//!    `password`. The demo prints its guide's queries when it finishes, and
-//!    `docs/demo-surrealql.md` holds them too.
+//! 3. Watch the two stores in SurrealDB Explorer: `just explorer alice` and
+//!    `just explorer bob` open its Canton view on each (`just demo-network-up` opens
+//!    both itself). It connects to `ws://localhost:8000`, namespace `altcanton`,
+//!    database `alice` or `bob`, signing in as the database user of the same name
+//!    with password `password`. The demo prints its guide's queries when it finishes,
+//!    to paste into the explorer's query panel, and `docs/demo-surrealql.md` holds them too.
 //!
 //! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE,
 //! STORE_PASSWORD. Each participant signs in as its own database's user.
 //!
 //! `--ordering solana` runs the same scenario on a local Solana validator instead
-//! of the in-process sequencer: `just validator` starts the chain and
+//! of the in-process sequencer: `just solana-validator` starts the chain and
 //! `just demo-network-up solana` does both steps at once. The demo then
 //! generates every key it needs, funds each from the validator's faucet, creates
 //! the ordering counter, and runs the relay in this process. `--rpc-url` points it
@@ -96,7 +97,7 @@ const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
 const MEDIATOR: &str = "mediator";
 
 /// Where `--ordering solana` looks for the chain when `--rpc-url` is absent. It is the port
-/// `just validator` binds.
+/// `just solana-validator` binds.
 const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
 
 /// The demo's two flags. **It takes neither `--keypair` nor `--member-keys`**, the seven other
@@ -380,7 +381,7 @@ const Q_WHO_SEES_WHAT: &str = include_str!("guide/who_sees_what.surql");
 const Q_PROGRESS: &str = include_str!("guide/progress.surql");
 
 /// The guide, printed when the demo finishes: what to run against each participant's
-/// database, and what the answers show. Surrealist has no guide a server can push, so the
+/// database, and what the answers show. The explorer has no guide a server can push, so the
 /// queries arrive as text to paste.
 fn guide() -> String {
     let slides = [
@@ -565,7 +566,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     let mediator = config(mediator_key);
 
     println!("chain:         {rpc_url}");
-    // **Before anything else touches the RPC endpoint.** `just validator` returns as soon
+    // **Before anything else touches the RPC endpoint.** `just solana-validator` returns as soon
     // as it has spawned the validator, and neither the airdrop below nor `initialize_if_absent`
     // retries a chain that is not there yet.
     wait_for_chain(&alice).await?;
@@ -645,7 +646,7 @@ async fn wait_for_chain(chain: &ChainConfig) -> Result<(), BoxError> {
             return Ok(());
         }
         if started.elapsed() > Duration::from_secs(60) {
-            return Err("the validator did not finalize a slot within 60 s; is `just validator` running?".into());
+            return Err("the validator did not finalize a slot within 60 s; is `just solana-validator` running?".into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1072,10 +1073,10 @@ where
 
     println!();
     println!("The two stores hold different graphs, and neither holds the whole ledger.");
-    println!("Browse them in Surrealist: connect to {}, namespace {}, database alice or bob,", alice_cfg.url, alice_cfg.namespace);
-    println!("signing in as the database user of the same name. The guide:");
+    println!("The SurrealDB Explorer windows draw them: {}, namespace {}, database alice and bob.", alice_cfg.url, alice_cfg.namespace);
+    println!("`just explorer alice` or `just explorer bob` reopens one. Paste the guide's queries into its query panel:");
     println!("{}", guide());
-    println!("Press Ctrl-C to stop. The databases outlive it; `just surreal-stop` clears them.");
+    println!("`just demo-stop` stops the demo, the explorers, SurrealDB and the Solana validator.");
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }

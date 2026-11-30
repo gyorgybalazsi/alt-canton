@@ -4,8 +4,9 @@
 # repository root first, so it works from anywhere.
 #
 #   nu scripts/tasks.nu surreal | surreal-stop
-#   nu scripts/tasks.nu validator | validator-stop
-#   nu scripts/tasks.nu demo-up <example> <grpc|solana>
+#   nu scripts/tasks.nu solana-validator | solana-validator-stop
+#   nu scripts/tasks.nu demo-up <example> <grpc|solana> | demo-stop
+#   nu scripts/tasks.nu explorer <database> | explorer-stop
 #   nu scripts/tasks.nu topology <args...>
 #   nu scripts/tasks.nu party <args...>
 #   nu scripts/tasks.nu test-contracts | lint
@@ -28,9 +29,17 @@ const surreal_ns = "altcanton"
 const surreal_databases = [ledger alice bob]
 const surreal_password = "password"
 
+# SurrealDB Explorer draws a store's event graph in its Canton view. The demos open one window per
+# participant, so alice's and bob's graphs sit side by side. It is installed with `cargo install`
+# from its repository at a release tag into `.demo/`, as the canton-event-graph-demo repository
+# installs it, and EXPLORER_PATH names a local clone to install from instead.
+const explorer_git = "https://github.com/gyorgybalazsi/surrealdb-explorer"
+const explorer_tag = "v0.2.0"
+const demo_dir = path self ../.demo
+
 # The demo's chain. It mirrors `surreal`: one task starts it, one stops it, and
 # `demo-up ... solana` calls the first. The ledger goes under the system temporary
-# directory, so `validator-stop` can delete it by name.
+# directory, so `solana-validator-stop` can delete it by name.
 const validator_ledger = "altcanton-demo-ledger"
 const validator_rpc_port = 8899
 # The validator's gossip port defaults to 8000, which `surreal` already publishes. On a Mac the two
@@ -43,7 +52,7 @@ const validator_gossip_port = 8901
 # PATH line still finds it here.
 def agave-bin [] { $env.HOME | path join .local/share/solana/install/active_release/bin }
 
-# The ordering program's address, which `validator` preloads the program at. A fourth copy of
+# The ordering program's address, which `solana-validator` preloads the program at. A fourth copy of
 # `altcanton_chain::ORDERING_PROGRAM_ID`, and `the_four_copies_of_the_program_address_agree`
 # reads this file, so the copy cannot drift.
 const ordering_program_id = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3"
@@ -197,14 +206,14 @@ def validator-ledger [] { $nu.temp-dir | path join $validator_ledger }
 #
 # **This task does not wait for the chain; the demo does**, in `wait_for_chain`, because it is the
 # consumer that must not race. So this returns before the chain is up, and the lines it prints say
-# so. It needs no watchdog either, because `validator-stop` is what stops it.
+# so. It needs no watchdog either, because `solana-validator-stop` is what stops it.
 #
 # **The output goes to a log, not `/dev/null`.** A start that fails at once (the RPC port already
 # bound by a validator nothing stopped) would otherwise leave no trace, and the demo would report
-# a 60 s timeout minutes later with no cause. The log sits beside the ledger, and `validator-stop`
+# a 60 s timeout minutes later with no cause. The log sits beside the ledger, and `solana-validator-stop`
 # removes both.
 @category solana
-def "main validator" [] {
+def "main solana-validator" [] {
     cd $root
     $env.PATH = ($env.PATH | prepend (agave-bin))
     if (which solana-test-validator | is-empty) {
@@ -226,24 +235,110 @@ def "main validator" [] {
         die $"solana-test-validator exited at start; see ($log) and ($ledger | path join validator.log)"
     }
     print $"solana-test-validator starting on http://127.0.0.1:($validator_rpc_port)"
-    print $"Its ledger is ($ledger); `just validator-stop` removes both."
+    print $"Its ledger is ($ledger); `just solana-validator-stop` removes both."
 }
 
 # Stops the validator started by `validator` and deletes its ledger. The pattern matches the
 # ledger path, which is what makes it this demo's validator rather than any other. No validator
 # to kill is not an error here.
 @category solana
-def "main validator-stop" [] {
+def "main solana-validator-stop" [] {
     let ledger = (validator-ledger)
     ^pkill -f $validator_ledger | complete | ignore
     rm -rf $ledger $"($ledger).log"
 }
 
+# --- SurrealDB Explorer ---
+
+def explorer-bin [] { $demo_dir | path join bin surrealdb-explorer }
+
+# Installs the explorer into `.demo/bin`, unless cargo's install record there already holds the
+# pinned tag. EXPLORER_PATH reinstalls from a local clone every time, so its changes show.
+def explorer-install [] {
+    let local = ($env.EXPLORER_PATH? | default "")
+    let record_file = ($demo_dir | path join .crates.toml)
+    let record = (if ($record_file | path exists) { open --raw $record_file } else { "" })
+    if ($local | is-not-empty) {
+        print $"Installing SurrealDB Explorer from ($local)..."
+        ^cargo install --locked --force --quiet --root $demo_dir --path $local
+    } else if not ($record =~ $"surrealdb-explorer .*tag=($explorer_tag)") {
+        print $"Installing SurrealDB Explorer ($explorer_tag) into ($demo_dir), once; the first build takes a few minutes..."
+        ^cargo install --locked --quiet --root $demo_dir --git $explorer_git --tag $explorer_tag surrealdb-explorer
+    }
+}
+
+# The explorer's settings for one demo database. It signs in as that database's own user, as the
+# participant does, and the Canton view redraws every 2 s and follows the newest transaction, so
+# the graph grows while the demo runs. Its MCP server stays off, because two windows would both
+# want its port.
+def explorer-config [db: string] {
+    $"# Written by `just explorer ($db)` on every run.
+
+[database]
+server = \"ws://127.0.0.1:($surreal_port)\"
+user_level = \"database\"
+username = \"($db)\"
+password = \"($surreal_password)\"
+namespace = \"($surreal_ns)\"
+database = \"($db)\"
+
+[graph]
+visualization = \"canton\"
+auto_refresh = true
+refresh_seconds = 2
+canton_follow_newest = true
+connect_results = true
+
+[logging]
+level = \"info\"
+directory = \"logs\"
+
+[mcp]
+enabled = false
+"
+}
+
+# Opens SurrealDB Explorer's Canton view on one demo database, in the background, and installs
+# the explorer first if needed. Each database gets its own folder under `.demo/explorer`, because
+# the explorer reads `config.toml` from the folder it starts in. A window this task opened earlier
+# for the same database is closed first, since a fresh `surreal` leaves it holding a dead
+# connection.
+@category explorer
+@example "bob's store" { nu scripts/tasks.nu explorer bob }
+def "main explorer" [db: string = "alice"] {
+    cd $root
+    if $db not-in $surreal_databases {
+        die $"the explorer opens one of ($surreal_databases | str join ', '), not ($db)"
+    }
+    explorer-install
+    let dir = ($demo_dir | path join explorer $db)
+    mkdir $dir
+    explorer-config $db | save -f ($dir | path join config.toml)
+    let pid_file = ($dir | path join pid)
+    if ($pid_file | path exists) {
+        ^kill (open --raw $pid_file | str trim) | complete | ignore
+        rm -f $pid_file
+    }
+    # As with the validator, `sh` only backgrounds it, from the database's own folder.
+    ^sh -c 'cd "$0" && "$1" < /dev/null > explorer.log 2>&1 & echo $! > pid' $dir (explorer-bin)
+    print $"SurrealDB Explorer is opening on ($surreal_ns)/($db); its log is ($dir | path join explorer.log)"
+}
+
+# Closes every window `explorer` opened. None open is not an error here.
+@category explorer
+def "main explorer-stop" [] {
+    ^pkill -f (explorer-bin) | complete | ignore
+    let pids = (glob ($demo_dir | path join explorer * pid))
+    if ($pids | is-not-empty) { rm -f ...$pids }
+}
+
 # --- Demos and admin clients ---
 
 # One-shot for a participant example (the network or the multi-domain demo): start SurrealDB
-# (and with `solana` the validator), build the guest fixtures, then run the example with that
-# ordering.
+# (and with `solana` the Solana validator), open SurrealDB Explorer on each participant's
+# database, build the guest fixtures, then run the example with that ordering. The explorer
+# windows open before the example runs, so each graph fills in as the participant applies
+# transactions. DEMO_EXPLORER=0 leaves them closed.
 @category demo
 @example "the network demo on the chain" { nu scripts/tasks.nu demo-up demo_network solana }
 def "main demo-up" [example: string, ordering: string] {
@@ -251,10 +346,29 @@ def "main demo-up" [example: string, ordering: string] {
     if $ordering not-in [grpc solana] {
         die $"the demo takes grpc or solana, not ($ordering)"
     }
+    # The network demo runs alice's and bob's participants; the multi-domain demo runs alice's.
+    let stores = (if $example == "demo_network" { [alice bob] } else { [alice] })
     main surreal
-    if $ordering == "solana" { main validator }
+    if $ordering == "solana" { main solana-validator }
+    if ($env.DEMO_EXPLORER? | default "1") != "0" {
+        main explorer-stop
+        for db in $stores { main explorer $db }
+    }
     main build-contracts
     ^cargo run -p altcanton-participant --example $example -- --ordering $ordering
+}
+
+# Stops a demo and everything it started: the demo's processes, the explorer windows, SurrealDB
+# and its data, and the Solana validator and its ledger. Ctrl-C stops only the demo's processes,
+# because SurrealDB runs in a detached container and the validator ignores the terminal's SIGINT.
+# Nothing to stop is not an error here.
+@category demo
+def "main demo-stop" [] {
+    ^pkill -f "examples/demo_(network|multidomain)" | complete | ignore
+    main explorer-stop
+    main surreal-stop
+    main solana-validator-stop
+    print "Stopped the demo, the explorer windows, SurrealDB and the Solana validator."
 }
 
 def --wrapped topology [...args] {

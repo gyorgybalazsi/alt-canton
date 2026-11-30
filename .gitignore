@@ -21,3 +21,6 @@ crates/altcanton-execution/src/bindings.rs
 
 # A local code-graph tool writes its index here. It is per machine and never belongs in the repo.
 .codegraph/
+
+# The demos install SurrealDB Explorer here, with its settings and logs.
+/.demo/

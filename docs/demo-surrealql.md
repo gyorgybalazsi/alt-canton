@@ -10,7 +10,7 @@ docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 
 ```
 
 **`--multi` lets a query span lines, and a `;` ends it.** Without it the shell runs each line as it
-arrives, and a query pasted over several lines fails to parse. Surrealist works too: connect it to `ws://localhost:8000` as `root`/`root`, namespace `altcanton`. To see the event graph drawn rather than queried, use SurrealDB Explorer's Canton view; the README's "See the event graph" section sets it up.
+arrives, and a query pasted over several lines fails to parse. SurrealDB Explorer's query panel runs them too, and its Canton view draws the event graph rather than querying it: `just explorer alice` (or `bob`, or `ledger`) opens it, and the network demos open it themselves.
 
 > **Keep this current.** These queries target the records written by
 > `crates/altcanton-store/src/commit.rs` (tables and indexes in `schema.rs`). If a table, an edge or a
