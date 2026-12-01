@@ -1,6 +1,6 @@
 //! §9's eight checks over one delivered envelope, and the order they run in.
 //!
-//! Needs the WASM fixtures (`cargo xtask build-contracts`): check 3 re-interprets every
+//! Needs the WASM fixtures (`just build-contracts`): check 3 re-interprets every
 //! view against the real `counter` guest, so a hand-built view could never pass
 //! this file. It needs **no** SurrealDB server — the store here is a fake — but
 //! the crate still runs at one thread, because `apply_loop.rs` starts one per

@@ -1,6 +1,6 @@
 //! The Layer 3 guide's queries and the doc's copies must not drift apart.
 //!
-//! The same SurrealQL reaches a reader two ways. `crates/altcanton-participant/examples/demo_layer3.rs`
+//! The same SurrealQL reaches a reader two ways. `crates/altcanton-participant/examples/demo_network.rs`
 //! prints it as its guide when it finishes, and `docs/demo-surrealql.md` prints it for
 //! anyone who is not running the demo. Nothing kept the two in step, and one query had already
 //! drifted: `contracts_held` wrapped differently in each copy. See issue #23 item 3.

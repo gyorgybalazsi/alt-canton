@@ -1,7 +1,7 @@
 # SurrealQL queries for the demos
 
-Handy queries for exploring the records the demos produce. Run `cargo xtask demo-layer2-up` (or
-`cargo xtask surreal` + `cargo xtask build-contracts` + `cargo run -p altcanton-execution --example demo`),
+Handy queries for exploring the records the demos produce. Run `just demo-contracts-up` (or
+`just surreal` + `just build-contracts` + `cargo run -p altcanton-execution --example demo`),
 then open a SurrealQL shell on the Layer 1/2 store, the database `ledger`:
 
 ```sh
@@ -10,7 +10,7 @@ docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 
 ```
 
 **`--multi` lets a query span lines, and a `;` ends it.** Without it the shell runs each line as it
-arrives, and a query pasted over several lines fails to parse. Surrealist works too: connect it to `ws://localhost:8000` as `root`/`root`, namespace `altcanton`. To see the event graph drawn rather than queried, use SurrealDB Explorer's Canton view; the README's "See the event graph" section sets it up.
+arrives, and a query pasted over several lines fails to parse. SurrealDB Explorer's query panel runs them too, and its Canton view draws the event graph rather than querying it: `just explorer alice` (or `bob`, or `ledger`) opens it, and the network demos open it themselves.
 
 > **Keep this current.** These queries target the records written by
 > `crates/altcanton-store/src/commit.rs` (tables and indexes in `schema.rs`). If a table, an edge or a
@@ -181,7 +181,7 @@ FROM transaction, created, exercised, fetched, party GROUP BY kind
 ## Reset between experiments
 
 The ledger is append-only, so re-running the demo mints fresh contracts each time. The server keeps
-its data in memory, so restarting it starts clean: `cargo xtask surreal` replaces the container.
+its data in memory, so restarting it starts clean: `just surreal` replaces the container.
 
 ---
 
@@ -196,7 +196,7 @@ that serves them. The submitter runs them in WASM through the Layer 2 interprete
 and the content-addressed ids are the contracts' own work — and it builds its commands from those
 same Rust types, so no package, template or choice name is written by hand anywhere in the demo.
 
-Run `cargo xtask demo-layer3-up`. Both participants share one SurrealDB server, each with a database
+Run `just demo-network-up`. Both participants share one SurrealDB server, each with a database
 of its own: **alice** is the database `alice` and **bob** the database `bob`, in the namespace
 `altcanton`. Open a shell on each:
 
@@ -342,4 +342,4 @@ holds. Every one of those party sets came from the contract code, not from the d
 ## Reset between runs
 
 Each participant has its own database. The server keeps everything in memory, so
-`cargo xtask surreal-stop` drops both, and the next `cargo xtask demo-layer3-up` starts clean.
+`just surreal-stop` drops both, and the next `just demo-network-up` starts clean.

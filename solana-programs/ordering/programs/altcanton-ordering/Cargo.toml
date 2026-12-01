@@ -29,3 +29,9 @@ tools-version = "v1.57"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+# Cargo 1.100's `unused_dependencies` reports `anchor-lang` unused, but `src/lib.rs` starts with
+# `use anchor_lang::prelude::*` and rustc's own `-W unused-crate-dependencies` stays silent on
+# this crate (measured 2026-11-30). The cargo lint is wrong here, so it is off for this crate.
+[lints.cargo]
+unused_dependencies = "allow"

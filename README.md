@@ -96,13 +96,14 @@ Change a field, and every client that builds it stops compiling. The contract co
 
 ## Run the demos
 
-You need the Rust toolchain that `rust-toolchain.toml` pins, which rustup installs by itself, and Docker for the demos' SurrealDB. `cargo xtask` lists every task.
+You need the Rust toolchain that `rust-toolchain.toml` pins, which rustup installs by itself, Docker for the demos' SurrealDB, [just](https://github.com/casey/just) (`brew install just`) and [Nushell](https://www.nushell.sh) 0.117 or newer (`brew install nushell`): the tasks are a `justfile` whose longer recipes live in `scripts/tasks.nu`. `just` lists every task.
 
 ```sh
-cargo xtask demo-up              # Layer 1: commit a few transactions to the `ledger` database
-cargo xtask demo-layer2-up       # Layer 2: run commands through the WASM contracts
-cargo xtask demo-layer3-up       # Layer 3: alice's and bob's participants and a synchronizer
-cargo xtask demo-multidomain-up  # one participant, two synchronizers, a reassignment between them
+just demo-ledger-up       # Layer 1: commit a few transactions to the `ledger` database
+just demo-contracts-up    # Layer 2: run commands through the WASM contracts
+just demo-network-up      # Layer 3: alice's and bob's participants and a synchronizer
+just demo-multidomain-up  # one participant, two synchronizers, a reassignment between them
+just demo-stop            # stop a demo and everything it started
 ```
 
 Each `-up` task starts a fresh SurrealDB container first: `ws://localhost:8000`, namespace `altcanton`, databases `ledger`, `alice` and `bob`. Each demo prints its queries when it finishes. To browse a database, open a SurrealQL shell:
@@ -114,24 +115,13 @@ docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 
 
 ### See the event graph
 
-[SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its Canton view reads the tables and edges listed above: one column per transaction, the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and a filter for each party's projection. Point it at one participant's database while a demo runs. In its `config.toml`:
+[SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its Canton view reads the tables and edges listed above: one column per transaction, the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and a filter for each party's projection.
 
-```toml
-[database]
-server = "ws://127.0.0.1:8000"
-user_level = "database"
-username = "alice"        # or bob, or ledger for the Layer 1 and 2 demos
-password = "password"
-namespace = "altcanton"
-database = "alice"
+`just demo-network-up` opens two explorer windows before the demo starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side, they show what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger. `just demo-multidomain-up` opens alice's. `just explorer <database>` opens one by hand (`alice`, `bob`, or `ledger` for the Layer 1 and 2 demos), and `DEMO_EXPLORER=0` keeps the demos from opening any.
 
-[graph]
-visualization = "canton"
-```
+The first run installs the explorer's pinned release with `cargo install` into `.demo/`, which takes a few minutes. Each window's settings are written to `.demo/explorer/<database>/config.toml`, signing in as that database's own user, and `EXPLORER_PATH=<clone>` installs from a local clone instead.
 
-Open `bob` next to it to see what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger.
-
-Stop with `pkill -f demo_layer3 && cargo xtask surreal-stop` (or `demo_multidomain`). Add `solana` to the Layer 3 or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2. Stop that one with `cargo xtask validator-stop`.
+`just demo-stop` stops the demo, the explorer windows and SurrealDB. Ctrl-C alone stops only the demo, since SurrealDB runs in a detached container. Add `solana` to the network or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2. `just demo-stop` stops that too.
 
 ## Tests
 
