@@ -108,13 +108,22 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             let key = format!("{prefix}{k}");
             // Same reason as the reserved names: left to the write path an unrepresentable
             // timestamp is a store error, and a store error stops the node.
-            if let altcanton_model::fieldmap::Scalar::Timestamp(t) = v
-                && !altcanton_store::commit::timestamp_is_storable(*t)
-            {
-                return Err(format!(
-                    "payload field `{key}` holds timestamp {t}, which is outside the \
-                     range a SurrealDB datetime can hold"
-                ));
+            // A list's items are checked too: `scalar_to_value` converts them, so an
+            // unstorable timestamp inside a list is the same store error.
+            let top = std::slice::from_ref(v);
+            let items = match v {
+                altcanton_model::fieldmap::Scalar::List(items) => items.as_slice(),
+                _ => top,
+            };
+            for item in items {
+                if let altcanton_model::fieldmap::Scalar::Timestamp(t) = item
+                    && !altcanton_store::commit::timestamp_is_storable(*t)
+                {
+                    return Err(format!(
+                        "payload field `{key}` holds timestamp {t}, which is outside the \
+                         range a SurrealDB datetime can hold"
+                    ));
+                }
             }
             // A list inside a list is no payload value — the wire refuses one, and the
             // store refuses to write one — but a peer can send one: `proto_to_scalar`
@@ -128,8 +137,6 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
                      value"
                 ));
             }
-            // Same reason as the reserved names: left to the write path an unrepresentable
-            // timestamp is a store error, and a store error stops the node.
         }
     }
     Ok(())

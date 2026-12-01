@@ -455,6 +455,26 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     }
 }
 
+/// The same timestamp as an item of a list. `scalar_to_value` converts a list's items, so
+/// before this was checked a peer could halt the node by wrapping the value in a list.
+#[tokio::test]
+async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::fieldmap::Scalar;
+    for t in [i64::MAX, i64::MIN] {
+        let tx = create_with_payload("cx", "alice",
+            fm!{"at" => Scalar::List(vec![Scalar::Timestamp(0), Scalar::Timestamp(t)])});
+        let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
+        assert!(
+            matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
+            "timestamp {t} in a list should reject, not error: got {outcome:?}"
+        );
+        assert_eq!(count_label(&store, "created").await, 0);
+        query(&store.inner, "UPSERT counter:['applied_seq', 'default'] SET value = 0").await;
+    }
+}
+
 /// The control for the test above: a timestamp chrono *can* represent applies and stores.
 /// Without it, a check that rejected every timestamp would read the same.
 #[tokio::test]

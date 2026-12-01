@@ -4,7 +4,7 @@ use anyhow::anyhow;
 use altcanton_model::PartyId;
 use std::collections::HashMap;
 use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 bindgen!({ path: "wit", world: "contract", imports: { default: async | trappable }, exports: { default: async } });
@@ -15,6 +15,46 @@ pub use self::alt::contract::ledger;
 
 pub const FUEL_PER_CALL: u64 = 100_000_000;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+/// Per-store counts. wasmtime's defaults allow 10,000 of each; a component needs a
+/// handful. Measured on the six fixtures: none needs more than these.
+pub const MAX_INSTANCES: usize = 64;
+pub const MAX_MEMORIES: usize = 8;
+pub const MAX_TABLES: usize = 32;
+pub const MAX_TABLE_ELEMENTS: usize = 100_000;
+/// The guest log's longest message, in characters, before it is cut.
+pub const MAX_LOG_CHARS: usize = 1024;
+/// What every `wasi:random` call returns, cycled. Any fixed bytes do; what matters is
+/// that every participant returns the same ones.
+const FIXED_RANDOM: [u8; 8] = [0x9e, 0x37, 0x79, 0xb9, 0x7f, 0x4a, 0x7c, 0x15];
+
+/// A clock that never moves. Contracts have no time (see `docs/contract-language.md`),
+/// and a guest that reads the real clock makes a transaction that re-runs to something
+/// else on every other participant (safety report, finding 1). Every read returns the
+/// Unix epoch.
+struct FrozenClock;
+impl wasmtime_wasi::HostWallClock for FrozenClock {
+    fn resolution(&self) -> std::time::Duration { std::time::Duration::from_secs(1) }
+    fn now(&self) -> std::time::Duration { std::time::Duration::ZERO }
+}
+impl wasmtime_wasi::HostMonotonicClock for FrozenClock {
+    fn resolution(&self) -> u64 { 1_000_000_000 }
+    fn now(&self) -> u64 { 0 }
+}
+
+/// The guest's WASI context. The builder's defaults grant no environment, arguments,
+/// stdio, filesystem or network, but they do grant the real wall clock, the real
+/// monotonic clock and an OS-seeded RNG. Those three are replaced here. Rust's std
+/// seeds every `HashMap` from `wasi:random`, so without the fixed RNG an author's
+/// `HashMap` iterates in a different order on every run.
+fn deterministic_wasi() -> WasiCtx {
+    WasiCtx::builder()
+        .wall_clock(FrozenClock)
+        .monotonic_clock(FrozenClock)
+        .secure_random(wasmtime_wasi::Deterministic::new(FIXED_RANDOM.to_vec()))
+        .insecure_random(wasmtime_wasi::Deterministic::new(FIXED_RANDOM.to_vec()))
+        .insecure_random_seed(u128::from_le_bytes([0x5a; 16]))
+        .build()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode { Update, Pure }
@@ -23,7 +63,9 @@ pub struct HostState {
     pub ctx: InterpCtx,
     pub mode: Mode,
     pub current_actors: Vec<PartyId>,
-    pub limits: StoreLimits,
+    pub limits: crate::limits::TxLimiter,
+    /// The fuel this store was given, so its spend can be charged to the transaction.
+    pub fuel_given: u64,
     pub wasi: WasiCtx,
     pub table: ResourceTable,
 }
@@ -67,6 +109,9 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
+            // A trap, so the guest cannot carry on past it. The flag on the context
+            // is already set, so the top level reports the store failure.
+            Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
         }
     }
     async fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<ledger::Payload, String>> {
@@ -83,6 +128,9 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
+            // A trap, so the guest cannot carry on past it. The flag on the context
+            // is already set, so the top level reports the store failure.
+            Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
         }
     }
     async fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
@@ -103,9 +151,21 @@ impl ledger::Host for HostState {
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
             Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
+            // A trap, so the guest cannot carry on past it. The flag on the context
+            // is already set, so the top level reports the store failure.
+            Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
         }
     }
-    async fn log(&mut self, msg: String) -> wasmtime::Result<()> { eprintln!("[guest] {msg}"); Ok(()) }
+    /// A `tracing` event, so it joins the JSON stream and the caller's `node` span.
+    /// Escaped, so a newline cannot forge a second line, and cut to
+    /// [`MAX_LOG_CHARS`], so a guest cannot flood the log.
+    async fn log(&mut self, msg: String) -> wasmtime::Result<()> {
+        let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
+            .escape_debug().to_string();
+        if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+        tracing::info!(target: "altcanton_guest", message = %text, "guest log");
+        Ok(())
+    }
 }
 
 /// A cache from `config`, or none with a warning. A cache that cannot be
@@ -155,12 +215,22 @@ impl ComponentRegistry {
     {
         let mut config = Config::new();
         config.consume_fuel(true);
+        // A wall-clock backstop per transaction (`limits::TRANSACTION_DEADLINE`).
+        config.epoch_interruption(true);
+        // Payloads forbid floats, but a guest can still compute with floats or SIMD
+        // and store the result as an integer. Relaxed SIMD lowers to each platform's
+        // native instructions by default, and NaN bit patterns are left as the
+        // hardware makes them, so an x86-64 and an arm64 participant could compute
+        // different results (safety report, finding 7). Both are pinned here.
+        config.relaxed_simd_deterministic(true);
+        config.cranelift_nan_canonicalization(true);
         // §12 measured this over the six committed fixtures at `703c1ee`, in the
         // dev profile: 1346 ms to compile them cold, 55 ms warm in a new
         // process. The first run after `cargo xtask build-contracts` pays the cold cost
         // again, because the components' bytes changed.
         config.cache(cache);
         let engine = Engine::new(&config)?;
+        crate::limits::tick_epochs_of(&engine);
         let mut linker = Linker::new(&engine);
         // WASI 0.3 makes the store async, so the WASI 0.2 linker is the async one too.
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
@@ -192,19 +262,43 @@ impl ComponentRegistry {
     }
 }
 
-pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>) -> Store<HostState> {
-    // Deny-all WASI: the default builder grants no env/args/stdio/filesystem/network. Fresh ctx +
-    // table per call preserves determinism (§6). If Task 10's determinism test ever shows
-    // wasi:clocks/wasi:random leakage, inject fixed-clock + seeded-RNG overrides here.
+/// A store for one export call. Errs when the transaction is already past its
+/// deadline, before any guest code runs.
+///
+/// Fresh WASI context and table per call, so no state carries from one call to the
+/// next (§6), and the WASI context is `deterministic_wasi`'s.
+pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
+    -> Result<Store<HostState>, String>
+{
+    let ticks = ctx.budget.ticks_left().ok_or_else(|| format!(
+        "the transaction ran past its {:?} deadline", crate::limits::TRANSACTION_DEADLINE))?;
+    let fuel = ctx.budget.fuel_for_call();
+    let limits = StoreLimitsBuilder::new()
+        .memory_size(MAX_MEMORY_BYTES)
+        .instances(MAX_INSTANCES)
+        .memories(MAX_MEMORIES)
+        .tables(MAX_TABLES)
+        .table_elements(MAX_TABLE_ELEMENTS)
+        .build();
     let mut store = Store::new(ctx.registry.engine(), HostState {
         ctx: ctx.clone(), mode, current_actors,
-        limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY_BYTES).build(),
-        wasi: WasiCtx::builder().build(),
+        limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
+        fuel_given: fuel,
+        wasi: deterministic_wasi(),
         table: ResourceTable::new(),
     });
     store.limiter(|s| &mut s.limits);
-    store.set_fuel(FUEL_PER_CALL).expect("fuel enabled on engine");
-    store
+    store.set_fuel(fuel).expect("fuel enabled on engine");
+    store.set_epoch_deadline(ticks);
+    Ok(store)
+}
+
+/// Charges what `store` spent to its transaction's budget. Called after every
+/// export call, whatever the call returned: a nested exercise that rejects still
+/// spent its fuel, and its caller may carry on.
+pub fn charge(store: &Store<HostState>) -> Result<(), String> {
+    let left = store.get_fuel().expect("fuel enabled on engine");
+    store.data().ctx.budget.charge_fuel(store.data().fuel_given.saturating_sub(left))
 }
 
 #[cfg(test)]

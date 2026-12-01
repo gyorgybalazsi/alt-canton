@@ -223,6 +223,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   §2 of the 3d design carries the policy in full.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
+- **A guest's WASI is deterministic, and its limits are per transaction.** `host.rs`'s
+  `deterministic_wasi` freezes both clocks at the Unix epoch and fixes `wasi:random`'s bytes,
+  because std seeds `HashMap` from it. `altcanton-execution::limits` holds the transaction's
+  shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
+  `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
 - **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
   `ComponentRegistry::new` (`altcanton-execution::host`) compiles every guest through one cache,
   shared across the process behind a `OnceLock`. Over the six fixtures, a cold run took 1.476 s
