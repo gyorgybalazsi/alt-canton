@@ -171,7 +171,9 @@ A Rust walk over the transaction's `CONSEQUENCE` tree:
 
 - Root events are authorized by the requesting parties (`REQUESTED`).
 - A consequence event is authorized by the `SIGNATORY` parties of its parent's target contract together with the exercising `ACTED` parties.
-- Each event's **required authorizers must be present** among the authorizers in scope at that point in the tree. Precisely (the Daml rule): the authorization scope at the root is the `REQUESTED` parties; descending into an exercise's consequences adds `SIGNATORY`(target) ∪ `ACTED`(exercise) to the scope; an action is well-authorized iff its required authorizers (`Create` → `SIGNATORY`; `Exercise`/`Fetch` → `ACTED`) are a subset of the scope in force at that node.
+- Each event's **required authorizers must be present** among the authorizers in scope at that point in the tree. Precisely (Canton's rule): the authorization context of a root is the `REQUESTED` parties; the context of an exercise's consequences is `SIGNATORY`(target) ∪ `ACTED`(exercise), **and nothing inherited from above**; an action is well-authorized iff its required authorizers (`Create` → `SIGNATORY`; `Exercise`/`Fetch` → `ACTED`) are a subset of the context in force at that node.
+
+  **Amended 2026-11-30.** This sentence used to say that descending into an exercise *adds* `SIGNATORY`(target) ∪ `ACTED`(exercise) to the scope, which made the scope cumulative, and it called that the Daml rule. It was not, and it contradicted the two bullets above it. Canton's ledger model (docs.canton.network, "Integrity", "Authorization context", read 2026-11-30) gives a consequence the context of its parent alone. The 3d design's §19, point 20, records the change.
 
 The source of each event's *required* authorizers (supplied by Layer 2 vs. derived) is an open point for the plan — see §12.
 

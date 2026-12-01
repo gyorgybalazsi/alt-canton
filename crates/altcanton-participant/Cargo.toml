@@ -2,6 +2,7 @@
 name = "altcanton-participant"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
@@ -35,7 +36,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-# The `disclosure` package's templates, so `examples/demo_layer3.rs` builds its commands from the
+# The `disclosure` package's templates, so `examples/demo_network.rs` builds its commands from the
 # very types the `disclosure` component compiles instead of writing the package and choice names as
 # strings. An example is compiled by `cargo test`, so a dev-dependency reaches it.
 altcanton-contract = { path = "../altcanton-contract" }

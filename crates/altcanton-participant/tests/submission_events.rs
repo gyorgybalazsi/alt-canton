@@ -4,7 +4,7 @@
 //! loop. Sub-project 3d adds the mediator to that path, so the span that ties the
 //! three together is what makes a wrong verdict readable.
 //!
-//! Needs the `surreal` program and the WASM fixtures (`cargo xtask build-contracts`). One test in this
+//! Needs the `surreal` program and the WASM fixtures (`just build-contracts`). One test in this
 //! file on purpose: `set_global_default` takes effect once per process.
 //!
 //! The harness helpers below are copied from `apply_loop.rs` rather than shared

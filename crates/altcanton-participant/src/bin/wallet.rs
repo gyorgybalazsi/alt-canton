@@ -9,7 +9,7 @@
 //! altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
 //! ```
 //!
-//! `cargo xtask party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
+//! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
 //! `<name>` is the party's plain name, completed to `name::fingerprint` with the file's key (K12).
 //! A field value that parses as an integer is an `int`, `true` and `false` are a `bool`, and
 //! anything else is a `str`.

@@ -1,6 +1,6 @@
 //! §9's eight checks over one delivered envelope, and the order they run in.
 //!
-//! Needs the WASM fixtures (`cargo xtask build-contracts`): check 3 re-interprets every
+//! Needs the WASM fixtures (`just build-contracts`): check 3 re-interprets every
 //! view against the real `counter` guest, so a hand-built view could never pass
 //! this file. It needs **no** SurrealDB server — the store here is a fake — but
 //! the crate still runs at one thread, because `apply_loop.rs` starts one per
@@ -43,33 +43,59 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, count: i64) -> InputContract {
+    input_signed(id, owner, count, &[owner])
+}
+
+fn input_signed(id: &str, owner: &str, count: i64, sigs: &[&str]) -> InputContract {
     InputContract {
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
-        signatories: vec![p(owner)], observers: vec![],
+        signatories: sigs.iter().map(|s| p(s)).collect(), observers: vec![],
         arguments: counter_args(owner, count),
     }
 }
 
+/// Who signs alice's counter 5#0 in the authorized fixture: alice, and bob.
+///
+/// **Bob's signature is what authorizes the inner exercise.** Under Canton's
+/// one-level rule (3d §19, point 20) the inner `Increment` on bob's counter
+/// needs bob, and its context is 5#0's signatories plus the outer actor. With
+/// alice alone that context is {alice}, and the transaction is unauthorized
+/// whichever rule applies. Until 2026-11-30 this fixture used alice alone and
+/// passed only because check 6 conceded a party the participant did not host.
+///
+/// `Counter`'s own `signatories` names the owner alone, so no create could
+/// produce this 5#0. Nothing re-derives an exercise target's signatories, so
+/// the fixture states them directly, the way a contract made by a
+/// propose-accept workflow would carry them.
+const SIGNS_5: &[&str] = &["alice", "bob"];
+
 /// alice's counter 5#0 carries `IncrementOther` at bob's counter 6#0. The outer
-/// exercise informs alice alone; the inner one and its create inform bob alone.
-/// So the transaction splits into one root view with one subview below it — two
-/// views, produced by the interpreter rather than by hand, which is what lets
-/// check 3 pass on both of them.
+/// exercise informs 5#0's signatories, alice and bob (see `SIGNS_5`); the inner
+/// one and its create inform bob alone. The role maps differ, so the
+/// transaction splits into one root view with one subview below it — two views,
+/// produced by the interpreter rather than by hand, which is what lets check 3
+/// pass on both of them.
 ///
 /// Lifted from `altcanton-execution/tests/view_conformance.rs`, whose
 /// `an_outer_view_conforms_and_reaches_its_subviews_inputs` and
 /// `a_nested_core_reinterprets_with_no_ancestor` are what say check 3 accepts
 /// each of the two.
-async fn two_views() -> Vec<View> {
+async fn two_views() -> Vec<View> { two_views_signed(SIGNS_5).await }
+
+/// The same transaction with 5#0 signed by alice alone, so the inner exercise
+/// is **not** authorized. Check 6 is what rejects it.
+async fn two_views_unauthorized() -> Vec<View> { two_views_signed(&["alice"]).await }
+
+async fn two_views_signed(sigs_5: &[&str]) -> Vec<View> {
     let mut own = InMemoryContracts::new();
-    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), sigs_5, &[]);
     own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
             fm!{"other" => "6#0"}).await.unwrap();
     let mut ix = ContractIndex::new();
-    ix.insert(input("5#0", "alice", 0));
+    ix.insert(input_signed("5#0", "alice", 0, sigs_5));
     ix.insert(input("6#0", "bob", 40));
     decompose(&tx, &ix).unwrap()
 }
@@ -79,7 +105,7 @@ async fn two_views() -> Vec<View> {
 /// locks nothing and check 8 becomes vacuous.
 fn sound_store() -> FakeStore {
     let mut s = FakeStore::new();
-    s.insert_active("5#0", &["alice"], &[]);
+    s.insert_active("5#0", SIGNS_5, &[]);
     s.insert_active("6#0", &["bob"], &[]);
     s
 }
@@ -259,8 +285,9 @@ async fn a_view_consuming_an_archived_contract_reports_consistency() {
 /// `view_checks.rs`'s
 /// `a_root_action_whose_actor_is_not_a_submitter_is_rejected_by_check_five`.
 ///
-/// Check 6 would also reject this envelope — alice is grounded by nothing once
-/// she is not a submitter — so the assertion is about which of the two answers.
+/// Only check 5 rejects this envelope. Check 6 judges the edges inside the
+/// subtree, and alice's exercise of her own counter is internally authorized,
+/// so the root's own action against the submitters is check 5's alone.
 #[tokio::test]
 async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization() {
     let env = envelope_for(&two_views().await, &[p("mallory")], &hosted(&["alice"]));
@@ -273,28 +300,45 @@ async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization
 /// top and its spine is not empty, so §9's base case does not apply to it: its
 /// actor bob is not a submitter, and check 5 would reject it if it ran.
 ///
-/// What answers instead is check 6, because bob's grounding ancestor is the
-/// outer view and bob's participant does not hold it. §18.6 concedes that only
-/// for a party the participant does *not* host, and this one hosts bob.
+/// What answers instead is check 6's gap rule. Over the unauthorized fixture
+/// bob is not in the outer exercise's context, so bob confirms nothing above the
+/// inner view and bob's participant receives it as a top below the root. It
+/// hosts bob, a required authorizer of that top's action, so the authorization
+/// chain has a gap. (Over the authorized fixture bob signs 5#0 and receives the
+/// root view instead.)
 #[tokio::test]
 async fn a_non_root_top_view_skips_check_five() {
-    let env = envelope_for(&two_views().await, &[p("alice")], &hosted(&["bob"]));
+    let env = envelope_for(&two_views_unauthorized().await, &[p("alice")], &hosted(&["bob"]));
     assert!(!env.tops[0].spine.is_empty(), "the inner view is addressed with a spine");
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["bob"]), &LockRegistry::new(),
         &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 
-/// Check 6. The same envelope as the passing one, judged by a participant that
-/// hosts bob: bob actors the inner exercise, is not a submitter, and no ancestor
-/// view this participant holds confirms bob. §18.6's concession is what makes
-/// the same envelope pass for alice alone.
+/// Check 6, internal half. Over the unauthorized fixture bob actors the inner
+/// exercise, and the outer exercise's context is {alice}. Alice's participant
+/// holds both views, so it sees the edge and rejects it, **even though it does
+/// not host bob**: Canton's internal well-authorization is common knowledge.
+/// Until 2026-11-30 check 6 conceded this case for a participant not hosting
+/// bob, and the fixture's "passing" envelope rested on that concession.
 #[tokio::test]
 async fn an_ungrounded_authorizer_reports_grounding() {
-    let (env, interp, store) = a_two_view_envelope().await;
-    let out = validate_envelope(&env, &dom(), &interp, &hosted(&["alice", "bob"]), &LockRegistry::new(),
-        &store, None).await.expect("the store is sound");
-    assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
+    let store = unauthorized_store();
+    for parties in [&["alice", "bob"][..], &["alice"][..]] {
+        let env = envelope_for(&two_views_unauthorized().await, &[p("alice")], &hosted(&["alice"]));
+        let out = validate_envelope(&env, &dom(), &interp(), &hosted(parties), &LockRegistry::new(),
+            &store, None).await.expect("the store is sound");
+        assert_eq!(code_of(&out[0]), ReasonCode::Grounding, "hosting {parties:?}");
+    }
+}
+
+/// `sound_store`, with 5#0 signed by alice alone, to match the unauthorized
+/// fixture's input contract.
+fn unauthorized_store() -> FakeStore {
+    let mut s = FakeStore::new();
+    s.insert_active("5#0", &["alice"], &[]);
+    s.insert_active("6#0", &["bob"], &[]);
+    s
 }
 
 /// Check 7, and deliberately on a *subview*: that is the call the per-view walk
@@ -375,41 +419,39 @@ async fn a_whole_valid_envelope_passes_every_check() {
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
 
-/// **The gate on check 6, and the reason this module exists.** This envelope
-/// fails check 6 and check 7 at once: the subview declares an informee its
-/// content never produces, and bob is ungrounded for a participant that hosts
-/// bob. Check 7 runs per view first and rejects the subview, so the top is no
-/// longer passing and check 6 never runs over it.
+/// **The gate on check 6.** This envelope fails check 6 and check 7 at once:
+/// the subview declares an informee its content never produces, and the
+/// unauthorized fixture's inner exercise is outside its parent's context. Check
+/// 7 runs per view first and rejects the subview, so the top is no longer
+/// passing and check 6 never runs over it.
 ///
-/// **That is the precondition, not tidiness.** `check_top_grounding` reads a
-/// held ancestor's *declared* informees without recomputing them, and check 7 is
-/// the check that recomputes them. Run check 6 here anyway and it answers from
-/// the very list check 7 has just contradicted.
+/// **Since 2026-11-30 the gate is not a soundness precondition.** Check 6 used
+/// to read held ancestors' declared informees, and check 7 was what made that
+/// safe. Under Canton's one-level rule it reads no declared list. The gate
+/// stays, and this test pins what it costs.
 ///
 /// **What the gate costs, stated rather than hidden.** The parent view really is
-/// ungrounded, and this envelope no longer says so: `out[0]` comes back `Ok`.
+/// unauthorized, and this envelope no longer says so: `out[0]` comes back `Ok`.
 /// The transaction is still rejected, because `out[1]` carries `informees` and
-/// one rejection settles a verdict. The loss is diagnosis, and it is per top —
-/// a finer gate would ask, per view, whether check 7 passed for that view's own
-/// ancestors.
+/// one rejection settles a verdict. The loss is diagnosis, and it is per top.
 #[tokio::test]
 async fn a_top_failing_check_seven_does_not_run_check_six() {
-    let mut views = two_views().await;
+    let mut views = two_views_unauthorized().await;
     views[0].subviews[0].view.informees.push(
         Informee { party: p("mallory"), role: Role::Confirming });
     let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &hosted(&["alice", "bob"]), &LockRegistry::new(),
-        &sound_store(), None).await.expect("the store is sound");
+        &unauthorized_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[1]), ReasonCode::Informees);
-    assert!(out[0].outcome.is_ok(), "check 6 must not read a contradicted informee list");
+    assert!(out[0].outcome.is_ok(), "check 6 does not run over a top that already failed");
 
     // The control. The same participant, the same fixture, with the informee
     // list left alone: check 7 passes, the gate opens, and check 6 answers.
     // Without this the assertion above holds for a check 6 that never fires at
     // all, and the gate would be indistinguishable from deleting the check.
-    let sound = envelope_for(&two_views().await, &[p("alice")], &hosted(&["alice"]));
+    let sound = envelope_for(&two_views_unauthorized().await, &[p("alice")], &hosted(&["alice"]));
     let out = validate_envelope(&sound, &dom(), &interp(), &hosted(&["alice", "bob"]),
-        &LockRegistry::new(), &sound_store(), None).await.expect("the store is sound");
+        &LockRegistry::new(), &unauthorized_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
 }
 

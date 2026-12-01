@@ -2,6 +2,7 @@
 name = "altcanton-sync"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [features]
@@ -30,7 +31,7 @@ name = "altcanton-sync"
 path = "src/main.rs"
 
 # Piece 3's admin client (T6): orders one topology transaction through a running
-# synchronizer's admin call. `cargo xtask topology` runs it.
+# synchronizer's admin call. `just topology` runs it.
 [[bin]]
 name = "altcanton-topology"
 path = "src/bin/topology.rs"
