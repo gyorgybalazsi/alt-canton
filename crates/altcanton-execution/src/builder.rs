@@ -90,7 +90,7 @@ impl PartialTx {
         let node_seed = self.top().seed_for(position);
         let canon = canonical_bytes(&arguments);
         let cid = derive_contract_id(&node_seed, &code_ref, &canon, &signatories, &observers);
-        self.locals.insert(cid.0.clone(), LocalContract {
+        self.locals.insert(cid.0.clone(), LocalContract { package: __PKG__,
             code_ref: code_ref.clone(), arguments: arguments.clone(),
             signatories: signatories.to_vec(), observers: observers.clone(),
         });

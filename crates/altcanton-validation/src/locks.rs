@@ -318,7 +318,7 @@ mod tests {
     fn a_create_locks_nothing() {
         let store = store_with(&["t"]);
         let v = View {
-            core: vec![CoreAction { node_seed: Seed::ZERO, parent: None, kind: CoreKind::Create(Create {
+            core: vec![CoreAction { node_seed: Seed::ZERO, parent: None, kind: CoreKind::Create(Create { package: __PKG__,
                 contract_id: cid("t"), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} }) }],
             inputs: vec![],

@@ -31,7 +31,7 @@ fn exercise(target: &str, consuming: bool, consequences: Vec<Action>) -> Action 
 }
 
 fn create(cid: &str) -> Action {
-    Action::Create(Create {
+    Action::Create(Create { package: __PKG__,
         contract_id: ContractId(cid.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")),

@@ -12,7 +12,7 @@ fn round_trip_every_scalar_kind_and_consequences() {
         seed: Seed([7u8; 32]),
         submitters: vec![PartyId("alice".into())],
         roots: vec![
-            Action::Create(Create {
+            Action::Create(Create { package: __PKG__,
                 contract_id: ContractId("c0".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
@@ -42,7 +42,7 @@ fn empty_args_round_trip() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: __PKG__,
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -132,7 +132,7 @@ fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: __PKG__,
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -334,7 +334,7 @@ fn encode_writes_the_module_to_the_module_field() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: __PKG__,
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),

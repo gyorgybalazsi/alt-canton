@@ -18,7 +18,7 @@ async fn store_reader_resolve_round_trips_native_payload() {
 
     let args = fm!{"amount" => 42i64, "owner" => "alice", "meta_ref" => "r9", "tags" => vec!["x", "y"]};
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: __PKG__,
             contract_id: ContractId("cid-reader-rt".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("bob".into())],
             arguments: args.clone() })] };

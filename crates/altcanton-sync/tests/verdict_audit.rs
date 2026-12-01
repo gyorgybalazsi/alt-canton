@@ -69,7 +69,7 @@ fn nested_views() -> Vec<View> {
             view: View {
                 core: vec![CoreAction {
                     node_seed: seed(2), parent: None,
-                    kind: CoreKind::Create(Create {
+                    kind: CoreKind::Create(Create { package: __PKG__,
                         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                         signatories: NonEmpty::one(p("bob")), observers: vec![],
                         arguments: fm!{"n" => 1i64},

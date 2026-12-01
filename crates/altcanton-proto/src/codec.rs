@@ -172,7 +172,7 @@ fn action_to_proto(a: &Action) -> tx::Action {
 
 fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
     Ok(match a.kind.as_ref().ok_or(CodecError::MissingField("Action.kind"))? {
-        tx::action::Kind::Create(c) => Action::Create(Create {
+        tx::action::Kind::Create(c) => Action::Create(Create { package: __PKG__,
             contract_id: ContractId(c.contract_id.clone()),
             code_ref: {
                 let cr = c.code_ref.as_ref().ok_or(CodecError::MissingField("Create.code_ref"))?;

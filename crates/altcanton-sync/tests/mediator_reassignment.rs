@@ -21,7 +21,7 @@ fn respond(a: &mut Aggregator, r: &ConfirmationResponse, t: &Topology) -> Vec<al
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn env() -> ReassignmentEnvelope {
-    let contract = InputContract {
+    let contract = InputContract { package: __PKG__,
         contract_id: ContractId("c1".into()), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},

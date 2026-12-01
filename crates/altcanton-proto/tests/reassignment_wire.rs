@@ -15,7 +15,7 @@ use altcanton_validation::{Hash, InputContract, ViewEnvelope};
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn envelope(kind: ReassignmentKind) -> ReassignmentEnvelope {
-    let contract = InputContract {
+    let contract = InputContract { package: __PKG__,
         contract_id: ContractId("c-17".into()),
         code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice"), p("carol")],

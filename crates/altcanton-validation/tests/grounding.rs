@@ -34,7 +34,7 @@ impl LedgerStore for FailingStore {
 }
 
 fn input(id: &str, sig: &str) -> InputContract {
-    InputContract {
+    InputContract { package: __PKG__,
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![p(sig)], observers: vec![], arguments: fm!{"n" => 1i64},
     }
@@ -49,7 +49,7 @@ fn ex_kind(target: &str, actor: &str) -> CoreKind {
 }
 
 fn create_kind(id: &str, sig: &str) -> CoreKind {
-    CoreKind::Create(Create {
+    CoreKind::Create(Create { package: __PKG__,
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p(sig)), observers: vec![], arguments: fm!{"n" => 1i64},
     })
@@ -321,7 +321,7 @@ fn required_authorizers_are_the_actors_and_not_the_target_signatories() {
 /// from its own signatories — the only field it has to ask from.
 #[test]
 fn required_authorizers_of_a_create_are_its_signatories() {
-    let create = Action::Create(Create {
+    let create = Action::Create(Create { package: __PKG__,
         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} });
     assert_eq!(required_authorizers(&create), vec![p("alice")]);
@@ -344,7 +344,7 @@ fn required_authorizers_of_a_fetch_are_its_actors() {
 /// do, and the increment is the empty vector §18.3 gives both.
 #[test]
 fn a_creates_scope_increment_is_empty() {
-    let create = Action::Create(Create {
+    let create = Action::Create(Create { package: __PKG__,
         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} });
     let locals: LocalIndex = LocalIndex::new();

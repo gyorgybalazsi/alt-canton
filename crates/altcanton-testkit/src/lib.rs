@@ -98,7 +98,7 @@ pub mod generators {
     fn gid(serial: u64, local: u32) -> ContractId { ContractId(format!("g{serial}_{local}")) }
 
     fn create(serial: u64, local: u32, party: &PartyId) -> Action {
-        Action::Create(Create {
+        Action::Create(Create { package: __PKG__,
             contract_id: gid(serial, local),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(party.clone()),
@@ -178,7 +178,7 @@ mod props {
             let tx = Transaction {
                 seed: altcanton_model::Seed::ZERO,
                 submitters: vec![PartyId(party.clone())],
-                roots: vec![Action::Create(Create {
+                roots: vec![Action::Create(Create { package: __PKG__,
                     contract_id: ContractId("g0".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(PartyId(party)),
@@ -246,7 +246,7 @@ pub mod fixtures {
 
     fn p(s: &str) -> PartyId { PartyId(s.into()) }
     fn create(local: u32, sigs: &[&str]) -> Action {
-        Action::Create(Create { contract_id: ContractId(format!("c{local}")), code_ref: CodeRef::new("m", "T"),
+        Action::Create(Create { package: __PKG__, contract_id: ContractId(format!("c{local}")), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::new(sigs.iter().map(|s| p(s)).collect()).unwrap(), observers: vec![], arguments: fm!{} })
     }
     fn consume(target: ContractId, actor: &str) -> Action {

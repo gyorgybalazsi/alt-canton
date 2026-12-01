@@ -281,7 +281,7 @@ mod tests {
     fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
     fn create(id: &str) -> CoreKind {
-        CoreKind::Create(Create {
+        CoreKind::Create(Create { package: __PKG__,
             contract_id: ContractId(id.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),
@@ -421,11 +421,11 @@ mod tests {
     #[test]
     fn inputs_deep_unions_the_subviews_inputs_and_dedups_by_id() {
         let mut v = two_children();
-        let shared = InputContract {
+        let shared = InputContract { package: __PKG__,
             contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64},
         };
-        let only_below = InputContract {
+        let only_below = InputContract { package: __PKG__,
             contract_id: ContractId("u".into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("bob")], observers: vec![], arguments: fm!{"n" => 2i64},
         };

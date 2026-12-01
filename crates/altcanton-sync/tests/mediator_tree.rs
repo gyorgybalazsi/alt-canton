@@ -23,7 +23,7 @@ fn topo() -> Topology {
 }
 
 fn create(id: &str) -> CoreKind {
-    CoreKind::Create(Create {
+    CoreKind::Create(Create { package: __PKG__,
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{"n" => 1i64},
     })

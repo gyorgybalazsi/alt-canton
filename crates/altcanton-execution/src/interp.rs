@@ -325,7 +325,7 @@ impl ContractReader for EmptyReader {
 
 #[derive(Debug)]
 pub enum Command {
-    Create { code_ref: CodeRef, args: FieldMap },
+    Create { package: __PKG__, code_ref: CodeRef, args: FieldMap },
     /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It
     /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
     /// an `Exercise` action does not record one. `None` asserts nothing.

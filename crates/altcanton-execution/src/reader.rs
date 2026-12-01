@@ -47,7 +47,7 @@ impl InMemoryContracts {
     pub fn from_inputs(inputs: &[altcanton_validation::view::InputContract]) -> Self {
         let mut map = HashMap::new();
         for c in inputs {
-            map.insert(c.contract_id.0.clone(), ResolvedContract {
+            map.insert(c.contract_id.0.clone(), ResolvedContract { package: __PKG__,
                 code_ref: c.code_ref.clone(),
                 arguments: c.arguments.clone(),
                 signatories: c.signatories.clone(),

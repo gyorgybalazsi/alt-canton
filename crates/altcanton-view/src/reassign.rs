@@ -57,7 +57,7 @@ pub async fn reassignment_state(store: &ParticipantStore, id: &ContractId)
         status: info.status,
         domain: info.domain,
         counter,
-        stored: row.map(|r| InputContract {
+        stored: row.map(|r| InputContract { package: __PKG__,
             contract_id: id.clone(),
             code_ref: r.code_ref,
             signatories: r.signatories.into_iter().map(PartyId).collect(),

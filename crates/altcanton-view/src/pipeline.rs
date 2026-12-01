@@ -150,7 +150,7 @@ pub(crate) fn check_payloads_of_create(c: &altcanton_validation::InputContract) 
     let shell = Transaction {
         seed: altcanton_model::Seed::ZERO,
         submitters: Vec::new(),
-        roots: vec![Action::Create(altcanton_model::transaction::Create {
+        roots: vec![Action::Create(altcanton_model::transaction::Create { package: __PKG__,
             contract_id: c.contract_id.clone(),
             code_ref: c.code_ref.clone(),
             signatories,

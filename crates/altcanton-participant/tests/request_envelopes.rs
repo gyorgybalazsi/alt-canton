@@ -19,7 +19,7 @@ fn two_party_views() -> (Vec<altcanton_validation::View>, Vec<PartyId>) {
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: __PKG__,
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),

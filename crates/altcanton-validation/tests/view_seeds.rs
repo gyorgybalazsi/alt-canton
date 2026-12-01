@@ -14,7 +14,7 @@ use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract,
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn target() -> InputContract {
-    InputContract {
+    InputContract { package: __PKG__,
         contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 0i64},
     }
@@ -36,7 +36,7 @@ fn views() -> Vec<View> {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: __PKG__,
                 contract_id: ContractId("placeholder".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::new(vec![p("alice"), p("bob")]).unwrap(),
@@ -83,7 +83,7 @@ fn folded_view() -> View {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: __PKG__,
                 contract_id: ContractId("placeholder".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")),
@@ -217,11 +217,11 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
     let bob = p("bob");
     let carol = p("carol");
     let mut ix = ContractIndex::new();
-    ix.insert(InputContract {
+    ix.insert(InputContract { package: __PKG__,
         contract_id: ContractId("t1".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![alice.clone()], observers: vec![], arguments: fm!{},
     });
-    ix.insert(InputContract {
+    ix.insert(InputContract { package: __PKG__,
         contract_id: ContractId("t2".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![bob.clone()], observers: vec![], arguments: fm!{},
     });
@@ -235,7 +235,7 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
                 target: ContractId("t2".into()), choice: "Do".into(),
                 actors: NonEmpty::one(bob.clone()), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create {
+                consequences: vec![Action::Create(Create { package: __PKG__,
                     contract_id: ContractId("placeholder".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(carol.clone()),

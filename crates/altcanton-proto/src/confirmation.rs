@@ -76,7 +76,7 @@ fn input_contract(c: &InputContract) -> conf::InputContract {
 }
 
 fn input_contract_of(p: &conf::InputContract) -> Result<InputContract, CodecError> {
-    Ok(InputContract {
+    Ok(InputContract { package: __PKG__,
         contract_id: ContractId(p.contract_id.clone()),
         code_ref: code_ref_of(&p.code_ref, "InputContract.code_ref")?,
         signatories: sp(&p.signatories),
@@ -122,7 +122,7 @@ fn core_create(c: &Create) -> tx::Create {
 }
 
 fn core_create_of(p: &tx::Create) -> Result<Create, CodecError> {
-    Ok(Create {
+    Ok(Create { package: __PKG__,
         contract_id: ContractId(p.contract_id.clone()),
         code_ref: code_ref_of(&p.code_ref, "Create.code_ref")?,
         signatories: sp_required(&p.signatories, "Create.signatories")?,

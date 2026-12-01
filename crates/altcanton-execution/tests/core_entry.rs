@@ -15,7 +15,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, count: i64) -> InputContract {
-    InputContract {
+    InputContract { package: __PKG__,
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![PartyId("alice".into())],

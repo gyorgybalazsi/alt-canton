@@ -54,7 +54,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
 fn create(id: &str) -> CoreKind {
-    CoreKind::Create(Create {
+    CoreKind::Create(Create { package: __PKG__,
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{"n" => 1i64},
     })

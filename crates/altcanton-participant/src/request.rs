@@ -90,7 +90,7 @@ pub async fn contract_index(
             .await
             .map_err(IndexError::Store)?
             .ok_or_else(|| IndexError::Missing(target.clone()))?;
-        index.insert(InputContract {
+        index.insert(InputContract { package: __PKG__,
             contract_id: target.clone(),
             code_ref: row.code_ref,
             signatories: row.signatories.into_iter().map(PartyId).collect(),

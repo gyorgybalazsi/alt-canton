@@ -56,7 +56,7 @@ fn seed(b: u8) -> Seed { Seed([b; 32]) }
 /// through `actors` alone and has never stored the target, so the view carries
 /// it (§6.3 item 3). The codec must round-trip its field map.
 fn input(id: &str) -> InputContract {
-    InputContract {
+    InputContract { package: __PKG__,
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")],
@@ -129,7 +129,7 @@ fn folded_view() -> View {
             CoreAction {
                 node_seed: seed(3),
                 parent: Some(Anchor { core_index: 1, position: 0 }),
-                kind: CoreKind::Create(Create {
+                kind: CoreKind::Create(Create { package: __PKG__,
                     contract_id: ContractId("c0".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(p("bob")),

@@ -19,7 +19,7 @@ impl ContractReader for StoreReader {
             .map_err(|e| ReadError::Backend(format!("{e:?}")))?;
         match row {
             None => Err(ReadError::NotFound),
-            Some(r) => Ok(ResolvedContract {
+            Some(r) => Ok(ResolvedContract { package: __PKG__,
                 code_ref: r.code_ref,
                 arguments: r.arguments,
                 signatories: r.signatories.into_iter().map(PartyId).collect(),

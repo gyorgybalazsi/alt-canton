@@ -25,7 +25,7 @@ async fn start() -> (impl Sized, ParticipantStore) {
 }
 
 fn contract() -> InputContract {
-    InputContract {
+    InputContract { package: __PKG__,
         contract_id: cid(), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},
@@ -35,7 +35,7 @@ fn contract() -> InputContract {
 /// The contract, created on domain `a` at sequence 0.
 async fn create_on_a(store: &ParticipantStore) {
     let c = contract();
-    let create = Action::Create(Create {
+    let create = Action::Create(Create { package: __PKG__,
         contract_id: c.contract_id, code_ref: c.code_ref,
         signatories: NonEmpty::one(p("alice")), observers: c.observers, arguments: c.arguments,
     });

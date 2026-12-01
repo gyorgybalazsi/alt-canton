@@ -15,7 +15,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 
 fn contract() -> InputContract {
-    InputContract {
+    InputContract { package: __PKG__,
         contract_id: ContractId("c1".into()),
         code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")],
