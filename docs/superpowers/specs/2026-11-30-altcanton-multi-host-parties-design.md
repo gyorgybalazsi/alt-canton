@@ -1,6 +1,6 @@
 # Multi-host parties and confirmation thresholds — design (piece 6)
 
-**Status:** draft, awaiting György. Nothing here is built. Section 4 lists twelve decisions, each
+**Status:** draft, awaiting György. Nothing here is built. Section 4 lists thirteen decisions, each
 with a recommended default; nothing is implemented until he answers them.
 
 **What this closes.** The piece 5 design (`2026-09-27-altcanton-piece-5-party-keys-design.md`,
@@ -33,6 +33,10 @@ it either (finding 2 below).
 - **The verdict audit's check 3** (`apply.rs`, `audit_verdict`) requires that the verdict carry
   this participant's own answer, unchanged, for every party it answered for.
 - **Check 0** (`checks.rs`, `check_submitters`) requires that the sender host every submitter.
+- **Check 6's gap rule** (#214, 3d §9 and §19 point 20) rejects a top below the root when one of
+  its action's required authorizers is "a party this participant hosts". §18's argument then says
+  that an honest participant hosting a required authorizer rejects an unauthorized action, and
+  that "unanimity makes its rejection fatal".
 - **Reassignment** (`altcanton-validation/src/reassignment.rs`) requires a stakeholder's host to be
   the same participant on the source and on the target domain.
 
@@ -152,7 +156,14 @@ whether Canton states a reason. **The rule is reimplement, never port.**
     keeps the higher permission when a participant is listed twice. Canton's own TODO there reads
     "this is not a good idea … Reject bad stuff!"
 
-14. **Reassignment counts hosts on both domains.** `ReassigningParticipantsComputation`
+14. **The gap rule counts every host, whatever its permission.** `checkAuthorizersAreNotHosted`
+    (`P/validation/AuthorizationValidator.scala:117-127`) calls `hostedOn`
+    (`B/topology/client/IdentityProvidingServiceClient.scala:341`), which filters on no
+    permission. So an observing host applies the gap rule too. **Reason stated** in the comment
+    there: a participant that hosts an authorizer "should also have received the parent view".
+    That holds for every host, because every host receives every view (finding 6).
+
+15. **Reassignment counts hosts on both domains.** `ReassigningParticipantsComputation`
     (`P/reassignment/ReassigningParticipantsComputation.scala:50-125`) has two rules:
     - **The reassigning participants** are, per stakeholder, the hosts it has on both domains.
       Every stakeholder needs at least one.
@@ -162,12 +173,12 @@ whether Canton states a reason. **The rule is reimplement, never port.**
     **No reason stated** in the code. It follows from finding 4, because fewer would make the
     reassignment's confirmation unreachable.
 
-15. **Collusion bounds are stated.** `DEC:171-187`: "any set of threshold-many colluding
+16. **Collusion bounds are stated.** `DEC:171-187`: "any set of threshold-many colluding
     Participant Nodes hosting the party" can spend a contract twice, or create contracts with the
     party as a signatory without its agreement. The docs advise that the confirmation threshold be
     at least the threshold the party's Daml governance encodes.
 
-16. **Onboarding a new host needs party replication.** The `onboarding` flag marks a host that is
+17. **Onboarding a new host needs party replication.** The `onboarding` flag marks a host that is
     still importing the party's active contracts. It cannot confirm until it clears the flag itself
     (`TM` requiredAuth, finding 9; `ParticipantAttributes.canConfirm`). Replication is a whole
     subsystem (`community/participant/.../admin/party/`).
@@ -237,7 +248,7 @@ the ones that change behaviour he would see. The others follow from those.
   may remove hosts. It may never add a host. This extends T5's `HostChanged`. **Reason:** a new
   host of a live party lacks the party's active contracts. It would reject or abstain on every
   view that reads them. Canton handles this with the onboarding flag and party replication
-  (finding 16), and that is a subsystem of its own. *Alternative:* adopt the onboarding flag now,
+  (finding 17), and that is a subsystem of its own. *Alternative:* adopt the onboarding flag now,
   with a manual ACS import as a later piece. A host that cannot confirm until an import that does
   not exist yet adds nothing today.
 
@@ -309,23 +320,30 @@ the ones that change behaviour he would see. The others follow from those.
 - **H11. Reassignment adopts Canton's counting.** *Implementation detail, given H1.* **Default:**
   a reassignment's participants are, per stakeholder, the hosts it has on both domains. Every
   stakeholder needs at least one, and every signatory needs `t` confirming ones on each domain
-  (finding 14). This replaces piece 2c's "the same host on both domains", which is the
+  (finding 15). This replaces piece 2c's "the same host on both domains", which is the
   `n = 1, t = 1` case of the same rule.
 
 - **H12. Built in three PRs, after this design merges.** *Implementation detail.* **Default:**
   - **6-1, the topology.** H1, H2, H6, H7 and H8's fold half. Then the wire (`topology.proto`),
-    the store's `TopologyTransaction` node, `rebuild_topology`, and `cargo xtask topology` with a
+    the store's `TopologyTransaction` node, `rebuild_topology`, and `just topology` with a
     `--hosts p1:confirm,p2:confirm,p3:observe --threshold 2` form. `hosts()` becomes
     `hosts_of() -> BTreeMap<String, Permission>` plus `threshold_of()`, and every caller in
     section 5 moves to them.
   - **6-2, the confirmation.** The submitter and mediator addressing reach every host. Then H4's
-    aggregation, H8's check 4, H5's check 0, H9's write rule and H10's verdict and audit.
+    aggregation, H8's check 4, H5's check 0, H13's gap rule, H9's write rule and H10's verdict
+    and audit.
   - **6-3, reassignment and the demo.** H11. Then a demo step with one party on three
     participants at 2-of-3, where one host is configured to reject and the transaction still
     commits on all three.
 
   The Solana groups run for 6-1 and 6-3, which touch the chain domain's topology and its
   reassignments.
+
+- **H13. Check 6's gap rule reads "hosted here" as any permission.** *Implementation detail,
+  given #214 and H2.* **Default:** a participant applies the gap rule to every party it hosts,
+  observers included, as Canton does (finding 14). The internal well-authorization half of check 6
+  does not read hosting, and it does not change. Under H9 a gap-rule rejection does not stop an
+  outvoted host's write, because check 6 sits on the non-blocking side.
 
 ---
 
@@ -334,14 +352,14 @@ the ones that change behaviour he would see. The others follow from those.
 | Crate | Change |
 |---|---|
 | `altcanton-model` | `Mapping::Hosting` gains `threshold` and `hosts`. Add `Permission`. `hosts` becomes `hosts_of`/`threshold_of`. `parties_of` counts every permission. The fold gets H6's add rule, H8's feasibility rule, H5's `Submission`-at-`t > 1` rule and the duplicate-host rule. `consent` gets H7's diff. |
-| `altcanton-validation` | `topology.rs` checks a list of `any` sets. `check_submitters` gets H5. `reassignment.rs` gets H11. The topology signature hash covers the new fields, under a new domain separator, which `no_domain_separator_is_a_prefix_of_another` must pass. |
+| `altcanton-validation` | `topology.rs` checks a list of `any` sets. `check_submitters` gets H5. Check 6's gap rule asks whether this participant is any host of the authorizer (H13). `reassignment.rs` gets H11. The topology signature hash covers the new fields, under a new domain separator, which `no_domain_separator_is_a_prefix_of_another` must pass. |
 | `altcanton-proto` | `Hosting { party, threshold, repeated HostEntry hosts }`. `CountedResponse.participant`. A `repeated` field needs a non-empty fixture with **two hosts of different permissions**, because one host or one permission would hide a dropped field. |
 | `altcanton-sync` | The mediator's `check_tree` check 4 (H8) and `recipient_views`, which addresses every host. `Aggregator` keeps a voting state per (view, party), as H4 describes, and `answered` becomes per (view, party, host). |
 | `altcanton-participant` | `envelope_for`'s callers address every host. `confirm` answers for the parties this node hosts with a confirming permission. `audit_verdict` follows H10, the apply path follows H9, and `submission.rs` follows H5. |
 | `altcanton-view` | The `TopologyTransaction` record's shape, and `rebuild_topology`. |
 
 **What does not change:** the view tree, the view hash, the informee tree and
-`InformeeView.threshold`, check 6's grounding, the locks, piece 4's order-time conflicts, and
+`InformeeView.threshold`, check 6's internal well-authorization half, the locks, piece 4's order-time conflicts, and
 every guest.
 
 ---
@@ -350,10 +368,16 @@ every guest.
 
 3d §18.1's global soundness assumed one host per party, and an honest host for every confirming
 party. Under this piece the assumption becomes **per party: fewer than `t` of its confirming hosts
-are dishonest**. That is Canton's bound (finding 15).
+are dishonest**. That is Canton's bound (finding 16).
 
 - **Safety.** If a party approves a view, at least one honest host approved it. The argument for
   that host is unchanged, so §18.1 holds view by view.
+- **#214's "unanimity makes its rejection fatal"** becomes a statement about the honest hosts
+  together. Under the assumption, a party has at least `n - t + 1` honest confirming hosts. If
+  every one of them rejects, as check 6 makes an honest host do, then `t` approvals are
+  unreachable, and H4 settles the party as rejected. So the gap-rule argument in 3d §18 survives,
+  with "an honest participant" read as "the party's honest hosts". It does **not** survive with
+  a single honest host among `t` or more dishonest ones. That is Canton's bound again.
 - **Liveness.** A party needs `t` honest hosts that respond before the deadline. `t` dishonest
   hosts can reject anything that names the party. That is no change from today, where one host
   can.
