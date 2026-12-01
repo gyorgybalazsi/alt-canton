@@ -36,9 +36,9 @@ There is no global ledger database. Each participant stores only what its own pa
 
 | Database | Written by | Sign in as |
 |---|---|---|
-| `ledger` | the Layer 1 and Layer 2 demos | `ledger` / `password` |
+| `ledger` | the ledger and contracts demos (Layers 1 and 2) | `ledger` / `password` |
 | `alice` | alice's participant | `alice` / `password` |
-| `bob` | bob's participant (Layer 3 demo) | `bob` / `password` |
+| `bob` | bob's participant (network demo) | `bob` / `password` |
 
 Open a SurrealQL shell on one with:
 
@@ -62,22 +62,9 @@ The second query lists divulged events: actions this participant witnessed on co
 
 [SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its **Canton view** reads the records and edges alt-canton writes. It draws one column per transaction with the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and parties in a column of their own. It can filter by party, template, offset range and text, and follow new transactions as they arrive.
 
-Point it at a participant's database while a demo runs. In the explorer's `config.toml`:
+The demos open it for you. `just demo-network-up` opens two windows before the scenario starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side they show two projections of one ledger: bob's graph has no `Private` contract, and his `Reveal` exercise points at nothing. `just demo-multidomain-up` opens alice's.
 
-```toml
-[database]
-server = "ws://127.0.0.1:8000"
-user_level = "database"
-username = "alice"
-password = "password"
-namespace = "altcanton"
-database = "alice"
-
-[graph]
-visualization = "canton"
-```
-
-Run a second copy on `bob` beside it to see two projections of one ledger: bob's graph has no `Private` contract, and his `Reveal` exercise points at nothing.
+`just explorer <database>` opens one by hand (`alice`, `bob`, or `ledger` for the ledger and contracts demos), and `just explorer-stop` closes them all. `DEMO_EXPLORER=0` keeps the demos from opening any. The first run installs the explorer's pinned release with `cargo install` into `.demo/`, which takes a few minutes. Each window's settings are written to `.demo/explorer/<database>/config.toml`, signing in as that database's own user, and `EXPLORER_PATH=<clone>` installs from a local clone instead.
 
 [Surrealist](https://surrealdb.com/surrealist), SurrealDB's own browser, connects the same way and gives tables and a query editor.
 

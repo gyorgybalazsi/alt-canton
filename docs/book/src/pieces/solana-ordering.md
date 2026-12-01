@@ -55,7 +55,7 @@ Measured on the development machine, validator at `--ticks-per-slot 8`: a slot t
 
 ## Configuration
 
-A participant and a synchronizer take `--ordering solana`, `--rpc-url`, `--relay`, `--relay-key` (which also fixes the counter's address) and `--keypair` (on a participant, its member key there). The synchronizer also takes `--relay-keypair` and `--batch-dir`, and under Solana its `--keypair` is the domain's topology key. `cargo xtask demo-layer3-up solana` and `cargo xtask demo-multidomain-up solana` run it.
+A participant and a synchronizer take `--ordering solana`, `--rpc-url`, `--relay`, `--relay-key` (which also fixes the counter's address) and `--keypair` (on a participant, its member key there). The synchronizer also takes `--relay-keypair` and `--batch-dir`, and under Solana its `--keypair` is the domain's topology key. `just demo-network-up solana` and `just demo-multidomain-up solana` run it.
 
 ## Compared with Canton
 

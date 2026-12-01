@@ -59,7 +59,7 @@ Exercise Reveal on #private     informees: alice (signatory, actor), bob (choice
  +-- Create Revealed {owner: alice}   informees: alice;  witnesses: alice, bob (divulgence)
 ```
 
-The Layer 3 demo plays this out: bob holds `Revealed` without being its stakeholder, and never learns of `Private`.
+The network demo plays this out: bob holds `Revealed` without being its stakeholder, and never learns of `Private`.
 
 ## The integrity conditions
 

@@ -37,4 +37,4 @@ Each feature page says what problem the feature solves, how it works, how it com
 
 ## About this book
 
-The book is the Markdown under [`docs/book/src/`](https://github.com/gyorgybalazsi/alt-canton/tree/main/docs/book/src), built with [mdBook](https://rust-lang.github.io/mdBook/) and published to GitHub Pages. Its links are plain relative Markdown links, so the same folder also opens as an [Obsidian](https://obsidian.md/) vault, with backlinks and a graph view. Preview the site with `cargo xtask docs serve`. A page changes in the same pull request as the behaviour it describes.
+The book is the Markdown under [`docs/book/src/`](https://github.com/gyorgybalazsi/alt-canton/tree/main/docs/book/src), built with [mdBook](https://rust-lang.github.io/mdBook/) and published to GitHub Pages. Its links are plain relative Markdown links, so the same folder also opens as an [Obsidian](https://obsidian.md/) vault, with backlinks and a graph view. Preview the site with `just docs serve`. A page changes in the same pull request as the behaviour it describes.

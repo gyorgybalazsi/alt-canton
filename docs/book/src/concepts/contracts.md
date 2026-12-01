@@ -112,7 +112,7 @@ Every action on the ledger must be what the contract code produces. A validator 
 
 ## Building and testing
 
-A body depends only on the `Ledger` trait, so a contract can be unit-tested natively against a mock ledger, with no WASM and no database. To run in the ledger it compiles to a `wasm32-wasip3` component with a plain `cargo build`; `cargo xtask build-contracts` builds the examples.
+A body depends only on the `Ledger` trait, so a contract can be unit-tested natively against a mock ledger, with no WASM and no database. To run in the ledger it compiles to a `wasm32-wasip3` component with a plain `cargo build`; `just build-contracts` builds the examples.
 
 ## Further reading
 

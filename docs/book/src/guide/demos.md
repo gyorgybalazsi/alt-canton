@@ -1,14 +1,14 @@
 # Running the demos
 
-Two demos run the system end to end, each on either ordering: the in-process gRPC sequencer or a local Solana validator. The **Layer 3 demo** runs two participants that build different views of one ledger. It shows privacy, divulgence, a double spend refused at order time, and an external party signing for itself. The **multi-domain demo** runs one participant on two domains. It shows routing, per-domain sequencing, and a contract moved from one domain to the other.
+Two demos run the system end to end, each on either ordering: the in-process gRPC sequencer or a local Solana validator. The **network demo** (Layer 3) runs two participants that build different views of one ledger. It shows privacy, divulgence, a double spend refused at order time, and an external party signing for itself. The **multi-domain demo** runs one participant on two domains. It shows routing, per-domain sequencing, and a contract moved from one domain to the other.
 
-Each command does everything: it starts a fresh SurrealDB, builds the contracts, starts the validator if asked, and runs the scenario. The Solana variants need `solana-test-validator` 4.2.2 on `PATH`. The ordering program is preloaded from a committed build, so they deploy nothing and need no Anchor, and every key is generated at start-up.
+Each command does everything: it starts a fresh SurrealDB, starts the validator if asked, opens [SurrealDB Explorer](observing.md#seeing-the-graph) on each participant's database, builds the contracts, and runs the scenario. The Solana variants need `solana-test-validator` 4.2.2 on `PATH`. The ordering program is preloaded from a committed build, so they deploy nothing and need no Anchor, and every key is generated at start-up.
 
-## The Layer 3 demo
+## The network demo
 
 ```sh
-cargo xtask demo-layer3-up            # gRPC ordering
-cargo xtask demo-layer3-up solana     # Solana ordering
+just demo-network-up            # gRPC ordering
+just demo-network-up solana     # Solana ordering
 ```
 
 Two participants, `alice-node` and `bob-node`, each own a database (`alice` and `bob`) on one SurrealDB server. Their submission services, apply loops, the synchronizer and the mediator share one process, but they talk over real gRPC on localhost and run the real contract interpreter, so only the process boundary is simulated.
@@ -31,8 +31,8 @@ Each line prints the sequence the request was ordered at and the sequence of its
 ## The multi-domain demo
 
 ```sh
-cargo xtask demo-multidomain-up            # two gRPC synchronizers
-cargo xtask demo-multidomain-up solana     # two counters on one validator
+just demo-multidomain-up            # two gRPC synchronizers
+just demo-multidomain-up solana     # two counters on one validator
 ```
 
 One participant, `alice-node`, joins `domain-a` and `domain-b`, each with its own mediator. Each domain numbers its sequences from 0, and the participant reads both through one apply worker.
@@ -55,13 +55,13 @@ The demos keep running after the scenario until you stop them, so you can open t
 ## Stopping
 
 ```sh
-pkill -f demo_layer3 && cargo xtask surreal-stop        # or demo_multidomain
-cargo xtask validator-stop                              # after a solana run
+just demo-stop
 ```
 
-SurrealDB keeps its data in memory, so `surreal-stop` drops both databases and the next run starts clean. `validator-stop` stops the validator and deletes its ledger. On Solana each run also uses a fresh relay key, and so a fresh counter at sequence 0.
+It stops the demo, the explorer windows, SurrealDB and, after a Solana run, the validator. Ctrl-C alone stops only the demo, because SurrealDB runs in a detached container and the validator ignores the terminal's interrupt. SurrealDB keeps its data in memory, so stopping it drops every database and the next run starts clean, and the validator's ledger is deleted with it. On Solana each run also uses a fresh relay key, and so a fresh counter at sequence 0.
 
 ## Further reading
 
-- [`demo_layer3.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_layer3.rs) and [`demo_multidomain.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_multidomain.rs)
+- [`demo_network.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_network.rs) and [`demo_multidomain.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_multidomain.rs)
+- [`scripts/tasks.nu`](https://github.com/gyorgybalazsi/alt-canton/blob/main/scripts/tasks.nu): what each `just` recipe runs
 - [`docs/demo-surrealql.md`](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/demo-surrealql.md): every guide query, with what to look for

@@ -90,7 +90,7 @@ A **reassignment** moves a contract between domains. The unassignment sets `reas
 
 ## Example queries
 
-Run these in a participant's database from `cargo xtask demo-layer3-up` (see [Watching a running network](../guide/observing.md) for how to connect). Most also run against the Layer 1 database.
+Run these in a participant's database from `just demo-network-up` (see [Watching a running network](../guide/observing.md) for how to connect). Most also run against the ledger demo's database.
 
 ```sql
 -- Active contracts, with their payload

@@ -52,7 +52,7 @@ depends on `altcanton-validation`, because the confirmation codec maps that crat
 - **Guest crates**: eight workspace members, seven under `example-contracts/` (counter, iou,
   disclosure, token, market and two shared libraries) and one under `adversarial-guests/probes`.
   Six of them build WASM components that the tests load as fixtures.
-- **`xtask/`**: the `cargo xtask` task runner for linting, building fixtures and running demos.
+- **`justfile`** and **`scripts/tasks.nu`**: the dev tasks, as `just` recipes whose longer bodies are Nushell, for linting, building fixtures and running demos.
 - **`solana-programs/ordering/`**: the Anchor ordering program and its test probe, a separate
   Cargo workspace on purpose.
 

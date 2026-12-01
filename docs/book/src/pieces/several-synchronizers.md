@@ -34,7 +34,7 @@ altcanton-participant --id p1 --store-uri ws://127.0.0.1:8000 --store-pass passw
   --domain domain-b --synchronizer http://127.0.0.1:50052 --mediator med-b --topology-key <key-b>
 ```
 
-The parser refuses a domain given twice, two domains with one mediator name, two chain domains with one relay key, and several domains without a store. A client sets the optional `domain` on `SubmitCommandsRequest` and reads it back from the response. `cargo xtask demo-multidomain-up` runs it.
+The parser refuses a domain given twice, two domains with one mediator name, two chain domains with one relay key, and several domains without a store. A client sets the optional `domain` on `SubmitCommandsRequest` and reads it back from the response. `just demo-multidomain-up` runs it.
 
 ## Compared with Canton
 

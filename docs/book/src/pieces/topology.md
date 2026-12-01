@@ -42,8 +42,8 @@ altcanton-sync --listen 127.0.0.1:50051 --domain domain-a --mediator med-a --top
 altcanton-participant ... --domain domain-a --synchronizer http://127.0.0.1:50051 \
   --mediator med-a --topology-key <base58 public key>
 
-cargo xtask topology <synchronizer-url> add member p1 <p1-base58-key> --sign p1.json
-cargo xtask topology <synchronizer-url> add hosting alice p1 --sign p1.json
+just topology <synchronizer-url> add member p1 <p1-base58-key> --sign p1.json
+just topology <synchronizer-url> add hosting alice p1 --sign p1.json
 ```
 
 Each `--sign` is a keypair file for one consenting key. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. Both demos start every domain empty and print each topology transaction as they assemble the network.

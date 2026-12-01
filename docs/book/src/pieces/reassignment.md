@@ -44,10 +44,10 @@ Between the halves the contract is **in transit**: active nowhere, and refused b
 An [external party](party-keys.md) uses `PrepareReassign` and `ExecuteReassign`, signing the unassignment with its own key:
 
 ```sh
-cargo xtask party reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
+just party reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
 ```
 
-Steps 6 and 7 of `cargo xtask demo-multidomain-up` move a contract and use it on its new domain.
+Steps 6 and 7 of `just demo-multidomain-up` move a contract and use it on its new domain.
 
 ## Compared with Canton
 

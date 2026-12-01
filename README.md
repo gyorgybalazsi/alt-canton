@@ -4,7 +4,7 @@ An alternative implementation of the [Canton](https://www.canton.network) ledger
 
 > **Status: a work-in-progress proof of concept.** It is not audited and not meant for production. Its cryptography, networking and storage are written to study the ledger model, not to hold value. It is not affiliated with or endorsed by Digital Asset, the company behind Canton and Daml.
 
-**Documentation.** [The alt-canton book](docs/book/src/SUMMARY.md) explains the ledger model, the architecture, each feature and the demos in more depth than this page. Preview it with `cargo xtask docs serve` (needs `cargo install mdbook --version ^0.4`).
+**Documentation.** [The alt-canton book](docs/book/src/SUMMARY.md) explains the ledger model, the architecture, each feature and the demos in more depth than this page. Preview it with `just docs serve` (needs `cargo install mdbook --version ^0.4`).
 
 ## Why this architecture
 

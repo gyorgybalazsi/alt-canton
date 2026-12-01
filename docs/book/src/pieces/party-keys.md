@@ -49,15 +49,15 @@ An external party's key never reaches a participant. It submits in two steps:
  Execute(signature) ---------> attach it, sign as participant, order ---> check 0 everywhere
 ```
 
-The wallet recomputes the root hash from the views it was shown and refuses to sign if it differs. Reassigning an external party's contract works the same way. `altcanton-wallet` is the wallet, and `cargo xtask party` wraps it:
+The wallet recomputes the root hash from the views it was shown and refuses to sign if it differs. Reassigning an external party's contract works the same way. `altcanton-wallet` is the wallet, and `just party` wraps it:
 
 ```sh
-cargo xtask party keygen carol.json
-cargo xtask party register <sync-url> carol carol.json alice-node alice-node.json
-cargo xtask party submit <participant-url> carol.json carol --create <module>:<template> amount=3
+just party keygen carol.json
+just party register <sync-url> carol carol.json alice-node alice-node.json
+just party submit <participant-url> carol.json carol --create <module>:<template> amount=3
 ```
 
-The Layer 3 demo's carol is an external party.
+The network demo's carol is an external party.
 
 ## Compared with Canton
 
