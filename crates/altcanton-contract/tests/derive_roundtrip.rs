@@ -9,7 +9,7 @@
 //! `Payload` on real structs in this crate's own integration-test binary and asserts the round
 //! trip, so a break like that one shows up here.
 
-use altcanton_contract::{ContractId, Leaf, PartyId, Payload, Timestamp, ToPayload};
+use altcanton_contract::{ContractId, Leaf, PartyId, Payload, Scalar, Timestamp, ToPayload};
 
 #[derive(Payload, Debug, PartialEq)]
 struct Everything {
@@ -103,4 +103,22 @@ struct RequiresAmount {
 fn a_missing_leaf_for_a_required_field_names_the_field_in_the_error() {
     let err = RequiresAmount::from_leaves(&wrap(Vec::new())).unwrap_err();
     assert!(err.contains("amount"), "the error should name the missing field: {err}");
+}
+
+/// A leaf the type has no field for is refused, as Daml refuses a value that does not
+/// type-check against its template. Before this the derive looked up the fields it knew
+/// and ignored the rest, so a contract could carry data no template had seen.
+#[test]
+fn a_leaf_naming_no_field_is_rejected_and_named() {
+    let mut leaves = RequiresAmount { amount: 1 }.leaves();
+    leaves.push(Leaf { path: "junk".to_string(), val: Scalar::Text("anything".to_string()) });
+    let err = RequiresAmount::from_leaves(&wrap(leaves)).unwrap_err();
+    assert!(err.contains("junk"), "the error should name the unknown leaf: {err}");
+}
+
+/// The same rule on a unit struct, whose constructor reads no leaf at all.
+#[test]
+fn a_unit_struct_refuses_any_leaf() {
+    let leaves = vec![Leaf { path: "x".to_string(), val: Scalar::Num(1) }];
+    assert!(Nothing::from_leaves(&wrap(leaves)).is_err());
 }

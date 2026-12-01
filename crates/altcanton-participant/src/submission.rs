@@ -81,7 +81,7 @@ use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
 use tracing::Instrument;
 
-/// Four faults, four statuses. Collapsing them tells a client its request was wrong
+/// Five faults, five statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
 pub fn status_of(e: ExErr) -> Status {
     match e {
@@ -91,6 +91,7 @@ pub fn status_of(e: ExErr) -> Status {
             Status::failed_precondition(format!("this participant has no component for package {m}"))
         }
         ExErr::Trap(e) => Status::internal(format!("{e:#}")),
+        ExErr::Store(m) => Status::unavailable(format!("the contract store failed: {m}")),
     }
 }
 

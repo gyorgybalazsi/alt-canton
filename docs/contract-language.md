@@ -789,8 +789,21 @@ participant holding one subtree re-derive every id inside it.
   listed, checked by type identity rather than by name. A table written by hand gets none of that, which
   is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
-- Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
-  randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).
+- Determinism requires bodies to be pure functions of their inputs and ledger reads. WASI grants
+  no environment, filesystem, network or stdio. It does grant a clock and randomness, because
+  `std` needs them, but both are fixed: every clock reads the Unix epoch, and `wasi:random`
+  returns the same bytes on every participant, so a `HashMap` iterates in one order everywhere.
+  A contract has no time. Reading the clock is not an error, it just never moves.
+- **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
+  no field for, so a create or a choice argument with an extra field is rejected, naming it.
+- **Limits are per transaction as well as per call.** Each export call gets at most
+  `FUEL_PER_CALL` fuel, and the whole transaction at most `FUEL_PER_TRANSACTION`
+  (`altcanton-execution::limits`), at most `MAX_NODES` actions, at most
+  `MAX_MEMORY_PER_TRANSACTION` of linear memory across its live stores, and a
+  `TRANSACTION_DEADLINE` of wall time as a backstop. Past the fuel, action or memory limit the
+  transaction traps. Past the deadline it is a local fault, never a verdict.
+- **The guest `log` import is a `tracing` event** on the `altcanton_guest` target, escaped, cut to
+  `MAX_LOG_CHARS`, and dropped past `MAX_LOG_LINES` calls per transaction.
 
 ## Keeping this current
 

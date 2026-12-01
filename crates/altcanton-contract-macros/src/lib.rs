@@ -197,6 +197,7 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     let mut asserts = Vec::new();
     let mut writes = Vec::new();
     let mut reads = Vec::new();
+    let mut paths = Vec::new();
     for f in fields {
         let id = f.ident.as_ref().expect("named");
         let ty = &f.ty;
@@ -218,6 +219,7 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
                  identically to a different one, and the wire has no way to tell them apart",
             ));
         }
+        paths.push(path.clone());
         asserts.push(quote! {
             const _: fn() = || {
                 fn assert_field<T: ::altcanton_contract::PayloadField>() {}
@@ -251,6 +253,17 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
             fn from_leaves(p: &::altcanton_contract::Payload)
                 -> ::std::result::Result<Self, ::std::string::String>
             {
+                // Every leaf must name a field of this type. Daml type-checks a
+                // value against its template; without this a contract could carry
+                // data no template ever saw, and that data would reach the
+                // contract id and the store (safety report, finding 4).
+                const FIELDS: &[&str] = &[#(#paths),*];
+                if let ::std::option::Option::Some(l) =
+                    p.leaves.iter().find(|l| !FIELDS.contains(&l.path.as_str()))
+                {
+                    return ::std::result::Result::Err(::std::format!(
+                        "unknown field `{}`: the type has no field of that name", l.path));
+                }
                 Ok(#ctor)
             }
         }

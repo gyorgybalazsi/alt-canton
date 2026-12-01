@@ -38,6 +38,8 @@ fn error_of(e: ExErr) -> ConformanceError {
         ExErr::NotFound(m) => ConformanceError::Interp(m),
         ExErr::Reject(m) => ConformanceError::NonconformantReject(m),
         ExErr::Trap(e) => ConformanceError::Interp(format!("{e:#}")),
+        // Not a verdict: the caller stops the node on it (§19 point 18).
+        ExErr::Store(m) => ConformanceError::Store(altcanton_validation::StoreError::Backend(m)),
     }
 }
 
