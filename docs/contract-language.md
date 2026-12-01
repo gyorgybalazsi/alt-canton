@@ -800,9 +800,10 @@ participant holding one subtree re-derive every id inside it.
   `FUEL_PER_CALL` fuel, and the whole transaction at most `FUEL_PER_TRANSACTION`
   (`altcanton-execution::limits`), at most `MAX_NODES` actions, at most
   `MAX_MEMORY_PER_TRANSACTION` of linear memory across its live stores, and a
-  `TRANSACTION_DEADLINE` of wall time as a backstop. Past any of them the transaction traps.
-- **The guest `log` import is a `tracing` event** on the `altcanton_guest` target, escaped and cut to
-  `MAX_LOG_CHARS`.
+  `TRANSACTION_DEADLINE` of wall time as a backstop. Past the fuel, action or memory limit the
+  transaction traps. Past the deadline it is a local fault, never a verdict.
+- **The guest `log` import is a `tracing` event** on the `altcanton_guest` target, escaped, cut to
+  `MAX_LOG_CHARS`, and dropped past `MAX_LOG_LINES` calls per transaction.
 
 ## Keeping this current
 

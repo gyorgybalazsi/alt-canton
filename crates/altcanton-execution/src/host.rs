@@ -157,13 +157,17 @@ impl ledger::Host for HostState {
         }
     }
     /// A `tracing` event, so it joins the JSON stream and the caller's `node` span.
-    /// Escaped, so a newline cannot forge a second line, and cut to
-    /// [`MAX_LOG_CHARS`], so a guest cannot flood the log.
+    /// Escaped, so a newline cannot forge a second line, cut to [`MAX_LOG_CHARS`], and
+    /// at most `limits::MAX_LOG_LINES` per transaction, so a guest cannot flood the log.
     async fn log(&mut self, msg: String) -> wasmtime::Result<()> {
+        // A count per transaction as well: a call costs the guest almost no fuel.
+        if !self.ctx.budget.may_log() { return Ok(()); }
         let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
             .escape_debug().to_string();
         if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
-        tracing::info!(target: "altcanton_guest", message = %text, "guest log");
+        // `text`, not `message`: the trailing literal is the event's message, and the
+        // guest's words must not take the key a node's own events use.
+        tracing::info!(target: "altcanton_guest", text = %text, "guest log");
         Ok(())
     }
 }
@@ -262,17 +266,24 @@ impl ComponentRegistry {
     }
 }
 
-/// A store for one export call. Errs when the transaction is already past its
-/// deadline, before any guest code runs.
+/// Why no store could start.
+pub enum StoreStart {
+    /// Past `TRANSACTION_DEADLINE`. Wall time, so no verdict.
+    Deadline,
+    /// The fuel budget is all reserved. Deterministic, so a contract fault.
+    Fuel(String),
+}
+
+/// A store for one export call. Errs when the transaction is past its deadline or
+/// its fuel budget, before any guest code runs.
 ///
 /// Fresh WASI context and table per call, so no state carries from one call to the
 /// next (§6), and the WASI context is `deterministic_wasi`'s.
 pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
-    -> Result<Store<HostState>, String>
+    -> Result<Store<HostState>, StoreStart>
 {
-    let ticks = ctx.budget.ticks_left().ok_or_else(|| format!(
-        "the transaction ran past its {:?} deadline", crate::limits::TRANSACTION_DEADLINE))?;
-    let fuel = ctx.budget.fuel_for_call();
+    let ticks = ctx.budget.ticks_left().ok_or(StoreStart::Deadline)?;
+    let fuel = ctx.budget.reserve_fuel().map_err(StoreStart::Fuel)?;
     let limits = StoreLimitsBuilder::new()
         .memory_size(MAX_MEMORY_BYTES)
         .instances(MAX_INSTANCES)
@@ -293,12 +304,12 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
     Ok(store)
 }
 
-/// Charges what `store` spent to its transaction's budget. Called after every
+/// Hands the fuel `store` did not spend back to its transaction. Called after every
 /// export call, whatever the call returned: a nested exercise that rejects still
 /// spent its fuel, and its caller may carry on.
-pub fn charge(store: &Store<HostState>) -> Result<(), String> {
+pub fn refund(store: &Store<HostState>) {
     let left = store.get_fuel().expect("fuel enabled on engine");
-    store.data().ctx.budget.charge_fuel(store.data().fuel_given.saturating_sub(left))
+    store.data().ctx.budget.refund_fuel(left.min(store.data().fuel_given));
 }
 
 #[cfg(test)]

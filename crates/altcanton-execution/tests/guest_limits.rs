@@ -77,7 +77,8 @@ async fn a_transaction_past_its_fuel_budget_traps() {
     let r = ex("Burn", fm!{"n" => 30i64, "k" => 5_000_000i64}).await;
     let Err(ExErr::Trap(e)) = r else { panic!("expected a trap, got {r:?}") };
     let msg = format!("{e:#}");
-    assert!(msg.contains(&format!("budget of {FUEL_PER_TRANSACTION}")), "{msg}");
+    assert!(msg.contains(&format!("fuel budget of {FUEL_PER_TRANSACTION}"))
+        || msg.contains("all fuel consumed"), "{msg}");
 }
 
 /// The control: three of the same creates fit.
@@ -123,4 +124,62 @@ async fn a_store_failure_is_reported_as_one_and_not_as_a_trap() {
         .with_reader(Arc::new(FailingStore));
     let r = i.run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "c0", "Tick", fm!{}).await;
     assert!(matches!(&r, Err(ExErr::Store(m)) if m == "the store is down"), "got {r:?}");
+}
+
+/// Finding 5, the nested case. `Dive` burns most of a call's fuel in its own body and
+/// then exercises itself one level deeper. Fuel is reserved when a store starts, so the
+/// levels on the stack hold the budget between them, and the dive runs out of fuel
+/// about ten levels down. Charged only when a store finished, every level got a fresh
+/// call's worth and the dive burned about MAX_DEPTH calls' fuel before the first charge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_dive_cannot_spend_more_than_the_budget() {
+    let r = ex("Dive", fm!{"depth" => 50i64, "k" => 4_000_000i64}).await;
+    let Err(ExErr::Trap(e)) = r else { panic!("expected a trap, got {r:?}") };
+    let msg = format!("{e:#}");
+    assert!(msg.contains(&format!("fuel budget of {FUEL_PER_TRANSACTION}"))
+        || msg.contains("all fuel consumed"), "{msg}");
+}
+
+/// The control: a shallow dive fits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shallow_dive_runs() {
+    assert!(ex("Dive", fm!{"depth" => 3i64, "k" => 4_000_000i64}).await.is_ok());
+}
+
+/// A participant re-runs one core per top view. Every `run_core` on one interpreter
+/// shares its budget, so an envelope of many tops cannot multiply the budget. Each run
+/// here fits alone, and the second does not fit after the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cores_of_one_envelope_share_one_budget() {
+    use altcanton_validation::view::InputContract;
+    let inputs = [InputContract {
+        contract_id: ContractId("c0".into()), code_ref: CodeRef::new("probes", "Ticker"),
+        signatories: vec![PartyId("alice".into())], observers: vec![],
+        arguments: fm!{"owner" => "alice", "seq" => 0i64},
+    }];
+    let cmd = Command::Exercise { target: "c0".into(), code_ref: None, choice: "Burn".into(),
+        arg: fm!{"n" => 10i64, "k" => 5_000_000i64} };
+    let fresh = || Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
+    let alone = fresh().run_core(Seed::ZERO, &cmd, &inputs).await;
+    assert!(alone.is_ok(), "one core fits alone: {alone:?}");
+    let shared = fresh();
+    assert!(shared.run_core(Seed::ZERO, &cmd, &inputs).await.is_ok());
+    let second = shared.run_core(Seed::ZERO, &cmd, &inputs).await;
+    assert!(matches!(second, Err(ExErr::Trap(_))), "got {second:?}");
+}
+
+/// Running past the deadline is wall time, which differs between participants, so it
+/// is `ExErr::Store` and never a rejection. A budget started an hour ago is past it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_past_its_deadline_is_no_verdict() {
+    use altcanton_execution::builder::PartialTx;
+    use altcanton_execution::host::ComponentRegistry;
+    use altcanton_execution::interp::{precond, InterpCtx};
+    use altcanton_execution::limits::Budget;
+    let reg = ComponentRegistry::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
+    let ctx = InterpCtx::with_budget(Arc::new(reg), Arc::new(InMemoryContracts::new()),
+        Arc::new(std::sync::Mutex::new(PartialTx::new(vec![PartyId("alice".into())], Seed::ZERO))),
+        Arc::new(Budget::starting_at(std::time::Instant::now() - std::time::Duration::from_secs(3600))));
+    let r = precond(&ctx, &CodeRef::new("probes", "Ticker"), &fm!{"owner" => "alice", "seq" => 0i64}).await;
+    assert!(matches!(&r, Err(ExErr::Store(m)) if m.contains("deadline")), "got {r:?}");
 }

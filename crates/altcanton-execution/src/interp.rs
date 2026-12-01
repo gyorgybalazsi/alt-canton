@@ -1,5 +1,5 @@
 use crate::builder::PartialTx;
-use crate::host::{charge, fresh_store, ComponentRegistry, Contract, HostState, Mode};
+use crate::host::{fresh_store, refund, ComponentRegistry, Contract, HostState, Mode, StoreStart};
 use crate::limits::Budget;
 use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
@@ -25,15 +25,30 @@ pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingM
 // `From<wasmtime::Error> for anyhow::Error`.
 fn trap(e: wasmtime::Error) -> ExErr { ExErr::Trap(e.into()) }
 
-/// A store for one call, or a trap when the transaction is past its deadline.
-fn store_for(ctx: &InterpCtx, mode: Mode, actors: Vec<PartyId>) -> Result<wasmtime::Store<HostState>, ExErr> {
-    fresh_store(ctx, mode, actors).map_err(|m| ExErr::Trap(anyhow!(m)))
+fn deadline_passed(ctx: &InterpCtx) -> ExErr {
+    let m = format!("the transaction ran past its {:?} deadline",
+        crate::limits::TRANSACTION_DEADLINE);
+    *ctx.store_failure.lock().expect("store failure lock poisoned") = Some(m.clone());
+    ExErr::Store(m)
 }
 
-/// Charges a finished call's fuel to the transaction, then hands back its result.
+/// A store for one call. Past the fuel budget that is a trap, a deterministic fault.
+/// Past the deadline it is `ExErr::Store`, because wall time is no verdict.
+fn store_for(ctx: &InterpCtx, mode: Mode, actors: Vec<PartyId>) -> Result<wasmtime::Store<HostState>, ExErr> {
+    fresh_store(ctx, mode, actors).map_err(|e| match e {
+        StoreStart::Deadline => deadline_passed(ctx),
+        StoreStart::Fuel(m) => ExErr::Trap(anyhow!(m)),
+    })
+}
+
+/// Refunds a finished call's unspent fuel, then hands back its result. An epoch
+/// interrupt is the deadline firing inside guest code, so it is reported the same way.
 fn metered<T>(store: &wasmtime::Store<HostState>, r: wasmtime::Result<T>) -> Result<T, ExErr> {
-    charge(store).map_err(|m| ExErr::Trap(anyhow!(m)))?;
-    r.map_err(trap)
+    refund(store);
+    r.map_err(|e| match e.downcast_ref::<wasmtime::Trap>() {
+        Some(wasmtime::Trap::Interrupt) => deadline_passed(&store.data().ctx),
+        _ => trap(e),
+    })
 }
 
 fn component<'a>(ctx: &'a InterpCtx, module: &str) -> Result<&'a wasmtime::component::Component, ExErr> {
@@ -62,8 +77,15 @@ impl InterpCtx {
     pub fn new(registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader>,
         builder: Arc<Mutex<PartialTx>>) -> Self
     {
+        Self::with_budget(registry, reader, builder, Arc::new(Budget::new()))
+    }
+
+    /// A context drawing on a budget shared with other contexts.
+    pub fn with_budget(registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader>,
+        builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
+    {
         Self { registry, reader, builder, depth: Arc::new(AtomicU32::new(0)),
-            budget: Arc::new(Budget::new()), store_failure: Arc::default() }
+            budget, store_failure: Arc::default() }
     }
 
     /// `r`, or `ExErr::Store` when the store failed anywhere under it.
@@ -311,11 +333,18 @@ pub enum Command {
     Fetch { target: String, actors: Vec<PartyId> },
 }
 
-pub struct Interpreter { registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader> }
+/// One per envelope on a validating participant: every `run_core` on it shares
+/// `core_budget`, so the tops of one envelope share one budget (`limits` module docs).
+pub struct Interpreter {
+    registry: Arc<ComponentRegistry>,
+    reader: Arc<dyn ContractReader>,
+    core_budget: Arc<Budget>,
+}
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
-        Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader) })
+        Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
+            core_budget: Arc::new(Budget::new()) })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
@@ -395,7 +424,8 @@ impl Interpreter {
             front: Arc::new(InMemoryContracts::from_inputs(inputs)),
             back: self.reader.clone(),
         });
-        let ctx = InterpCtx::new(self.registry.clone(), reader, builder.clone());
+        let ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
+            self.core_budget.clone());
         ctx.builder().push_frame();
         let r = run_one(&ctx, command).await;
         ctx.surface_store_failure(r)?;

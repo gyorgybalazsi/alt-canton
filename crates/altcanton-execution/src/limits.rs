@@ -11,7 +11,14 @@
 //! everywhere, and the verdict agrees. The memory total is deterministic for the same
 //! reason. **The deadline is not**: it is wall time, so it is set far above anything
 //! the fuel and node budgets allow, as a backstop for host-side stalls and for a guest
-//! that would otherwise block without spending fuel.
+//! that would otherwise block without spending fuel. Running past it is reported as
+//! `ExErr::Store`, which no participant turns into a verdict.
+//!
+//! **A participant validating views shares one budget across the envelope.**
+//! `Interpreter::run_core` runs once per top view, and a fresh budget per top would let
+//! a submitter multiply the budget by its number of tops. An `Interpreter` serves one
+//! envelope (`run.rs` builds one per envelope), and every `run_core` on it shares the
+//! interpreter's budget.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,7 +33,13 @@ pub const MAX_NODES: u32 = 1_000;
 /// Linear memory one transaction may hold at once, across every live store.
 pub const MAX_MEMORY_PER_TRANSACTION: usize = 256 * 1024 * 1024;
 /// Wall time one transaction may run. A backstop, not a budget: see the module docs.
-pub const TRANSACTION_DEADLINE: Duration = Duration::from_secs(30);
+/// Twice the store's `CALL_TIMEOUT`, so one slow store call cannot reach it alone.
+/// Past it the interpreter reports `ExErr::Store`, never a verdict: wall time differs
+/// between participants, so it must not decide a view.
+pub const TRANSACTION_DEADLINE: Duration = Duration::from_secs(60);
+/// Guest `log` calls one transaction may make. Each call costs the guest almost no
+/// fuel, so without a count a loop could write millions of lines on every participant.
+pub const MAX_LOG_LINES: u32 = 100;
 /// How often the process-wide ticker advances every engine's epoch.
 pub const EPOCH_TICK: Duration = Duration::from_millis(100);
 
@@ -34,8 +47,12 @@ pub const EPOCH_TICK: Duration = Duration::from_millis(100);
 /// one.
 #[derive(Debug)]
 pub struct Budget {
-    fuel_spent: AtomicU64,
+    /// Fuel handed to stores, less what they handed back. A live store's whole grant
+    /// counts until it finishes, so the stores on the stack never hold more than the
+    /// budget between them.
+    fuel_reserved: AtomicU64,
     nodes: AtomicU32,
+    logs: AtomicU32,
     memory: AtomicUsize,
     started: Instant,
 }
@@ -45,33 +62,41 @@ impl Default for Budget {
 }
 
 impl Budget {
-    pub fn new() -> Self {
-        Self { fuel_spent: AtomicU64::new(0), nodes: AtomicU32::new(0),
-            memory: AtomicUsize::new(0), started: Instant::now() }
+    pub fn new() -> Self { Self::starting_at(Instant::now()) }
+
+    /// A budget whose deadline counts from `started`. Tests use it to start past the
+    /// deadline without waiting for it.
+    pub fn starting_at(started: Instant) -> Self {
+        Self { fuel_reserved: AtomicU64::new(0), nodes: AtomicU32::new(0), logs: AtomicU32::new(0),
+            memory: AtomicUsize::new(0), started }
     }
 
-    /// The fuel a new store gets: one call's worth, or what the transaction has left
-    /// if that is less.
-    pub fn fuel_for_call(&self) -> u64 {
-        let left = FUEL_PER_TRANSACTION.saturating_sub(self.fuel_spent.load(Ordering::Relaxed));
-        left.min(crate::host::FUEL_PER_CALL)
-    }
-
-    /// Charges what one store spent. Errs once the transaction's total passes its
-    /// budget, so an accepted transaction never spent more than
-    /// [`FUEL_PER_TRANSACTION`].
+    /// Reserves the fuel a new store gets: one call's worth, or what the transaction
+    /// has not reserved yet if that is less. Errs when nothing is left.
     ///
-    /// A store still on the stack below a nested call was given its fuel before the
-    /// nested call spent any, so the running total can pass the budget by at most
-    /// the fuel the stores on the stack hold. The check at each charge is what turns
-    /// that overshoot into a failed transaction rather than an accepted one.
-    pub fn charge_fuel(&self, spent: u64) -> Result<(), String> {
-        let total = self.fuel_spent.fetch_add(spent, Ordering::Relaxed) + spent;
-        if total > FUEL_PER_TRANSACTION {
-            return Err(format!("the transaction spent {total} fuel, over its budget of \
-                {FUEL_PER_TRANSACTION}"));
+    /// Reserving at the start, not charging at the end, is what bounds a nested call.
+    /// A body that burns its fuel and then recurses would otherwise hand every
+    /// level a fresh call's worth before any of them was charged.
+    pub fn reserve_fuel(&self) -> Result<u64, String> {
+        let mut grant = 0;
+        self.fuel_reserved.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
+            grant = FUEL_PER_TRANSACTION.saturating_sub(r).min(crate::host::FUEL_PER_CALL);
+            Some(r + grant)
+        }).expect("the closure always returns Some");
+        if grant == 0 {
+            return Err(format!("the transaction has spent its fuel budget of {FUEL_PER_TRANSACTION}"));
         }
-        Ok(())
+        Ok(grant)
+    }
+
+    /// Hands back what a finished store did not spend.
+    pub fn refund_fuel(&self, left: u64) {
+        self.fuel_reserved.fetch_sub(left, Ordering::Relaxed);
+    }
+
+    /// Whether one more guest log line may be written. False past [`MAX_LOG_LINES`].
+    pub fn may_log(&self) -> bool {
+        self.logs.fetch_add(1, Ordering::Relaxed) < MAX_LOG_LINES
     }
 
     /// Counts one action. Errs past [`MAX_NODES`].
@@ -160,21 +185,25 @@ pub fn tick_epochs_of(engine: &wasmtime::Engine) {
 mod tests {
     use super::*;
 
-    /// The boundary: exactly the budget is accepted, one more unit is not.
+    /// Reservations add up to exactly the budget and no further, however many stores
+    /// are live at once.
     #[test]
-    fn fuel_up_to_the_budget_is_accepted_and_one_more_is_not() {
+    fn live_stores_never_hold_more_than_the_budget() {
         let b = Budget::new();
-        assert!(b.charge_fuel(FUEL_PER_TRANSACTION).is_ok());
-        assert_eq!(b.fuel_for_call(), 0);
-        assert!(b.charge_fuel(1).is_err());
+        let calls = FUEL_PER_TRANSACTION / crate::host::FUEL_PER_CALL;
+        for _ in 0..calls {
+            assert_eq!(b.reserve_fuel().unwrap(), crate::host::FUEL_PER_CALL);
+        }
+        assert!(b.reserve_fuel().is_err());
+        b.refund_fuel(5);
+        assert_eq!(b.reserve_fuel().unwrap(), 5);
     }
 
     #[test]
-    fn a_new_store_gets_at_most_one_calls_fuel() {
+    fn the_log_cap_admits_exactly_max_log_lines() {
         let b = Budget::new();
-        assert_eq!(b.fuel_for_call(), crate::host::FUEL_PER_CALL);
-        b.charge_fuel(FUEL_PER_TRANSACTION - 5).unwrap();
-        assert_eq!(b.fuel_for_call(), 5);
+        for _ in 0..MAX_LOG_LINES { assert!(b.may_log()); }
+        assert!(!b.may_log());
     }
 
     #[test]
