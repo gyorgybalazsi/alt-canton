@@ -7,7 +7,7 @@
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...
 //! ```
 //!
-//! `cargo xtask topology` runs it with the same arguments. The synchronizer fills the serial and
+//! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
 //!
 //! **Piece 5: each `--sign` is a consenting key** (K7, K8), a Solana CLI keypair file: the

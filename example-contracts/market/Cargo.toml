@@ -2,6 +2,7 @@
 name = "market-guest"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
@@ -10,4 +11,3 @@ crate-type = ["cdylib"]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 token-lib = { path = "../token-lib" }
 wit-bindgen = "0.63"
-serde = { version = "1", features = ["derive"] }
