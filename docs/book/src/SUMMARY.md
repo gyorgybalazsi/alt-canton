@@ -30,6 +30,10 @@
 - [Party keys and signing](pieces/party-keys.md)
 - [Ordering on Solana](pieces/solana-ordering.md)
 
+# Theory
+
+- [What Daml's Update monad guarantees](theory/update-monad.md)
+
 # Reference
 
 - [Contract language](reference/contract-language.md)
