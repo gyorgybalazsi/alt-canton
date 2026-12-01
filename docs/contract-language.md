@@ -180,9 +180,14 @@ trusts them and checks authorization against them:
 
 - **Create** requires the new contract's `signatories`.
 - **Exercise**/**Fetch** requires the choice's `controllers` (the acting parties).
-- A submitted command carries its **submitters** (requesters); an action is well-authorized iff its
-  required authorizers are in scope (requesters at the root, plus each ancestor exercise's target
-  signatories ∪ actors as you descend).
+- A submitted command carries its **submitters** (requesters). A root action is well-authorized iff
+  its required authorizers are submitters. A consequence of an exercise is well-authorized iff its
+  required authorizers are among **that exercise's** target signatories ∪ actors. Authority goes
+  down one level only: neither the submitters nor any grandparent's parties reach further. This is
+  Canton's rule, adopted on 2026-11-30.
+- So a choice body acts with exactly the authority of its contract's signatories and its
+  controllers. To let a nested call act for a party, that party must sign the contract being
+  exercised or control the choice, the way Daml's propose-accept pattern collects signatures.
 
 `observers`/`choice_observers` widen disclosure (who can see an action) without granting authority.
 
