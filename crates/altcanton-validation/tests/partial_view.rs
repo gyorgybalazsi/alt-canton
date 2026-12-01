@@ -7,7 +7,7 @@ fn create(cid: &str, sig: &str, submitter: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(submitter.into())],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -81,7 +81,7 @@ fn every_create_has_at_least_one_informee() {
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("mod", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())),

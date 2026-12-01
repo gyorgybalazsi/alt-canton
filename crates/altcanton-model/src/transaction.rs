@@ -106,7 +106,7 @@ mod tests {
     use crate::fm;
 
     fn create(local: u32) -> Action {
-        Action::Create(Create { package: __PKG__,
+        Action::Create(Create { package: crate::PackageId([7; 32]),
             contract_id: ContractId(format!("c{local}")),
             code_ref: CodeRef::new("mod", "Iou"),
             signatories: crate::NonEmpty::one(PartyId("alice".into())),

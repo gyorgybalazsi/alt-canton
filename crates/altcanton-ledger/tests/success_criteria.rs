@@ -16,7 +16,7 @@ async fn graph_integrity_after_commit() {
 
     // 1. A plain create.
     let create_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
-        Action::Create(Create { package: __PKG__, contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+        Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: fm!{} })
     ] };
     let cid_a = validate_and_commit(&store, &create_a).await.unwrap().contract_ids[0].clone();
@@ -32,7 +32,7 @@ async fn graph_integrity_after_commit() {
 
     // 3. A self-contained create-then-consume.
     let create_then_consume = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
-        Action::Create(Create { package: __PKG__, contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
+        Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: fm!{} }),
         Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Archive".into(),
             actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: fm!{},
@@ -114,7 +114,7 @@ fn projection_round_trip_divulgence() {
         Action::Exercise(Exercise { target: ContractId("c1".into()),
             choice: "Do".into(), actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: fm!{}, consuming: false,
-            consequences: vec![Action::Create(Create { package: __PKG__, contract_id: ContractId("c2".into()), code_ref: CodeRef::new("m", "T"),
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("carol".into())), observers: vec![], arguments: fm!{} })] })
     ] };
     // alice (root actor) witnesses root(0) and, by divulgence, its consequence(1);
@@ -135,7 +135,7 @@ async fn real_store_create_only_invariant() {
     let (_c, store) = common::start().await;
     for party in ["a", "alice", "z9z"] {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId(party.into())], roots: vec![
-            Action::Create(Create { package: __PKG__, contract_id: ContractId(format!("c-{party}")), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId(format!("c-{party}")), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(party.into())), observers: vec![], arguments: fm!{} })
         ] };
         let committed = validate_and_commit(&store, &tx).await.unwrap();

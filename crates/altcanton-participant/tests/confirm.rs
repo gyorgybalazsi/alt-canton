@@ -47,7 +47,7 @@ fn input(id: &str, owner: &str, count: i64) -> InputContract {
 }
 
 fn input_signed(id: &str, owner: &str, count: i64, sigs: &[&str]) -> InputContract {
-    InputContract { package: __PKG__,
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: sigs.iter().map(|s| p(s)).collect(), observers: vec![],

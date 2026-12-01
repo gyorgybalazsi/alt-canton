@@ -126,7 +126,7 @@ mod tests {
         })
     }
     fn create(n: u32) -> Action {
-        Action::Create(Create { package: __PKG__,
+        Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(format!("c{n}")), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: fm!{},
         })
@@ -139,7 +139,7 @@ mod tests {
     fn create_then_consume_same_tx_by_contract_id() {
         let cid = ContractId("c-new".into());
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![], roots: vec![
-            Action::Create(Create { package: __PKG__, contract_id: cid.clone(), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: cid.clone(), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("a".into())), observers: vec![], arguments: altcanton_model::fm!{} }),
             ex_consuming(cid.clone()),
         ] };

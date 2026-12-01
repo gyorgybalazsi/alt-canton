@@ -196,6 +196,8 @@ pub struct ComponentRegistry {
     engine: Engine,
     linker: Linker<HostState>,
     components: HashMap<String, Component>,
+    /// Each module's package id: the SHA-256 of the component file it was loaded from.
+    packages: HashMap<String, altcanton_model::PackageId>,
 }
 
 impl ComponentRegistry {
@@ -242,6 +244,7 @@ impl ComponentRegistry {
         wasmtime_wasi::p3::add_to_linker(&mut linker)?;
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut map = HashMap::new();
+        let mut packages = HashMap::new();
         for (id, path) in components {
             // A duplicate module id used to overwrite silently, last one wins. Registering two
             // components under one name is a deployment fault, and the symptom is a contract-logic
@@ -255,14 +258,24 @@ impl ComponentRegistry {
             if map.contains_key(&id) {
                 return Err(anyhow!("module {id} is registered twice; each module needs one component"));
             }
-            map.insert(id, Component::from_file(&engine, &path)?);
+            // The bytes are read once: their hash names the package, and the same bytes
+            // are compiled, so the id cannot name a file that changed in between.
+            let bytes = std::fs::read(&path)
+                .map_err(|e| anyhow!("reading the component for module {id} at {}: {e}", path.display()))?;
+            packages.insert(id.clone(), altcanton_model::PackageId::of_bytes(&bytes));
+            map.insert(id, Component::from_binary(&engine, &bytes)?);
         }
-        Ok(Self { engine, linker, components: map })
+        Ok(Self { engine, linker, components: map, packages })
     }
     pub fn engine(&self) -> &Engine { &self.engine }
     pub fn linker(&self) -> &Linker<HostState> { &self.linker }
     pub fn get(&self, module: &str) -> anyhow::Result<&Component> {
         self.components.get(module).ok_or_else(|| anyhow!("unknown module: {module}"))
+    }
+
+    /// The package a module's component was loaded from (design C1).
+    pub fn package_of(&self, module: &str) -> Option<altcanton_model::PackageId> {
+        self.packages.get(module).copied()
     }
 }
 

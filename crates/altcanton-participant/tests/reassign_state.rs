@@ -18,7 +18,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 
 fn contract() -> InputContract {
-    InputContract { package: __PKG__,
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("c1".into()), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},

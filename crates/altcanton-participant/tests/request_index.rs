@@ -30,7 +30,7 @@ async fn commit_a_create(store: &ParticipantStore, cid: &str) {
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),
@@ -102,7 +102,7 @@ async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("local".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),

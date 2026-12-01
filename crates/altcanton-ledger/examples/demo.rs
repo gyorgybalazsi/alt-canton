@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tx1 = Transaction {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("demo", "Iou"),
             signatories: NonEmpty::one(party("alice")),
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             choice_observers: vec![party("bob")],
             argument: fm!{"rate_bps" => 500i64},
             consuming: false,
-            consequences: vec![Action::Create(Create { package: __PKG__,
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c1".into()),
                 code_ref: CodeRef::new("demo", "Receipt"),
                 signatories: NonEmpty::one(party("alice")),

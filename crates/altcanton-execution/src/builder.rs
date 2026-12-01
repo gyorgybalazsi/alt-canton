@@ -1,10 +1,11 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, derive_contract_id, derive_node_seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, derive_contract_id, derive_node_seed};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
 use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct LocalContract {
+    pub package: PackageId,
     pub code_ref: CodeRef,
     pub arguments: FieldMap,
     pub signatories: Vec<PartyId>,
@@ -84,18 +85,18 @@ impl PartialTx {
     /// Infallible now. It returned a `Result` only because lowering JSON could reject
     /// a float or an oversized integer, and the payload traits reject both at compile
     /// time.
-    pub fn record_create(&mut self, code_ref: CodeRef, arguments: FieldMap,
+    pub fn record_create(&mut self, package: PackageId, code_ref: CodeRef, arguments: FieldMap,
         signatories: NonEmpty<PartyId>, observers: Vec<PartyId>) -> ContractId {
         let position = self.top().actions.len() as u32;
         let node_seed = self.top().seed_for(position);
         let canon = canonical_bytes(&arguments);
-        let cid = derive_contract_id(&node_seed, &code_ref, &canon, &signatories, &observers);
-        self.locals.insert(cid.0.clone(), LocalContract { package: __PKG__,
+        let cid = derive_contract_id(&node_seed, &package, &code_ref, &canon, &signatories, &observers);
+        self.locals.insert(cid.0.clone(), LocalContract { package,
             code_ref: code_ref.clone(), arguments: arguments.clone(),
             signatories: signatories.to_vec(), observers: observers.clone(),
         });
         self.top().actions.push(Action::Create(Create {
-            contract_id: cid.clone(), code_ref, signatories, observers, arguments }));
+            contract_id: cid.clone(), package, code_ref, signatories, observers, arguments }));
         cid
     }
     pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
@@ -143,7 +144,7 @@ mod tests {
     fn root_create_becomes_a_root_action() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
-        let id = b.record_create(CodeRef::new("counter", "Counter"), fm!{"n" => 0i64}, NonEmpty::one(p("alice")), vec![]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("counter", "Counter"), fm!{"n" => 0i64}, NonEmpty::one(p("alice")), vec![]);
         assert_eq!(id.0.len(), 64);
         let tx = b.finish();
         assert_eq!(tx.roots.len(), 1);
@@ -155,7 +156,7 @@ mod tests {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();                       // root
         b.push_frame();                       // exercise body
-        b.record_create(CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_create(PackageId([7; 32]), CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         let (consequences, at) = b.pop_frame(); // pull the body out
         b.record_exercise(altcanton_model::ContractId("0#0".into()),
             "Increment".into(), NonEmpty::one(p("alice")), vec![], fm!{}, true, consequences, at);
@@ -172,14 +173,14 @@ mod tests {
         use altcanton_model::Seed;
         let mut b = PartialTx::new(vec![p("alice")], Seed([3u8; 32]));
         b.push_frame();
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         // id is the 64-char hex SHA-256, not "local:0" / "0#0"
         assert_eq!(id.0.len(), 64);
         assert!(id.0.chars().all(|c| c.is_ascii_hexdigit()));
         // the in-tx table is keyed by the real id now
         assert!(b.local(&id).is_some());
         // a second identical create at index 1 gets a different id
-        let id2 = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let id2 = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         assert_ne!(id, id2);
     }
 
@@ -187,7 +188,7 @@ mod tests {
     fn local_lookup_returns_recorded_contract() {
         let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed::ZERO);
         b.push_frame();
-        let id = b.record_create(CodeRef::new("counter", "Counter"), fm!{"n" => 5i64}, NonEmpty::one(p("bob")), vec![p("alice")]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("counter", "Counter"), fm!{"n" => 5i64}, NonEmpty::one(p("bob")), vec![p("alice")]);
         let lc = b.local(&id).unwrap();
         assert_eq!(lc.signatories, vec![p("bob")]);
         assert_eq!(lc.arguments, fm!{"n" => 5i64});
@@ -201,8 +202,8 @@ mod tests {
         let mut b = PartialTx::new(vec![p("alice")], tx);
         b.push_frame();
         b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let expected = derive_contract_id(&derive_node_seed(&tx, 1), &CodeRef::new("m", "T"),
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let expected = derive_contract_id(&derive_node_seed(&tx, 1), &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -215,12 +216,12 @@ mod tests {
         let mut b = PartialTx::new(vec![p("alice")], tx);
         b.push_frame();                       // root
         b.push_frame();                       // the exercise's body
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
         let exercise_seed = derive_node_seed(&tx, 0);
-        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 0), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 0), &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -234,7 +235,7 @@ mod tests {
         let mut ids = Vec::new();
         for _ in 0..2 {
             b.push_frame();
-            ids.push(b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64},
+            ids.push(b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64},
                 NonEmpty::one(p("alice")), vec![]));
             let (consequences, at) = b.pop_frame();
             b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
@@ -256,7 +257,7 @@ mod tests {
         let (consequences, at) = b.pop_frame();
         // A create lands in the root frame while the exercise is still unrecorded,
         // so the exercise now falls at position 1 rather than the 0 its body used.
-        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
     }
@@ -274,7 +275,7 @@ mod tests {
         b.push_frame();                       // root
         b.push_frame();                       // the first exercise's body, at root position 0
         let (first, first_at) = b.pop_frame();
-        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         b.push_frame();                       // a second body, at root position 1
         let (_second, _) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
@@ -293,13 +294,13 @@ mod tests {
         b.push_frame();                       // root
         b.push_frame();                       // a body whose exercise is then rejected
         let (_abandoned, _) = b.pop_frame();
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         b.push_frame();                       // the exercise that does get recorded
         let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
         // The create took root position 0, which the abandoned body left free.
-        let expected = derive_contract_id(&derive_node_seed(&tx, 0), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&derive_node_seed(&tx, 0), &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
         assert_eq!(at, Some(1), "the recorded exercise sits behind the create");
@@ -316,14 +317,14 @@ mod tests {
         b.push_frame();                       // root
         b.push_frame();                       // the exercise's body
         b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
         // The exercise sits at root position 0; the create sits at position 1 of
         // its body, behind the fetch.
         let exercise_seed = derive_node_seed(&tx, 0);
-        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 1), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 1), &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -337,8 +338,8 @@ mod tests {
         let given = altcanton_model::Seed([9u8; 32]);
         let mut b = PartialTx::for_core(given);
         b.push_frame();
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let expected = derive_contract_id(&given, &CodeRef::new("m", "T"),
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let expected = derive_contract_id(&given, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -351,11 +352,11 @@ mod tests {
         let mut b = PartialTx::for_core(given);
         b.push_frame();
         b.push_frame();
-        let id = b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
         let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
-        let expected = derive_contract_id(&derive_node_seed(&given, 0), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&derive_node_seed(&given, 0), &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -367,8 +368,8 @@ mod tests {
     fn a_second_action_at_the_top_of_a_core_panics() {
         let mut b = PartialTx::for_core(altcanton_model::Seed([9u8; 32]));
         b.push_frame();
-        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        b.record_create(CodeRef::new("m", "T"), fm!{"n" => 2i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 2i64}, NonEmpty::one(p("alice")), vec![]);
     }
 
     /// A core run has no transaction seed and no submitters, so it has no

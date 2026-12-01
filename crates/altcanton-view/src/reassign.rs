@@ -57,7 +57,7 @@ pub async fn reassignment_state(store: &ParticipantStore, id: &ContractId)
         status: info.status,
         domain: info.domain,
         counter,
-        stored: row.map(|r| InputContract { package: __PKG__,
+        stored: row.map(|r| InputContract { package: r.package,
             contract_id: id.clone(),
             code_ref: r.code_ref,
             signatories: r.signatories.into_iter().map(PartyId).collect(),
@@ -134,12 +134,13 @@ pub async fn apply_reassignment(
         // A contract this store never held enters its visibility here, from
         // the carried copy. Canton's non-reassigning participants learn a
         // contract the same way (the reading, §4).
+        let package = sc.bind(string(c.package.to_hex()));
         let module = sc.bind(string(c.code_ref.module.clone()));
         let name = sc.bind(string(c.code_ref.name.clone()));
         let args = sc.bind(fieldmap_to_value(&c.arguments)?);
         let fresh = sc.let_var(format!("!record::exists({cv})"));
         sc.stmt(format!(
-            "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, template_module: {module}, \
+            "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
              template_name: {name}, domain: {d}, offset: {off}, reassignment_counter: {n}, \
              arguments: {args} }} RETURN NONE; }}"));
         // Its parties are wired only when this write created it. A held contract

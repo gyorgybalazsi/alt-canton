@@ -12,7 +12,7 @@ fn round_trip_every_scalar_kind_and_consequences() {
         seed: Seed([7u8; 32]),
         submitters: vec![PartyId("alice".into())],
         roots: vec![
-            Action::Create(Create { package: __PKG__,
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c0".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
@@ -42,7 +42,7 @@ fn empty_args_round_trip() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -87,6 +87,7 @@ fn field_entry_without_a_value_is_an_error() {
         submitters: vec![],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".into()],
@@ -105,6 +106,7 @@ fn value_without_a_variant_is_an_error() {
         submitters: vec![],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".into()],
@@ -132,7 +134,7 @@ fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -161,6 +163,7 @@ fn an_empty_payload_field_name_is_rejected_on_decode() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".to_string()],
@@ -191,6 +194,7 @@ fn a_repeated_payload_field_name_is_rejected_rather_than_overwriting() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".to_string()],
@@ -218,6 +222,7 @@ fn two_distinct_field_names_still_decode() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".to_string()],
@@ -241,6 +246,7 @@ fn a_create_with_no_signatory_is_rejected_on_decode() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "mod".into(), name: "Iou".into() }),
                 signatories: vec![],            // the fault under test
@@ -315,6 +321,7 @@ fn decode_reads_the_module_from_the_module_field() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".to_string()],
@@ -334,7 +341,7 @@ fn encode_writes_the_module_to_the_module_field() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: __PKG__,
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -358,6 +365,7 @@ fn a_create_with_no_code_ref_is_rejected_on_decode() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: None,                 // the fault under test
                 signatories: vec!["alice".to_string()],
@@ -385,6 +393,7 @@ fn an_empty_module_and_name_decode_successfully() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: String::new(), name: String::new() }),
                 signatories: vec!["alice".to_string()],
@@ -396,4 +405,29 @@ fn an_empty_module_and_name_decode_successfully() {
     let model = altcanton_proto::codec::decode(&p).unwrap();
     let Action::Create(c) = &model.roots[0] else { panic!("expected a create") };
     assert_eq!(c.code_ref, CodeRef::new("", ""));
+}
+
+/// A create names its package in exactly 32 bytes. An unset field is 0 bytes, and
+/// decoding refuses it rather than recording a create under no build.
+#[test]
+fn a_create_with_no_package_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![],                // the fault under test
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![],
+            })),
+        }],
+    };
+    let err = altcanton_proto::codec::decode(&p).unwrap_err();
+    assert!(
+        matches!(err, CodecError::BadLength { field: "Create.package", len: 0 }),
+        "expected BadLength(Create.package, 0), got {err:?}"
+    );
 }

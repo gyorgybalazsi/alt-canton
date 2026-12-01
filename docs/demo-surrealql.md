@@ -20,11 +20,12 @@ arrives, and a query pasted over several lines fails to parse. SurrealDB Explore
 
 **Records.** Every record's id is its natural key, so a lookup by key reads one record.
 
-- `created:⟨contract_id⟩ {contract_id, template_module, template_name, domain, offset, arguments}` —
+- `created:⟨contract_id⟩ {contract_id, package, template_module, template_name, domain, offset, arguments}` —
   a contract instance. `contract_id` is a **64-char lowercase hex SHA-256** string (content-addressed,
   authenticated — see `derive_contract_id` in `crates/altcanton-model/src/ids.rs`). A code ref is two
   fields: `template_module` holds the package (`"counter"`, `"iou"`) and `template_name` holds the
-  template (`"Counter"`, `"Iou"`). **The payload is one object**, `arguments`, one field per leaf
+  template (`"Counter"`, `"Iou"`). `package` is the 64-character hex SHA-256 of the component that
+  created the contract, so it names the exact build. **The payload is one object**, `arguments`, one field per leaf
   (e.g. `arguments.amount = 100`, `arguments.tags = ["x","y"]`), kept apart from the record's own
   fields.
 - `exercised:[domain, offset, idx] {choice_name, domain, offset, argument}` — a choice exercise. The
@@ -63,9 +64,9 @@ error stops the node.
 Reading a structural field is different. `template_module` missing from a `created` record is a fault
 rather than a `None`, and `resolve_contract` reports it instead of returning an empty module.
 
-**Reserved names.** Eleven names never appear as payload fields: `contract_id`, `template_module`,
+**Reserved names.** Twelve names never appear as payload fields: `contract_id`, `template_module`,
 `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`,
-`reassignment_counter` and `reassigned_to`. The payload is an object of its own here, so none of them
+`reassignment_counter`, `reassigned_to` and `package`. The payload is an object of its own here, so none of them
 can collide with a structural field any more; the list stays as the protocol's reserved set.
 `RESERVED_CREATED` in `crates/altcanton-store/src/commit.rs` holds it and says why.
 

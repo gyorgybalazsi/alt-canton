@@ -13,7 +13,7 @@ fn seed(b: u8) -> Seed { Seed([b; 32]) }
 fn parties(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
 
 fn create(id: &str) -> CoreKind {
-    CoreKind::Create(Create { package: __PKG__,
+    CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{"n" => 1i64},
     })

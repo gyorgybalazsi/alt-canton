@@ -20,6 +20,7 @@ message Create {
   repeated string signatories = 3;
   repeated string observers = 4;
   repeated FieldEntry arguments = 5;   // the payload's flat field map
+  bytes package = 6;                   // the package id: SHA-256 of the component, 32 bytes
 }
 message Exercise {
   string target = 1;

@@ -245,6 +245,28 @@ mod tests {
         assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("bob".into())], &[]));
     }
 
+    /// Two builds of one template mint different ids from the same create, so a
+    /// contract id names the code that created it (code identity, C2).
+    #[test]
+    fn differ_by_package() {
+        let cr = CodeRef::new("m", "Iou");
+        let a = canon(fm!{"amount" => 5i64});
+        let sigs = [PartyId("alice".into())];
+        assert_ne!(
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &sigs, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([8; 32]), &cr, &a, &sigs, &[]),
+        );
+    }
+
+    #[test]
+    fn package_id_hex_round_trips_and_refuses_bad_lengths() {
+        let p = crate::PackageId::of_bytes(b"component");
+        assert_eq!(crate::PackageId::from_hex(&p.to_hex()), Some(p));
+        assert_eq!(crate::PackageId::from_hex(&p.to_hex()[..62]), None);
+        assert_eq!(crate::PackageId::from_hex(&format!("{}zz", &p.to_hex()[..62])), None);
+        assert_eq!(p.to_string().len(), 12);
+    }
+
     #[test]
     fn party_set_order_does_not_matter() {
         let cr = CodeRef::new("m", "Iou");
@@ -306,7 +328,7 @@ mod tests {
             &derive_node_seed(&Seed([7u8; 32]), 0), &crate::PackageId([7; 32]), &CodeRef::new("m", "Iou"),
             &canon(fm!{"amount" => 5i64}), &[PartyId("alice".into())], &[],
         );
-        assert_eq!(id.0, "656aa78c8ec88c59de62139d41192c67b633f7f6868be98527093c5b15c04d15");
+        assert_eq!(id.0, "9e73a373849965f754de784f87d6c16016fff5866ed4bae6246c71780e35726b");
     }
 
     #[test]

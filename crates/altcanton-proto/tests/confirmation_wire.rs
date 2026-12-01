@@ -56,7 +56,7 @@ fn seed(b: u8) -> Seed { Seed([b; 32]) }
 /// through `actors` alone and has never stored the target, so the view carries
 /// it (§6.3 item 3). The codec must round-trip its field map.
 fn input(id: &str) -> InputContract {
-    InputContract { package: __PKG__,
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")],
@@ -129,7 +129,7 @@ fn folded_view() -> View {
             CoreAction {
                 node_seed: seed(3),
                 parent: Some(Anchor { core_index: 1, position: 0 }),
-                kind: CoreKind::Create(Create { package: __PKG__,
+                kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
                     contract_id: ContractId("c0".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(p("bob")),
@@ -456,4 +456,43 @@ fn a_signature_of_any_other_width_is_refused() {
         bad("SettlementNotice.signature", 0));
     // And the whole notice, signature included, round trips.
     assert_eq!(decode_settlement_notice_bytes(&encode_settlement_notice_bytes(&n)).unwrap(), n);
+}
+
+// Every create and every input names a package, the SHA-256 of a component, so a
+// dropped field is 0 bytes and fails decoding rather than naming some default build.
+fn first_create(v: &mut conf::FullView) -> Option<&mut altcanton_proto::transaction::Create> {
+    if let Some(i) = v.core.iter().position(|a| matches!(a.kind, Some(conf::core_action::Kind::Create(_)))) {
+        let Some(conf::core_action::Kind::Create(c)) = v.core[i].kind.as_mut() else { unreachable!() };
+        return Some(c);
+    }
+    v.subviews.iter_mut().find_map(|s| s.view.as_mut().and_then(first_create))
+}
+
+fn first_input(v: &mut conf::FullView) -> Option<&mut conf::InputContract> {
+    if !v.inputs.is_empty() { return v.inputs.first_mut(); }
+    v.subviews.iter_mut().find_map(|s| s.view.as_mut().and_then(first_input))
+}
+
+#[test]
+fn a_create_with_no_package_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    let view = wire.tops.iter_mut().find_map(|t| t.view.as_mut().and_then(first_create))
+        .expect("the fixture holds a create");
+    view.package.clear();
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::BadLength { field: "Create.package", len: 0 })
+    ));
+}
+
+#[test]
+fn an_input_with_no_package_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    let input = wire.tops.iter_mut().find_map(|t| t.view.as_mut().and_then(first_input))
+        .expect("the fixture holds an input");
+    input.package.clear();
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::BadLength { field: "InputContract.package", len: 0 })
+    ));
 }

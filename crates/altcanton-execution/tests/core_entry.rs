@@ -15,7 +15,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, count: i64) -> InputContract {
-    InputContract { package: __PKG__,
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![PartyId("alice".into())],
@@ -49,7 +49,7 @@ async fn a_cores_nested_create_derives_from_the_given_seed() {
     let action = interp().run_core(given, &cmd, &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     let created = match &ex.consequences[0] { Action::Create(c) => c, _ => panic!() };
-    let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.code_ref,
+    let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.package, &created.code_ref,
         &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
     assert_eq!(created.contract_id, expected);
 }

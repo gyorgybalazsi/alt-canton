@@ -72,11 +72,12 @@ fn input_contract(c: &InputContract) -> conf::InputContract {
         signatories: ps(&c.signatories),
         observers: ps(&c.observers),
         arguments: args_to_proto(&c.arguments),
+        package: c.package.0.to_vec(),
     }
 }
 
 fn input_contract_of(p: &conf::InputContract) -> Result<InputContract, CodecError> {
-    Ok(InputContract { package: __PKG__,
+    Ok(InputContract { package: crate::codec::package_of(&p.package, "InputContract.package")?,
         contract_id: ContractId(p.contract_id.clone()),
         code_ref: code_ref_of(&p.code_ref, "InputContract.code_ref")?,
         signatories: sp(&p.signatories),
@@ -118,11 +119,12 @@ fn core_create(c: &Create) -> tx::Create {
         signatories: ps(&c.signatories),
         observers: ps(&c.observers),
         arguments: args_to_proto(&c.arguments),
+        package: c.package.0.to_vec(),
     }
 }
 
 fn core_create_of(p: &tx::Create) -> Result<Create, CodecError> {
-    Ok(Create { package: __PKG__,
+    Ok(Create { package: crate::codec::package_of(&p.package, "Create.package")?,
         contract_id: ContractId(p.contract_id.clone()),
         code_ref: code_ref_of(&p.code_ref, "Create.code_ref")?,
         signatories: sp_required(&p.signatories, "Create.signatories")?,
