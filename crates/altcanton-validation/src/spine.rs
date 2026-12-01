@@ -7,8 +7,8 @@
 //!
 //! A step carries no informees and no content. §6.5 is explicit: a recipient
 //! learns how many subviews each ancestor has and nothing else about it. That
-//! bound is why `grounding.rs` grounds a party against views the recipient holds
-//! in full, and uses a spine only to prove ancestry.
+//! bound is why `grounding.rs` judges authorization only over views the
+//! recipient holds in full, and never reads a spine step.
 
 use crate::hash::{field_hashes, root_hash, subview_hashes, view_hash, view_hash_from_parts,
     FieldHashes, Hash};

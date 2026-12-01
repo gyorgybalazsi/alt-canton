@@ -2,11 +2,12 @@
 //! worker, and routes each request to the domain its inputs sit on. Piece 2c's steps 6 and 7
 //! move a contract from one domain to the other and exercise it where it arrived.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal` (this demo uses alice's)
+//! 1. Start the server and its databases: `just surreal` (this demo uses alice's)
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
-//!    (or `cargo xtask demo-multidomain-up` for both steps at once)
-//! 3. Browse the store in Surrealist: `ws://localhost:8000`, namespace `altcanton`,
-//!    database `alice`, user `alice`, password `password`. Every `transaction` and
+//!    (or `just demo-multidomain-up` for both steps at once)
+//! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
+//!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
+//!    `altcanton`, database `alice`, user `alice`, password `password`. Every `transaction` and
 //!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter`
 //!    shows one watermark per domain.
 //!
@@ -15,8 +16,8 @@
 //! **Two orderings.** `--ordering grpc`, the default, runs two in-process sequencers, each with
 //! its own mediator, stamping its own domain on everything it delivers. `--ordering solana` runs
 //! the same scenario on two counters of one local validator: two relay keys, so two counters,
-//! each with its own relay and mediator in this process. `cargo xtask validator` starts the
-//! chain, `cargo xtask demo-multidomain-up solana` does every step at once, and `--rpc-url`
+//! each with its own relay and mediator in this process. `just solana-validator` starts the
+//! chain, `just demo-multidomain-up solana` does every step at once, and `--rpc-url`
 //! points it elsewhere. Either way each domain numbers from 0.
 //!
 //! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
@@ -58,8 +59,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// One domain's deliveries, boxed so that either ordering's stream fits one `Vec`.
 type Deliveries = std::pin::Pin<Box<dyn Stream<Item = Result<Delivery, BoxError>> + Send>>;
 
-/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `cargo xtask
-/// validator`'s port.
+/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `just solana-validator`'s
+/// port.
 const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
 
 /// `--ordering grpc|solana` and `--rpc-url`, nothing else: the demo generates every key itself.
@@ -391,8 +392,9 @@ where
     for d in &domains {
         println!("   {}: applied through sequence {}", d.name, reader.applied_seq(&d.name).await?);
     }
-    println!("\nBrowse the store in Surrealist: {}, database {}/alice. Ctrl-C stops the demo.",
+    println!("\nThe SurrealDB Explorer window draws the store: {}, database {}/alice.",
         store_cfg.url, store_cfg.namespace);
+    println!("`just explorer alice` reopens it, and `just demo-stop` stops everything.");
     apply.await??;
     Ok(())
 }

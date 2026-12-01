@@ -13,7 +13,7 @@
 //! `subscribe` hands back the delivery channel, and reading two of them is what
 //! shows the two participants receiving different bytes.
 //!
-//! Needs the WASM fixtures (`cargo xtask build-contracts`).
+//! Needs the WASM fixtures (`just build-contracts`).
 
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;

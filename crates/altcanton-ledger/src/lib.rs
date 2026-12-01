@@ -25,10 +25,9 @@ fn referenced_existing(tx: &Transaction) -> Vec<ContractId> {
             Action::Fetch(f) => Some(&f.target),
             Action::Create(_) => None,
         };
-        if let Some(cid) = target {
-            if !created.contains(&cid.0) {
-                ids.push(cid.clone());
-            }
+        if let Some(cid) = target
+            && !created.contains(&cid.0) {
+            ids.push(cid.clone());
         }
     }
     ids

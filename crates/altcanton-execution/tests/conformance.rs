@@ -107,10 +107,9 @@ async fn faithful_exercise_conformant_but_tampered_consequence_not() {
         "existing", "Increment", fm!{}).await.unwrap();
     assert!(check_conformance(&interp, &tx).await.is_ok(), "faithful exercise re-interprets identically");
     // Tamper the consequence create's arguments; re-running Increment yields count 6, not 999.
-    if let Action::Exercise(ex) = &mut tx.roots[0] {
-        if let Action::Create(c) = &mut ex.consequences[0] {
-            c.arguments = fm!{"owner" => "alice", "count" => 999i64};
-        }
+    if let Action::Exercise(ex) = &mut tx.roots[0]
+        && let Action::Create(c) = &mut ex.consequences[0] {
+        c.arguments = fm!{"owner" => "alice", "count" => 999i64};
     }
     assert!(matches!(check_conformance(&interp, &tx).await, Err(ConformanceError::Nonconformant { .. })),
         "a mutated consequence subtree must be nonconformant");

@@ -180,9 +180,14 @@ trusts them and checks authorization against them:
 
 - **Create** requires the new contract's `signatories`.
 - **Exercise**/**Fetch** requires the choice's `controllers` (the acting parties).
-- A submitted command carries its **submitters** (requesters); an action is well-authorized iff its
-  required authorizers are in scope (requesters at the root, plus each ancestor exercise's target
-  signatories ∪ actors as you descend).
+- A submitted command carries its **submitters** (requesters). A root action is well-authorized iff
+  its required authorizers are submitters. A consequence of an exercise is well-authorized iff its
+  required authorizers are among **that exercise's** target signatories ∪ actors. Authority goes
+  down one level only: neither the submitters nor any grandparent's parties reach further. This is
+  Canton's rule, adopted on 2026-11-30.
+- So a choice body acts with exactly the authority of its contract's signatories and its
+  controllers. To let a nested call act for a party, that party must sign the contract being
+  exercised or control the choice, the way Daml's propose-accept pattern collects signatures.
 
 `observers`/`choice_observers` widen disclosure (who can see an action) without granting authority.
 
@@ -307,14 +312,14 @@ A hand-written `impl Template` with its own constants stays legal, and `guest!` 
 attributes are the recommended surface, not the only one.
 
 Each guest also carries one test that pins the code refs the host registers. The guests are root
-workspace members, so `cargo test --workspace` runs those tests, and `cargo xtask test-contracts` runs them
+workspace members, so `cargo test --workspace` runs those tests, and `just test-contracts` runs them
 alone.
 
 A guest is a root workspace member, listed by name in the root `Cargo.toml`. Its own `Cargo.toml`
 has no `[workspace]` table, and the guest has no lockfile. The manifest has
 `crate-type = ["cdylib"]`, an `altcanton-contract` path dependency, `wit-bindgen-rt`, and a
 `[package.metadata.component]` block pointing at the shared WIT. A new guest also needs an entry in
-`GUESTS` in `xtask/src/main.rs`, and a component guest needs a row in `COMPONENTS` there.
+`guests` in `scripts/tasks.nu`, and a component guest needs a row in `components` there.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
 
@@ -372,7 +377,7 @@ package's `export!` symbols, and the second package exports the same WIT names.
 
 **Two components can carry divergent copies of the library.** Each compiles its own, so a package
 whose components are built at different times can have `market.wasm` serializing a `Token` its own
-copy defines while `token.wasm` reads it through an older one. `cargo xtask build-contracts` rebuilds
+copy defines while `token.wasm` reads it through an older one. `just build-contracts` rebuilds
 everything in one pass, so the in-repo workflow is safe; a real deployment shipping independently
 released packages is not. Issue #41 carries it.
 
@@ -382,8 +387,8 @@ field and the older component still finds every leaf it expects, so it computes 
 stale shape exactly as before.
 
 **Nothing checks that the component lists every template the library defines.** Add a `Bond` to
-`token-lib` and forget it in `token`'s `guest!`, and everything compiles: `cargo xtask test-contracts` and
-`cargo xtask lint` both stay green. The first command built from `create_args(&Bond { .. }, ..)`
+`token-lib` and forget it in `token`'s `guest!`, and everything compiles: `just test-contracts` and
+`just lint` both stay green. The first command built from `create_args(&Bond { .. }, ..)`
 then fails at runtime with `Precondition on token#Bond failed: unknown template`, which blames the
 template rather than the missing list entry. The split is what makes it forgettable — when the templates and the
 `guest!` invocation shared a file, the omission was visible in one diff. Issue #39 carries it.
@@ -483,7 +488,7 @@ package's library crate: `altcanton-contract` for the helpers, `altcanton-model`
 cost of the helpers living in the authoring crate rather than beside `Command`.
 
 **The Layer 3 demo does exactly this, and it is the first thing most readers run.**
-`crates/altcanton-participant/examples/demo_layer3.rs` builds all five of its commands from
+`crates/altcanton-participant/examples/demo_network.rs` builds all five of its commands from
 `disclosure-lib`'s types, and registers the component under `Shared::MODULE` rather than a literal.
 No package, template or choice name is written by hand anywhere in it. That is why the `disclosure`
 package is split into a library crate and a component: a submitter can only name a type that lives
@@ -491,7 +496,7 @@ in a plain library crate.
 
 **The types are checked; the compiled component is not.** The demo runs against a committed
 `.wasm`, and nothing verifies that artifact was built from the `disclosure-lib` in your tree. Issue
-#47 carries it. Run `cargo xtask build-contracts` after editing a library crate.
+#47 carries it. Run `just build-contracts` after editing a library crate.
 
 ```rust
 use altcanton_contract::{create_args, exercise_args};
@@ -639,8 +644,8 @@ it answers, and `run_choice::<C>` uses both.
 ## Build & run
 
 ```sh
-cargo xtask build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
-cargo xtask demo-layer2-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
+just build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
+just demo-contracts-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
 ```
 
 The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with the interpreter, runs
@@ -799,7 +804,7 @@ Update this document when any of these change:
 - in `example-contracts/token-lib`, `token` and `market`: the cross-package authoring pattern this
   document teaches from, and `crates/altcanton-execution/tests/cross_package.rs`, which asserts it;
 - in `example-contracts/disclosure-lib` and `disclosure`, or in
-  `crates/altcanton-participant/examples/demo_layer3.rs`: this document asserts that the demo names
+  `crates/altcanton-participant/examples/demo_network.rs`: this document asserts that the demo names
   no package, template or choice as a string, and teaches the split rule from that package. Fold the
   library crate back in, or put a literal back in the demo, and both claims here go stale;
 - in `crates/altcanton-execution/src/interp.rs`: `Command`'s variants, which a client assembles from
@@ -808,7 +813,7 @@ Update this document when any of these change:
 - in `crates/altcanton-contract-macros/src/lib.rs`: the `#[template]` / `#[choice]` attributes,
   including which constants they derive and which errors they author;
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
-  (`crates/altcanton-execution/wit/contract.wit`), or the build/run tasks in `xtask/src/main.rs`;
+  (`crates/altcanton-execution/wit/contract.wit`), or the build/run tasks in `justfile` and `scripts/tasks.nu`;
 - in `crates/altcanton-execution/src/interp.rs`: how the host words a guest rejection, in
   `party_list_export`, `consuming_of`, `precond` or `run_choice_body`. The message convention is
   split between the host and the guest, so a change to either half belongs here;
