@@ -171,11 +171,25 @@ pub fn validate_request(
 /// Records a definite answer for a deduplicated change: an accepted request
 /// keeps it refused for the window, and a rejected one frees it for a retry.
 /// An accepted request's transaction is applied at its verdict's sequence.
+/// A skipped request may have committed elsewhere (the network approved it, and
+/// this node was addressed no verdict), so it keeps the change refused.
 async fn settle(pending: crate::dedup::Pending<'_>, response: &SubmitCommandsResponse) {
-    if response.outcome == Outcome::Applied as i32 || response.outcome == Outcome::PartiallyApplied as i32 {
-        pending.accepted(response.verdict_sequence).await;
-    } else {
-        pending.rejected().await;
+    match ending_of(response.outcome) {
+        Ending::Accepted => pending.accepted(response.verdict_sequence).await,
+        Ending::Rejected => pending.rejected().await,
+        Ending::Unknown => pending.unknown(response.sequence).await,
+    }
+}
+
+/// What an answered request leaves its change as.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending { Accepted, Rejected, Unknown }
+
+fn ending_of(outcome: i32) -> Ending {
+    match Outcome::try_from(outcome) {
+        Ok(Outcome::Applied | Outcome::PartiallyApplied) => Ending::Accepted,
+        Ok(Outcome::Rejected) => Ending::Rejected,
+        _ => Ending::Unknown,
     }
 }
 
@@ -583,6 +597,9 @@ where
 #[derive(Clone)]
 struct Prepared {
     change: crate::dedup::ChangeId,
+    /// The `Prepare` request this answers, so that a second `Prepare` of the
+    /// same change is answered only when it asks for the same thing.
+    request: Option<SubmitCommandsRequest>,
     domain: DomainId,
     root_hash: Hash,
     views: Vec<altcanton_validation::View>,
@@ -638,7 +655,7 @@ where
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters).root_hash;
-        Ok(Prepared { change, domain, root_hash, views, submitters: txn.submitters, nullifiers })
+        Ok(Prepared { change, request: None, domain, root_hash, views, submitters: txn.submitters, nullifiers })
     }
 
     /// The prepared request's external submitters and their keys, on its domain
@@ -654,7 +671,8 @@ where
     /// node's own outcome. `party_signatures` ride on every view envelope.
     async fn order_prepared(&self, p: Prepared,
         party_signatures: &[(PartyId, altcanton_validation::signature::Signature)],
-        sequenced_at: &std::sync::Mutex<Option<u64>>) -> Result<SubmitCommandsResponse, Status>
+        sequenced_at: &std::sync::Mutex<Option<u64>>,
+        pending: &mut crate::dedup::Pending<'_>) -> Result<SubmitCommandsResponse, Status>
     {
         let route = &self.routes[&p.domain];
         // §8's fourth step. A party the map cannot place is a local rejection,
@@ -678,7 +696,14 @@ where
         // `Sender::subscribe` does, so this request sees no earlier outcome.
         let mut rx = self.outcomes.resubscribe();
         let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers: p.nullifiers, release: None };
-        let sequence = route.orderer.order(item).await.map_err(order_status)?;
+        pending.ordering();
+        let sequence = match route.orderer.order(item).await {
+            Ok(sequence) => sequence,
+            Err(e) => {
+                if !may_have_landed(&e) { pending.not_ordered(); }
+                return Err(order_status(e));
+            }
+        };
         tracing::Span::current().record("seq", sequence);
         *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
         tracing::info!(node = %self.id, domain = %p.domain, seq = sequence, root_hash = %root_hash, "submitted");
@@ -688,23 +713,28 @@ where
 
     /// `Prepare` (K5): the request kept, and what its wallet signs over.
     async fn prepare_inner(&self, mut request: SubmitCommandsRequest) -> Result<PrepareResponse, Status> {
+        let original = request.clone();
         let named = request.domain.take();
         let change = change_of(&request)?;
         // A change already accepted, or in flight, is refused before any work.
         self.dedup.check(&change).await?;
         // A change already prepared answers with what was prepared, so a wallet
         // that asks again signs the same root hash, and the table gains no entry.
-        let existing = self.prepared.lock().expect("not poisoned").values()
-            .find(|p| p.change == change).map(prepare_response);
-        if let Some(response) = existing {
-            return Ok(response);
+        if let Some(answer) = self.already_prepared(&change, &original) {
+            return answer;
         }
         let hosted_parties = self.topologies.hosted_anywhere(&self.id);
         let hosted: Vec<&str> = hosted_parties.iter().map(|p| p.0.as_str()).collect();
         let validated = validate_request(request, &hosted)?;
         let named = named_domain(named, &self.routes)?;
-        let p = self.prepare(change, validated, named).await?;
+        let mut p = self.prepare(change, validated, named).await?;
+        p.request = Some(original.clone());
         let response = prepare_response(&p);
+        // Another `Prepare` of this change may have finished while this one ran;
+        // the first one's answer stands, so both callers sign one root hash.
+        if let Some(answer) = self.already_prepared(&p.change, &original) {
+            return answer;
+        }
         let mut prepared = self.prepared.lock().expect("not poisoned");
         if prepared.len() >= PREPARED_CAPACITY {
             return Err(Status::resource_exhausted(format!(
@@ -714,6 +744,22 @@ where
             external = self.external(&p).len(), "prepared");
         prepared.insert((p.domain.clone(), p.root_hash), p);
         Ok(response)
+    }
+
+    /// The answer to a `Prepare` of a change already prepared: what was prepared,
+    /// if the request asks for the same thing, and a refusal if it does not.
+    fn already_prepared(&self, change: &crate::dedup::ChangeId, request: &SubmitCommandsRequest)
+        -> Option<Result<PrepareResponse, Status>>
+    {
+        let prepared = self.prepared.lock().expect("not poisoned");
+        let p = prepared.values().find(|p| &p.change == change)?;
+        Some(if p.request.as_ref() == Some(request) {
+            Ok(prepare_response(p))
+        } else {
+            Err(Status::already_exists(format!(
+                "command {} is already prepared with another request: execute that one, or use \
+                 another command id", change.command_id)))
+        })
     }
 
     /// `Execute` (K5): a prepared request, signed by every external submitter
@@ -760,8 +806,12 @@ where
                 return Err(refused);
             }
         };
-        pending.record(&p.domain, &p.root_hash).await?;
-        let response = self.order_prepared(p, &signatures, &sequenced_at).await?;
+        if let Err(e) = pending.record(&p.domain, &p.root_hash).await {
+            // Nothing was ordered, so the client may execute again.
+            self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
+            return Err(e);
+        }
+        let response = self.order_prepared(p, &signatures, &sequenced_at, &mut pending).await?;
         settle(pending, &response).await;
         Ok(response)
     }
@@ -916,7 +966,7 @@ where
                      key signs", party.0 .0, prepared.domain)));
             }
             pending.record(&prepared.domain, &prepared.root_hash).await?;
-            let response = self.order_prepared(prepared, &[], &sequenced_at).await?;
+            let response = self.order_prepared(prepared, &[], &sequenced_at, &mut pending).await?;
             settle(pending, &response).await;
             Ok(Response::new(response))
             }
@@ -984,6 +1034,14 @@ where
     }
 }
 
+/// Whether an order that failed may still have been ordered. A call that timed
+/// out, a transport failure and a chain send left unresolved may all have
+/// landed; every other error says nothing was ordered.
+fn may_have_landed(e: &OrderError) -> bool {
+    matches!(e, OrderError::Rpc(_) | OrderError::Unresolved { .. } | OrderError::NoReturnData { .. }
+        | OrderError::SequencerStopped)
+}
+
 /// A refused order, as the client sees it. **A conflict is `ABORTED` and its
 /// message starts with §7.2's `conflict` code** (N4): the request lost a race to
 /// another in flight, and nothing was ordered, so the client may retry once that
@@ -998,6 +1056,29 @@ fn order_status(e: OrderError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a rejection frees a change. `Skipped` is a request the network
+    /// approved and this node wrote nothing of, so it may have committed.
+    #[test]
+    fn only_a_rejection_frees_a_change() {
+        assert_eq!(ending_of(Outcome::Applied as i32), Ending::Accepted);
+        assert_eq!(ending_of(Outcome::PartiallyApplied as i32), Ending::Accepted);
+        assert_eq!(ending_of(Outcome::Rejected as i32), Ending::Rejected);
+        assert_eq!(ending_of(Outcome::Skipped as i32), Ending::Unknown);
+        assert_eq!(ending_of(Outcome::Unspecified as i32), Ending::Unknown);
+    }
+
+    /// An order error that may hide a landed order keeps the change refused;
+    /// one that says nothing was ordered frees it.
+    #[test]
+    fn only_an_ambiguous_order_error_may_have_landed() {
+        assert!(may_have_landed(&OrderError::Rpc(Status::deadline_exceeded("timed out"))));
+        assert!(may_have_landed(&OrderError::Unresolved { signature: None }));
+        assert!(may_have_landed(&OrderError::SequencerStopped));
+        assert!(!may_have_landed(&OrderError::Conflict { nullifier: Hash([0; 32]) }));
+        assert!(!may_have_landed(&OrderError::Expired { signature: "s".into() }));
+        assert!(!may_have_landed(&OrderError::NotAMember("p1".into())));
+    }
     use altcanton_validation::{ReasonCode, ViewRejection};
     use tokio::sync::broadcast;
 

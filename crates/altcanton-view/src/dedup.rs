@@ -10,7 +10,7 @@
 //! | `domain`, `root_hash` | where the request was ordered, and its root hash, which is how the apply path finds the record |
 //! | `sequence` | for `unknown`, the request's sequence; for `accepted`, the offset its transaction was applied at |
 //! | `transaction` | for `accepted`, a link to the `transaction` record that committed it |
-//! | `at` | microseconds since the Unix epoch, on the submitting node's clock, when the record was written |
+//! | `at` | microseconds since the Unix epoch, on this node's clock: when the record was written, and for `accepted`, when the acceptance was |
 //!
 //! **The acceptance is written with the transaction.** `write_projection` marks the
 //! record whose `domain` and `root_hash` match `accepted` in the same script that
@@ -46,20 +46,28 @@ fn record(s: &mut Script, command_id: &str, act_as: &[String]) -> String {
     s.let_var(format!("type::record('dedup', [{c}, {a}])"))
 }
 
-/// Forgets every record written at or before `cutoff`, then reads what is left
-/// for the change, in one transaction. `cutoff` is microseconds since the epoch.
+/// Microseconds since the Unix epoch, on this node's clock.
+pub fn now_micros() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as i64).unwrap_or(0)
+}
+
+/// What the table holds for the change, ignoring a record written at or before
+/// `cutoff`, microseconds since the epoch. It only reads, so it never conflicts
+/// with a concurrent write; [`prune`] deletes what it ignores.
 pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], cutoff: i64)
     -> Result<Option<Recorded>, StoreError>
 {
-    let mut s = Script::transaction();
-    let cut = s.bind(int(cutoff));
-    s.stmt(format!("DELETE dedup WHERE at <= {cut} RETURN NONE"));
+    let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
     let i = s.stmt(format!(
-        "RETURN {{ state: {r}.state, domain: {r}.domain, sequence: {r}.sequence }}"));
+        "RETURN {{ state: {r}.state, domain: {r}.domain, sequence: {r}.sequence, at: {r}.at }}"));
     let mut resp = store.run(s).await?;
     let v = script::take(&mut resp, i)?;
     let row = Row::of(&v)?;
+    if row.opt_i64("at")?.is_some_and(|at| at <= cutoff) {
+        return Ok(None);
+    }
     let sequence = row.opt_i64("sequence")?.map(|n| n as u64);
     match row.opt_str("state")?.as_deref() {
         None => Ok(None),
@@ -73,6 +81,15 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
         Some(other) => Err(StoreError::Backend(format!(
             "the dedup record of {command_id} has state {other:?}"))),
     }
+}
+
+/// Deletes every record written at or before `cutoff`: housekeeping only, since
+/// [`lookup`] already ignores them. A failure here refuses nothing.
+pub async fn prune(store: &SurrealStore, cutoff: i64) -> Result<(), StoreError> {
+    let mut s = Script::new();
+    let cut = s.bind(int(cutoff));
+    s.stmt(format!("DELETE dedup WHERE at <= {cut} RETURN NONE"));
+    store.run(s).await.map(|_| ())
 }
 
 /// Writes the change `pending` on `domain` under `root_hash`, just before the
@@ -91,39 +108,35 @@ pub async fn record_pending(store: &SurrealStore, command_id: &str, act_as: &[St
     store.run(s).await.map(|_| ())
 }
 
-/// Marks the change accepted at `offset`, as the apply path already has. It
-/// matters only where the apply path wrote nothing for this request.
+/// Marks the change accepted at `offset`, at `at`, as the apply path already
+/// has. It matters only where the apply path wrote nothing for this request.
+/// The window runs from the acceptance, as Canton's runs from the completion.
 pub async fn record_accepted(store: &SurrealStore, command_id: &str, act_as: &[String],
-    offset: u64) -> Result<(), StoreError>
+    offset: u64, at: i64) -> Result<(), StoreError>
 {
     let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
     let off = s.bind(int(offset as i64));
-    s.stmt(format!("UPDATE {r} SET state = 'accepted', sequence = {off} RETURN NONE"));
+    let at = s.bind(int(at));
+    s.stmt(format!("UPDATE {r} SET state = 'accepted', sequence = {off}, at = {at} RETURN NONE"));
     store.run(s).await.map(|_| ())
 }
 
-/// The request's answer never arrived. `Some(sequence)` keeps the change
-/// refused as unknown; `None`, nothing sequenced, forgets it. Either applies
-/// only to a record still `pending`, so an acceptance the apply path wrote
-/// meanwhile stays.
-pub async fn record_unanswered(store: &SurrealStore, command_id: &str, act_as: &[String],
+/// The request may have been ordered, and its answer never arrived: the change
+/// stays refused as unknown, at `sequence` when one is known. It applies only to
+/// a record still `pending`, so an acceptance the apply path wrote meanwhile stays.
+pub async fn record_unknown(store: &SurrealStore, command_id: &str, act_as: &[String],
     sequence: Option<u64>) -> Result<(), StoreError>
 {
     let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
-    match sequence {
-        Some(n) => {
-            let n = s.bind(int(n as i64));
-            s.stmt(format!(
-                "UPDATE {r} SET state = 'unknown', sequence = {n} WHERE state = 'pending' RETURN NONE"));
-        }
-        None => { s.stmt(format!("DELETE {r} WHERE state = 'pending' RETURN NONE")); }
-    }
+    let n = s.bind(sequence.map(|n| int(n as i64)).unwrap_or(surrealdb::types::Value::None));
+    s.stmt(format!(
+        "UPDATE {r} SET state = 'unknown', sequence = {n} WHERE state = 'pending' RETURN NONE"));
     store.run(s).await.map(|_| ())
 }
 
-/// The request was rejected: the change is free for a retry.
+/// The request was rejected, or was never ordered: the change is free for a retry.
 pub async fn record_rejected(store: &SurrealStore, command_id: &str, act_as: &[String])
     -> Result<(), StoreError>
 {
@@ -137,7 +150,8 @@ pub async fn record_rejected(store: &SurrealStore, command_id: &str, act_as: &[S
 /// before ordering becomes `accepted`, linked to its transaction `t`, in the
 /// same transaction as everything else the apply writes.
 pub(crate) fn accept_in(s: &mut Script, domain: &str, offset: &str, root_hash: &str, t: &str) {
+    let at = s.bind(int(now_micros()));
     s.stmt(format!(
-        "UPDATE dedup SET state = 'accepted', sequence = {offset}, transaction = {t} \
+        "UPDATE dedup SET state = 'accepted', sequence = {offset}, transaction = {t}, at = {at} \
          WHERE domain = {domain} AND root_hash = {root_hash} RETURN NONE"));
 }

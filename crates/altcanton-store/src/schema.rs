@@ -61,4 +61,5 @@ DEFINE INDEX IF NOT EXISTS unassigns_in_out ON unassigns FIELDS in, out UNIQUE;
 DEFINE INDEX IF NOT EXISTS assigns_in_out ON assigns FIELDS in, out UNIQUE;
 DEFINE INDEX IF NOT EXISTS topology_domain ON topology_transaction FIELDS domain;
 DEFINE INDEX IF NOT EXISTS dedup_root ON dedup FIELDS domain, root_hash;
+DEFINE INDEX IF NOT EXISTS dedup_at ON dedup FIELDS at;
 ";

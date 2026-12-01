@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use altcanton_model::DomainId;
 use altcanton_store::SurrealStore;
@@ -63,10 +63,10 @@ impl ChangeId {
     fn parties(&self) -> Vec<String> { self.act_as.iter().cloned().collect() }
 }
 
-/// Microseconds since the Unix epoch, on this node's clock.
-fn now_micros() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0)
-}
+use table::now_micros;
+
+/// How often a lookup also deletes the expired records, which it ignores anyway.
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
 fn unavailable(e: altcanton_validation::StoreError) -> Status {
     Status::unavailable(format!("the command deduplication table: {e}"))
@@ -79,11 +79,13 @@ pub struct Dedup {
     window: Duration,
     store: SurrealStore,
     in_flight: Arc<Mutex<HashSet<ChangeId>>>,
+    /// When the expired records were last deleted.
+    pruned: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Dedup {
     pub fn new(window: Duration, store: SurrealStore) -> Self {
-        Self { window, store, in_flight: Default::default() }
+        Self { window, store, in_flight: Default::default(), pruned: Default::default() }
     }
 
     /// Refuses `change` if it is in flight here, or the store holds a record of
@@ -98,8 +100,9 @@ impl Dedup {
     /// Refuses `change` as [`Dedup::check`] does, or marks it in flight until
     /// the returned guard ends. `sequenced` is where the submission records the
     /// sequence its request was given: a guard dropped without an answer, by an
-    /// error or by a client that hung up, frees the change if nothing was
-    /// sequenced, and otherwise keeps it refused, since the request may commit.
+    /// error or by a client that hung up, frees the change if the request never
+    /// reached the orderer or the orderer refused it outright, and otherwise
+    /// keeps it refused, since the request may commit.
     pub async fn begin<'a>(&self, change: &ChangeId, sequenced: &'a Mutex<Option<u64>>)
         -> Result<Pending<'a>, Status>
     {
@@ -109,7 +112,7 @@ impl Dedup {
         // From here the guard owns the in-flight mark, so a client that hangs up
         // during the read below still releases it.
         let pending = Pending { dedup: self.clone(), change: change.clone(), sequenced,
-            recorded: false, done: false };
+            recorded: false, ordering: false, done: false };
         self.stored_refusal(change).await?;
         Ok(pending)
     }
@@ -119,9 +122,23 @@ impl Dedup {
         let cutoff = now_micros().saturating_sub(window);
         let recorded = table::lookup(&self.store, &change.command_id, &change.parties(), cutoff)
             .await.map_err(unavailable)?;
+        self.prune(cutoff).await;
         match recorded {
             None => Ok(()),
             Some(r) => Err(duplicate(change, &r)),
+        }
+    }
+
+    /// Deletes the expired records, at most once per [`PRUNE_EVERY`]. A failure,
+    /// such as a conflict with another node's prune, is logged and refuses nothing.
+    async fn prune(&self, cutoff: i64) {
+        {
+            let mut last = self.pruned.lock().expect("not poisoned");
+            if last.is_some_and(|t| t.elapsed() < PRUNE_EVERY) { return; }
+            *last = Some(Instant::now());
+        }
+        if let Err(e) = table::prune(&self.store, cutoff).await {
+            tracing::debug!(error = %e, "could not delete expired deduplication records");
         }
     }
 
@@ -139,6 +156,9 @@ pub struct Pending<'a> {
     sequenced: &'a Mutex<Option<u64>>,
     /// Whether this submission wrote the change's `pending` record.
     recorded: bool,
+    /// Whether the request was handed to the orderer, and may have been ordered
+    /// even if no sequence came back.
+    ordering: bool,
     done: bool,
 }
 
@@ -152,15 +172,40 @@ impl Pending<'_> {
         Ok(())
     }
 
+    /// The request is about to be handed to the orderer. From here a guard
+    /// dropped without an answer keeps the change refused, even with no
+    /// sequence: an order call that timed out may still have landed.
+    pub fn ordering(&mut self) {
+        self.ordering = true;
+    }
+
+    /// The orderer refused the request outright, so nothing was ordered.
+    pub fn not_ordered(&mut self) {
+        self.ordering = false;
+    }
+
     /// The request was accepted, its transaction applied at `offset`. The apply
     /// path has already recorded that; this covers a node that applied nothing.
     pub async fn accepted(mut self, offset: u64) {
         self.done = true;
         if let Err(e) = table::record_accepted(&self.dedup.store, &self.change.command_id,
-            &self.change.parties(), offset).await
+            &self.change.parties(), offset, now_micros()).await
         {
             tracing::warn!(command_id = %self.change.command_id, error = %e,
                 "could not record an accepted command");
+        }
+        self.dedup.release(&self.change);
+    }
+
+    /// The request was answered, and the answer does not say whether it
+    /// committed: a node addressed no verdict skips it. It stays refused.
+    pub async fn unknown(mut self, sequence: u64) {
+        self.done = true;
+        if let Err(e) = table::record_unknown(&self.dedup.store, &self.change.command_id,
+            &self.change.parties(), Some(sequence)).await
+        {
+            tracing::warn!(command_id = %self.change.command_id, error = %e,
+                "could not record a command with an unknown outcome; it stays refused as pending");
         }
         self.dedup.release(&self.change);
     }
@@ -188,14 +233,21 @@ impl Drop for Pending<'_> {
             return;
         }
         let sequence = *self.sequenced.lock().unwrap_or_else(|e| e.into_inner());
+        // Ordered, or possibly ordered: refused. Never handed over, or refused
+        // outright by the orderer: free.
+        let maybe_ordered = self.ordering || sequence.is_some();
         let dedup = self.dedup.clone();
         let change = self.change.clone();
         // The change stays in flight here until its record says what happened,
         // so a resend in between reads `ABORTED`, never a stale answer.
         let finish = async move {
-            if let Err(e) = table::record_unanswered(&dedup.store, &change.command_id,
-                &change.parties(), sequence).await
-            {
+            let parties = change.parties();
+            let written = if maybe_ordered {
+                table::record_unknown(&dedup.store, &change.command_id, &parties, sequence).await
+            } else {
+                table::record_rejected(&dedup.store, &change.command_id, &parties).await
+            };
+            if let Err(e) = written {
                 tracing::warn!(command_id = %change.command_id, error = %e,
                     "could not record an unanswered command; it stays refused as unknown");
             }

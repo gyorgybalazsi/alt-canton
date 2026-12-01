@@ -204,6 +204,13 @@ async fn a_repeated_prepare_of_one_change_is_answered_from_the_table() {
     let first = client.prepare(request.clone()).await.unwrap().into_inner();
     let second = client.prepare(request.clone()).await.unwrap().into_inner();
     assert_eq!(first.root_hash, second.root_hash, "the second Prepare answers with the first");
+    // The same change asking for something else is refused, not answered with
+    // what the first one prepared.
+    let mut other = request.clone();
+    other.seed = vec![99; 32];
+    let refused = client.prepare(other).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::AlreadyExists, "{}", refused.message());
+    assert!(refused.message().contains("already prepared with another request"), "{}", refused.message());
 
     let reviewed = wallet::review(&second).unwrap();
     let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())

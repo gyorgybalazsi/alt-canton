@@ -66,6 +66,44 @@ async fn a_rejected_change_may_be_retried() {
     d.begin(&c, &seq).await.unwrap().rejected().await;
 }
 
+/// The network approved a request and this node was addressed no verdict, so
+/// it answered `Skipped`: the request committed elsewhere, and stays refused.
+#[tokio::test]
+async fn a_skipped_change_stays_refused() {
+    let (_s, d) = dedup().await;
+    let c = change("c1", &["alice"]);
+    let seq = Mutex::new(Some(5));
+    let mut p = d.begin(&c, &seq).await.unwrap();
+    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.unknown(5).await;
+    let e = d.check(&c).await.unwrap_err();
+    assert_eq!(e.code(), Code::AlreadyExists);
+    assert!(e.message().contains("at 5 and its outcome is unknown"), "{}", e.message());
+}
+
+/// An order call that failed after the request was handed over may still have
+/// landed, so the change stays refused; one the orderer refused outright is free.
+#[tokio::test]
+async fn an_order_that_may_have_landed_keeps_the_change_refused() {
+    let (_s, d) = dedup().await;
+    let c = change("c1", &["alice"]);
+    let unsequenced = Mutex::new(None);
+    let mut p = d.begin(&c, &unsequenced).await.unwrap();
+    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.ordering();
+    p.not_ordered();
+    drop(p);
+    settled(&d, &c).await.unwrap();
+
+    let mut p = d.begin(&c, &unsequenced).await.unwrap();
+    p.record(&dom(), &Hash([2; 32])).await.unwrap();
+    p.ordering();
+    drop(p);
+    let e = settled(&d, &c).await.unwrap_err();
+    assert_eq!(e.code(), Code::AlreadyExists);
+    assert!(e.message().contains("sequenced and its outcome is unknown"), "{}", e.message());
+}
+
 #[tokio::test]
 async fn a_dropped_submission_frees_the_change_only_if_nothing_was_sequenced() {
     let (_s, d) = dedup().await;

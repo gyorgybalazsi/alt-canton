@@ -52,17 +52,24 @@ async fn an_applied_request_marks_its_own_record_accepted() {
     assert_eq!(dedup::lookup(&store.inner, "c2", &alice, 0).await.unwrap(), Some(Recorded::Pending));
 }
 
-/// A record is refused while it was written after the cutoff, and forgotten
-/// once it was written at or before it.
+/// A record is refused while it was written after the cutoff, and ignored once
+/// it was written at or before it, before any prune. The window runs from the
+/// acceptance, not from the `pending` write.
 #[tokio::test]
 async fn a_record_is_forgotten_once_the_window_passes() {
     let (_s, store) = start().await;
     let alice = parties(&["alice"]);
-    dedup::record_pending(&store.inner, "c1", &alice, "default", &[1u8; 32], 1000).await.unwrap();
-    dedup::record_accepted(&store.inner, "c1", &alice, 3).await.unwrap();
+    dedup::record_pending(&store.inner, "c1", &alice, "default", &[1u8; 32], 10).await.unwrap();
+    dedup::record_accepted(&store.inner, "c1", &alice, 3, 1000).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 999).await.unwrap(),
         Some(Recorded::Accepted { domain: "default".into(), offset: 3 }));
     assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 1000).await.unwrap(), None);
+    // The prune deletes exactly what the lookup ignores.
+    dedup::record_pending(&store.inner, "c2", &alice, "default", &[2u8; 32], 1001).await.unwrap();
+    dedup::prune(&store.inner, 1000).await.unwrap();
+    let left = query(&store.inner, "RETURN array::len(SELECT VALUE id FROM dedup)").await;
+    assert_eq!(left, surrealdb::types::Value::Number(surrealdb::types::Number::Int(1)));
+    assert_eq!(dedup::lookup(&store.inner, "c2", &alice, 1000).await.unwrap(), Some(Recorded::Pending));
 }
 
 /// The same set of parties in another order names one record; another set, or
@@ -78,8 +85,9 @@ async fn a_change_is_its_command_id_and_its_set_of_parties() {
     assert_eq!(dedup::lookup(&store.inner, "c2", &parties(&["alice", "bob"]), 0).await.unwrap(), None);
 }
 
-/// An unanswered request stays refused if it was sequenced, and is forgotten if
-/// not. Neither undoes an acceptance, and a rejection frees the change.
+/// A request that may have been ordered stays refused as unknown, with or without
+/// its sequence. Neither that nor a rejection undoes an acceptance, and a
+/// rejection of a pending request frees the change.
 #[tokio::test]
 async fn an_unanswered_or_rejected_request_ends_as_its_sequence_says() {
     let (_s, store) = start().await;
@@ -87,16 +95,17 @@ async fn an_unanswered_or_rejected_request_ends_as_its_sequence_says() {
     for id in ["seq", "unseq", "acc", "rej"] {
         dedup::record_pending(&store.inner, id, &alice, "default", &[1u8; 32], 1).await.unwrap();
     }
-    dedup::record_unanswered(&store.inner, "seq", &alice, Some(7)).await.unwrap();
-    dedup::record_unanswered(&store.inner, "unseq", &alice, None).await.unwrap();
-    dedup::record_accepted(&store.inner, "acc", &alice, 2).await.unwrap();
-    dedup::record_unanswered(&store.inner, "acc", &alice, Some(9)).await.unwrap();
-    dedup::record_unanswered(&store.inner, "acc", &alice, None).await.unwrap();
+    dedup::record_unknown(&store.inner, "seq", &alice, Some(7)).await.unwrap();
+    dedup::record_unknown(&store.inner, "unseq", &alice, None).await.unwrap();
+    dedup::record_accepted(&store.inner, "acc", &alice, 2, 5).await.unwrap();
+    dedup::record_unknown(&store.inner, "acc", &alice, Some(9)).await.unwrap();
+    dedup::record_rejected(&store.inner, "acc", &alice).await.unwrap();
     dedup::record_rejected(&store.inner, "rej", &alice).await.unwrap();
 
     assert_eq!(dedup::lookup(&store.inner, "seq", &alice, 0).await.unwrap(),
         Some(Recorded::Unknown { sequence: Some(7) }));
-    assert_eq!(dedup::lookup(&store.inner, "unseq", &alice, 0).await.unwrap(), None);
+    assert_eq!(dedup::lookup(&store.inner, "unseq", &alice, 0).await.unwrap(),
+        Some(Recorded::Unknown { sequence: None }));
     assert_eq!(dedup::lookup(&store.inner, "acc", &alice, 0).await.unwrap(),
         Some(Recorded::Accepted { domain: "default".into(), offset: 2 }));
     assert_eq!(dedup::lookup(&store.inner, "rej", &alice, 0).await.unwrap(), None);
