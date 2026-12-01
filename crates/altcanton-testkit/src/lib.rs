@@ -55,6 +55,9 @@ impl LedgerStore for FakeStore {
     }
 }
 
+/// Large valid transactions for the benchmarks.
+pub mod scale;
+
 /// Proptest strategies producing well-formed ledger transactions (§11 #1).
 pub mod generators {
     use altcanton_model::transaction::{Action, Create, Exercise, Transaction};
