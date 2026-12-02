@@ -131,7 +131,8 @@ jobs:
       - name: Compare with the committed bytes
         shell: bash
         run: |
-          built=$(grep -cE '^\s+Compiling [a-z-]+-guest v' build.log || true)
+          # The workflow's CARGO_TERM_COLOR colours the log, so strip the escapes before counting.
+          built=$(sed 's/\x1b\[[0-9;]*m//g' build.log | grep -cE '^\s+Compiling [a-z-]+-guest v' || true)
           echo "$built guest builds"
           if [ "$built" -lt 6 ]; then
             echo "fewer than six guests compiled, so the comparison would measure nothing"; exit 1
