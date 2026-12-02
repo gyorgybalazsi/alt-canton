@@ -754,7 +754,7 @@ mod tests {
     }
 
     fn create_of(id: &str) -> CoreKind {
-        CoreKind::Create(Create {
+        CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: cid(id),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(party("acme")),

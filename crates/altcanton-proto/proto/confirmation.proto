@@ -78,7 +78,8 @@ message CoreExercise { string target = 1;
 
 message InputContract { string contract_id = 1; altcanton.transaction.CodeRef code_ref = 2;
                         repeated string signatories = 3; repeated string observers = 4;
-                        repeated altcanton.transaction.FieldEntry arguments = 5; }
+                        repeated altcanton.transaction.FieldEntry arguments = 5;
+                        bytes package = 6; }
 
 // A response batches every view a participant answers at once. The sender is not
 // a field: the sequencer's SequencedMessage carries it, and a second copy inside

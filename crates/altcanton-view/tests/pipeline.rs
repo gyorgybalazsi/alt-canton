@@ -119,7 +119,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 /// One root create, as an `Action` rather than a `Transaction`: `apply_views`
 /// takes reassembled subtrees, not a transaction.
 fn a_create_action(cid: &str) -> Action {
-    Action::Create(Create {
+    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(cid.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")),
@@ -132,7 +132,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -248,7 +248,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
         roots: vec![
-            Action::Create(Create {
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId(cid.into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(sig.into())),
@@ -303,6 +303,7 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"v" => 1i64});
     assert_eq!(row.code_ref, CodeRef::new("m", "T"));
+    assert_eq!(row.package, altcanton_model::PackageId([7; 32]), "the view writes the package the store reads back");
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
 
@@ -360,7 +361,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             choice_observers: vec![],
             argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("bob".into())),
@@ -386,7 +387,7 @@ fn create_with_payload(cid: &str, sig: &str, args: altcanton_model::FieldMap) ->
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
