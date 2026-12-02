@@ -270,6 +270,7 @@ impl Guest for Component {
         }
     }
     fn choice_observers(_code: bindings::CodeRef, _ca: bindings::Payload, _c: String, _a: bindings::Payload) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn module() -> String { crate::__ALTCANTON_MODULE.into() }
     fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),

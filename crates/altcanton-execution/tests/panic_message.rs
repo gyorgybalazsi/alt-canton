@@ -23,7 +23,7 @@ async fn a_panic_in_a_pure_export_reaches_the_host_as_its_message() {
     let ctx = InterpCtx::new(Arc::new(reg), Arc::new(NoReader),
         Arc::new(Mutex::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))));
     let args = altcanton_model::fm!{"owner" => "alice"};
-    let r = party_list_export(&ctx, &CodeRef::new("probes", "Panics"), PartyExport::Signatories, &args, "", &Default::default()).await;
+    let r = party_list_export(&ctx, &ctx.registry.package_of("probes").unwrap(), &CodeRef::new("probes", "Panics"), PartyExport::Signatories, &args, "", &Default::default()).await;
     let Err(ExErr::Trap(e)) = r else { panic!("expected a trap, got {r:?}") };
     let msg = format!("{e:#}");
     assert!(msg.contains("contract aborted: probe panics on purpose"), "{msg}");

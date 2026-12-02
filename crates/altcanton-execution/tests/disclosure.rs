@@ -51,7 +51,7 @@ async fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
     let Action::Create(c) = &created.roots[0] else { panic!("expected a create") };
 
     let mut reader = InMemoryContracts::new();
-    reader.insert(&c.contract_id.0, c.code_ref.clone(), c.arguments.clone(), &["alice"], &["bob"]);
+    reader.insert(c.package, &c.contract_id.0, c.code_ref.clone(), c.arguments.clone(), &["alice"], &["bob"]);
     let tx = interp(reader)
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
             target: c.contract_id.0.clone(),
@@ -82,7 +82,7 @@ async fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     assert!(c.observers.is_empty(), "a private contract has no observers");
 
     let mut reader = InMemoryContracts::new();
-    reader.insert(&c.contract_id.0, c.code_ref.clone(), c.arguments.clone(), &["alice"], &[]);
+    reader.insert(c.package, &c.contract_id.0, c.code_ref.clone(), c.arguments.clone(), &["alice"], &[]);
     let tx = interp(reader)
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Exercise {
             target: c.contract_id.0.clone(),

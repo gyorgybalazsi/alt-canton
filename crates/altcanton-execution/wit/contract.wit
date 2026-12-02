@@ -64,4 +64,7 @@ world contract {
   export choice-observers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
   export consuming: func(code: code-ref, choice: string) -> result<bool, string>;
   export precond: func(code: code-ref, contract-arg: payload) -> result<_, string>;
+  // The module this component serves, from its `module!` declaration. The host reads
+  // it at load, so a component listed under another module's name is refused there.
+  export module: func() -> string;
 }

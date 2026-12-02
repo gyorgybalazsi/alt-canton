@@ -702,11 +702,18 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `duplicate_request` | §11's pending-key collision | yes |
 | `reassembly` | a view whose core does not reassemble into a subtree | yes |
 | `wrong_domain` | piece 2a's domain check, beside §9's check 4 | yes |
+| `input_contract` | the input check, before §9's check 3 (issue #71) | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
 the request. `docs/superpowers/specs/2026-09-26-altcanton-2a-plural-ordering-authority-design.md`
 carries the check and why it exists.
+
+**`input_contract` is code identity's row, added 2026-12-02.** A recipient raises it when a
+contract a view declares as an input differs from its own store's record of that contract, in
+package, code ref, arguments or party sets. It closes the first of issue #71's two ways for every
+recipient that holds the contract; one that does not concedes, as it does under check 4. The check
+runs before check 3, because check 3 re-interprets on the declared copies.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
@@ -1668,6 +1675,12 @@ different stories. It does not make one story true.
 confirmation at all, so any participant can confirm for any party. This vector adds nothing to
 that threat model, and it becomes real at the layer that adds §4's signatures and §5's topology
 ledger. Issue #71 carries the two checks that would close it, and the pilot decides which.
+
+**The first of the two landed on 2026-12-02**, with code identity's second part. A recipient that
+holds an input contract now compares the declared copy with its own record and rejects a
+difference under `input_contract` (§7.2). The condition narrows to recipients that hold none of
+the inputs, which still recompute from the declared copy; carrying each input's creation seed is
+the second check, and it is not built.
 
 ---
 

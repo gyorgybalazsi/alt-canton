@@ -613,8 +613,12 @@ where
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
                     let interp = Interpreter::new(components.clone())
                         .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                    // This node's own copies, for the input check (issue #71). Not
+                    // the interpreter's reader, which reads the view's inputs alone.
+                    let own = altcanton_execution::store_reader::StoreReader::new(
+                        std::sync::Arc::new(store.inner.clone()));
                     let answered = state
-                        .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot,
+                        .on_envelope(&id, domain, &decoded, &interp, &own, &hosted, &snapshot,
                             declared.as_deref())
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",

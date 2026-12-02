@@ -5,6 +5,7 @@
 //! `Iou { owner, amount }` and `Token { issuer, owner, amount }` line up exactly, which is
 //! why these two are the pair under test rather than an invented one.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -14,13 +15,13 @@ use std::sync::Arc;
 
 fn reader() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
+    r.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
              &["alice"], &[]);
-    r.insert("i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
+    r.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
              &["alice"], &[]);
     // A Token, not an Iou. Its payload carries `owner` and `amount` too, so it decodes
     // cleanly as an `Iou` if nothing checks the identity.
-    r.insert("t0", CodeRef::new("token", "Token"),
+    r.insert(fixture_package("token"), "t0", CodeRef::new("token", "Token"),
              fm!{"issuer" => "acme", "owner" => "alice", "amount" => 999i64}, &["acme"], &["alice"]);
     r
 }
