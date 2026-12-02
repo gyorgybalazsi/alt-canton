@@ -181,7 +181,7 @@ rule, a timestamp and a date a SurrealDB datetime can hold, and the canonical or
 | A stored contract read back | `script.rs` `value_to_scalar` | the strict decoder over the stored bytes (V7) |
 
 - **`RESERVED_CREATED` keeps applying to the top-level names only.** A payload has been its own
-  `arguments` object since #208, so no name inside it can reach a structural field. The list stays
+  `create_arguments` object (#208, renamed in #230), so no name inside it can reach a structural field. The list stays
   as a policy, as its own comment argues, and a nested name is free.
 - **The timestamp-in-a-list fix of #217 becomes a full walk.** #217 recurses into a list one level.
   `validate` walks the whole tree, so a datetime the store cannot hold is refused at any depth.
@@ -291,14 +291,15 @@ Three layouts:
 - **(L1) Natural only, with kind tags where ambiguous.** Every value becomes `{k, v}` or similar.
   Exact, but a query has to unwrap every field.
 - **(L2) Canonical bytes are the truth, and a natural projection sits beside them.** `created`
-  holds `arguments_canon: bytes` and `arguments: object`. Reads decode the bytes. The projection is
+  holds `create_arguments_canon: bytes` and `create_arguments: object`, the syncer's field name
+  since #230. Reads decode the bytes. The projection is
   for queries and the explorer, and may lose detail.
 - **(L3) Bytes only.** Smallest, but the explorer and SurrealQL see nothing.
 
 **(L2) is recommended.** It is what Canton does: its participant stores a contract instance as
 serialized bytes, in `par_contracts.instance` (`community/common/src/main/resources/db/migration/canton/postgres/stable/V1_1__initial.sql`
 at `3694e3f`, read 2026-12-01), and leaves JSON to separate query stores. The same goes for an exercise's
-`argument`.
+`choice_argument`, with `choice_argument_canon` beside it.
 
 The projection is **the syncer's, exactly**. canton-event-graph-syncer already writes Daml values
 into SurrealDB, and surrealdb-explorer reads both. `syncer/src/daml_value.rs` (`daml_to_value`, read at
@@ -338,7 +339,7 @@ through `Value::into_json_value`, and `gui/sidebar.rs`'s `json_block` shows it p
 
 - **Nested objects, arrays and `{ constructor, value }` pairs display as they are**, as nested
   JSON, exactly as the syncer's already do. No change is needed.
-- **`arguments_canon` would be noise.** `into_json_value` writes bytes as an array of numbers, one
+- **`create_arguments_canon` would be noise.** `into_json_value` writes bytes as an array of numbers, one
   per byte (`into_json.rs:97`), and pretty-printing puts each on its own line. A 2 KB payload would
   add 2,000 lines to the sidebar. **The fix is in the explorer**: summarize a `Value::Bytes` as
   `<N bytes>` in `records.rs` before the conversion. That helps every bytes field, such as the
@@ -347,8 +348,9 @@ through `Value::into_json_value`, and `gui/sidebar.rs`'s `json_block` shows it p
 - **The bytes summary is safe for the syncer.** The syncer stores one bytes field,
   `sync_state.acs_continuation_token` (`syncer/src/store.rs:600`). The explorer would show it as
   `<N bytes>` too, and the syncer reads it back through its own client, not through the explorer.
-- **`saved_queries.rs` reads `create_arguments.owner`**, the syncer's field name. alt-canton's is
-  `arguments`. Nested paths such as `arguments.order.price` work the same way in both.
+- **`saved_queries.rs` reads `create_arguments.owner`.** Since #230 alt-canton uses the syncer's
+  field names, `create_arguments` and `choice_argument`, so the same saved query reads both sources,
+  nested paths such as `create_arguments.order.price` included.
 - **Nothing else in the explorer changes.** It needs no alt-canton-specific code.
 
 *Recommended: L2 and this projection.* Question V-Q8.
@@ -388,7 +390,7 @@ measure, not measurements.
 - **Validation.** One walk per payload per entry point, bounded by V3. The strict decoder validates
   as it decodes, so a peer's payload costs one pass, not two.
 - **Indexes.** The projection lets SurrealDB index a nested path, such as
-  `DEFINE INDEX … FIELDS arguments.owner`, which a flat layout already allowed and a bytes-only one
+  `DEFINE INDEX … FIELDS create_arguments.owner`, which a flat layout already allowed and a bytes-only one
   would not.
 
 ## 5. What this does not change
@@ -421,7 +423,7 @@ defect and measurement.
    guests stay flat, and `wire.rs` maps flat leaves into the `Value` subset.
 2. **N2, the wire.** `bytes` payload fields, the codec, `participant_wire.rs`. `pipeline.rs`'s
    `check_payloads` becomes a call to `validate`.
-3. **N3, the store.** `arguments_canon` and the projection, reads through the decoder. The
+3. **N3, the store.** `create_arguments_canon`, `choice_argument_canon` and the projection, reads through the decoder. The
    explorer's bytes summary (V7) lands in that repository first.
 4. **N4, WIT and `wire.rs`.** The arena, `value_from_wit` and `value_to_wit`, a choice result as one
    value.
