@@ -11,7 +11,7 @@
 //! between fields while keeping the view hash.
 
 use crate::view::{Anchor, CoreAction, CoreKind, Informee, InputContract, Role, Subview, View};
-use altcanton_model::canon::{put_bool, put_bytes, put_code_ref, put_field_map, put_parties,
+use altcanton_model::canon::{put_bool, put_bytes, put_code_ref, put_field_map, put_package, put_parties,
     put_seed, put_str, put_u32};
 use altcanton_model::PartyId;
 use sha2::{Digest, Sha256};
@@ -100,6 +100,7 @@ fn put_core_action(out: &mut Vec<u8>, a: &CoreAction) {
         CoreKind::Create(c) => {
             out.push(0x01);
             put_str(out, &c.contract_id.0);
+            put_package(out, &c.package);
             put_code_ref(out, &c.code_ref);
             put_parties(out, &c.signatories);
             put_parties(out, &c.observers);
@@ -139,6 +140,7 @@ pub(crate) fn inputs_hash(inputs: &[InputContract]) -> Hash {
     put_u32(&mut out, sorted.len() as u32);
     for c in sorted {
         put_str(&mut out, &c.contract_id.0);
+        put_package(&mut out, &c.package);
         put_code_ref(&mut out, &c.code_ref);
         put_parties(&mut out, &c.signatories);
         put_parties(&mut out, &c.observers);
@@ -252,7 +254,7 @@ mod tests {
     fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
     fn create(id: &str) -> CoreKind {
-        CoreKind::Create(Create {
+        CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(id.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),
@@ -335,7 +337,8 @@ mod tests {
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
             ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
             ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
-            ("tx-seed", altcanton_model::ids::TX_SEED_DS)];
+            ("tx-seed", altcanton_model::ids::TX_SEED_DS), ("cid", altcanton_model::ids::CID_DS),
+            ("node-seed", altcanton_model::ids::SEED_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {
@@ -473,7 +476,7 @@ mod tests {
     }
 
     fn input(id: &str) -> InputContract {
-        InputContract {
+        InputContract { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64},
         }
@@ -486,6 +489,28 @@ mod tests {
         let mut after = two_children();
         after.inputs = vec![input("b"), input("a")];
         assert_eq!(view_hash(&before), view_hash(&after));
+    }
+
+    /// A view names the build each input was created under, so a recipient that
+    /// holds another build of the template sees a different view.
+    #[test]
+    fn changing_an_inputs_package_moves_the_view_hash() {
+        let mut before = two_children();
+        before.inputs = vec![input("a")];
+        let mut after = two_children();
+        let mut edited = input("a");
+        edited.package = altcanton_model::PackageId([8; 32]);
+        after.inputs = vec![edited];
+        assert_ne!(view_hash(&before), view_hash(&after));
+    }
+
+    #[test]
+    fn changing_a_creates_package_moves_the_view_hash() {
+        let before = two_children();
+        let mut after = two_children();
+        let CoreKind::Create(c) = &mut after.core[1].kind else { panic!("core 1 is a create") };
+        c.package = altcanton_model::PackageId([8; 32]);
+        assert_ne!(view_hash(&before), view_hash(&after));
     }
 
     #[test]

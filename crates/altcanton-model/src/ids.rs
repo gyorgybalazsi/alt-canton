@@ -34,6 +34,43 @@ impl std::fmt::Display for CodeRef {
     }
 }
 
+/// The code a contract runs: the SHA-256 of its component's bytes (code-identity
+/// design C1, 2026-12-01). The fixtures build byte for byte the same on every host,
+/// so the hash is a stable name for one build. A `CodeRef` names a template inside
+/// a package; the package id says which build of that package.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PackageId(pub [u8; 32]);
+
+impl PackageId {
+    /// The package id of a component's bytes.
+    pub fn of_bytes(bytes: &[u8]) -> Self { PackageId(Sha256::digest(bytes).into()) }
+
+    /// Lowercase hex, 64 characters.
+    pub fn to_hex(&self) -> String { hex(&self.0) }
+
+    /// The inverse of [`PackageId::to_hex`]. `None` unless exactly 64 hex characters.
+    pub fn from_hex(s: &str) -> Option<Self> {
+        if s.len() != 64 { return None; }
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+        }
+        Some(PackageId(out))
+    }
+}
+
+/// The first 12 hex characters, for messages. The full id is `to_hex`.
+impl std::fmt::Display for PackageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", &self.to_hex()[..12])
+    }
+}
+impl std::fmt::Debug for PackageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PackageId({})", self.to_hex())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Offset(pub i64);
@@ -43,10 +80,10 @@ pub struct Seed(pub [u8; 32]);
 
 impl Seed { pub const ZERO: Seed = Seed([0u8; 32]); }
 
-const CID_DS: &[u8] = b"altcanton-cid-v1";
+pub const CID_DS: &[u8] = b"altcanton-cid-v2";
 
 /// Authenticated, content-addressed contract id (§4.1):
-/// `SHA-256(DS ‖ node_seed ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
+/// `SHA-256(DS ‖ node_seed ‖ package ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
 /// hex-rendered. Party sets are sorted (they are sets). All variable-length
 /// fields are length-prefixed, so the module/name split is committed to: the pair
 /// `("a", "b#c")` and the pair `("a#b", "c")` give different ids.
@@ -56,12 +93,15 @@ const CID_DS: &[u8] = b"altcanton-cid-v1";
 /// can re-derive every id inside it, because the seed of that subtree's top is all
 /// it needs.
 pub fn derive_contract_id(
-    node_seed: &Seed, code_ref: &CodeRef, args_canonical: &[u8],
+    node_seed: &Seed, package: &PackageId, code_ref: &CodeRef, args_canonical: &[u8],
     signatories: &[PartyId], observers: &[PartyId],
 ) -> ContractId {
     let mut h = Sha256::new();
     h.update(CID_DS);
     h.update(node_seed.0);
+    // Fixed 32 bytes, so it needs no length prefix: the next field's prefix still
+    // starts at a fixed offset.
+    h.update(package.0);
     put_lp(&mut h, code_ref.module.as_bytes());
     put_lp(&mut h, code_ref.name.as_bytes());
     put_lp(&mut h, args_canonical);
@@ -71,7 +111,7 @@ pub fn derive_contract_id(
     ContractId(hex(digest.as_slice()))
 }
 
-const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
+pub const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
 
 /// A node's seed, from its parent's seed and its position among that parent's
 /// consequences (§6.4): `SHA-256(DS ‖ parent ‖ position)`. The transaction's own
@@ -209,8 +249,8 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let id1 = derive_contract_id(&seed, &cr, &a, &[PartyId("alice".into())], &[]);
-        let id2 = derive_contract_id(&seed, &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&seed, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id2 = derive_contract_id(&seed, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_eq!(id1, id2);
     }
 
@@ -219,8 +259,8 @@ mod tests {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
         let tx = Seed([7u8; 32]);
-        let id0 = derive_contract_id(&derive_node_seed(&tx, 0), &cr, &a, &[PartyId("alice".into())], &[]);
-        let id1 = derive_contract_id(&derive_node_seed(&tx, 1), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id0 = derive_contract_id(&derive_node_seed(&tx, 0), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&derive_node_seed(&tx, 1), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_ne!(id0, id1);
     }
 
@@ -228,10 +268,32 @@ mod tests {
     fn differ_by_seed_and_by_contents_and_by_parties() {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let base = derive_contract_id(&Seed([1u8;32]), &cr, &a, &[PartyId("alice".into())], &[]);
-        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), &cr, &a, &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &cr, &a, &[PartyId("bob".into())], &[]));
+        let base = derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("bob".into())], &[]));
+    }
+
+    /// Two builds of one template mint different ids from the same create, so a
+    /// contract id names the code that created it (code identity, C2).
+    #[test]
+    fn differ_by_package() {
+        let cr = CodeRef::new("m", "Iou");
+        let a = canon(fm!{"amount" => 5i64});
+        let sigs = [PartyId("alice".into())];
+        assert_ne!(
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &sigs, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([8; 32]), &cr, &a, &sigs, &[]),
+        );
+    }
+
+    #[test]
+    fn package_id_hex_round_trips_and_refuses_bad_lengths() {
+        let p = crate::PackageId::of_bytes(b"component");
+        assert_eq!(crate::PackageId::from_hex(&p.to_hex()), Some(p));
+        assert_eq!(crate::PackageId::from_hex(&p.to_hex()[..62]), None);
+        assert_eq!(crate::PackageId::from_hex(&format!("{}zz", &p.to_hex()[..62])), None);
+        assert_eq!(p.to_string().len(), 12);
     }
 
     #[test]
@@ -241,8 +303,8 @@ mod tests {
         let s1 = vec![PartyId("alice".into()), PartyId("bob".into())];
         let s2 = vec![PartyId("bob".into()), PartyId("alice".into())];
         assert_eq!(
-            derive_contract_id(&Seed([1u8;32]), &cr, &a, &s1, &[]),
-            derive_contract_id(&Seed([1u8;32]), &cr, &a, &s2, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &s1, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &s2, &[]),
         );
     }
 
@@ -270,8 +332,8 @@ mod tests {
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         assert_ne!(
-            derive_contract_id(&seed, &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
-            derive_contract_id(&seed, &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
+            derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
+            derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
         );
     }
 
@@ -280,9 +342,9 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
-        let base = derive_contract_id(&seed, &CodeRef::new("m", "T"), &a, &sigs, &[]);
-        assert_ne!(base, derive_contract_id(&seed, &CodeRef::new("n", "T"), &a, &sigs, &[]));
-        assert_ne!(base, derive_contract_id(&seed, &CodeRef::new("m", "U"), &a, &sigs, &[]));
+        let base = derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("m", "T"), &a, &sigs, &[]);
+        assert_ne!(base, derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("n", "T"), &a, &sigs, &[]));
+        assert_ne!(base, derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("m", "U"), &a, &sigs, &[]));
     }
 
     /// Pins the byte format for sub-project 3d. The literal is captured from a
@@ -292,10 +354,10 @@ mod tests {
     #[test]
     fn derive_contract_id_byte_format_is_pinned() {
         let id = derive_contract_id(
-            &derive_node_seed(&Seed([7u8; 32]), 0), &CodeRef::new("m", "Iou"),
+            &derive_node_seed(&Seed([7u8; 32]), 0), &crate::PackageId([7; 32]), &CodeRef::new("m", "Iou"),
             &canon(fm!{"amount" => 5i64}), &[PartyId("alice".into())], &[],
         );
-        assert_eq!(id.0, "656aa78c8ec88c59de62139d41192c67b633f7f6868be98527093c5b15c04d15");
+        assert_eq!(id.0, "9e73a373849965f754de784f87d6c16016fff5866ed4bae6246c71780e35726b");
     }
 
     #[test]
