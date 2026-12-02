@@ -12,7 +12,7 @@
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
 
-use altcanton_execution::conformance::check_view_conformance;
+use altcanton_execution::conformance::{check_view_conformance, ConformanceError};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
@@ -202,8 +202,13 @@ async fn whole_subtree_checks(
         return Ok(Err(ViewRejection::new(ReasonCode::ContractId, format!("{e:?}"))));
     }
     // 3. Conformance. Before check 6, per §9.
-    if let Err(e) = check_view_conformance(interp, v).await {
-        return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}"))));
+    // A store failure under re-interpretation is no verdict on the view, so it
+    // stops the node like every other store failure here (§19 point 18), rather
+    // than rejecting a view that may be valid.
+    match check_view_conformance(interp, v).await {
+        Ok(()) => {}
+        Err(ConformanceError::Store(e)) => return Err(e),
+        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
     }
     // 4. Consistency, against this participant's own store.
     //

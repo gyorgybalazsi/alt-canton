@@ -4,6 +4,9 @@
 //! them into a WebAssembly component the host can register. That split is what lets the Layer 3
 //! demo name the same Rust types when it builds its commands, instead of writing `"disclosure"` and
 //! `"Reveal"` as strings.
+
+#![cfg_attr(not(test), no_std)]
+
 #[allow(warnings)]
 mod bindings;
 

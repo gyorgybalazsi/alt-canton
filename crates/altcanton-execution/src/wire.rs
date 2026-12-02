@@ -94,7 +94,10 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The one value rule: a timestamp a SurrealDB datetime cannot hold.
+/// The one value rule: a timestamp a SurrealDB datetime cannot hold, at the top
+/// level or as an item of a list. `scalar_to_value` converts a list's items too,
+/// so an unstorable timestamp inside a list is the same store error, and a store
+/// error stops the node.
 fn check_value(name: &str, s: &Scalar) -> Result<(), String> {
     match s {
         Scalar::Timestamp(t) if !altcanton_store::commit::timestamp_is_storable(*t) => {
@@ -103,6 +106,7 @@ fn check_value(name: &str, s: &Scalar) -> Result<(), String> {
                  a SurrealDB datetime can hold"
             ))
         }
+        Scalar::List(items) => items.iter().try_for_each(|i| check_value(name, i)),
         _ => Ok(()),
     }
 }

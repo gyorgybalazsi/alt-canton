@@ -15,8 +15,8 @@ members = [
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-# Floor raised to match wasmtime-wasi 50's declared MSRV (linked by altcanton-execution per the
-# 2026-07-12 "link WASI, lock it down" decision). The guests need 1.100, for `wasm32-wasip3`.
+# Floor raised to match wasmtime-wasi 50's declared MSRV, when altcanton-execution linked WASI. It
+# links none since #215 and the floor stays. The toolchain pin, 1.100, is what builds the guests.
 rust-version = "1.97"
 
 [workspace.dependencies]
@@ -35,7 +35,6 @@ surrealdb = "4.0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
 wasmtime = "50"
 anyhow = "1"
-wasmtime-wasi = "50"
 sha2 = "0.10"
 tonic = "0.14"
 prost = "0.14"

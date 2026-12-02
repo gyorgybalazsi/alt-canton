@@ -155,7 +155,9 @@ async fn an_undecodable_choice_argument_names_the_decode_fault() {
         .unwrap()
         .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", fm!{"wrong_field" => 5i64}).await
+            // No leaves at all, so the fault is the missing field. A misnamed one
+            // is refused earlier, as an unknown field.
+            "t0", "IncrementOther", fm!{}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => {
