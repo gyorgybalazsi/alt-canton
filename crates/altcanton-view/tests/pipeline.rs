@@ -475,7 +475,7 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     let alice = [PartyId("alice".into())];
     for t in [i64::MAX, i64::MIN] {
         let tx = create_with_payload("cx", "alice",
-            fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(t)});
+            fm!{"at" => altcanton_model::value::Value::Timestamp(t)});
         let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
@@ -492,10 +492,10 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
 async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
+    use altcanton_model::value::Value;
     for t in [i64::MAX, i64::MIN] {
         let tx = create_with_payload("cx", "alice",
-            fm!{"at" => Scalar::List(vec![Scalar::Timestamp(0), Scalar::Timestamp(t)])});
+            fm!{"at" => Value::List(vec![Value::Timestamp(0), Value::Timestamp(t)])});
         let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
@@ -513,24 +513,48 @@ async fn a_representable_timestamp_still_applies() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("cx", "alice",
-        fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
+        fm!{"at" => altcanton_model::value::Value::Timestamp(1_700_000_000_000_000)});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
     assert_eq!(count_label(&store, "created").await, 1);
 }
 
-/// A peer can nest a list: `proto_to_scalar` recurses into `ValueList`, and the model's
-/// `Scalar::List` holds `Vec<Scalar>`. Nothing between the wire and the store flattens it
-/// now that `lower` is gone from the commit path.
+/// A peer can nest a list: its payload is canonical bytes, which hold any kind at any
+/// depth, and the store writes only flat ones until stage N3 of the nested payload values
+/// design. Nothing between the wire and the store flattens it.
 #[tokio::test]
 async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
-    let nested = Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])]);
+    use altcanton_model::value::Value;
+    let nested = Value::List(vec![Value::List(vec![Value::Int64(1)])]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
+}
+
+/// Every kind the store cannot hold yet, from a peer, rejects the transaction rather than
+/// reaching the write path, where it would be a store error, and a store error stops the
+/// node. Each is a valid payload the strict decoder accepts.
+#[tokio::test]
+async fn a_kind_the_store_cannot_hold_yet_does_not_stop_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::value::{Numeric, Value};
+    for (seq, v) in [
+        Value::Unit, Value::Numeric(Numeric::new(1, 0).unwrap()), Value::Date(0),
+        Value::Party("alice".into()), Value::ContractId("c0".into()), Value::Optional(None),
+        Value::TextMap(Default::default()), Value::GenMap(vec![]), Value::Record(Default::default()),
+        Value::Variant("A".into(), Box::new(Value::Unit)), Value::Enum("A".into()),
+        Value::List(vec![Value::Unit]),
+    ].into_iter().enumerate() {
+        let tx = create_with_payload("cx", "alice", fm!{"v" => v.clone()});
+        match apply_sequenced(&store, &dom(), seq as u64, &tx, &alice).await {
+            Ok(ApplyOutcome::Rejected(r)) => assert_eq!(r.code, ReasonCode::Payload, "{v:?}"),
+            other => panic!("{v:?} should reject, not error: got {other:?}"),
+        }
+        assert_eq!(count_label(&store, "created").await, 0);
+    }
 }
 
 /// The codec rejects an empty field name on the way in, so a peer's transaction cannot
@@ -554,8 +578,8 @@ async fn an_empty_field_name_is_rejected_by_the_view_too() {
 async fn a_flat_list_still_applies() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
-    let flat = Scalar::List(vec![Scalar::Str("x".into()), Scalar::Str("y".into())]);
+    use altcanton_model::value::Value;
+    let flat = Value::List(vec![Value::Text("x".into()), Value::Text("y".into())]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => flat});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");

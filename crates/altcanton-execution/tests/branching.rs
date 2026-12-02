@@ -20,7 +20,7 @@ fn created_amount(tx: &altcanton_model::transaction::Transaction) -> i64 {
     match &tx.roots[0] {
         Action::Exercise(ex) => {
             assert!(matches!(ex.consequences[0], Action::Fetch(_)), "fetch recorded first");
-            match &ex.consequences[1] { Action::Create(c) => match &c.arguments.0["amount"] { altcanton_model::Scalar::Int(i) => *i, other => panic!("{other:?}") }, _ => panic!() }
+            match &ex.consequences[1] { Action::Create(c) => match &c.arguments.0["amount"] { altcanton_model::Value::Int64(i) => *i, other => panic!("{other:?}") }, _ => panic!() }
         }
         _ => panic!("expected exercise"),
     }

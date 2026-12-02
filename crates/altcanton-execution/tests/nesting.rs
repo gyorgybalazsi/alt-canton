@@ -21,7 +21,7 @@ async fn nested_exercise_builds_subtree_and_threads_result() {
             match &outer.consequences[0] {
                 Action::Exercise(inner) => {
                     assert_eq!(inner.target, altcanton_model::ContractId("6#0".into()));
-                    match &inner.consequences[0] { Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(41)), _ => panic!() }
+                    match &inner.consequences[0] { Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Value::Int64(41)), _ => panic!() }
                 }
                 _ => panic!("expected nested exercise"),
             }

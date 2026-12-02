@@ -78,67 +78,50 @@ fn witnessed_creates(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Vec<Contr
 }
 
 /// Payload faults the sender caused: a field that collides with a structural
-/// property, or a value the field map cannot carry. These must reject the
-/// transaction. Left to the write path they would surface as store errors, and
-/// a store error stops the node — so any peer could halt the network with one
-/// badly named field.
+/// property, a value `value::validate` refuses, or a value this store cannot hold yet.
+/// These must reject the transaction. Left to the write path they would surface as
+/// store errors, and a store error stops the node — so any peer could halt the network
+/// with one badly named field.
 fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), String> {
     for n in tx.preorder_nodes() {
         if !witnessed.contains(&n.index) { continue; }
-        let (args, prefix) = match n.action {
-            Action::Create(c) => (&c.arguments, ""),
-            Action::Exercise(e) => (&e.argument, "arg."),
+        let (args, what) = match n.action {
+            Action::Create(c) => (&c.arguments, "contract argument"),
+            Action::Exercise(e) => (&e.argument, "choice argument"),
             Action::Fetch(_) => continue,
         };
         for (k, v) in args.0.iter() {
-            // No field has an empty name. The codec rejects this on the way in, so a
-            // peer's transaction cannot carry one; this keeps the rule with its two
-            // neighbours for a locally-built transaction.
-            if k.is_empty() {
-                return Err("a payload field has an empty name".to_string());
-            }
-            // The **raw** name, not the prefixed key. `altcanton-execution` checks the
-            // raw leaf name, so testing `arg.offset` here would leave the two paths
-            // disagreeing about the same action: rejected when a guest builds it,
-            // accepted when a peer sends it.
+            // `altcanton-execution` checks the same list for a guest's payload, so the
+            // two paths agree about the same action: rejected when a guest builds it,
+            // and when a peer sends it.
             if RESERVED_CREATED.contains(&k.as_str()) {
-                return Err(format!("payload field `{k}` collides with a structural property"));
+                return Err(format!("{what} field `{k}` collides with a structural property"));
             }
-            let key = format!("{prefix}{k}");
-            // Same reason as the reserved names: left to the write path an unrepresentable
-            // timestamp is a store error, and a store error stops the node.
-            // A list's items are checked too: `scalar_to_value` converts them, so an
-            // unstorable timestamp inside a list is the same store error.
-            let top = std::slice::from_ref(v);
-            let items = match v {
-                altcanton_model::fieldmap::Scalar::List(items) => items.as_slice(),
-                _ => top,
-            };
-            for item in items {
-                if let altcanton_model::fieldmap::Scalar::Timestamp(t) = item
-                    && !altcanton_store::commit::timestamp_is_storable(*t)
-                {
-                    return Err(format!(
-                        "payload field `{key}` holds timestamp {t}, which is outside the \
-                         range a SurrealDB datetime can hold"
-                    ));
-                }
-            }
-            // A list inside a list is no payload value — the wire refuses one, and the
-            // store refuses to write one — but a peer can send one: `proto_to_scalar`
-            // recurses into `ValueList`. Same reasoning as above — a store error stops
-            // the node, so this rejects the transaction instead.
-            if let altcanton_model::fieldmap::Scalar::List(items) = v
-                && items.iter().any(|i| matches!(i, altcanton_model::fieldmap::Scalar::List(_)))
-            {
+            if !storable_yet(v) {
                 return Err(format!(
-                    "payload field `{key}` holds a nested list, which is not a payload \
-                     value"
+                    "{what} field `{k}` holds a value this store cannot hold yet: only \
+                     ints, bools, text, timestamps and flat lists of those"
                 ));
             }
         }
+        // The codec's strict decoder already ran these rules on a peer's bytes. This
+        // keeps them for a locally-built transaction.
+        args.validate().map_err(|e| format!("{what} refused: {e}"))?;
     }
     Ok(())
+}
+
+/// The kinds `altcanton_store::script::scalar_to_value` writes today: an int, a bool,
+/// text, a timestamp, or a list of those. A peer's canonical bytes can carry any kind, and
+/// the store refusing one would be a store error, which stops the node. Stage N3 of the
+/// nested payload values design stores every kind, and removes this.
+fn storable_yet(v: &altcanton_model::Value) -> bool {
+    use altcanton_model::Value as V;
+    let leaf = |v: &V| matches!(v, V::Int64(_) | V::Bool(_) | V::Text(_) | V::Timestamp(_));
+    match v {
+        V::List(items) => items.iter().all(leaf),
+        other => leaf(other),
+    }
 }
 
 /// `check_payloads` over one contract a reassignment carries, for piece 2c's

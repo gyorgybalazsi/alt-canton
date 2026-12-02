@@ -35,7 +35,7 @@ async fn a_core_resolves_its_target_from_the_views_inputs() {
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     assert_eq!(ex.target, ContractId("5#0".into()));
     match &ex.consequences[0] {
-        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(8)),
+        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Value::Int64(8)),
         _ => panic!("expected the incremented counter"),
     }
 }
@@ -84,7 +84,7 @@ async fn a_views_input_stands_in_front_of_the_participants_reader() {
         .run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!() };
     match &ex.consequences[0] {
-        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(8)),
+        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Value::Int64(8)),
         _ => panic!(),
     }
 }
