@@ -42,7 +42,7 @@ impl Template for Listing {
 /// component rather than to this one.
 #[derive(Payload)]
 pub struct Mint {
-    pub amount: i64,
+    pub amount: Int,
 }
 #[altcanton_contract::choice]
 impl Choice for Mint {

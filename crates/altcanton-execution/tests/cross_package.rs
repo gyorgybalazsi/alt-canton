@@ -228,7 +228,7 @@ async fn a_package_exercises_another_packages_choice() {
 #[tokio::test]
 async fn a_client_builds_a_create_command_from_the_template_type() {
     let cmd = create_args(
-        &Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 },
+        &Token { issuer: "alice".into(), owner: "alice".into(), amount: altcanton_contract::Int::new(3) },
         |module, name, leaves| Command::Create {
             code_ref: CodeRef::new(module, name),
             args: leaves.into(),

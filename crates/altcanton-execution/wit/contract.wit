@@ -47,6 +47,10 @@ interface ledger {
   fetch: func(cid: string) -> result<payload, string>;
   exercise: func(cid: string, choice: string, arg: payload) -> result<list<leaf>, string>;
   log: func(msg: string);
+  /// Ends the transaction with `msg` as its reason. A guest's panic handler calls it, so a
+  /// `panic!` or an overflow reaches the host as a reason rather than a bare `unreachable`.
+  /// It never returns: the host traps.
+  abort: func(msg: string);
 }
 
 world contract {

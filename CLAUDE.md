@@ -38,7 +38,9 @@ from the repository root.
 - Guest fixtures: `just build-contracts` — builds the six `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
-  `crates/altcanton-execution/tests/fixtures/`.
+  `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
+  `overflow-checks` off, as `counter_unchecked.wasm`, which `tests/overflow.rs` expects to trap
+  all the same, because `Int` checks in its own code.
 - Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
@@ -145,7 +147,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **A squash merge builds its body from the branch's commit messages, not the PR body.** Each
   subject arrives `*`-prefixed. Every commit message therefore reaches `main`, closing keywords
   included, so write each one with care.
-- **The build is reproducible across hosts and paths.** A forced rebuild of the six fixtures produces
+- **The build is reproducible across hosts and paths.** A forced rebuild of the guest fixtures produces
   identical bytes on Linux and on a Mac, at any checkout path, because `build-contracts` strips
   them: unstripped, the mangled symbol names carry a per-crate hash that follows the host. **An unchanged hash has two causes**: the build reproduced, or it never ran.
   Count the `Compiling <name>-guest v` lines first. Zero lines means the hashes measured nothing.
@@ -160,7 +162,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `/rustc/<hash>/`. Today's guests compile none, so their bytes do not change (issue #30).
 - **The demo rebuilds the fixtures, silently.** `just demo-network-up` runs `just
   build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
-  committed bytes. Six modified `.wasm` files after a demo run mean the pin, the root
+  committed bytes. Modified `.wasm` files after a demo run mean the pin, the root
   `Cargo.lock` or the guest source differs from the commit's. Restore them
   with `git checkout -- crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
