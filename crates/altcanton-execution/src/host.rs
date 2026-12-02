@@ -121,14 +121,26 @@ impl ledger::Host for HostState {
     async fn log(&mut self, msg: String) -> wasmtime::Result<()> {
         // A count per transaction as well: a call costs the guest almost no fuel.
         if !self.ctx.budget.may_log() { return Ok(()); }
-        let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
-            .escape_debug().to_string();
-        if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+        let text = bounded(&msg);
         // `text`, not `message`: the trailing literal is the event's message, and the
         // guest's words must not take the key a node's own events use.
         tracing::info!(target: "altcanton_guest", text = %text, "guest log");
         Ok(())
     }
+    /// A trap that carries the guest's reason. Allowed in every mode, since a party-set or
+    /// precondition function can panic too. Bounded like `log`, so a guest cannot make the
+    /// rejection message arbitrarily long or forge a line break in it.
+    async fn abort(&mut self, msg: String) -> wasmtime::Result<()> {
+        Err(wasmtime::Error::msg(format!("contract aborted: {}", bounded(&msg))))
+    }
+}
+
+/// A guest's text, escaped and cut to [`MAX_LOG_CHARS`].
+fn bounded(msg: &str) -> String {
+    let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
+        .escape_debug().to_string();
+    if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+    text
 }
 
 /// A cache from `config`, or none with a warning. A cache that cannot be

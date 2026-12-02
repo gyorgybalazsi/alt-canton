@@ -71,6 +71,32 @@ pub const fn count_triple(
 /// keeps checking type identity rather than comparing two strings.
 pub trait ListedIn<G> {}
 
+/// Defines the guest's panic handler on `wasm32-unknown-unknown`. It formats the panic's message
+/// and passes it to the host's `abort`, which traps with it, so a rejection says why: an overflow
+/// reads `attempt to add with overflow`, and a `panic!` its own text. Only the message is sent,
+/// not the location, so no file path reaches the host. `guest!` calls this; a guest that
+/// hand-writes its exports calls it itself, and without it the guest does not link.
+///
+/// A panic inside the handler, such as an allocation failure while formatting, would re-enter
+/// it. The flag sends that second entry straight to `unreachable`.
+// `crate::bindings` is deliberate, for the reason `guest!` records below.
+#[allow(clippy::crate_in_macro_def)]
+#[macro_export]
+macro_rules! panic_handler {
+    () => {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown", not(test)))]
+        #[panic_handler]
+        fn __altcanton_panic(info: &::core::panic::PanicInfo<'_>) -> ! {
+            static ENTERED: ::core::sync::atomic::AtomicBool = ::core::sync::atomic::AtomicBool::new(false);
+            if !ENTERED.swap(true, ::core::sync::atomic::Ordering::Relaxed) {
+                let msg = $crate::__private::ToString::to_string(&info.message());
+                crate::bindings::alt::contract::ledger::abort(&msg);
+            }
+            ::core::arch::wasm32::unreachable()
+        }
+    };
+}
+
 /// Maps the payload value types between `altcanton_contract` and the `bindings` module
 /// `cargo component` generates in a guest crate.
 ///
@@ -346,6 +372,7 @@ macro_rules! guest {
         };
 
         $crate::payload_bridge!();
+        $crate::panic_handler!();
 
         struct HostLedger;
         impl $crate::Ledger for HostLedger {
