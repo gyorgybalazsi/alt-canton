@@ -174,6 +174,17 @@ fn a_copy_that_differs_from_the_stored_one_is_refused() {
         Some(ReasonCode::Reassignment));
 }
 
+/// Code identity: a carried copy that names another build of the contract is not
+/// the stored contract. A target that never held it would otherwise store it under
+/// that build, and the contract would change code under its holders.
+#[test]
+fn a_copy_that_differs_only_in_its_package_is_refused() {
+    let mut env = unassign(1);
+    env.view.contract.package = altcanton_model::PackageId([8; 32]);
+    assert_eq!(check(&env, "p1", "a", &both(), &held(ContractStatus::Active, "a", 0)),
+        Some(ReasonCode::Reassignment));
+}
+
 #[test]
 fn a_contract_locked_by_another_request_is_a_conflict() {
     let env = unassign(1);

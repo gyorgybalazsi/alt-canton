@@ -19,6 +19,8 @@ altcanton-validation = { path = "../altcanton-validation" }
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
+# The participant draws its own entropy for every transaction seed.
+getrandom = "0.3"
 # Piece 3: `--topology-key` is a base58 public key, parsed as `altcanton-chain` parses one.
 solana-address = { version = "2.6.1", features = ["curve25519"] }
 # Piece 5-2: `--signing-keypair` is a Solana keypair file, read as `altcanton-chain` reads one.

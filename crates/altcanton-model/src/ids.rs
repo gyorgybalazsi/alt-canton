@@ -80,7 +80,7 @@ pub struct Seed(pub [u8; 32]);
 
 impl Seed { pub const ZERO: Seed = Seed([0u8; 32]); }
 
-const CID_DS: &[u8] = b"altcanton-cid-v2";
+pub const CID_DS: &[u8] = b"altcanton-cid-v2";
 
 /// Authenticated, content-addressed contract id (§4.1):
 /// `SHA-256(DS ‖ node_seed ‖ package ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
@@ -111,7 +111,7 @@ pub fn derive_contract_id(
     ContractId(hex(digest.as_slice()))
 }
 
-const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
+pub const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
 
 /// A node's seed, from its parent's seed and its position among that parent's
 /// consequences (§6.4): `SHA-256(DS ‖ parent ‖ position)`. The transaction's own
@@ -127,6 +127,35 @@ pub fn derive_node_seed(parent: &Seed, position: u32) -> Seed {
     h.update(position.to_be_bytes());
     let out: [u8; 32] = h.finalize().into();
     Seed(out)
+}
+
+/// Domain separator of [`derive_transaction_seed`].
+pub const TX_SEED_DS: &[u8] = b"altcanton-tx-seed-v1";
+
+/// The transaction's seed, which stands as the parent of every root action:
+/// `SHA-256(DS ‖ entropy ‖ len ‖ participant ‖ client)`.
+///
+/// The submitting participant derives it, so a contract id is fresh and blinded
+/// whatever seed the client sent. `entropy` is the participant's own 32 random
+/// bytes, drawn per request; `participant` is its id; `client` is the request's
+/// seed. A client that reuses a seed, or picks a guessable one, then still gets
+/// fresh ids, and a non-witness cannot test a guessed contract against one.
+///
+/// Derived from Canton, read 2026-11-30 at commit 3694e3f: the participant draws
+/// the submission seed itself (`SubmissionSeed.generate`, ledger-api-core's
+/// `platform/apiserver/SubmissionSeed.scala`), and
+/// `Hash.deriveTransactionSeed` (daml-lf `crypto/Hash.scala`) keys it with the
+/// participant id and the preparation time. alt-canton has no preparation time,
+/// so the participant's fresh entropy alone carries the freshness. Canton's
+/// client sends no seed; alt-canton's still does, and it is mixed in rather than
+/// trusted, so the wire stays as it is.
+pub fn derive_transaction_seed(client: &Seed, participant: &str, entropy: &[u8; 32]) -> Seed {
+    let mut h = Sha256::new();
+    h.update(TX_SEED_DS);
+    h.update(entropy);
+    put_lp(&mut h, participant.as_bytes());
+    h.update(client.0);
+    Seed(h.finalize().into())
 }
 
 pub const FINGERPRINT_DS: &[u8] = b"altcanton-fingerprint-v1";
@@ -353,6 +382,29 @@ mod tests {
     #[test]
     fn node_seed_changes_with_parent() {
         assert_ne!(derive_node_seed(&Seed([1u8; 32]), 0), derive_node_seed(&Seed([2u8; 32]), 0));
+    }
+
+    #[test]
+    fn transaction_seed_changes_with_each_input() {
+        let (c, e) = (Seed([1u8; 32]), [2u8; 32]);
+        let base = derive_transaction_seed(&c, "p1", &e);
+        assert_eq!(base, derive_transaction_seed(&c, "p1", &e));
+        assert_ne!(base, derive_transaction_seed(&Seed([3u8; 32]), "p1", &e), "client seed");
+        assert_ne!(base, derive_transaction_seed(&c, "p2", &e), "participant");
+        assert_ne!(base, derive_transaction_seed(&c, "p1", &[4u8; 32]), "entropy");
+        assert_ne!(base, c, "the client's seed is not passed through");
+    }
+
+    #[test]
+    fn transaction_seed_byte_format_is_pinned() {
+        let mut h = Sha256::new();
+        h.update(b"altcanton-tx-seed-v1");
+        h.update([2u8; 32]);
+        h.update(2u32.to_be_bytes());
+        h.update(b"p1");
+        h.update([1u8; 32]);
+        let want: [u8; 32] = h.finalize().into();
+        assert_eq!(derive_transaction_seed(&Seed([1u8; 32]), "p1", &[2u8; 32]), Seed(want));
     }
 
     /// Pins the byte format, the way `derive_contract_id_byte_format_is_pinned` does.

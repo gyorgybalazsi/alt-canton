@@ -83,12 +83,19 @@ message ReassignResponse {
 
 message SubmitCommandsRequest {
   repeated string act_as = 1;      // the parties the client acts as
-  bytes seed = 2;                  // exactly 32 bytes, client-supplied
+  bytes seed = 2;                  // exactly 32 bytes, client-supplied; the participant
+                                   // mixes in its own entropy and never uses it as is
   repeated Command commands = 3;   // at least one
   // Piece 2a. The domain to order on. Optional: a request with inputs is routed
   // to their domain, and one naming another is refused. A request with no
   // inputs needs it only when this participant orders on several domains.
   optional string domain = 4;
+  // Required. With act_as, names the change this request makes: the node
+  // commits one change at most once, so a client resends a request it has no
+  // answer for under the same id. A change is refused while an earlier
+  // submission of it is in flight (ABORTED), and for the node's deduplication
+  // window after one was accepted (ALREADY_EXISTS). A rejection frees it.
+  string command_id = 5;
 }
 
 message Command {

@@ -2,6 +2,7 @@
 //! its parties' projection of the ledger as a graph-native sub-DAG, validated
 //! under Layer-1 rules against its own store.
 
+pub mod dedup;
 pub mod pipeline;
 pub mod reassign;
 pub mod store;
