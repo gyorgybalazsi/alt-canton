@@ -70,6 +70,12 @@ async fn main() -> Result<(), BoxError> {
             "domain configured"
         );
     }
+    // Every component is loaded once here, so a refused one stops the node at startup:
+    // admission, a module configured twice, one set of bytes under two names, or a component
+    // whose `module()` names another module. The apply loop and the submission service each
+    // build their own registry later, and would otherwise first fail on a delivered envelope.
+    altcanton_execution::host::ComponentRegistry::new(cfg.components.clone())
+        .map_err(|e| format!("node {}: {e:#}", cfg.id))?;
     if cfg.store_uri.is_some() {
         return serve(cfg).await;
     }

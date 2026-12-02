@@ -300,6 +300,7 @@ name = "altcanton-execution"
 version = "0.0.0"
 dependencies = [
  "altcanton-contract",
+ "altcanton-execution",
  "altcanton-ledger",
  "altcanton-model",
  "altcanton-store",
@@ -356,6 +357,7 @@ dependencies = [
  "altcanton-validation",
  "altcanton-view",
  "anyhow",
+ "async-trait",
  "disclosure-lib",
  "getrandom 0.3.4",
  "serde_json",

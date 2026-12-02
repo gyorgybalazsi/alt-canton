@@ -239,7 +239,8 @@ impl ComponentRegistry {
         let registry = std::sync::Arc::new(Self { engine, linker, components, modules });
         // Issue #37: a component's own `module()` export says which module it serves, so a
         // swapped path or a copied `module!` declaration fails here, not as "unknown
-        // template" on every later call.
+        // template" on every later call. The participant builds one registry at startup for
+        // exactly this, before its apply loop and submission service build their own.
         for (id, path, package) in paths {
             let served = crate::interp::module_of(&registry, package)?;
             if served != id {

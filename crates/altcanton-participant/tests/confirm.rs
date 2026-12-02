@@ -333,6 +333,51 @@ async fn inputs_matching_the_held_copies_pass() {
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
 
+/// An honest copy in the parent does not shadow a false one in a subview. The node's
+/// record of 6#0 has observer dave; the subview declares 6#0 without him, so its declared
+/// informees leave dave out, and the outer view carries an honest copy. Checks 6 and 7 read
+/// the subview's own copy, so the input check must too. Found by review of #229.
+#[tokio::test]
+async fn a_false_subview_copy_behind_an_honest_parent_copy_reports_input_contract() {
+    let mut own = held_copies();
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
+        counter_args("bob", 40), &["bob"], &["dave"]);
+    let mut store = FakeStore::new();
+    store.insert_active("5#0", SIGNS_5, &[]);
+    store.insert_active("6#0", &["bob"], &["dave"]);
+    let mut views = two_views().await;
+    let mut honest = input("6#0", "bob", 40);
+    honest.observers = vec![p("dave")];
+    views[0].inputs.push(honest);
+    let env = envelope_for(&views, &[p("alice")], &hosted(&["alice"]));
+    let out = validate_envelope(&env, &dom(), &interp(), &own, &hosted(&["alice"]),
+        &LockRegistry::new(), &store, None).await.expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::InputContract);
+    assert_eq!(code_of(&out[1]), ReasonCode::InputContract);
+}
+
+/// A reader over this participant's store that fails every lookup.
+struct FailingOwn;
+
+#[async_trait::async_trait]
+impl altcanton_execution::reader::ContractReader for FailingOwn {
+    async fn resolve(&self, _: &ContractId)
+        -> Result<altcanton_execution::reader::ResolvedContract, altcanton_execution::reader::ReadError>
+    {
+        Err(altcanton_execution::reader::ReadError::Backend("own copies unreachable".into()))
+    }
+}
+
+/// A store failure under the input check is no verdict on the view, so it stops the node
+/// (§19 point 18) rather than rejecting a view that may be valid.
+#[tokio::test]
+async fn a_store_failure_under_the_input_check_stops_the_node() {
+    let env = envelope_for(&two_views().await, &[p("alice")], &hosted(&["alice"]));
+    let r = validate_envelope(&env, &dom(), &interp(), &FailingOwn, &hosted(&["alice"]),
+        &LockRegistry::new(), &sound_store(), None).await;
+    assert!(matches!(&r, Err(StoreError::Backend(m)) if m.contains("own copies unreachable")), "{r:?}");
+}
+
 /// A store returns a contract's parties in its own edge order, so the input check
 /// compares party sets. A held copy listing 5#0's signatories the other way round is
 /// the same contract.

@@ -19,8 +19,14 @@ tracing.workspace = true
 async-trait = "0.1"
 pollster = "0.4"
 
-[dev-dependencies]
+[features]
+# `testing::fixture_package`, which names a committed fixture's build for a test that
+# seeds a contract by hand. It bakes this crate's manifest path in, so it stays out of a
+# normal build.
+testing = []
 
+[dev-dependencies]
+altcanton-execution = { path = ".", features = ["testing"] }
 wat = "1"
 altcanton-store = { path = "../altcanton-store", features = ["testing"] }
 altcanton-testkit = { path = "../altcanton-testkit" }

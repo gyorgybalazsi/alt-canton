@@ -118,7 +118,7 @@ pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result
 }
 
 /// A view's declared inputs, against this participant's own record (issue #71). For every
-/// contract in the subtree's inputs that the store holds, active or archived, the declared
+/// copy of a contract the subtree's views declare that the store holds, active or archived, the declared
 /// package, code ref, arguments, signatories and observers must equal the stored ones.
 ///
 /// **Why it exists.** Checks 3, 6 and 7 answer from the declared inputs before the store,
@@ -137,14 +137,26 @@ pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result
 /// interpreter reads the view's inputs alone, so a core reaches only what the submitter
 /// declared, at every recipient alike. Giving it the store too would let a recipient that
 /// holds an undeclared contract conform where the others cannot.
+///
+/// **Every view's own copy is compared, not `inputs_deep`.** `inputs_deep` keeps the first
+/// copy of each id, the parent's, but checks 6 and 7 read each subview's own copies. An
+/// honest copy in the parent would then shadow a false one in a subview, and the false one
+/// would steer that subview's informees unchecked.
 pub async fn check_view_inputs(own: &dyn ContractReader, view: &View) -> Result<(), ConformanceError> {
-    for declared in view.inputs_deep() {
-        let stored = match own.resolve(&declared.contract_id).await {
-            Ok(r) => r,
-            Err(ReadError::NotFound) => continue,
-            Err(ReadError::Backend(m)) =>
-                return Err(ConformanceError::Store(altcanton_validation::StoreError::Backend(m))),
-        };
+    let mut copies = Vec::new();
+    every_declared_copy(view, &mut copies);
+    let mut held = std::collections::HashMap::new();
+    for declared in copies {
+        if !held.contains_key(&declared.contract_id) {
+            let read = match own.resolve(&declared.contract_id).await {
+                Ok(r) => Some(r),
+                Err(ReadError::NotFound) => None,
+                Err(ReadError::Backend(m)) =>
+                    return Err(ConformanceError::Store(altcanton_validation::StoreError::Backend(m))),
+            };
+            held.insert(declared.contract_id.clone(), read);
+        }
+        let Some(stored) = &held[&declared.contract_id] else { continue };
         let differs = if declared.package != stored.package { Some("package") }
             else if declared.code_ref != stored.code_ref { Some("code ref") }
             else if declared.arguments != stored.arguments { Some("arguments") }
@@ -158,6 +170,12 @@ pub async fn check_view_inputs(own: &dyn ContractReader, view: &View) -> Result<
         }
     }
     Ok(())
+}
+
+/// Every input copy the view and each of its subviews declares, duplicates included.
+fn every_declared_copy<'a>(view: &'a View, out: &mut Vec<&'a altcanton_validation::view::InputContract>) {
+    out.extend(view.inputs.iter());
+    for s in &view.subviews { every_declared_copy(&s.view, out); }
 }
 
 /// Two party lists name the same set. A store returns a contract's parties in the order
