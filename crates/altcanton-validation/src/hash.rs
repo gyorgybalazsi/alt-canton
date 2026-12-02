@@ -334,7 +334,8 @@ mod tests {
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
             ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
-            ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS)];
+            ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
+            ("tx-seed", altcanton_model::ids::TX_SEED_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {

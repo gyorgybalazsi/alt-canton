@@ -18,6 +18,7 @@ fn entry(key: &str, i: i64) -> tx::FieldEntry {
 #[test]
 fn a_create_command_round_trips() {
     let req = SubmitCommandsRequest {
+        command_id: "wire-test".into(),
         domain: None,
         act_as: vec!["alice".into()],
         seed: vec![7u8; 32],
