@@ -30,18 +30,25 @@ fn dom() -> DomainId { DomainId::default_domain() }
 async fn p1(server: &TestServer, components: &[(&str, &str)], p1_vets: &[(&str, &str)], p2_vets: &[(&str, &str)])
     -> SubmissionClient<Channel>
 {
+    p1_on(server, &[dom()], components, p1_vets, p2_vets).await
+}
+
+/// [`p1`], ordering on each of `domains`, with the same topology on each.
+async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &str)], p1_vets: &[(&str, &str)],
+    p2_vets: &[(&str, &str)]) -> SubmissionClient<Channel>
+{
     let mut t = keyed(Topology::parse("alice=p1,bob=p2").unwrap());
     for (node, vets) in [("p1", p1_vets), ("p2", p2_vets)] {
         for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build)); }
     }
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
-    let routes = BTreeMap::from([(dom(), SubmitRoute { orderer: SequencerHandle::spawn(16),
-        mediator: "mediator".into(), signer: signer("p1") })]);
+    let routes = domains.iter().map(|d| (d.clone(), SubmitRoute { orderer: SequencerHandle::spawn(16),
+        mediator: "mediator".into(), signer: signer("p1") })).collect::<BTreeMap<_, _>>();
     let components = components.iter().map(|(m, b)| (m.to_string(), fixture_path(b).into())).collect();
     let (_outcomes, received) = tokio::sync::broadcast::channel(16);
     let svc = SubmissionService::new("p1".into(), routes, store.inner.clone(), components, received,
-        Topologies::from_genesis([(dom(), t)]));
+        Topologies::from_genesis(domains.iter().map(|d| (d.clone(), t.clone()))));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
@@ -111,4 +118,24 @@ async fn a_create_runs_the_build_its_submitter_vetted() {
         let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
         assert_eq!(c.package, fixture_package(vetted), "the create runs the vetted build, {vetted}");
     }
+}
+
+/// Several domains and none named: each domain's vettings are tried, so a module with two
+/// builds loaded is never judged under the configured components, where it has no build.
+/// A create with no inputs then fails for the reason it should, its missing domain, and
+/// names that domain, it prepares under the build that domain's vettings pick.
+#[tokio::test]
+async fn an_unnamed_request_on_several_domains_resolves_through_a_domains_vettings() {
+    let server = TestServer::start().await;
+    let builds = [("counter", "counter"), ("counter", "counter_unchecked")];
+    let domains = [DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap()];
+    let mut client = p1_on(&server, &domains, &builds, &[("counter", "counter_unchecked")], &[]).await;
+    let refused = client.prepare(counter()).await.unwrap_err();
+    assert!(refused.message().contains("names no domain"), "{}", refused.message());
+    let mut named = counter();
+    named.domain = Some("domain-b".into());
+    let prepared = client.prepare(named).await.unwrap().into_inner();
+    let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
+    let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
+    assert_eq!(c.package, fixture_package("counter_unchecked"));
 }

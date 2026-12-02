@@ -134,6 +134,10 @@ pub enum TopologyRejection {
     /// Removing a member that still hosts a party (T5). Canton leaves the
     /// dangling host; this refuses it.
     MemberHostsParty { member: String, party: PartyId },
+    /// A member removal while the member still vets a package. Its vettings could not be
+    /// removed afterwards, since only its key may, and an id admitted again under a new key
+    /// would inherit vettings that key never signed.
+    MemberVetsPackage { member: String, package: PackageId },
     /// A `Member` with no key. Every domain needs one (piece 5, K2).
     MissingKey { member: String },
     /// A consent is needed from a member that has no key. Only a genesis built
@@ -174,6 +178,8 @@ impl fmt::Display for TopologyRejection {
                 write!(f, "party {} is hosted by {host}, and a host never changes", party.0),
             MemberHostsParty { member, party } =>
                 write!(f, "member {member} still hosts party {}", party.0),
+            MemberVetsPackage { member, package } =>
+                write!(f, "member {member} still vets package {package}"),
             MissingKey { member } => write!(f, "member {member} has no key, and every member needs one"),
             UnkeyedMember { member } =>
                 write!(f, "member {member} has no key, so it cannot consent to this transaction"),
@@ -362,9 +368,11 @@ impl Topology {
             .collect()
     }
 
-    /// Whether `participant` vets `package` as of `seq` (C5).
-    pub fn vets(&self, participant: &str, package: &PackageId, seq: u64) -> bool {
-        self.active_at(&MappingKey::VettedPackage(participant.to_string(), *package), seq).is_some()
+    /// Whether `participant` vets `package` as `module` as of `seq` (C5). A package vetted
+    /// under another module's name does not count for this one.
+    pub fn vets(&self, participant: &str, module: &str, package: &PackageId, seq: u64) -> bool {
+        matches!(self.active_at(&MappingKey::VettedPackage(participant.to_string(), *package), seq),
+            Some(TopologyTransaction { mapping: Mapping::VettedPackage { module: m, .. }, .. }) if m == module)
     }
 
     /// The package each module's new contracts are created under when
@@ -520,6 +528,15 @@ impl Topology {
                     && let Some(party) = self.hosted_latest(id).into_iter().next()
                 {
                     return Err(MemberHostsParty { member: id.clone(), party });
+                }
+                if let Mapping::Member { id, .. } = &tx.mapping
+                    && let Some(package) = self.history.keys().find_map(|k| match k {
+                        MappingKey::VettedPackage(p, package) if p == id && self.active_latest(k).is_some() =>
+                            Some(*package),
+                        _ => None,
+                    })
+                {
+                    return Err(MemberVetsPackage { member: id.clone(), package });
                 }
             }
             Op::Replace => match &tx.mapping {
@@ -1059,14 +1076,14 @@ mod tests {
     fn a_vetting_takes_effect_from_the_sequence_after_its_own() {
         let mut t = ledger();
         t.fold(6, vet(1, "p1", "token", 1)).unwrap();
-        assert!(!t.vets("p1", &PackageId([1; 32]), 6));
-        assert!(t.vets("p1", &PackageId([1; 32]), 7));
+        assert!(!t.vets("p1", "token", &PackageId([1; 32]), 6));
+        assert!(t.vets("p1", "token", &PackageId([1; 32]), 7));
         assert!(t.vetted_modules("p1", 6).is_empty());
         assert_eq!(t.vetted_modules("p1", 7), BTreeMap::from([("token".to_string(), PackageId([1; 32]))]));
-        assert!(!t.vets("p2", &PackageId([1; 32]), 7), "a vetting is the one participant's");
+        assert!(!t.vets("p2", "token", &PackageId([1; 32]), 7), "a vetting is the one participant's");
         t.fold(8, remove(vet(1, "p1", "token", 1), 2)).unwrap();
-        assert!(t.vets("p1", &PackageId([1; 32]), 8));
-        assert!(!t.vets("p1", &PackageId([1; 32]), 9));
+        assert!(t.vets("p1", "token", &PackageId([1; 32]), 8));
+        assert!(!t.vets("p1", "token", &PackageId([1; 32]), 9));
         assert!(t.vetted_modules("p1", 9).is_empty());
     }
 
@@ -1078,7 +1095,7 @@ mod tests {
         t.fold(6, vet(1, "p1", "token", 2)).unwrap();
         t.fold(6, vet(1, "p1", "token", 1)).unwrap();
         t.fold(6, vet(1, "p1", "iou", 5)).unwrap();
-        assert!(t.vets("p1", &PackageId([1; 32]), 7) && t.vets("p1", &PackageId([2; 32]), 7));
+        assert!(t.vets("p1", "token", &PackageId([1; 32]), 7) && t.vets("p1", "token", &PackageId([2; 32]), 7));
         assert_eq!(t.vetted_modules("p1", 7), BTreeMap::from([
             ("iou".to_string(), PackageId([5; 32])), ("token".to_string(), PackageId([1; 32]))]));
         t.fold(9, vet(1, "p1", "token", 3)).unwrap();
@@ -1130,7 +1147,30 @@ mod tests {
     #[test]
     fn with_vetting_vets_from_genesis() {
         let t = topo().with_vetting("participant-a", "token", PackageId([4; 32]));
-        assert!(t.vets("participant-a", &PackageId([4; 32]), 0));
+        assert!(t.vets("participant-a", "token", &PackageId([4; 32]), 0));
         assert_eq!(t.vetted_modules("participant-a", 0)["token"], PackageId([4; 32]));
+    }
+
+    /// A package counts as vetted only under the module it was vetted as.
+    #[test]
+    fn a_vetting_counts_only_for_its_own_module() {
+        let mut t = ledger();
+        t.fold(6, vet(1, "p1", "iou", 1)).unwrap();
+        assert!(t.vets("p1", "iou", &PackageId([1; 32]), 7));
+        assert!(!t.vets("p1", "token", &PackageId([1; 32]), 7));
+    }
+
+    /// A member that still vets a package cannot be removed, as one that hosts a party
+    /// cannot: its vettings would outlive the key that alone can remove them.
+    #[test]
+    fn a_member_that_vets_a_package_cannot_be_removed() {
+        let mut t = Topology::genesis();
+        t.fold(2, member(1, "p1", k("p1"))).unwrap();
+        t.fold(3, vet(1, "p1", "token", 1)).unwrap();
+        assert_eq!(t.fold(4, remove(member(1, "p1", k("p1")), 2)),
+            Err(TopologyRejection::MemberVetsPackage { member: "p1".into(), package: PackageId([1; 32]) }));
+        t.fold(4, remove(vet(1, "p1", "token", 1), 2)).unwrap();
+        t.fold(5, remove(member(1, "p1", k("p1")), 2)).unwrap();
+        assert!(t.members(6).is_empty());
     }
 }

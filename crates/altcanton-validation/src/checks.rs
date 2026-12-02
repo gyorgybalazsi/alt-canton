@@ -334,18 +334,21 @@ pub fn check_view_vetting(v: &View, subtree: &Action, topology: &Topology, seq: 
     -> Result<(), ViewRejection>
 {
     let tx = shell(subtree, &[]);
-    let mut packages: BTreeSet<PackageId> = tx.preorder().into_iter()
+    // Each package with the module it runs as: a vetting under another module's name does
+    // not count (found by independent review).
+    let mut packages: BTreeSet<(&str, PackageId)> = tx.preorder().into_iter()
         .filter_map(|(_, a)| match a {
-            Action::Create(c) => Some(c.package),
+            Action::Create(c) => Some((c.code_ref.module.as_str(), c.package)),
             _ => None,
         })
         .collect();
-    packages.extend(v.inputs_deep().iter().map(|c| c.package));
+    let inputs = v.inputs_deep();
+    packages.extend(inputs.iter().map(|c| (c.code_ref.module.as_str(), c.package)));
     for informee in &v.informees {
         let Some(host) = topology.hosts(&informee.party, seq) else { continue };
-        if let Some(p) = packages.iter().find(|p| !topology.vets(host, p, seq)) {
+        if let Some((m, p)) = packages.iter().find(|(m, p)| !topology.vets(host, m, p, seq)) {
             return Err(ViewRejection::new(ReasonCode::UnvettedPackage, format!(
-                "participant {host}, which hosts informee {}, has not vetted package {}",
+                "participant {host}, which hosts informee {}, has not vetted package {} as module {m}",
                 informee.party.0, p.to_hex())));
         }
     }

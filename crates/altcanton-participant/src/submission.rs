@@ -616,19 +616,19 @@ impl<O> SubmissionService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
-    /// One interpretation of the commands, creating under `packages` (the configured
-    /// components when `None`), and the domain its inputs route it to.
+    /// One interpretation of the commands, creating under `packages`, this node's vettings
+    /// on one domain, and the domain its inputs route it to.
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
-        packages: Option<BTreeMap<String, altcanton_model::PackageId>>, named: Option<&DomainId>)
+        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>)
         -> Result<(altcanton_model::transaction::Transaction, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
         let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
-        let mut interp = Interpreter::new(self.components.clone())
+        let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-            .with_reader(reader);
-        if let Some(p) = packages { interp = interp.with_packages(p); }
+            .with_reader(reader)
+            .with_packages(packages);
         let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
         // Piece 2a: the domain every input sits on is where this request orders.
         let inputs = crate::request::input_domains(&self.store, &txn)
@@ -662,22 +662,47 @@ where
         let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_modules(&self.id, LATEST);
         let guess = named.clone()
             .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
-        // With no guess, the first pass creates under the configured components, and only
-        // routes: its transaction is never sent, because no domain's vettings match `None`.
-        let mut packages = guess.as_ref().map(vetted);
-        let mut passes = 0;
-        let (txn, domain) = loop {
-            passes += 1;
-            let (txn, domain) =
-                self.interpret(&submitters, seed, &commands, packages.clone(), named.as_ref()).await?;
-            let resolved = vetted(&domain);
-            if packages.as_ref() == Some(&resolved) { break (txn, domain); }
-            if passes == 2 {
-                return Err(Status::failed_precondition(format!(
-                    "the request's inputs route it to {domain} only under another domain's vettings; \
-                     name the domain")));
+        let (txn, domain) = match guess {
+            Some(guess) => {
+                // One pass when the inputs route where the guess said, a second when they
+                // route elsewhere.
+                let mut packages = vetted(&guess);
+                let mut passes = 0;
+                loop {
+                    passes += 1;
+                    let (txn, domain) =
+                        self.interpret(&submitters, seed, &commands, packages.clone(), named.as_ref()).await?;
+                    let resolved = vetted(&domain);
+                    if resolved == packages { break (txn, domain); }
+                    if passes == 2 {
+                        return Err(Status::failed_precondition(format!(
+                            "the request's inputs route it to {domain} only under another domain's \
+                             vettings; name the domain")));
+                    }
+                    packages = resolved;
+                }
             }
-            packages = Some(resolved);
+            // **Several domains and none named: try each domain's vettings**, and keep the
+            // first interpretation whose inputs route to that same domain. A first pass under
+            // the configured components cannot serve, because a module with several builds
+            // loaded has no configured build (found by independent review).
+            None => {
+                let mut found = None;
+                let mut last = None;
+                for d in self.routes.keys() {
+                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref()).await {
+                        Ok((txn, domain)) if &domain == d => { found = Some((txn, domain)); break; }
+                        Ok(_) => {}
+                        Err(e) => last = Some(e),
+                    }
+                }
+                match (found, last) {
+                    (Some(found), _) => found,
+                    (None, Some(e)) => return Err(e),
+                    (None, None) => return Err(Status::failed_precondition(
+                        "the request's inputs route it under no domain's vettings to that domain; name the domain")),
+                }
+            }
         };
         hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
         // §8's third step: build the index this decomposition needs.
