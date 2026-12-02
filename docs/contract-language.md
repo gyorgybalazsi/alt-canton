@@ -197,7 +197,9 @@ A guest is a `no_std` `cdylib` crate built for `wasm32-unknown-unknown` with pla
 with the toolchain's `wasm-component-ld` as the linker, which links a component directly. It opens
 with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, which brings in
 `String`, `Vec`, `Box`, `BTreeMap`, `BTreeSet`, `ToString`, `ToOwned`, `format!` and `vec!` from
-`alloc`; `altcanton-contract` supplies the heap and the panic handler. `std` is out of reach, so
+`alloc`; `altcanton-contract` supplies the heap, and `guest!` defines the panic handler, which
+sends the panic's message to the host's `abort` import before it traps, so a rejection reads
+`contract aborted: attempt to add with overflow` or your `panic!` text. `std` is out of reach, so
 `std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
 errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
 "realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the

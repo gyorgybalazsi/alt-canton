@@ -1,5 +1,5 @@
 //! An `i64` overflow in a contract fails the transaction, as Daml's `Int` overflow does, rather
-//! than wrapping. `just build-contracts` builds every guest with `overflow-checks` (#215, D4).
+//! than wrapping. `just build-contracts` builds every guest with `overflow-checks`.
 
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
@@ -18,13 +18,14 @@ async fn increment(count: i64) -> Result<altcanton_model::transaction::Transacti
 
 /// `Increment` computes `count + 1`. At `i64::MAX` a release build without the checks wraps to
 /// `i64::MIN`, and `Counter`'s precond, `count >= 0`, would then reject the result instead, so
-/// the assertion reads the trap's message rather than settling for any failure.
+/// the assertion reads the trap's message rather than settling for any failure. The guest's panic handler sends the panic's message
+/// to the host's `abort`, which is how the trap names the overflow.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_overflowing_increment_traps() {
     let r = increment(i64::MAX).await;
     let Err(ExErr::Trap(e)) = r else { panic!("expected a trap, got {r:?}") };
     let msg = format!("{e:#}");
-    assert!(msg.contains("unreachable"), "{msg}");
+    assert!(msg.contains("contract aborted: attempt to add with overflow"), "{msg}");
 }
 
 /// The control: one below the edge runs.
