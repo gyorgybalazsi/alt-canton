@@ -128,7 +128,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 - **CI runs five of the seven groups.** `.github/workflows/ci.yml` builds the workspace, runs
   clippy at `-D warnings` as a gate, and runs the five local groups against a `surreal` binary
-  it downloads, on every pull request and every push to `main`. The two Solana groups stay
+  it downloads, on every pull request and every push to `main`. A second job, `fixtures`,
+  runs `just build-contracts` from a clean target and fails if any committed guest fixture's bytes
+  change, or if fewer than six guests compiled. The two Solana groups stay
   manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and

@@ -94,3 +94,48 @@ jobs:
           if grep 'test result' test.log | grep -v '; 0 filtered out;'; then
             echo "a result line filtered tests out"; exit 1
           fi
+
+  # The fixtures are committed, and a participant runs the bytes it is given, so the bytes must be
+  # what their source builds to. This job rebuilds the six from a clean target and fails on any
+  # difference (the overflow guarantee design, O-Q4). It also fails if the rebuild never ran: an
+  # unchanged hash has two causes, and the count of `Compiling <name>-guest v` lines tells them
+  # apart. Nothing is cached, so every guest compiles.
+  fixtures:
+    name: guest fixtures reproduce
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      # scripts/tasks.nu needs 0.117 or newer.
+      - name: Install Nushell
+        uses: hustcer/setup-nu@v3
+        with:
+          version: "0.117.0"
+
+      - name: Rebuild the guest fixtures
+        shell: bash
+        run: |
+          set -o pipefail
+          just build-contracts 2>&1 | tee build.log
+
+      - name: Compare with the committed bytes
+        shell: bash
+        run: |
+          built=$(grep -cE '^\s+Compiling [a-z-]+-guest v' build.log || true)
+          echo "$built guest builds"
+          if [ "$built" -lt 6 ]; then
+            echo "fewer than six guests compiled, so the comparison would measure nothing"; exit 1
+          fi
+          git status --porcelain -- crates/altcanton-execution/tests/fixtures
+          git diff --stat --exit-code -- crates/altcanton-execution/tests/fixtures
+          test -z "$(git status --porcelain -- crates/altcanton-execution/tests/fixtures)"
