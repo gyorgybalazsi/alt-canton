@@ -14,9 +14,10 @@ altcanton_contract::module!("probes");
 // reach the payload conversion that macro generates. `payload_bridge!` is the same
 // conversion, exported for exactly this case.
 altcanton_contract::payload_bridge!();
+altcanton_contract::panic_handler!();
 
 #[derive(Payload)]
-pub struct Ticker { pub owner: Party, pub seq: i64 }
+pub struct Ticker { pub owner: Party, pub seq: Int }
 #[altcanton_contract::template]
 impl Template for Ticker {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -41,7 +42,7 @@ impl Choice for Tick {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
         let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: n })))
+        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(n) })))
     }
 }
 
@@ -71,7 +72,7 @@ impl Choice for Mute {
 /// cannot swallow the host's verdict. Each `which` selects one malformation, and
 /// `tests/hostile_payload.rs` asserts the message names the offending leaf.
 #[derive(Payload)]
-pub struct Malformed { pub which: i64 }
+pub struct Malformed { pub which: Int }
 #[altcanton_contract::choice]
 impl Choice for Malformed {
     type Tpl = Ticker;
@@ -85,7 +86,7 @@ impl Choice for Malformed {
         let num = |p: &str| ac::Leaf { path: p.into(), val: ac::Scalar::Num(1) };
         let owner = ac::Leaf { path: "owner".into(), val: ac::Scalar::Text("alice".into()) };
         let seq = ac::Leaf { path: "seq".into(), val: ac::Scalar::Num(0) };
-        let leaves = match self.which {
+        let leaves = match self.which.get() {
             // The same name twice. `seq` is present, so nothing else is missing.
             0 => vec![owner.clone(), owner, seq],
             1 => vec![owner, seq, num("")],             // no name at all
@@ -105,7 +106,7 @@ impl Choice for Malformed {
 
 
 #[derive(Payload)]
-pub struct Fanout { pub n: i64 }
+pub struct Fanout { pub n: Int }
 #[altcanton_contract::choice]
 impl Choice for Fanout {
     type Tpl = Ticker;
@@ -113,24 +114,24 @@ impl Choice for Fanout {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for i in 0..self.n { ac::create(l, &Ticker { owner: t.owner.clone(), seq: i }); }
+        for i in 0..self.n.get() { ac::create(l, &Ticker { owner: t.owner.clone(), seq: Int::new(i) }); }
         Ok(())
     }
 }
 /// Burns its whole fuel budget in precond, so every create of a `Burner` costs a full call budget.
 #[derive(Payload)]
-pub struct Burner { pub owner: Party, pub k: i64 }
+pub struct Burner { pub owner: Party, pub k: Int }
 #[altcanton_contract::template]
 impl Template for Burner {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> {
-        let mut x: u64 = self.k as u64;
-        for i in 0..(self.k as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        let mut x: u64 = self.k.get() as u64;
+        for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { Err("unlikely".into()) } else { Ok(()) }
     }
 }
 #[derive(Payload)]
-pub struct Burn { pub n: i64, pub k: i64 }
+pub struct Burn { pub n: Int, pub k: Int }
 #[altcanton_contract::choice]
 impl Choice for Burn {
     type Tpl = Ticker;
@@ -138,7 +139,7 @@ impl Choice for Burn {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for _ in 0..self.n { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
+        for _ in 0..self.n.get() { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
         Ok(())
     }
 }
@@ -146,7 +147,7 @@ impl Choice for Burn {
 /// `Ticker`, `depth` times. Each level burns before the level below starts, so a
 /// budget charged only when a store finishes hands every level a fresh call's fuel.
 #[derive(Payload)]
-pub struct Dive { pub depth: i64, pub k: i64 }
+pub struct Dive { pub depth: Int, pub k: Int }
 #[altcanton_contract::choice]
 impl Choice for Dive {
     type Tpl = Ticker;
@@ -154,8 +155,8 @@ impl Choice for Dive {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        let mut x: u64 = self.k as u64;
-        for i in 0..(self.k as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        let mut x: u64 = self.k.get() as u64;
+        for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { return Err("unlikely".into()); }
         if self.depth > 0 {
             let next = ac::create(l, &Ticker { owner: t.owner.clone(), seq: self.depth });
@@ -231,6 +232,9 @@ impl Guest for Component {
             // first. Only a hand-written table separates the two, which is what
             // gives the `Signatories on … failed:` wording its one live path.
             ("probes", "Refuses") => Err("this guest declines to answer".into()),
+            // Panics in a pure export. `tests/panic_message.rs` asserts the host's trap carries
+            // this text, which only `panic_handler!`'s call to `abort` can put there.
+            ("probes", "Panics") => panic!("probe panics on purpose"),
             // Still silent, deliberately. The error channel lets a guest name its
             // own fault, and this rig proves the host defends itself against one
             // that does not.

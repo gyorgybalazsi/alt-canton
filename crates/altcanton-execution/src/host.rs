@@ -121,14 +121,26 @@ impl ledger::Host for HostState {
     async fn log(&mut self, msg: String) -> wasmtime::Result<()> {
         // A count per transaction as well: a call costs the guest almost no fuel.
         if !self.ctx.budget.may_log() { return Ok(()); }
-        let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
-            .escape_debug().to_string();
-        if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+        let text = bounded(&msg);
         // `text`, not `message`: the trailing literal is the event's message, and the
         // guest's words must not take the key a node's own events use.
         tracing::info!(target: "altcanton_guest", text = %text, "guest log");
         Ok(())
     }
+    /// A trap that carries the guest's reason. Allowed in every mode, since a party-set or
+    /// precondition function can panic too. Bounded like `log`, so a guest cannot make the
+    /// rejection message arbitrarily long or forge a line break in it.
+    async fn abort(&mut self, msg: String) -> wasmtime::Result<()> {
+        Err(wasmtime::Error::msg(format!("contract aborted: {}", bounded(&msg))))
+    }
+}
+
+/// A guest's text, escaped and cut to [`MAX_LOG_CHARS`].
+fn bounded(msg: &str) -> String {
+    let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
+        .escape_debug().to_string();
+    if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+    text
 }
 
 /// A cache from `config`, or none with a warning. A cache that cannot be
@@ -155,6 +167,8 @@ pub struct ComponentRegistry {
     engine: Engine,
     linker: Linker<HostState>,
     components: HashMap<String, Component>,
+    /// Each module's package id: the SHA-256 of the component file it was loaded from.
+    packages: HashMap<String, altcanton_model::PackageId>,
 }
 
 impl ComponentRegistry {
@@ -197,6 +211,7 @@ impl ComponentRegistry {
         // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut map = HashMap::new();
+        let mut packages = HashMap::new();
         for (id, path) in components {
             // A duplicate module id used to overwrite silently, last one wins. Registering two
             // components under one name is a deployment fault, and the symptom is a contract-logic
@@ -210,18 +225,27 @@ impl ComponentRegistry {
             if map.contains_key(&id) {
                 return Err(anyhow!("module {id} is registered twice; each module needs one component"));
             }
+            // The bytes are read once: admission checks them, their hash names the
+            // package, and the same bytes are compiled, so neither the check nor the id
+            // can describe a file that changed in between.
             let bytes = std::fs::read(&path)
                 .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
             crate::admission::admit(&bytes)
                 .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
+            packages.insert(id.clone(), altcanton_model::PackageId::of_bytes(&bytes));
             map.insert(id, Component::new(&engine, &bytes)?);
         }
-        Ok(Self { engine, linker, components: map })
+        Ok(Self { engine, linker, components: map, packages })
     }
     pub fn engine(&self) -> &Engine { &self.engine }
     pub fn linker(&self) -> &Linker<HostState> { &self.linker }
     pub fn get(&self, module: &str) -> anyhow::Result<&Component> {
         self.components.get(module).ok_or_else(|| anyhow!("unknown module: {module}"))
+    }
+
+    /// The package a module's component was loaded from (design C1).
+    pub fn package_of(&self, module: &str) -> Option<altcanton_model::PackageId> {
+        self.packages.get(module).copied()
     }
 }
 

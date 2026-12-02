@@ -15,6 +15,7 @@ impl ledger::Host for S {
     async fn fetch(&mut self, _c: String) -> wasmtime::Result<Result<ledger::Payload, String>> { Err(wasmtime::Error::msg("no")) }
     async fn exercise(&mut self, _c: String, _ch: String, _a: ledger::Payload) -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>> { Err(wasmtime::Error::msg("no")) }
     async fn log(&mut self, _m: String) -> wasmtime::Result<()> { Ok(()) }
+    async fn abort(&mut self, m: String) -> wasmtime::Result<()> { Err(wasmtime::Error::msg(m)) }
 }
 
 #[test]

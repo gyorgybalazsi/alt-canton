@@ -23,7 +23,7 @@ fn exercise_action(target: &str, actor: &str) -> Action {
 }
 
 fn create_action(id: &str, sig: &str) -> Action {
-    Action::Create(Create {
+    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p(sig)), observers: vec![], arguments: fm!{"n" => 1i64},
     })
@@ -114,7 +114,7 @@ impl LedgerStore for FailingStore {
 #[test]
 fn a_front_hit_does_not_consult_the_back() {
     let mut index = ContractIndex::new();
-    index.insert(InputContract {
+    index.insert(InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64} });
     let layered = LayeredStore { inputs: &index, store: &FailingStore };
@@ -145,7 +145,7 @@ fn one_exercise_view() -> View {
                 target: ContractId("t".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("bob")), choice_observers: vec![p("carol")], argument: fm!{},
                 consuming: true }) }],
-        inputs: vec![InputContract {
+        inputs: vec![InputContract { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64} }],
         informees: vec![

@@ -12,7 +12,7 @@
 use altcanton_contract::Payload;
 
 #[derive(Payload)]
-pub struct Inner { pub a: i64 }
+pub struct Inner { pub a: altcanton_contract::Int }
 
 #[derive(Payload)]
 pub struct Bad { pub inner: Inner }

@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct ResolvedContract {
+    /// The package the contract was created under, as the ledger records it.
+    pub package: altcanton_model::PackageId,
     pub code_ref: CodeRef,
     pub arguments: FieldMap,
     pub signatories: Vec<PartyId>,
@@ -29,10 +31,12 @@ pub struct InMemoryContracts {
 
 impl InMemoryContracts {
     pub fn new() -> Self { Self::default() }
-    /// Insert an active contract. `args` is the create arguments.
+    /// Insert an active contract. `args` is the create arguments. The package is all
+    /// zeros: a contract inserted here names no build, and nothing reads it back yet.
     pub fn insert(&mut self, id: &str, code_ref: CodeRef, args: FieldMap,
         signatories: &[&str], observers: &[&str]) {
         self.map.insert(id.to_string(), ResolvedContract {
+            package: altcanton_model::PackageId([0; 32]),
             code_ref,
             arguments: args,
             signatories: signatories.iter().map(|s| PartyId(s.to_string())).collect(),
@@ -47,7 +51,7 @@ impl InMemoryContracts {
     pub fn from_inputs(inputs: &[altcanton_validation::view::InputContract]) -> Self {
         let mut map = HashMap::new();
         for c in inputs {
-            map.insert(c.contract_id.0.clone(), ResolvedContract {
+            map.insert(c.contract_id.0.clone(), ResolvedContract { package: c.package,
                 code_ref: c.code_ref.clone(),
                 arguments: c.arguments.clone(),
                 signatories: c.signatories.clone(),

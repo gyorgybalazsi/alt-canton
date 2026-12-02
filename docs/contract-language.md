@@ -41,7 +41,7 @@ a signatory" is a deterministic function of the data. This is the authorization 
 `Party` is an alias for `PartyId`, a newtype over `String`, so a party field and a contract-id field are
 different types.
 
-**A field's type is checked at compile time.** A payload field is `bool`, `i64`, `String`, `PartyId`,
+**A field's type is checked at compile time.** A payload field is `bool`, `Int`, `String`, `PartyId`,
 `ContractId`, `Timestamp`, a `Vec` of those, or an `Option` of those. Anything else — a float, a
 `u64`, a map, a nested record, a `Vec<Vec<T>>` — is a compile error, with a message naming the rule.
 Payloads are flat: a field name is one identifier and carries no dot.
@@ -107,7 +107,7 @@ aimed at another package's contract.
 altcanton_contract::module!("counter");           // once, at the crate root
 
 #[derive(Payload)]
-pub struct Counter { pub owner: Party, pub count: i64 }
+pub struct Counter { pub owner: Party, pub count: Int }
 
 #[altcanton_contract::template]
 impl Template for Counter {
@@ -197,7 +197,11 @@ A guest is a `no_std` `cdylib` crate built for `wasm32-unknown-unknown` with pla
 with the toolchain's `wasm-component-ld` as the linker, which links a component directly. It opens
 with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, which brings in
 `String`, `Vec`, `Box`, `BTreeMap`, `BTreeSet`, `ToString`, `ToOwned`, `format!` and `vec!` from
-`alloc`; `altcanton-contract` supplies the heap and the panic handler. `std` is out of reach, so
+`alloc`; `altcanton-contract` supplies the heap, and `guest!` defines the panic handler, which
+sends the panic's message to the host's `abort` import before it traps, so a rejection reads
+`contract aborted: attempt to add with overflow` or your `panic!` text. A guest that hand-writes its
+exports instead of calling `guest!` calls `altcanton_contract::panic_handler!();` itself, as
+`adversarial-guests/probes` does; without it the guest does not link. `std` is out of reach, so
 `std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
 errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
 "realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
@@ -345,7 +349,7 @@ component crate lists them and defines nothing.
 altcanton_contract::module!("token");
 
 #[derive(Payload)]
-pub struct Token { pub issuer: Party, pub owner: Party, pub amount: i64 }
+pub struct Token { pub issuer: Party, pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Token { /* … */ }
 ```
@@ -701,10 +705,11 @@ either a compile error or a host rejection.
 
 **Rejected at compile time, by the three sealed payload traits and `#[derive(Payload)]`:**
 
-- **A field must be one of** `bool`, `i64`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
-  of those, or an `Option` of those. Everything else names the rule it broke.
+- **A field must be one of** `bool`, `Int`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
+  of those, or an `Option` of those. Everything else names the rule it broke. An integer is
+  `Int`, never `i64`: the derive refuses an `i64` field and its note names `Int`.
 - **No floats and no `u64`.** `f64` is not a `PayloadField`, and neither is `u64`: the wire carries
-  `s64`. Amounts must be an `i64` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
+  `s64`. Amounts must be an `Int` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
 - **No nested records.** No struct implements the leaf trait, so a field whose type is another
   payload struct does not compile. Payloads are flat.
 - **No maps.** `HashMap<String, _>` is not a payload type, so the "field names are statically known
@@ -727,7 +732,8 @@ pinned by the exact message an author sees.
   the boundary (`crates/altcanton-execution/src/wire.rs`). A choice *result* gets the same four
   checks: it comes from the same untrusted guest.
 - **Reserved names.** A payload field must not be named `contract_id`, `template_module`,
-  `template_name`, `offset`, `tmp_offset`, `tmp_idx`, `tmp_tx`, or `_lock`. A store writes each of
+  `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`,
+  `reassignment_counter`, `reassigned_to`, or `package`. A store writes each of
   these on the node a payload lands on, so a field of the same name is overwritten, stripped, or
   both. `crates/altcanton-store/src/commit.rs` holds the one list, and both the boundary and the
   commit read it.
@@ -766,8 +772,9 @@ graph schema and query examples.
 
 A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
-string. It's derived from a fixed domain-separation tag (`altcanton-cid-v1`, hashed first, so contract ids
-can never collide with a hash computed for another purpose), the create's **node seed**, the code ref's `module`
+string. It's derived from a fixed domain-separation tag (`altcanton-cid-v2`, hashed first, so contract ids
+can never collide with a hash computed for another purpose), the create's **node seed**, the **package id**
+(the SHA-256 of the component that ran the create, so the id names the exact build), the code ref's `module`
 and `name` as two length-prefixed fields, the canonical byte encoding of the field map (`canonical_bytes`),
 and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
 (different node seeds), and the id can't be forged without reproducing all of its inputs.
@@ -801,10 +808,15 @@ participant holding one subtree re-derive every id inside it.
   model's async builtins, is refused by every participant, whoever compiled it. The host links no
   WASI, so a contract has no clock, randomness, stdio, filesystem or network. A contract has no
   time. A guest built with `std` imports WASI, so it is refused.
-- **Integer overflow traps.** `just build-contracts` builds with `overflow-checks`, so an `i64`
-  overflow fails the transaction, as Daml's `Int` overflow does, instead of wrapping. The setting is
-  the author's build, so it binds honest authors: a contract built without it only wraps its own
-  arithmetic, the same way on every participant.
+- **Integer overflow traps, whatever the build.** A payload integer is `altcanton_contract::Int`
+  (in the prelude), a 64-bit signed integer whose `+ - * / %`, negation and `abs` call `checked_*`
+  in the contract crate's own code and panic on overflow or division by zero. The panic traps and
+  the transaction fails, as Daml's `Int` overflow does. Because the check is in `Int`, not in a
+  build flag, a contract its author built without `overflow-checks` still traps:
+  `tests/overflow.rs` runs `counter_unchecked.wasm`, built exactly that way, to prove it. Write a
+  value as `Int::new(5)` or `5.into()`; `count + 1`, `count < 0` and `amount == 100` work as on
+  `i64`. `Int::get()` hands back an `i64`, and arithmetic on that follows the build's flags again,
+  so keep arithmetic on `Int`. `just build-contracts` still turns `overflow-checks` on for the rest.
 - **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
   no field for, so a create or a choice argument with an extra field is rejected, naming it.
 - **Limits are per transaction as well as per call.** Each export call gets at most

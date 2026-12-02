@@ -14,7 +14,7 @@ use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract,
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn target() -> InputContract {
-    InputContract {
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 0i64},
     }
@@ -36,7 +36,7 @@ fn views() -> Vec<View> {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("placeholder".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::new(vec![p("alice"), p("bob")]).unwrap(),
@@ -52,7 +52,7 @@ fn views() -> Vec<View> {
     let sub = &mut views[0].subviews[0].view;
     let seed = sub.core[0].node_seed;
     if let CoreKind::Create(c) = &mut sub.core[0].kind {
-        c.contract_id = derive_contract_id(&seed, &c.code_ref,
+        c.contract_id = derive_contract_id(&seed, &c.package, &c.code_ref,
             &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
     }
     views
@@ -83,7 +83,7 @@ fn folded_view() -> View {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("placeholder".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")),
@@ -94,7 +94,7 @@ fn folded_view() -> View {
     let mut v = decompose(&tx, &index()).unwrap().remove(0);
     let seed = v.core[1].node_seed;
     if let CoreKind::Create(c) = &mut v.core[1].kind {
-        c.contract_id = derive_contract_id(&seed, &c.code_ref,
+        c.contract_id = derive_contract_id(&seed, &c.package, &c.code_ref,
             &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
     }
     v
@@ -139,6 +139,19 @@ fn a_create_whose_id_does_not_derive_from_its_seed_is_rejected() {
     let mut v = views().remove(0);
     if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
         c.contract_id = ContractId("deadbeef".into());
+    }
+    assert!(matches!(check_seeds_and_ids(&v.subviews[0].view),
+        Err(SeedError::ContractId { core_index: 0, .. })));
+}
+
+/// Code identity, C2: the id commits to the package. A view that keeps the id but
+/// names another build of the template is rejected, so a submitter cannot relabel
+/// which code created a contract.
+#[test]
+fn a_create_whose_package_was_swapped_under_its_id_is_rejected() {
+    let mut v = views().remove(0);
+    if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
+        c.package = altcanton_model::PackageId([8; 32]);
     }
     assert!(matches!(check_seeds_and_ids(&v.subviews[0].view),
         Err(SeedError::ContractId { core_index: 0, .. })));
@@ -217,11 +230,11 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
     let bob = p("bob");
     let carol = p("carol");
     let mut ix = ContractIndex::new();
-    ix.insert(InputContract {
+    ix.insert(InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t1".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![alice.clone()], observers: vec![], arguments: fm!{},
     });
-    ix.insert(InputContract {
+    ix.insert(InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t2".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![bob.clone()], observers: vec![], arguments: fm!{},
     });
@@ -235,7 +248,7 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
                 target: ContractId("t2".into()), choice: "Do".into(),
                 actors: NonEmpty::one(bob.clone()), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create {
+                consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                     contract_id: ContractId("placeholder".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(carol.clone()),
@@ -260,7 +273,7 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
         // Mint the create's real id, so the view is valid before it is perturbed.
         let seed = inner.core[0].node_seed;
         if let CoreKind::Create(c) = &mut inner.core[0].kind {
-            c.contract_id = derive_contract_id(&seed, &c.code_ref,
+            c.contract_id = derive_contract_id(&seed, &c.package, &c.code_ref,
                 &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
         }
     }

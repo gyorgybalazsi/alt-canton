@@ -222,7 +222,10 @@ pub async fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: FieldMap) -> R
     precond(ctx, code_ref, &args).await?;
     let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
     let obs = party_list_export(ctx, code_ref, PartyExport::Observers, &args, "", &empty).await?;
-    Ok(ctx.builder().record_create(code_ref.clone(), args, sigs, obs))
+    // `precond` already ran the module's component, so the registry holds it.
+    let package = ctx.registry.package_of(&code_ref.module)
+        .ok_or_else(|| ExErr::MissingModule(code_ref.module.clone()))?;
+    Ok(ctx.builder().record_create(package, code_ref.clone(), args, sigs, obs))
 }
 
 /// The fetched contract's own code ref travels with its arguments, because the guest

@@ -1,0 +1,60 @@
+error[E0277]: `i64` cannot appear in a contract payload
+  --> tests/ui/payload_i64.rs:11:29
+   |
+11 | pub struct Bad { pub count: i64 }
+   |                             ^^^ not a payload type
+   |
+   = help: the trait `PayloadField` is not implemented for `i64`
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Int
+             altcanton_contract::Timestamp
+             bool
+note: required by a bound in `assert_field`
+  --> tests/ui/payload_i64.rs:10:10
+   |
+10 | #[derive(Payload)]
+   |          ^^^^^^^ required by this bound in `assert_field`
+   = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `i64` cannot appear in a contract payload
+  --> tests/ui/payload_i64.rs:10:10
+   |
+10 | #[derive(Payload)]
+   |          ^^^^^^^ not a payload type
+   |
+   = help: the trait `PayloadField` is not implemented for `i64`
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Int
+             altcanton_contract::Timestamp
+             bool
+   = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `i64` cannot appear in a contract payload
+  --> tests/ui/payload_i64.rs:11:29
+   |
+11 | pub struct Bad { pub count: i64 }
+   |                             ^^^ not a payload type
+   |
+   = help: the trait `PayloadField` is not implemented for `i64`
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
+   = help: the following other types implement trait `PayloadField`:
+             ContractId
+             Option<T>
+             PartyId
+             String
+             Vec<T>
+             altcanton_contract::Int
+             altcanton_contract::Timestamp
+             bool
