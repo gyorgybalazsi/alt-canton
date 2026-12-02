@@ -325,12 +325,24 @@ The projection:
 - **`scalar_to_value` stays one function**, renamed `value_to_surreal`, still called by
   `altcanton-view`, so a new arm still goes in one place.
 
-**What it means for surrealdb-explorer.** Its Canton view reads `created.arguments` and
-`exercised.argument` as stored. After L2 those objects hold objects, arrays, `{tag, value}` pairs and
-record links where they held scalars, and a new `arguments_canon` field appears beside them. The
-explorer then needs to render a nested value as a tree, and can turn a record link into a link to
-the contract. This session could not read that repository, so what the explorer does today with a
-nested object is **not checked here**. Stage N3 checks it before it merges.
+**What it means for surrealdb-explorer.** Read at `0e1f47e` (2026-12-01). The explorer has no
+code for payloads. `graph/records.rs` turns each record into a node whose data is the whole record,
+through `Value::into_json_value`, and `gui/sidebar.rs`'s `json_block` shows it pretty-printed. So:
+
+- **Nested objects, arrays and `{tag, value}` pairs display as they are**, as nested JSON. No change
+  is needed.
+- **A record link shows as text**, `created:⟨…⟩`: `into_json_value` writes a `RecordId` as its SQL
+  form (`surrealdb-types` 4.0.1, `value/into_json.rs:101`). The explorer draws edges only from
+  relation tables, so a contract id inside a payload is not an edge on the canvas. That is the same
+  as today, where it is a plain string. Following it is an explorer feature for later.
+- **`arguments_canon` would be noise.** `into_json_value` writes bytes as an array of numbers, one
+  per byte (`into_json.rs:97`), and pretty-printing puts each on its own line. A 2 KB payload would
+  add 2,000 lines to the sidebar. **The fix is in the explorer**: summarize a `Value::Bytes` as
+  `<N bytes>` in `records.rs` before the conversion. That helps every bytes field, such as the
+  hashes alt-canton already stores. A side table for the bytes would also hide them, but it costs
+  every read a second record.
+- **`saved_queries.rs` reads `create_arguments.owner`**, the syncer's field name, not alt-canton's
+  `arguments`. Nested paths such as `arguments.order.price` work the same way in SurrealQL.
 
 *Recommended: L2 and this projection.* Question V-Q8.
 
@@ -402,8 +414,8 @@ defect and measurement.
    guests stay flat, and `wire.rs` maps flat leaves into the `Value` subset.
 2. **N2, the wire.** `bytes` payload fields, the codec, `participant_wire.rs`. `pipeline.rs`'s
    `check_payloads` becomes a call to `validate`.
-3. **N3, the store.** `arguments_canon` and the projection, reads through the decoder, the explorer
-   check from V7.
+3. **N3, the store.** `arguments_canon` and the projection, reads through the decoder. The
+   explorer's bytes summary (V7) lands in that repository first.
 4. **N4, WIT and `wire.rs`.** The arena, `value_from_wit` and `value_to_wit`, a choice result as one
    value.
 5. **N5, the author's side.** `ToValue` and `FromValue`, the derive for structs and enums, D6
