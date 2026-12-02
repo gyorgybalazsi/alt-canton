@@ -728,7 +728,8 @@ pinned by the exact message an author sees.
   the boundary (`crates/altcanton-execution/src/wire.rs`). A choice *result* gets the same four
   checks: it comes from the same untrusted guest.
 - **Reserved names.** A payload field must not be named `contract_id`, `template_module`,
-  `template_name`, `offset`, `tmp_offset`, `tmp_idx`, `tmp_tx`, or `_lock`. A store writes each of
+  `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`,
+  `reassignment_counter`, `reassigned_to`, or `package`. A store writes each of
   these on the node a payload lands on, so a field of the same name is overwritten, stripped, or
   both. `crates/altcanton-store/src/commit.rs` holds the one list, and both the boundary and the
   commit read it.
@@ -767,8 +768,9 @@ graph schema and query examples.
 
 A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
-string. It's derived from a fixed domain-separation tag (`altcanton-cid-v1`, hashed first, so contract ids
-can never collide with a hash computed for another purpose), the create's **node seed**, the code ref's `module`
+string. It's derived from a fixed domain-separation tag (`altcanton-cid-v2`, hashed first, so contract ids
+can never collide with a hash computed for another purpose), the create's **node seed**, the **package id**
+(the SHA-256 of the component that ran the create, so the id names the exact build), the code ref's `module`
 and `name` as two length-prefixed fields, the canonical byte encoding of the field map (`canonical_bytes`),
 and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
 (different node seeds), and the id can't be forged without reproducing all of its inputs.

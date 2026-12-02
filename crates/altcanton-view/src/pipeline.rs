@@ -150,7 +150,7 @@ pub(crate) fn check_payloads_of_create(c: &altcanton_validation::InputContract) 
     let shell = Transaction {
         seed: altcanton_model::Seed::ZERO,
         submitters: Vec::new(),
-        roots: vec![Action::Create(altcanton_model::transaction::Create {
+        roots: vec![Action::Create(altcanton_model::transaction::Create { package: c.package,
             contract_id: c.contract_id.clone(),
             code_ref: c.code_ref.clone(),
             signatories,
@@ -542,12 +542,13 @@ async fn write_projection(
         let v = match n.action {
             Action::Create(c) => {
                 let cid = sc.bind(string(c.contract_id.0.clone()));
+                let package = sc.bind(string(c.package.to_hex()));
                 let module = sc.bind(string(c.code_ref.module.clone()));
                 let name = sc.bind(string(c.code_ref.name.clone()));
                 let args = sc.bind(payload(&c.arguments)?);
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
-                    "CREATE {v} CONTENT {{ contract_id: {cid}, template_module: {module}, \
+                    "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                      template_name: {name}, domain: {d}, offset: {off}, arguments: {args} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);
