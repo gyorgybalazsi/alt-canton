@@ -71,7 +71,37 @@ impl Buffer {
     }
 }
 
+/// A global subscriber that records nothing and never lets `tracing` cache a callsite as
+/// disabled. Without it, a test thread with no subscriber of its own that is first to reach a
+/// callsite caches it as `never` for the whole process: while at most one dispatcher is
+/// registered, tracing-core 0.1.36 (`callsite.rs`, `rebuild_callsite_interest` under
+/// `Rebuilder::JustOne`) asks only the *calling thread's* default. A capturing test on another
+/// thread then receives nothing from that callsite. `recording_a_skip_cannot_jump_the_watermark_over_a_gap`
+/// reaches the gap event uncaptured, and the gap test's capture came back empty 3 times in 100
+/// runs on 2026-12-02. Answering `sometimes` makes every event ask the current thread's
+/// subscriber instead.
+struct Undecided;
+
+impl tracing::Subscriber for Undecided {
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 async fn start() -> (TestServer, ParticipantStore) {
+    static UNDECIDED: std::sync::Once = std::sync::Once::new();
+    UNDECIDED.call_once(|| tracing::subscriber::set_global_default(Undecided).unwrap());
     let container = TestServer::start().await;
     let uri = container.database("store").await;
     let store = ParticipantStore::connect("alice-node", &uri).await.unwrap();
