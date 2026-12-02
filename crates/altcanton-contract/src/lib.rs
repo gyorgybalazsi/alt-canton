@@ -1,8 +1,7 @@
 //! The contract-author surface. It is `no_std` plus `alloc`, and so is every guest built on it:
 //! a guest that reaches for `std::time`, `std::collections::HashMap` or any other piece of std
 //! fails to compile, and a component that imports anything but `alt:contract/ledger` is refused
-//! when a participant loads it (`altcanton_execution::admission`). See
-//! `docs/superpowers/specs/2026-11-30-altcanton-contract-guarantees-design.md`.
+//! when a participant loads it (`altcanton_execution::admission`). PR #221 records why.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;

@@ -22,12 +22,12 @@ async fn increment(fixture: &str, count: i64) -> Result<altcanton_model::transac
 
 /// `Increment` computes `count + 1`. At `i64::MAX` a wrapping add gives `i64::MIN`, and `Counter`'s
 /// precond, `count >= 0`, then rejects the create. `create` has no error channel, so that
-/// rejection is a trap too, carrying the precond's text. Only the add's own failure is a wasm
-/// `unreachable`, so the assertion reads the message rather than settling for any trap.
+/// rejection is a trap too. The guest's panic handler sends the panic's message to the host, so
+/// the assertion names `Int`'s own failure rather than settling for any trap.
 fn assert_traps(r: Result<altcanton_model::transaction::Transaction, ExErr>) {
     let Err(ExErr::Trap(e)) = r else { panic!("expected a trap, got {r:?}") };
     let msg = format!("{e:#}");
-    assert!(msg.contains("unreachable") && !msg.contains("count must be"), "{msg}");
+    assert!(msg.contains("contract aborted: Int overflow: add of 9223372036854775807 and 1"), "{msg}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

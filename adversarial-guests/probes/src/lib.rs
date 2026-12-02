@@ -14,6 +14,7 @@ altcanton_contract::module!("probes");
 // reach the payload conversion that macro generates. `payload_bridge!` is the same
 // conversion, exported for exactly this case.
 altcanton_contract::payload_bridge!();
+altcanton_contract::panic_handler!();
 
 #[derive(Payload)]
 pub struct Ticker { pub owner: Party, pub seq: Int }
@@ -231,6 +232,9 @@ impl Guest for Component {
             // first. Only a hand-written table separates the two, which is what
             // gives the `Signatories on … failed:` wording its one live path.
             ("probes", "Refuses") => Err("this guest declines to answer".into()),
+            // Panics in a pure export. `tests/panic_message.rs` asserts the host's trap carries
+            // this text, which only `panic_handler!`'s call to `abort` can put there.
+            ("probes", "Panics") => panic!("probe panics on purpose"),
             // Still silent, deliberately. The error channel lets a guest name its
             // own fault, and this rig proves the host defends itself against one
             // that does not.
