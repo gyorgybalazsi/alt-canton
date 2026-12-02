@@ -478,6 +478,13 @@ def "main build-contracts" [] {
     # A panic location in a dependency, `dlmalloc`'s among them, names its source file under Cargo's
     # home, which differs from machine to machine. Remapped, every machine writes `/cargo`.
     let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # With `rust-src` installed, std code inlined into a guest names its source under the local
+    # sysroot, `/root/.rustup/...` on one machine and `/home/runner/.rustup/...` on another. Since
+    # the panic handler formats its message (#226), every guest compiles such code. Remapped to the
+    # `/rustc/<commit>` prefix rustc itself writes without `rust-src`, every machine writes the same.
+    let rust_src = ([(^rustc --print sysroot | str trim) lib rustlib src rust] | path join)
+    let rustc_commit = (^rustc -vV | lines | where ($it | str starts-with "commit-hash: ") | first | str replace "commit-hash: " "")
+    let rustflags = $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo", "--remap-path-prefix=($rust_src)=/rustc/($rustc_commit)"]'
     # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
     # remap with them, so the build runs without it.
     hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
@@ -485,7 +492,7 @@ def "main build-contracts" [] {
         let package = ($component.crate | str replace --all "_" "-")
         (^cargo build --release --target wasm32-unknown-unknown -p $package
             --config $'target.wasm32-unknown-unknown.linker="($linker)"'
-            --config $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo"]'
+            --config $rustflags
             --config 'profile.release.strip="symbols"'
             --config 'profile.release.overflow-checks=true')
         cp $"target/wasm32-unknown-unknown/release/($component.crate).wasm" $"($fixtures)/($component.fixture).wasm"
@@ -497,7 +504,7 @@ def "main build-contracts" [] {
     # point of `Int` (overflow guarantee design, O1).
     (^cargo build --release --target wasm32-unknown-unknown -p counter-guest
         --config $'target.wasm32-unknown-unknown.linker="($linker)"'
-        --config $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo"]'
+        --config $rustflags
         --config 'profile.release.strip="symbols"'
         --config 'profile.release.overflow-checks=false')
     cp "target/wasm32-unknown-unknown/release/counter_guest.wasm" $"($fixtures)/counter_unchecked.wasm"

@@ -94,3 +94,62 @@ jobs:
           if grep 'test result' test.log | grep -v '; 0 filtered out;'; then
             echo "a result line filtered tests out"; exit 1
           fi
+
+  # The fixtures are committed, and a participant runs the bytes it is given, so the bytes must be
+  # what their source builds to. This job deletes every top-level fixture, rebuilds them from a
+  # clean target, and fails if any committed one comes back different or not at all, if a new one
+  # appears, or if the build touched anything else in the tree, such as `Cargo.lock` (the overflow
+  # guarantee design, O-Q4). `hostile/` holds fixtures that are never rebuilt, so it is left out.
+  # It also fails if a guest in the task's `components` table never compiled: an unchanged hash has
+  # two causes, and its `Compiling <name> v` line tells them apart. Nothing is cached.
+  fixtures:
+    name: guest fixtures reproduce
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The build runs guest build scripts and proc-macros, so no token stays in `.git/config`.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      # Third-party actions are pinned by commit, and the tools by version.
+      - name: Install just
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: just@1.59.0
+
+      # scripts/tasks.nu needs 0.117 or newer.
+      - name: Install Nushell
+        uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3
+        with:
+          version: "0.117.0"
+
+      - name: Rebuild the guest fixtures
+        shell: bash
+        run: |
+          set -o pipefail
+          rm crates/altcanton-execution/tests/fixtures/*.wasm
+          just build-contracts 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Compare with the committed bytes
+        shell: bash
+        run: |
+          # The workflow's CARGO_TERM_COLOR colours the log, so strip the escapes first.
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/plain.log"
+          # Every crate in tasks.nu's `components` table must have compiled.
+          crates=$(sed -n '/^const components = \[/,/^\]/p' scripts/tasks.nu | sed -nE 's/^ *\[([a-z0-9_]+) +[a-z0-9_]+\]$/\1/p' | tr _ -)
+          test -n "$crates" || { echo "read no crates from the components table"; exit 1; }
+          missing=0
+          for c in $crates; do
+            if grep -qE "^ +Compiling $c v" "$RUNNER_TEMP/plain.log"; then echo "compiled $c"
+            else echo "never compiled: $c"; missing=1; fi
+          done
+          test "$missing" = 0
+          # A deleted, changed or new fixture, a fixture the ignore rules hide, and any other file
+          # the build changed all show here.
+          changes=$(git status --porcelain; git status --porcelain --ignored -- crates/altcanton-execution/tests/fixtures | grep '^!!' || true)
+          if [ -n "$changes" ]; then echo "$changes"; git diff --stat; exit 1; fi
