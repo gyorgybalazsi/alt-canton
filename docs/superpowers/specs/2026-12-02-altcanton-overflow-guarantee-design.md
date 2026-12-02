@@ -1,5 +1,7 @@
 # Overflow traps whatever the build: checked ledger numbers and verified builds
 
+**Approved by György on 2026-12-02 with every recommendation (O-Q1 to O-Q5).**
+
 2026-12-02. **Context.** #221 made contracts `no_std` and added a load-time admission check:
 `altcanton_execution::admission` refuses any component that imports more than
 `alt:contract/ledger`, or that uses floats, SIMD, threads, GC or the async builtins. It also turned on
