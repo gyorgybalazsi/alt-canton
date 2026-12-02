@@ -4,9 +4,10 @@ name: CI
 # decides whether the rest have anything to check. A pull request whose every changed file is
 # Markdown or under `docs/` needs no build, so `test` and `fixtures` skip. The one exception is
 # docs/demo-surrealql.md, which guide_queries.rs includes, so it counts as code. A push to `main`
-# always counts as code. `main` requires the two checks `build / clippy / five local test groups`
-# and `guest fixtures reproduce`, and GitHub counts a skipped job as passing, so a docs-only PR
-# still merges while a red or running build holds every other one. The filter lives in a job
+# always counts as code. The setup is meant for a ruleset on `main` that requires the two checks
+# `build / clippy / five local test groups` and `guest fixtures reproduce`. GitHub counts a skipped
+# job as passing, so a docs-only PR would still merge while a red or running build holds every
+# other one. The filter lives in a job
 # rather than under `on:` because a workflow a path filter never starts leaves a required check
 # pending forever. The two jobs run unless `changes` said `code=false`, because a job whose `needs`
 # failed is skipped too, and that skip would also pass. The mdBook brings its own workflow,
@@ -35,7 +36,10 @@ env:
 jobs:
   # Outputs `code=true` unless the change is docs only. Anything it cannot read counts as code: a
   # failed diff, an empty one, and a push. `--no-renames` lists a rename's old path too, so moving
-  # a source file under docs/ still counts as code.
+  # a source file under docs/ still counts as code. The diff is against `main` whatever the PR's
+  # base: retargeting a PR starts no run, so a stacked PR that was docs only against its first base
+  # would otherwise reach `main` on that stale skip. core.quotePath=false keeps a non-ASCII name
+  # unquoted, so the patterns below still match it.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -50,14 +54,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Diff against the base
+      - name: Diff against main
         id: diff
         shell: bash
-        env:
-          BASE: ${{ github.base_ref }}
         run: |
           code=true
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && files=$(git diff --no-renames --name-only "origin/$BASE...HEAD") && [ -n "$files" ]; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && files=$(git -c core.quotePath=false diff --no-renames --name-only origin/main...HEAD) && [ -n "$files" ]; then
             code=false
             while IFS= read -r f; do
               case "$f" in
