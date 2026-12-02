@@ -37,8 +37,14 @@ impl Int {
     pub fn checked_abs(self) -> Option<Int> { self.0.checked_abs().map(Int) }
 
     /// Fails on `Int::MIN`, whose absolute value does not fit.
-    pub fn abs(self) -> Int { self.checked_abs().unwrap_or_else(|| overflow("abs", self, self)) }
+    pub fn abs(self) -> Int { self.checked_abs().unwrap_or_else(|| overflow1("abs", self)) }
     pub fn signum(self) -> Int { Int(self.0.signum()) }
+
+    pub fn checked_pow(self, exp: u32) -> Option<Int> { self.0.checked_pow(exp).map(Int) }
+    /// Fails when the power does not fit.
+    pub fn pow(self, exp: u32) -> Int {
+        self.checked_pow(exp).unwrap_or_else(|| panic!("Int overflow: pow of {} and {}", self.0, exp))
+    }
 }
 
 // `#[track_caller]` is left off on purpose: the guest's panic handler sends only the message, so a
@@ -46,6 +52,11 @@ impl Int {
 #[cold]
 fn overflow(op: &str, a: Int, b: Int) -> ! {
     panic!("Int overflow: {op} of {} and {}", a.0, b.0)
+}
+
+#[cold]
+fn overflow1(op: &str, a: Int) -> ! {
+    panic!("Int overflow: {op} of {}", a.0)
 }
 
 #[cold]
@@ -65,6 +76,11 @@ macro_rules! checked_op {
         impl $Tr<i64> for Int {
             type Output = Int;
             fn $f(self, rhs: i64) -> Int { $Tr::$f(self, Int(rhs)) }
+        }
+        /// So `1 + count` reads as `count + 1` does. Still an `Int`, still checked.
+        impl $Tr<Int> for i64 {
+            type Output = Int;
+            fn $f(self, rhs: Int) -> Int { $Tr::$f(Int(self), rhs) }
         }
         impl $TrA for Int {
             fn $fa(&mut self, rhs: Int) { *self = $Tr::$f(*self, rhs); }
@@ -93,6 +109,11 @@ macro_rules! checked_div_op {
             type Output = Int;
             fn $f(self, rhs: i64) -> Int { $Tr::$f(self, Int(rhs)) }
         }
+        /// So `1 + count` reads as `count + 1` does. Still an `Int`, still checked.
+        impl $Tr<Int> for i64 {
+            type Output = Int;
+            fn $f(self, rhs: Int) -> Int { $Tr::$f(Int(self), rhs) }
+        }
         impl $TrA for Int {
             fn $fa(&mut self, rhs: Int) { *self = $Tr::$f(*self, rhs); }
         }
@@ -107,7 +128,7 @@ checked_div_op!(Rem, rem, RemAssign, rem_assign, checked_rem, "rem");
 
 impl Neg for Int {
     type Output = Int;
-    fn neg(self) -> Int { self.checked_neg().unwrap_or_else(|| overflow("neg", self, self)) }
+    fn neg(self) -> Int { self.checked_neg().unwrap_or_else(|| overflow1("neg", self)) }
 }
 
 impl From<i64> for Int { fn from(v: i64) -> Int { Int(v) } }
@@ -134,6 +155,19 @@ impl core::iter::Sum for Int {
     fn sum<I: Iterator<Item = Int>>(iter: I) -> Int { iter.fold(Int::ZERO, |a, b| a + b) }
 }
 
+/// So `amounts.iter().sum::<Int>()` compiles, and no one reaches for `.get()` to sum.
+impl<'a> core::iter::Sum<&'a Int> for Int {
+    fn sum<I: Iterator<Item = &'a Int>>(iter: I) -> Int { iter.fold(Int::ZERO, |a, b| a + *b) }
+}
+
+impl core::iter::Product for Int {
+    fn product<I: Iterator<Item = Int>>(iter: I) -> Int { iter.fold(Int::ONE, |a, b| a * b) }
+}
+
+impl<'a> core::iter::Product<&'a Int> for Int {
+    fn product<I: Iterator<Item = &'a Int>>(iter: I) -> Int { iter.fold(Int::ONE, |a, b| a * *b) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,8 +191,12 @@ mod tests {
         assert_eq!(panics(|| Int::MIN % Int::new(-1)), "Int overflow: rem of -9223372036854775808 and -1");
         assert_eq!(panics(|| Int::new(5) / 0), "Int division by zero: div of 5");
         assert_eq!(panics(|| Int::new(5) % 0), "Int division by zero: rem of 5");
-        assert!(panics(|| -Int::MIN).starts_with("Int overflow: neg"));
-        assert!(panics(|| Int::MIN.abs()).starts_with("Int overflow: abs"));
+        assert_eq!(panics(|| -Int::MIN), "Int overflow: neg of -9223372036854775808");
+        assert_eq!(panics(|| Int::MIN.abs()), "Int overflow: abs of -9223372036854775808");
+        assert_eq!(panics(|| Int::new(2).pow(63)), "Int overflow: pow of 2 and 63");
+        assert_eq!(panics(|| 1 + Int::MAX), "Int overflow: add of 1 and 9223372036854775807");
+        assert!(panics(|| [Int::MAX, Int::ONE].iter().sum::<Int>()).starts_with("Int overflow: add"));
+        assert!(panics(|| [Int::MAX, Int::new(2)].into_iter().product::<Int>()).starts_with("Int overflow: mul"));
         assert!(panics(|| { let mut x = Int::MAX; x += 1; x }).starts_with("Int overflow: add"));
     }
 
@@ -173,6 +211,10 @@ mod tests {
         assert_eq!(-Int::new(i64::MIN + 1), i64::MAX);
         assert!(Int::new(-1) < 0);
         assert_eq!([Int::new(2), Int::new(3)].into_iter().sum::<Int>(), 5);
+        assert_eq!([Int::new(2), Int::new(3)].iter().sum::<Int>(), 5);
+        assert_eq!([Int::new(2), Int::new(3)].iter().product::<Int>(), 6);
+        assert_eq!(Int::new(2).pow(62), 1i64 << 62);
+        assert_eq!(10 - Int::new(3), 7);
         assert_eq!(Int::MAX.checked_add(Int::ONE), None);
         let five: Int = 5.into();
         assert_eq!(five, 5);
