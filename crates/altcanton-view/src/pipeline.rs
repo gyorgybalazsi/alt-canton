@@ -549,7 +549,7 @@ async fn write_projection(
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                     template_name: {name}, domain: {d}, offset: {off}, arguments: {args} }} RETURN NONE"));
+                     template_name: {name}, domain: {d}, offset: {off}, create_arguments: {args} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);
                 v
@@ -560,7 +560,7 @@ async fn write_projection(
                 let v = sc.let_var(format!("type::record('exercised', [{d}, {off}, {i}])"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ choice_name: {ch}, domain: {d}, offset: {off}, \
-                     argument: {arg} }} RETURN NONE"));
+                     choice_argument: {arg} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "acted", &e.actors);
                 wire_parties(&mut sc, &v, "choice_observer", &e.choice_observers);
                 link_target_if_held(&mut sc, &v, &e.target, e.consuming, snapshot, &created_here)?;
