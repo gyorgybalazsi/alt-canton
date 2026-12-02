@@ -1,23 +1,27 @@
 # Overflow traps whatever the build: checked ledger numbers and verified builds
 
-2026-12-02. This amends D4 of the contract guarantees design (#215,
-`2026-11-30-altcanton-contract-guarantees-design.md`). On 2026-12-02 György rejected D4's accepted
-limit ("the design accepted this, but it's wrong"). On the decision card he chose **checked types plus
+2026-12-02. **Context.** #221 made contracts `no_std` and added a load-time admission check:
+`altcanton_execution::admission` refuses any component that imports more than
+`alt:contract/ledger`, or that uses floats, SIMD, threads, GC or the async builtins. It also turned on
+`overflow-checks` in the guest build. That build flag was the design's whole answer to integer
+overflow (its design, #215, was closed unmerged; its reasoning stays on that PR). It accepted that an
+author could build without the flag. On 2026-12-02 György rejected that limit ("the design accepted
+this, but it's wrong"). On the decision card he chose **checked types plus
 verified builds**. This document says what each half means. It has open questions (§6), and nothing
 gets built until he answers them.
 
 ## 1. The problem
 
-D4 turns on `overflow-checks` in `just build-contracts`. #221 builds it, and
+`just build-contracts` turns on `overflow-checks` in `just build-contracts`. #221 builds it, and
 `tests/overflow.rs` pins it: `Increment` on a `Counter` at `i64::MAX` traps.
 
 That flag binds only whoever runs the build. A component's bytes do not say whether the checks were
 on. Rustc expands `a + b` either to an `i64.add` alone or to an `i64.add` followed by a branch to a
 panic. Both shapes are legal wasm, and an author can also write the second one by hand. So
-admission (D1) cannot tell the two builds apart. A hostile author who builds without the flag ships
+admission cannot tell the two builds apart. A hostile author who builds without the flag ships
 a contract whose `t.count + 1` wraps silently.
 
-D4 called that acceptable, because wrapping is deterministic, so participants still agree. That is
+The earlier design called that acceptable, because wrapping is deterministic, so participants still agree. That is
 true of ledger *safety*. It is false of the guarantee a party relies on when it vets a package. The
 party reads `count + 1` in the source, or has it read, and expects what Daml gives: arithmetic that
 fails on overflow. The deployed bytes do something else, and nothing in the system can notice.
