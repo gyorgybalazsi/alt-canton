@@ -161,9 +161,12 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   can move them too.
 - **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
   installs both with the pin, so a bump carries them to every machine.
-- **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
-  code that can panic, such as `str::split`. rustc then embeds the local std path instead of
-  `/rustc/<hash>/`. Today's guests compile none, so their bytes do not change (issue #30).
+- **`rust-src` would move every fixture, so `build-contracts` remaps it.** A guest that compiles
+  inlined std code that can panic, such as `String`'s, embeds the std path. With `rust-src`
+  installed that is the local sysroot, not `/rustc/<hash>/` (issue #30). Every guest does so since
+  #226's panic handler, and CI's `fixtures` job caught it: the runner's bytes differed by 4 to 8
+  bytes. `build-contracts` remaps the sysroot's `lib/rustlib/src/rust` to `/rustc/<commit>`, the
+  path rustc writes without `rust-src`.
 - **The demo rebuilds the fixtures, silently.** `just demo-network-up` runs `just
   build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
   committed bytes. Modified `.wasm` files after a demo run mean the pin, the root
