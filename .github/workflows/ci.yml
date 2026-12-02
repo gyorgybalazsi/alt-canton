@@ -9,7 +9,8 @@ name: CI
 # still merges while a red or running build holds every other one. The filter lives in a job
 # rather than under `on:` because a workflow a path filter never starts leaves a required check
 # pending forever. The two jobs run unless `changes` said `code=false`, because a job whose `needs`
-# failed is skipped too, and that skip would also pass. The mdBook brings its own workflow, docs.yml (PR #203), which this does not touch.
+# failed is skipped too, and that skip would also pass. The mdBook brings its own workflow,
+# docs.yml (PR #203), which this does not touch.
 on:
   pull_request:
   push:
