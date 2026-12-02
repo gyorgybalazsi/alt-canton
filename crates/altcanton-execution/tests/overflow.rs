@@ -5,6 +5,7 @@
 //! own code. `just build-contracts` builds `counter.wasm` with `overflow-checks` and also
 //! `counter_unchecked.wasm` without them, the build a hostile author could ship. Both must trap.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, PartyId, Seed};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 async fn increment(fixture: &str, count: i64) -> Result<altcanton_model::transaction::Transaction, ExErr> {
     let mut r = InMemoryContracts::new();
-    r.insert("c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => count}, &["alice"], &[]);
+    r.insert(fixture_package(fixture), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => count}, &["alice"], &[]);
     let interp = Interpreter::new(vec![("counter".into(), format!("tests/fixtures/{fixture}.wasm").into())]).unwrap()
         .with_reader(Arc::new(r));
     interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Exercise {

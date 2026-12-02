@@ -4,6 +4,7 @@
 //! becomes a check in `wire.rs`. These pin the four name rules and the agreement rule,
 //! at the level each one actually decides something.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::host::ledger;
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
@@ -197,7 +198,7 @@ async fn a_command_naming_the_wrong_template_is_rejected() {
     // needs a reader and no component. That ordering is the point: a wrong-target
     // command never reaches contract code.
     let mut reader = InMemoryContracts::new();
-    reader.insert("c0", CodeRef::new("token", "Token"),
+    reader.insert(fixture_package("token"), "c0", CodeRef::new("token", "Token"),
                   fm!{"owner" => "alice"}, &["alice"], &[]);
     let interp = Interpreter::new(vec![]).unwrap().with_reader(Arc::new(reader));
     let err = interp.run_commands(
@@ -220,7 +221,7 @@ async fn a_command_naming_the_wrong_template_is_rejected() {
 #[tokio::test]
 async fn a_command_naming_the_right_template_gets_past_the_check() {
     let mut reader = InMemoryContracts::new();
-    reader.insert("c0", CodeRef::new("token", "Token"),
+    reader.insert(fixture_package("token"), "c0", CodeRef::new("token", "Token"),
                   fm!{"owner" => "alice"}, &["alice"], &[]);
     let interp = Interpreter::new(vec![]).unwrap().with_reader(Arc::new(reader));
     let err = interp.run_commands(
@@ -233,5 +234,6 @@ async fn a_command_naming_the_right_template_gets_past_the_check() {
             arg: fm!{},
         }],
     ).await.unwrap_err();
-    assert!(matches!(err, ExErr::MissingModule(ref m) if m == "token"), "got {err:?}");
+    let want = format!("token (package {})", fixture_package("token"));
+    assert!(matches!(err, ExErr::MissingModule(ref m) if *m == want), "got {err:?}");
 }

@@ -49,6 +49,8 @@ altcanton-validation = { path = "../altcanton-validation", features = ["testing"
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
 altcanton-sync = { path = "../altcanton-sync", features = ["testing"] }
+altcanton-execution = { path = "../altcanton-execution", features = ["testing"] }
+async-trait = "0.1"
 altcanton-store = { path = "../altcanton-store", features = ["testing"] }
 surrealdb = { workspace = true }
 # Reading back the JSON the event tests capture. This is the *direct* dependency

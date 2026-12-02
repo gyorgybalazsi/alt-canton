@@ -1,4 +1,5 @@
 use altcanton_model::CodeRef;
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -8,8 +9,8 @@ use std::sync::Arc;
 
 async fn run(other_id: &str, other_amount: i64) -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 10i64}, &["alice"], &[]);
-    r.insert(other_id, CodeRef::new("iou", "Iou"), fm!{"owner" => "bob", "amount" => other_amount}, &["bob"], &[]);
+    r.insert(fixture_package("iou"), "1#0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 10i64}, &["alice"], &[]);
+    r.insert(fixture_package("iou"), other_id, CodeRef::new("iou", "Iou"), fm!{"owner" => "bob", "amount" => other_amount}, &["bob"], &[]);
     Interpreter::new(vec![("iou".into(), "tests/fixtures/iou.wasm".into())]).unwrap()
         .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "FetchAndFlag", fm!{"other" => other_id}).await.unwrap()
