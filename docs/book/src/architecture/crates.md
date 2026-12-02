@@ -11,14 +11,14 @@ this page only says where to look.
 | Transaction tree, contract ids, node seeds, party ids, the canonical byte convention, the topology fold, domain names | `altcanton-model` |
 | Layer 1 rules (consistency, authorization, projection); the view tree, its hashes, the spine and §9's checks; the mediator's informee tree; reason codes; signatures | `altcanton-validation` |
 | The contract author's API (`Template`, `Choice`, `guest!`) compiled into every WASM guest, and its macros | `altcanton-contract`, `altcanton-contract-macros` |
-| The WASM host and interpreter, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |
+| The WASM host and interpreter, the load-time admission check, per-transaction limits, package ids, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |
 | The SurrealDB connection, schema, the `Script` query layer, commit and snapshot reads | `altcanton-store` |
 | Layer 1's single-graph `validate_and_commit` | `altcanton-ledger` |
-| A participant's store and its project, validate and apply pipeline; the stored topology | `altcanton-view` |
+| A participant's store and its project, validate and apply pipeline; the stored topology; the command deduplication table | `altcanton-view` |
 | The protobuf wire and its untrusted decode path | `altcanton-proto` |
 | The `Orderer` seam, the Solana submitter and chain reader, the relay's shared formats | `altcanton-chain` |
 | The synchronizer: sequencer, mediator, relay, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
-| The participant: submission service, recipient checks, apply loop, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`) | `altcanton-participant` |
+| The participant: submission service with command deduplication, recipient checks, apply loop, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`) | `altcanton-participant` |
 | Property-test generators and a fake store for tests | `altcanton-testkit` |
 
 ## Dependency direction

@@ -23,7 +23,7 @@ Every hash is `SHA-256(DS ‖ body)`, where `DS` names what is hashed, such as `
 
 ## Node seeds and contract ids
 
-A node's seed is `SHA-256("altcanton-node-seed-v1" ‖ parent_seed ‖ position)`, with the client's 32-byte transaction seed as the parent of every root. A created contract's id hashes its own node seed with its template, canonical arguments, signatories and observers. A view carries one seed per core action, so a recipient re-derives every id inside what it holds. Only the topmost seed of a received subtree is taken as given, bound by its view hash.
+The transaction seed is `SHA-256("altcanton-tx-seed-v1" ‖ entropy ‖ participant id ‖ client seed)`, where the entropy is 32 bytes the submitting participant draws from the operating system for each request. A node's seed is `SHA-256("altcanton-node-seed-v1" ‖ parent_seed ‖ position)`, with the transaction seed as the parent of every root. A created contract's id is `SHA-256("altcanton-cid-v2" ‖ node seed ‖ package id ‖ module ‖ name ‖ canonical arguments ‖ signatories ‖ observers)`, where the package id is the SHA-256 of the component that created it. The package id also enters the view hash, in the create and input contract fields. A view carries one seed per core action, so a recipient re-derives every id inside what it holds. Only the topmost seed of a received subtree is taken as given, bound by its view hash.
 
 ## The view hash
 

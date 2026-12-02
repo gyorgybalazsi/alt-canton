@@ -8,6 +8,8 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Choice.** An operation a template defines on its contracts, run by the parties listed as its controllers. Exercising a consuming choice archives the contract.
 
+**Command id, change.** A client names each request with a command id. A change is a command id together with the set of parties the request acts as. The submitting participant refuses a change that is already in flight, or that was accepted within the deduplication window, seven days by default, so a resent command cannot commit twice.
+
 **Confirmation.** A participant's response to a request: it approves or rejects each view it was sent, for the parties it hosts. The mediator aggregates the responses into a verdict.
 
 **Contract.** An instance of a template, created by a transaction and identified by a contract id derived from its contents. It is active until a consuming exercise archives it.
@@ -28,13 +30,15 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Member.** A participant or synchronizer known to a domain's topology, with its signing key.
 
-**Node seed.** A per-action secret derived from the request's root seed, from which contract ids are computed. A recipient can check the ids of the creates it sees without learning the rest of the tree.
+**Node seed.** A per-action secret derived from the transaction seed, from which contract ids are computed. A recipient can check the ids of the creates it sees without learning the rest of the tree. The transaction seed itself is derived by the submitting participant from fresh randomness, its own id and the client's seed.
 
 **Nullifier.** A value a request declares for each contract it consumes. The ordering layer refuses a second in-flight request with the same nullifier, which catches a double spend at order time. See [Order-time conflicts](../pieces/order-time-conflicts.md).
 
 **Offset.** A transaction's position in one domain's order, as a participant stored it.
 
 **Orderer.** The interface that assigns sequence numbers to batches of envelopes. The in-process sequencer and the Solana submitter both implement it.
+
+**Package id.** The SHA-256 of a contract component's bytes. Every contract records the package id of the code that created it, and the id is part of the contract id, so a contract names exactly one build of its code.
 
 **Participant.** A node that hosts parties, runs their contracts, validates what they see, and keeps their projection of the ledger in its own SurrealDB database.
 

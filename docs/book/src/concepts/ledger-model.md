@@ -69,14 +69,16 @@ The network demo plays this out: bob holds `Revealed` without being its stakehol
 | **Authorization** | Every action's required authorizers are in scope where it occurs | A walk over the action tree |
 | **Conformance** | Every action is what the contract code produces | Re-running the code and comparing ([Smart contracts](contracts.md)) |
 
-**Authorization** follows Daml's rule. At the roots the scope is the submitters. Descending into an exercise's consequences adds the target's signatories and the exercise's actors. A create needs its signatories in scope, and an exercise or fetch its actors. That is how a choice body can create a contract someone else signs: the signatories lent their authority when they signed the target.
+**Authorization** follows Canton's rule. The submitters authorize the root actions. An exercise's consequences are authorized by the target's signatories and the exercise's actors, and by no one else: authority goes down one level and is not inherited from further up. A create needs its signatories in scope, and an exercise or fetch its actors. That is how a choice body can create a contract someone else signs: the signatories lent their authority when they signed the target.
 
 ```text
-scope = {alice}
+scope = {alice}                                          (the submitter)
 Exercise Transfer on Token{issuer: bank, owner: alice}   needs {alice}   ok
-  scope = {alice} + {bank} + {alice} = {alice, bank}
+  scope = {bank} + {alice} = {alice, bank}               (target's signatory + actor)
   Create Token{issuer: bank, owner: bob}                 needs {bank}    ok
 ```
+
+Because the scope is not inherited, code two levels down cannot act with authority that its own target's signatories never gave it. Until 2026-11-30 alt-canton inherited the scope, which let it do exactly that.
 
 Validation judges a transaction against a **given** ledger state. Choosing which of two valid transactions wins a contract is agreement, not validity, and belongs to ordering.
 
@@ -86,13 +88,13 @@ If every signatory's projection is consistent, the whole ledger is consistent. T
 
 ## What alt-canton adds
 
-**Contract ids are one hash, not two.** Canton builds an id in two parts: a discriminator hashed from the create's node seed, the submission time and the stakeholders, and a suffix the submitting participant computes over the contract's contents, which authenticates the id. alt-canton folds both into a single SHA-256 over the node seed, the template, the arguments, the signatories and the observers. As in Canton, a node seed derives from its parent's seed and its position in the tree, so an id cannot be forged, and a participant that sees only one branch of a transaction can still re-derive every id in it.
+**Contract ids are one hash, not two.** Canton builds an id in two parts: a discriminator hashed from the create's node seed, the submission time and the stakeholders, and a suffix the submitting participant computes over the contract's contents, which authenticates the id. alt-canton folds both into a single SHA-256 over the node seed, the package id of the code that created it, the template, the arguments, the signatories and the observers. As in Canton, a node seed derives from its parent's seed and its position in the tree, and the transaction's own seed mixes in fresh randomness from the submitting participant, so an id cannot be forged, and a participant that sees only one branch of a transaction can still re-derive every id in it.
 
 **Payloads are flat and typed.** A contract's arguments are named scalars (booleans, integers, strings, timestamps, parties, contract ids, and lists of them), with one canonical byte form that the id hashes.
 
 **Rejecting is not failing to judge.** A rejection is a verdict: the transaction is inconsistent or unauthorized, and the node carries on. A store failure says nothing about the transaction, so it is never reported as a rejection; the node stops instead.
 
-**Validation works on partial views.** A participant concedes what it cannot see. A contract it has never held is accepted as a target, since divulgence makes that legitimate. Authorization is judged at the roots. The [confirmation protocol](../architecture/transaction-lifecycle.md) closes both gaps: each participant checks the views it receives, and a mediator combines the answers into one verdict.
+**Validation works on partial views.** A participant concedes what it cannot see. A contract it has never held is accepted as a target, since divulgence makes that legitimate. Authorization is judged edge by edge in the parts it can see, and a view whose parent it cannot see is accepted only if none of the action's required authorizers is hosted here, as in Canton. The [confirmation protocol](../architecture/transaction-lifecycle.md) closes both gaps: each participant checks the views it receives, and a mediator combines the answers into one verdict.
 
 ## Further reading
 

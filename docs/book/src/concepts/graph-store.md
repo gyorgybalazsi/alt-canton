@@ -14,7 +14,7 @@ Every record's id is its **natural key**, so a lookup by key reads one record an
 
 | Table | Record id | Fields |
 |---|---|---|
-| `created` | the contract id | `contract_id`, `template_module`, `template_name`, `domain`, `offset`, and the payload as one object, `arguments` |
+| `created` | the contract id | `contract_id`, `package` (the hex package id of the code that created it), `template_module`, `template_name`, `domain`, `offset`, and the payload as one object, `arguments` |
 | `exercised` | `[domain, offset, index]` | `choice_name`, `domain`, `offset`, and the choice argument as one object, `argument` |
 | `fetched` | `[domain, offset, index]` | `domain`, `offset` |
 | `transaction` | `[domain, offset]` | `domain`, `offset`, and either `seed` or, at a participant, `root_hash` with its signatures |
@@ -22,6 +22,7 @@ Every record's id is its **natural key**, so a lookup by key reads one record an
 | `reassignment` | `[domain, offset]` | `kind` (unassign or assign), `source`, `target`, `counter`, ... |
 | `topology_transaction` | `[domain, offset, position]` | `op`, `mapping`, its signatures, ... |
 | `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data |
+| `dedup` | `[command id, sorted parties]` | a participant's command deduplication record: `state` (pending, unknown or accepted), and for an accepted one a link to its `transaction`. A plain document, not part of the graph |
 
 - **`contract_id` is 64 hex characters**, content-addressed. Query by template, not by id: `WHERE template_module = 'counter' AND template_name = 'Counter'`.
 - **A payload leaf is a typed field** of `arguments`: a bool, an int, a string, a **datetime** for a `Timestamp`, or an array. An `Option` that is `None` writes no field; an empty `Vec` writes an empty array.

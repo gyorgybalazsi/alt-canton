@@ -33,15 +33,19 @@ participant one total order, and it means no second transport is needed ([3d §8
 
 ## Steps 1 and 2: commands become a transaction
 
-A client calls `SubmitCommands` on its participant, naming the parties it acts as, a 32-byte seed,
-and one or more create, exercise or fetch commands. This is the submission service that 3c added
+A client calls `SubmitCommands` on its participant, naming the parties it acts as, a command id,
+a 32-byte seed, and one or more create, exercise or fetch commands. This is the submission service that 3c added
 ([3c][3c]).
 
-The participant checks first that it hosts every acting party, then interprets the commands
+The participant checks first that it hosts every acting party, and that the command is not a
+duplicate (see [command deduplication](#command-deduplication) below), then interprets the commands
 against its own store. Contracts are WASM components, so interpretation
 runs the guest code under Wasmtime and records every action the guest performs, including nested
-exercises, as a Layer 1 transaction tree. The client's seed becomes the transaction seed that every
-contract id derives from.
+exercises, as a Layer 1 transaction tree. The participant derives the transaction seed, which every
+contract id derives from, by hashing 32 bytes of fresh randomness from the operating system with its
+own id and the client's seed. A client that reuses a seed still gets new contract ids, and nobody
+can guess a seed to test candidate contents against a contract id. Canton's participant draws its
+submission seed the same way.
 
 **An external party never hands its key to a participant.** For such a party the client calls
 `Prepare` instead, which runs steps 2 to 4 and returns the root views and root hash. The party's
@@ -115,7 +119,7 @@ produced.
 | 3 | **Conformance** | Re-interpret the core in WASM and compare with the subtree. The claimed consequences really are what the contract code produces. | `conformance` |
 | 4 | **Consistency** | Against the participant's own store: inputs are active, nothing is consumed twice. | `consistency` |
 | 5 | **Root authorization** | At a root view, every required authorizer is a submitter. The base case of authorization. | `root_authorization` |
-| 6 | **Grounding** | For each action and each required authorizer, the party is a submitter or confirms a strict action-ancestor. The inductive case of authorization. | `grounding` |
+| 6 | **Grounding** | Every parent-child step in the received subtree is authorized by the parent's target signatories and actors. For a top view below the root, whose parent this participant was not sent, none of its action's required authorizers is hosted here. | `grounding` |
 | 7 | **Informees** | Recompute the view's informees and roles from its core and inputs, and compare with what it declares. | `informees` |
 | 8 | **Conflict** | Reject a view consuming a contract already locked for another request in flight. | `conflict` |
 
@@ -127,11 +131,15 @@ rejects a consume of a held contract that the request did not declare as a nulli
 
 ### Why these checks are enough
 
-**Conformance decomposes and authorization does not** (§9). A nested core can be re-interpreted
-with no ancestor, but authority accrues down the ancestor chain. Check 6 closes that gap: an
-exercise grows the authorization scope by exactly the parties that confirm its view, so a party's
-authority always comes from a view that party is an informee of, which its host has received
-(§18.6). Check 7 runs before check 6, because grounding reads the informees check 7 recomputes.
+**Authorization goes down one level**, as in Canton: a consequence is authorized by its parent's
+target signatories and actors alone, so every step can be checked where both its ends are visible.
+A recipient holds each view it received together with everything below it, so it checks every step
+inside. The one step it cannot see is a top view's link to its parent. Had this participant hosted
+one of that action's required authorizers, the party would have confirmed the parent and the
+participant would have been sent it, so receiving the view without its parent shows the party is
+hosted elsewhere, where its own participant judges it. That is Canton's
+`checkAuthorizersAreNotHosted` rule. Check 7 runs before check 6, because grounding reads the
+informees check 7 recomputes.
 Check 4 is decisive only at a contract's signatories, who both confirm and hold it (§18.1).
 
 **A store failure is not a rejection.** If the participant's own database fails during validation,
@@ -141,6 +149,25 @@ transaction (§11).
 Having checked, the participant **locks** each contract consumed by views it would apply and that it
 holds, and records the request as pending, keyed by its root hash. A second in-flight request with
 the same root hash is rejected as `duplicate_request`.
+
+### Command deduplication
+
+A client that gets no answer may send its command again, and without a guard the command could
+commit twice. Each request carries a **command id**, and a *change* is that id together with the set
+of parties it acts as, as in Canton's command deduplication. The submitting participant keeps a
+`dedup` table in its own database, outside the event graph:
+
+- While one submission of a change is in flight, another is refused with `ABORTED`.
+- Once a change is accepted, every resend is refused with `ALREADY_EXISTS` for the deduplication
+  window, seven days by default from the acceptance.
+- Only a rejection, or a failure that shows nothing was ordered, frees the change for a retry. A
+  submission that may have been ordered and was never answered keeps it refused, since it may have
+  committed.
+
+The acceptance is written in the same database transaction that commits the transaction itself, so
+a participant that stops between applying a transaction and answering its client still refuses the
+resend after a restart. `Prepare` and `Execute` go through the same table. Reassignments carry no
+command id and are not deduplicated.
 
 ## Step 8: confirmation responses
 

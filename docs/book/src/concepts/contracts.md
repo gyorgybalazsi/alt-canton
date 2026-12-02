@@ -23,7 +23,7 @@ Change a field, and every client that builds it stops compiling. The demos build
 WebAssembly gives the ledger what it needs from a contract language:
 
 - **A sealed sandbox.** A contract has no files, network, clock or randomness. It reaches the ledger only through functions the host provides.
-- **Determinism.** Every participant that re-runs a contract must get the same transaction, and a sandbox with no hidden inputs makes that achievable.
+- **Determinism.** Every participant that re-runs a contract must get the same transaction. A sandbox with no hidden inputs makes that achievable, and the host checks each component for it before running it.
 - **A typed, language-neutral boundary.** The WebAssembly Component Model declares the interface once, in a WIT file, and checks it on both sides. Another Component Model language could write contracts too.
 
 Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction. alt-canton agrees with its Wasm work on the decision that matters most: a contract **calls back into the host** for `create`, `fetch` and `exercise` while it runs, so a choice can read a contract and branch on what it found.
@@ -87,16 +87,20 @@ A body is straight-line Rust with the properties of Daml's `Update`:
 
 | Guarantee | How |
 |---|---|
-| No hidden inputs | WASI grants no environment, arguments, streams, files or network |
+| No hidden inputs | The host links no WASI, so a contract has no clock, randomness, environment, files or network |
+| Nothing nondeterministic runs | Every participant checks a component when it loads it, and refuses one that imports anything but the ledger interface, or uses floats, SIMD, threads or async builtins |
+| Arithmetic does not wrap | Contracts are built with overflow checks, so an `i64` overflow fails the transaction, as Daml's `Int` overflow does |
 | Nothing survives between calls | Every call gets a fresh instance |
-| A runaway contract cannot hang a node | 100,000,000 units of fuel per call |
-| A contract cannot exhaust memory | 16 MiB per instance |
-| Recursion is bounded | Nested exercises stop at depth 100 |
+| A runaway contract cannot hang a node | 100,000,000 units of fuel per call, ten calls' worth per transaction, and a 60 s deadline as a backstop |
+| A contract cannot exhaust memory | 16 MiB per instance, 256 MiB across a transaction's live instances |
+| A transaction stays bounded | At most 1,000 actions, and nested exercises stop at depth 100 |
 | Party rules are pure | They run in a mode where `create`, `fetch` and `exercise` trap |
 
-A fresh instance per call matters for privacy too: a participant re-runs only the branches it can see, so state kept between actions could make two participants disagree. A contract fault is a **rejection**, not a crash, and its message names the call chain, innermost cause last.
+A fresh instance per call matters for privacy too: a participant re-runs only the branches it can see, so state kept between actions could make two participants disagree. A contract fault is a **rejection**, not a crash, and its message names the call chain, innermost cause last. The deadline is the exception: wall time differs between participants, so passing it is a local fault, never a verdict.
 
-The host runs on WASI 0.3 and is asynchronous, so a guest's `fetch` waits on the store without holding a runtime thread.
+The load-time check is what makes these rules hold for every contract, not only for an author who keeps them. A guest built with Rust's `std` imports WASI, so it is refused, whoever compiled it.
+
+The host is asynchronous, so a guest's `fetch` waits on the store without holding a runtime thread.
 
 ## The boundary
 
@@ -104,15 +108,19 @@ The host provides `create`, `fetch`, `exercise` and `log`. A component exports `
 
 What a payload may hold is checked **at compile time**: `bool`, `i64`, `String`, a party, a contract id, a timestamp, or a `Vec` or `Option` of one. Floats, `u64`, maps and nested structs do not compile.
 
-A guest builds its own leaves, so the host trusts none of them. It rejects an empty leaf name, a dot, a duplicate, a reserved name, and a timestamp the store cannot hold, in a choice's result as well as in a payload. Wherever it can resolve a template independently, it compares that with the name the payload claims: on a client command, a nested exercise and a typed `fetch`. Without the `fetch` check, a `Token` would decode quietly as an `Iou`, since it has every field an IOU needs.
+A guest builds its own leaves, so the host trusts none of them. It rejects an empty leaf name, a dot, a duplicate, a reserved name, and a timestamp the store cannot hold, in a choice's result as well as in a payload, and inside lists as well as at the top. Decoding rejects a leaf the type has no field for, so a contract cannot carry data its template never sees. Wherever it can resolve a template independently, it compares that with the name the payload claims: on a client command, a nested exercise and a typed `fetch`. Without the `fetch` check, a `Token` would decode quietly as an `Iou`, since it has every field an IOU needs.
+
+## Which build created a contract
+
+Two participants may run different builds of a module under the same name. To tell them apart, each component has a **package id**: the SHA-256 of its bytes. The host hashes a component's file once, compiles those same bytes, and records the package id on every contract it creates. The package id is part of the contract id and of the view hash, so a contract names exactly the build that created it, and a participant running another build computes a different id and rejects the view. Clients and contracts still name a template by module and name. Looking a template up by its package id, and vetting which packages a participant accepts, are planned.
 
 ## Conformance: the code is the law
 
-Every action on the ledger must be what the contract code produces. A validator re-runs the commands with the same seed, so the content-addressed ids come out the same, and requires the result to equal what was submitted. In the confirmation protocol each participant does this for each [view](../architecture/transaction-lifecycle.md) it receives.
+Every action on the ledger must be what the contract code produces. A validator re-runs the commands with the same transaction seed, so the content-addressed ids come out the same, and requires the result to equal what was submitted. In the confirmation protocol each participant does this for each [view](../architecture/transaction-lifecycle.md) it receives.
 
 ## Building and testing
 
-A body depends only on the `Ledger` trait, so a contract can be unit-tested natively against a mock ledger, with no WASM and no database. To run in the ledger it compiles to a `wasm32-wasip3` component with a plain `cargo build`; `just build-contracts` builds the examples.
+A body depends only on the `Ledger` trait, so a contract can be unit-tested natively against a mock ledger, with no WASM and no database. A contract is a `no_std` crate: it opens with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, and `altcanton-contract` supplies the heap and the panic handler. To run in the ledger it compiles for `wasm32-unknown-unknown` into a component with a plain `cargo build`; `just build-contracts` builds the examples, with overflow checks on.
 
 ## Further reading
 

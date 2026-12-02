@@ -6,7 +6,7 @@ This page builds alt-canton and runs the smallest demo, which commits a few tran
 
 | Tool | Needed for |
 |---|---|
-| Rust 1.100.0 | Everything. `rust-toolchain.toml` pins it with the `wasm32-wasip3` target, and rustup installs both on first use |
+| Rust 1.100.0 | Everything. `rust-toolchain.toml` pins it with the `wasm32-unknown-unknown` target, and rustup installs both on first use |
 | [just](https://github.com/casey/just) and [Nushell](https://www.nushell.sh) 0.117 or newer | The tasks: a `justfile`, whose longer recipes live in `scripts/tasks.nu` |
 | Docker | The demos, which run one `surrealdb/surrealdb:v4` container |
 | The `surreal` program (SurrealDB 4) | Only the store tests, which start an in-memory server per test; on `PATH` or at `SURREAL_BIN` |

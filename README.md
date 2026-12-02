@@ -72,7 +72,9 @@ Change a field, and every client that builds it stops compiling. The contract co
   - Commits to the graph store.
   - Contract ids derived from content.
 - **Layer 2, contract execution.**
-  - A Wasmtime host on WASI 0.3, with an interpreter that runs a command through the contracts.
+  - A Wasmtime host with an interpreter that runs a command through the contracts. Contracts are `no_std`, and the host links no WASI.
+  - A load-time check that refuses any component that could be nondeterministic, and limits per transaction on fuel, memory and actions.
+  - Package ids: every contract names the build of the code that created it.
   - The conformance check: a validator re-runs a view and compares the result with what was submitted.
 - **Layer 3, a distributed ledger.** Participants and a synchronizer run as separate processes over gRPC.
   - **Canton's confirmation protocol.** A transaction is split into views. Each participant receives only the views its parties may see. A mediator collects the confirmations and returns a verdict.
@@ -80,6 +82,7 @@ Change a field, and every client that builds it stops compiling. The contract co
   - **A topology ledger per domain.** It records members, hosting relations and party keys.
   - **Party keys and external parties.** An external party signs its own transactions with a wallet.
   - **Order-time conflict detection.**
+  - **Command deduplication.** A resent command cannot commit twice.
 - **Pluggable ordering.** The synchronizer's sequencer can be the built-in gRPC service or an Anchor program on Solana.
 
 ## Repository map
