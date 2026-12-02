@@ -67,7 +67,7 @@ fn a_leaf_named_domain_is_rejected() {
 }
 
 /// The rule holds for a choice argument too, though the store keeps it as its own
-/// `argument` object and it cannot collide. That layout is one writer's detail rather than
+/// `choice_argument` object and it cannot collide. That layout is one writer's detail rather than
 /// a guarantee, and an author should not have to know which payload makes a name legal.
 #[test]
 fn a_reserved_leaf_name_is_rejected_in_a_choice_payload_too() {

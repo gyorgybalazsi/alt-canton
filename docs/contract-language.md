@@ -738,8 +738,8 @@ pinned by the exact message an author sees.
   both. `crates/altcanton-store/src/commit.rs` holds the one list, and both the boundary and the
   commit read it.
 
-  The rule covers **every** payload, not only a create. A choice argument is stored under an `arg.`
-  prefix and cannot collide today, but that prefix is one writer's detail rather than a guarantee,
+  The rule covers **every** payload, not only a create. A choice argument is stored as its own
+  `choice_argument` object and cannot collide today, but that layout is one writer's detail rather than a guarantee,
   and you should not have to know which payload makes a name legal.
 
   `_lock` is the one to remember. It is not a property any query returns, and before it joined the
@@ -864,8 +864,8 @@ Update this document when any of these change:
 - in `crates/altcanton-execution/src/wire.rs`: the three leaf-name rules, `check_agreement`, or which
   call sites apply them;
 - in `crates/altcanton-model/src/ids.rs`: the `derive_contract_id` inputs/algorithm;
-- in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names or the `arg.`
-  choice-argument prefix;
+- in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names, or the
+  `create_arguments` and `choice_argument` objects a payload is stored in;
 - either boundary decision in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`: the typed
   ABI, or the payload encoding, which
   `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` now settles;

@@ -421,7 +421,7 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     }
 }
 
-/// A choice argument is stored as its own `argument` object, so an `offset` inside it
+/// A choice argument is stored as its own `choice_argument` object, so an `offset` inside it
 /// cannot collide with anything. The check still tests the **raw** name, because
 /// `altcanton-execution` does. Testing the prefixed key here would leave the two
 /// paths disagreeing about the same action: rejected when a guest builds it, accepted
@@ -467,8 +467,8 @@ async fn a_payload_field_named_choice_name_applies_and_reads_back() {
 
 /// The stored payload fields carry canton-event-graph-syncer's names, `create_arguments`
 /// and `choice_argument`, so one SurrealDB Explorer query reads both sources. Nothing
-/// else reads an exercise's payload back, so without this a writer that drifted back to
-/// another name would pass every test.
+/// else reads back the exercise payload this crate writes, so without this a writer that
+/// drifted back to another name would pass every test.
 #[tokio::test]
 async fn payload_fields_are_stored_under_the_syncers_names() {
     let (_c, store) = start().await;
