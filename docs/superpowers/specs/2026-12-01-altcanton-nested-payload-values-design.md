@@ -300,26 +300,33 @@ serialized bytes, in `par_contracts.instance` (`community/common/src/main/resour
 at `3694e3f`, read 2026-12-01), and leaves JSON to separate query stores. The same goes for an exercise's
 `argument`.
 
-The projection:
+The projection is **the syncer's, exactly**. canton-event-graph-syncer already writes Daml values
+into SurrealDB, and surrealdb-explorer reads both. `syncer/src/daml_value.rs` (`daml_to_value`, read at
+`f9fc322` on 2026-12-02) maps them like this, and alt-canton's `value_to_surreal` follows it row
+for row:
 
 | Value | Stored as |
 |---|---|
 | Record, TextMap | object |
 | List | array |
-| GenMap | array of `[key, value]` pairs |
-| Optional | `NONE` for `None`, the value for `Some` |
-| Variant | `{ tag: "Ctor", value: … }` |
+| GenMap | array of `{ key, value }` |
+| Variant | `{ constructor, value }` |
 | Enum | the constructor, as a string |
-| Party, Text | string |
-| ContractId | a record link, `created:⟨id⟩` |
-| Int64 | int |
-| Numeric | decimal when it fits, the exact decimal string otherwise |
-| Timestamp, Date | datetime, a date at midnight UTC |
+| Optional | the inner value, or `null` |
+| Timestamp | datetime |
+| Date | datetime at 00:00 UTC |
+| Numeric | decimal, or a string if it can't parse |
+| Int64, Bool | int, bool |
+| Text, Party, ContractId | string |
 | Unit | `{}` |
 
-- **A contract id becomes a record link.** SurrealQL can then follow `arguments.iou.*` to the
-  referenced contract, when this participant holds it. A link to a record the store does not hold
-  reads as `NONE`, which is right: the participant did not witness it.
+- **One shape for both sources.** A query or an explorer view written against one source reads the
+  other. Where a row loses information (a party and text are both strings, `Some(None)` and `None`
+  are both `null`), the canonical bytes keep it.
+- **A contract id stays a string, not a record link.** A link would let SurrealQL follow it, but the
+  syncer writes a string, and the two sources would then disagree. Making both write links is a
+  later change to both, together.
+
 - **`value_to_scalar` and its "a value no writer produced is an error" rule move to the decoder.**
   The projection is never read back.
 - **`scalar_to_value` stays one function**, renamed `value_to_surreal`, still called by
@@ -329,20 +336,20 @@ The projection:
 code for payloads. `graph/records.rs` turns each record into a node whose data is the whole record,
 through `Value::into_json_value`, and `gui/sidebar.rs`'s `json_block` shows it pretty-printed. So:
 
-- **Nested objects, arrays and `{tag, value}` pairs display as they are**, as nested JSON. No change
-  is needed.
-- **A record link shows as text**, `created:⟨…⟩`: `into_json_value` writes a `RecordId` as its SQL
-  form (`surrealdb-types` 4.0.1, `value/into_json.rs:101`). The explorer draws edges only from
-  relation tables, so a contract id inside a payload is not an edge on the canvas. That is the same
-  as today, where it is a plain string. Following it is an explorer feature for later.
+- **Nested objects, arrays and `{ constructor, value }` pairs display as they are**, as nested
+  JSON, exactly as the syncer's already do. No change is needed.
 - **`arguments_canon` would be noise.** `into_json_value` writes bytes as an array of numbers, one
   per byte (`into_json.rs:97`), and pretty-printing puts each on its own line. A 2 KB payload would
   add 2,000 lines to the sidebar. **The fix is in the explorer**: summarize a `Value::Bytes` as
   `<N bytes>` in `records.rs` before the conversion. That helps every bytes field, such as the
   hashes alt-canton already stores. A side table for the bytes would also hide them, but it costs
   every read a second record.
-- **`saved_queries.rs` reads `create_arguments.owner`**, the syncer's field name, not alt-canton's
-  `arguments`. Nested paths such as `arguments.order.price` work the same way in SurrealQL.
+- **The bytes summary is safe for the syncer.** The syncer stores one bytes field,
+  `sync_state.acs_continuation_token` (`syncer/src/store.rs:600`). The explorer would show it as
+  `<N bytes>` too, and the syncer reads it back through its own client, not through the explorer.
+- **`saved_queries.rs` reads `create_arguments.owner`**, the syncer's field name. alt-canton's is
+  `arguments`. Nested paths such as `arguments.order.price` work the same way in both.
+- **Nothing else in the explorer changes.** It needs no alt-canton-specific code.
 
 *Recommended: L2 and this projection.* Question V-Q8.
 
@@ -457,7 +464,7 @@ WIT change breaks every guest until the derive follows.
 - **V-Q7.** D5 in nested form: `ContractId<T>` anywhere in the tree, built as the PR right after the
   derive. *Recommended: yes.*
 - **V-Q8.** Store: canonical bytes as the truth plus a natural projection for queries and the
-  explorer, with contract ids as record links. *Recommended: yes.*
+  explorer, shaped exactly as the syncer shapes Daml values. *Recommended: yes.*
 - **V-Q9.** Wire: payloads as canonical bytes in the proto, rather than recursive messages.
   *Recommended: bytes.*
 - **V-Q10.** Order: after #217 merges, before #215's D1/D2/D4 build or alongside it.
