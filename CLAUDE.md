@@ -257,6 +257,17 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   the package. At load the registry calls each component's `module()` export and refuses one
   configured under another module's name. A test that seeds a contract by hand names its build
   with `altcanton_execution::testing::fixture_package(module)`.
+- **A domain's topology says which build a new create runs** (code identity part 3). A
+  `VettedPackage { participant, module, package }` topology mapping, co-signed by the participant,
+  says it runs that build; it may vet several builds of one module, and loads each with its own
+  `--component module=path`. A new create runs the build its submitting participant vetted most
+  recently for the module, and a recipient resolves the same way through the **sender's**
+  vettings at the request's sequence (`Interpreter::with_packages`). Without vettings the registry
+  creates under a module's one configured build and refuses a module with several. Every view
+  must run only packages each informee's host vetted, or it is rejected as `unvetted_package`,
+  and the submitter checks the same before ordering. A test that submits through a participant
+  starts from `altcanton_execution::testing::vet_fixtures(topology)`, which vets every fixture for
+  every member; `just topology <url> add vet <participant> <module> <hex|file.wasm>` orders one.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
@@ -361,7 +372,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through) and `topology` (a domain's topology ledger: `Member`, `Hosting` and `PartyKey` transactions folded into a history that `hosts`, `parties_of`, `members` and `party_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey` and `VettedPackage` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_key`, `vets` and `vetted_modules` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, and piece 5-2's check 0: the request signature and the sender hosting every submitter), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |

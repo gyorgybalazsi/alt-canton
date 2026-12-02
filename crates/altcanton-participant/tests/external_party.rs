@@ -41,7 +41,7 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifyin
 /// p1 hosts alice, local, and carol, whose key is on the domain. Carol's mappings are folded at
 /// 0, so they take effect from 1 (T2): each test orders alice's request at 0 first.
 fn topology() -> Topology {
-    let mut t = keyed(Topology::parse("alice=p1").unwrap());
+    let mut t = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
         Mapping::Hosting { party: carol(), participant: NODE.into() }]
     {

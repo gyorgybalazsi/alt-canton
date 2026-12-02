@@ -15,13 +15,14 @@
 use altcanton_execution::conformance::{check_view_conformance, check_view_inputs, ConformanceError};
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::ContractReader;
+use altcanton_model::topology::Topology;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
 use altcanton_validation::{check_envelope_consistency, check_inclusion, check_seeds_and_ids,
     check_top_grounding, check_view_conflict, check_view_consistency, check_view_coverage,
     check_view_domain,
     check_view_informees,
-    check_view_root_authorization, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
+    check_view_root_authorization, check_view_vetting, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
     View, ViewEnvelope, ViewRejection};
 use altcanton_model::transaction::Action;
 use std::collections::BTreeSet;
@@ -42,6 +43,9 @@ pub struct ViewVerdict {
 /// `declared` is the nullifier list the ordered item carried (piece 4, N7), and
 /// `None` skips the coverage check. The apply loop always passes `Some`; the tests of
 /// the other checks pass `None`, so that each isolates its own.
+///
+/// `vetting` is the delivering domain's topology and the request's sequence, for code
+/// identity's vetting check (C5), and `None` skips it, as `declared` does coverage.
 #[allow(clippy::too_many_arguments)]
 pub async fn validate_envelope(
     env: &ViewEnvelope,
@@ -52,6 +56,7 @@ pub async fn validate_envelope(
     locks: &LockRegistry,
     store: &(dyn LedgerStore + Sync),
     declared: Option<&[Hash]>,
+    vetting: Option<(&Topology, u64)>,
 ) -> Result<Vec<ViewVerdict>, StoreError> {
     // Check 1 is per envelope, and it fails the whole envelope: without it no
     // view hash below is bound to the root hash, so a per-view answer would be
@@ -87,7 +92,7 @@ pub async fn validate_envelope(
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
-            domain, interp, own, store).await?;
+            domain, interp, own, store, vetting).await?;
         push_view_verdicts(&top.view, &mut out);
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
@@ -184,11 +189,12 @@ pub async fn validate_envelope(
     Ok(out)
 }
 
-/// Checks 2, 3, 4 and 5, issue #71's input check, and piece 2a's domain check, over one top view and
-/// everything below it. Each of them
+/// Checks 2, 3, 4 and 5, issue #71's input check, code identity's vetting check, and piece
+/// 2a's domain check, over one top view and everything below it. Each of them
 /// already covers the whole subtree, so each runs once and its answer belongs to
 /// every view in that subtree. Check 7 does not recurse and runs in the caller's
 /// walk; checks 6 and 8 run there too, check 6 last and only for a passing top.
+#[allow(clippy::too_many_arguments)]
 async fn whole_subtree_checks(
     v: &View,
     is_root: bool,
@@ -197,6 +203,7 @@ async fn whole_subtree_checks(
     interp: &Interpreter,
     own: &dyn ContractReader,
     store: &(dyn LedgerStore + Sync),
+    vetting: Option<(&Topology, u64)>,
 ) -> Result<Result<(), ViewRejection>, StoreError> {
     // §19 point 12: a view that does not reassemble gets its own code. It failed
     // neither its hash nor its conformance check, because neither ran.
@@ -207,6 +214,16 @@ async fn whole_subtree_checks(
     // 2. Contract ids and node seeds.
     if let Err(e) = check_seeds_and_ids(v) {
         return Ok(Err(ViewRejection::new(ReasonCode::ContractId, format!("{e:?}"))));
+    }
+    // Code identity C5. Every view of the subtree, each against its own informees' hosts,
+    // as Canton's `checkTxPackageVetting` judges each party's part. Before conformance, as
+    // Canton runs it, so a package this node never loaded because it never vetted it is
+    // reported as unvetted rather than as missing code.
+    if let Some((topology, seq)) = vetting {
+        for w in views_in_order(v) {
+            let Ok(sub) = w.subtree() else { continue };
+            if let Err(r) = check_view_vetting(w, &sub, topology, seq) { return Ok(Err(r)); }
+        }
     }
     // Issue #71. The declared inputs agree with this participant's own copies, before
     // conformance, because conformance runs on the declared copies: a false package or

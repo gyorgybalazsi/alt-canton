@@ -63,7 +63,7 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn_on(domain.clone(), mediator.unwrap_or("mediator"), 1024);
-    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
+    let parties = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap()));
     if let Some(name) = mediator {
         // Subscribe, then spawn. Delivery is live-only, so a mediator that
         // subscribed inside its own spawned future could miss a tree submitted
@@ -1592,8 +1592,8 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     // bob sits on p1 on domain-b only, so a request acting for him on domain-a
     // passes the node-wide check and meets the per-domain one.
     let topologies = altcanton_participant::topology::Topologies::from_genesis([
-        (named("domain-a"), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())),
-        (named("domain-b"), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1,bob=p1").unwrap())),
+        (named("domain-a"), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))),
+        (named("domain-b"), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1,bob=p1").unwrap()))),
     ]);
     let apply = tokio::spawn(run::apply_stream(streams, store, "p1".to_string(), routes, components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
@@ -1666,7 +1666,7 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
 /// the store's own topology history on top, and here there is none.
 fn alice_on_p1(domains: &[&str]) -> altcanton_participant::topology::Topologies {
     altcanton_participant::topology::Topologies::from_genesis(domains.iter().map(|d|
-        (named(d), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))))
+        (named(d), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())))))
 }
 
 /// Piece 5-2, check 0 (K10), in the apply loop. Two requests fail it, each for
@@ -1684,7 +1684,7 @@ async fn a_request_failing_check_0_is_refused_before_it_is_interpreted() {
     let (addr, handle) = start_sequencer_without_mediator().await;
     let (_container, store) = start_store().await;
     let mut inbox = handle.subscribe("mediator".to_string()).await;
-    let topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
+    let topo = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap()));
     let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
     let mut c = client::connect(addr.clone()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap().map(|item| item.map(Delivery::from));
@@ -1774,4 +1774,73 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         .await.expect("the honest verdict settles it").unwrap().unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
         "only the topology key's verdict settles the request: {}", resp.reason);
+}
+
+/// Code identity through p1's apply loop: p2 sends a request, as bob, creating a counter
+/// alice owns under `built_with`, and p1 answers it. p1 loads `p1_components`, and the
+/// topology hosts alice on p1 and bob on p2 with the vettings given. Returns p1's code
+/// for the request's one view, `None` for an approval.
+async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str], p1_vets: &[&str],
+    p2_vets: &[&str]) -> Option<altcanton_validation::ReasonCode>
+{
+    use altcanton_execution::interp::Interpreter;
+    use altcanton_validation::testing::member_key;
+    let fixture = |name: &str| format!("../altcanton-execution/tests/fixtures/{name}.wasm");
+    let package = |name: &str| altcanton_model::PackageId::of_bytes(&std::fs::read(fixture(name)).unwrap());
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let mut topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
+    for (node, builds) in [("p1", p1_vets), ("p2", p2_vets)] {
+        for b in builds { topo = topo.with_vetting(node, "counter", package(b)); }
+    }
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
+    let mut c = client::connect(addr.clone()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap().map(|item| item.map(Delivery::from));
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let components = p1_components.iter().map(|b| ("counter".to_string(), fixture(b).into())).collect();
+    let _apply = tokio::spawn(run::apply_stream(vec![(dom(), Box::pin(stream) as Boxed)], store,
+        "p1".to_string(),
+        run::default_route("mediator".to_string(), c.clone(), altcanton_validation::testing::topology_public(),
+            altcanton_validation::testing::signer("p1")),
+        components, outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
+
+    // p2's submitter, interpreting under its own vetting of `built_with`.
+    let p2 = Interpreter::new(vec![("counter".into(), fixture(built_with).into())]).unwrap()
+        .with_packages([("counter".to_string(), package(built_with))].into());
+    let tx = p2.run_create_command(vec![PartyId("bob".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+    let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
+    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters,
+        &topo, u64::MAX, "mediator", &dom(), &member_key("p2")).unwrap();
+    handle.submit("p2".to_string(), envelopes).await.unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60),
+        next_confirmation_response(&mut inbox)).await.expect("p1 answers the request");
+    assert_eq!(response.root_hash, root);
+    assert_eq!(response.views.len(), 1, "{:?}", response.views);
+    response.views[0].reason.as_ref().map(|r| r.code)
+}
+
+/// Code identity C5 in the apply loop: p1 hosts alice, an informee of p2's create, and has
+/// not vetted the counter, so it answers `unvetted_package`. With the vetting in place it
+/// judges the request on what it carries: bob cannot create alice's counter alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apply_loop_rejects_a_package_its_own_parties_host_never_vetted() {
+    use altcanton_validation::ReasonCode::{RootAuthorization, UnvettedPackage};
+    assert_eq!(p1_answers_a_create_vetted_as("counter", &["counter"], &[], &["counter"]).await,
+        Some(UnvettedPackage));
+    assert_eq!(p1_answers_a_create_vetted_as("counter", &["counter"], &["counter"], &["counter"]).await,
+        Some(RootAuthorization));
+}
+
+/// Code identity C4(b) in the apply loop: p1 loads both builds of the counter and vets both,
+/// the checked one last; p2 vets only the unchecked one and creates under it. p1 re-derives
+/// the create under **p2's** vettings, so it conforms. Resolving through p1's own vettings
+/// would run the checked build, and resolving through none would leave two builds
+/// undecided; either answers `conformance`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apply_loop_resolves_a_create_through_its_senders_vettings() {
+    use altcanton_validation::ReasonCode::RootAuthorization;
+    assert_eq!(p1_answers_a_create_vetted_as("counter_unchecked", &["counter", "counter_unchecked"],
+        &["counter_unchecked", "counter"], &["counter_unchecked"]).await, Some(RootAuthorization));
 }
