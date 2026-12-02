@@ -23,6 +23,7 @@ pub mod prelude {
     pub use alloc::string::{String, ToString};
     pub use alloc::vec::Vec;
     pub use alloc::{format, vec};
+    pub use crate::Int;
 }
 
 /// The paths `guest!` and `#[derive(Payload)]` expand to. Not for authors.
@@ -38,6 +39,9 @@ use prelude::*;
 mod guest;
 pub use guest::{count_pair, count_triple, str_eq, ListedIn};
 pub use altcanton_contract_macros::{choice, template, Payload};
+
+pub mod int;
+pub use int::Int;
 
 pub mod payload;
 pub use payload::{
@@ -244,7 +248,7 @@ mod tests {
     // Hand-written `Template`/`Choice` impls on purpose. A hand-written impl stays legal, and
     // this is the example that proves it: a crate carries one derived module name, and
     // `guest.rs`'s test module already claims "demo". Only `ToPayload` is derived.
-    #[derive(Payload)] struct Sample { owner: PartyId, count: i64 }
+    #[derive(Payload)] struct Sample { owner: PartyId, count: Int }
     impl Template for Sample {
         const MODULE: &'static str = "sample";
         const NAME: &'static str = "Sample";
@@ -305,7 +309,7 @@ mod tests {
     }
 
     fn sample(owner: &str, count: i64) -> Payload {
-        payload_of(&Sample { owner: party(owner), count })
+        payload_of(&Sample { owner: party(owner), count: Int::new(count) })
     }
 
     #[test]
@@ -326,7 +330,7 @@ mod tests {
     /// **template** and its own choice. The host compares both against what it resolved.
     #[test]
     fn a_template_payload_and_a_choice_payload_name_different_things() {
-        let tpl = payload_of(&Sample { owner: party("alice"), count: 1 });
+        let tpl = payload_of(&Sample { owner: party("alice"), count: Int::new(1) });
         assert_eq!((&tpl.module[..], &tpl.name[..], tpl.choice.as_deref()), ("sample", "Sample", None));
         let arg = choice_payload(&Rename { to: party("bob") });
         assert_eq!(
@@ -340,7 +344,7 @@ mod tests {
     #[test]
     fn create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order() {
         let (module, name, leaves) =
-            create_args(&Sample { owner: party("alice"), count: 4 }, |m, n, l| (m, n, l));
+            create_args(&Sample { owner: party("alice"), count: Int::new(4) }, |m, n, l| (m, n, l));
         assert_eq!((module, name), ("sample", "Sample"));
         // Declaration order, not sorted. The host sorts into a `BTreeMap` at the
         // boundary, so leaf order on the wire carries no meaning.

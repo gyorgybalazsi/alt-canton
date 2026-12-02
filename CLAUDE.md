@@ -38,7 +38,9 @@ from the repository root.
 - Guest fixtures: `just build-contracts` — builds the six `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
-  `crates/altcanton-execution/tests/fixtures/`.
+  `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
+  `overflow-checks` off, as `counter_unchecked.wasm`, which `tests/overflow.rs` expects to trap
+  all the same, because `Int` checks in its own code.
 - Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.

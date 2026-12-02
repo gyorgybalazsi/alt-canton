@@ -60,7 +60,7 @@ mod sealed {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot appear in a contract payload",
     label = "not a payload type",
-    note = "a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those"
+    note = "a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build"
 )]
 pub trait PayloadScalar: sealed::Scalar + Sized {
     fn to_scalar(&self) -> Scalar;
@@ -82,7 +82,8 @@ pub trait PayloadInner: sealed::Inner + Sized {
 /// May be a payload field.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot appear in a contract payload",
-    label = "not a payload type"
+    label = "not a payload type",
+    note = "a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build"
 )]
 pub trait PayloadField: sealed::Field + Sized {
     /// `None` writes no leaf. Absence is how an optional field says `None`.
@@ -140,7 +141,8 @@ macro_rules! scalar_kind {
 }
 
 scalar_kind!(bool, Boolean, |v| Scalar::Boolean(*v), |v: &bool| *v);
-scalar_kind!(i64, Num, |v| Scalar::Num(*v), |v: &i64| *v);
+// `Int`, not `i64`: a ledger integer fails on overflow whatever the build profile says.
+scalar_kind!(crate::Int, Num, |v: &crate::Int| Scalar::Num(v.get()), |v: &i64| crate::Int::new(*v));
 scalar_kind!(String, Text, |v: &String| Scalar::Text(v.clone()), |v: &String| v.clone());
 
 impl sealed::Scalar for PartyId {}
@@ -296,14 +298,14 @@ macro_rules! choice_result {
     )* };
 }
 
-choice_result!(bool, i64, String, PartyId, ContractId, Timestamp);
-choice_result!(Option<bool>, Option<i64>, Option<String>, Option<PartyId>, Option<ContractId>, Option<Timestamp>);
-choice_result!(Vec<bool>, Vec<i64>, Vec<String>, Vec<PartyId>, Vec<ContractId>, Vec<Timestamp>);
+choice_result!(bool, crate::Int, String, PartyId, ContractId, Timestamp);
+choice_result!(Option<bool>, Option<crate::Int>, Option<String>, Option<PartyId>, Option<ContractId>, Option<Timestamp>);
+choice_result!(Vec<bool>, Vec<crate::Int>, Vec<String>, Vec<PartyId>, Vec<ContractId>, Vec<Timestamp>);
 // `None` and `Some(vec![])` must stay distinguishable: an absent leaf and an empty list
 // leaf are different things, so `Option<Vec<T>>` gets its own impls
 // rather than falling out of the two families above.
 choice_result!(
-    Option<Vec<bool>>, Option<Vec<i64>>, Option<Vec<String>>,
+    Option<Vec<bool>>, Option<Vec<crate::Int>>, Option<Vec<String>>,
     Option<Vec<PartyId>>, Option<Vec<ContractId>>, Option<Vec<Timestamp>>
 );
 
@@ -313,18 +315,18 @@ mod tests {
 
     #[test]
     fn a_none_field_writes_no_leaf_and_reads_back_as_none() {
-        let some: Option<i64> = Some(7);
-        let none: Option<i64> = None;
+        let some: Option<crate::Int> = Some(crate::Int::new(7));
+        let none: Option<crate::Int> = None;
         assert_eq!(some.to_leaf(), Some(Scalar::Num(7)));
         assert_eq!(none.to_leaf(), None);
-        assert_eq!(<Option<i64> as PayloadField>::from_leaf(None).unwrap(), None);
+        assert_eq!(<Option<crate::Int> as PayloadField>::from_leaf(None).unwrap(), None);
     }
 
     #[test]
     fn an_empty_vec_is_a_present_leaf_and_none_is_not() {
-        let empty: Option<Vec<i64>> = Some(vec![]);
+        let empty: Option<Vec<crate::Int>> = Some(vec![]);
         assert_eq!(empty.to_leaf(), Some(Scalar::Items(vec![])));
-        let absent: Option<Vec<i64>> = None;
+        let absent: Option<Vec<crate::Int>> = None;
         assert_eq!(absent.to_leaf(), None);
     }
 
@@ -335,19 +337,19 @@ mod tests {
     // level.
     #[test]
     fn a_bare_choice_result_keeps_none_and_an_empty_vec_apart() {
-        let absent: Option<Vec<i64>> = None;
+        let absent: Option<Vec<crate::Int>> = None;
         assert_eq!(ChoiceResult::to_leaves(&absent), Vec::new());
-        assert_eq!(<Option<Vec<i64>> as ChoiceResult>::from_leaves(&[]).unwrap(), None);
+        assert_eq!(<Option<Vec<crate::Int>> as ChoiceResult>::from_leaves(&[]).unwrap(), None);
 
-        let empty: Option<Vec<i64>> = Some(vec![]);
+        let empty: Option<Vec<crate::Int>> = Some(vec![]);
         let leaves = ChoiceResult::to_leaves(&empty);
         assert_eq!(leaves, vec![Leaf { path: RESULT_LEAF.to_string(), val: Scalar::Items(vec![]) }]);
-        assert_eq!(<Option<Vec<i64>> as ChoiceResult>::from_leaves(&leaves).unwrap(), empty);
+        assert_eq!(<Option<Vec<crate::Int>> as ChoiceResult>::from_leaves(&leaves).unwrap(), empty);
     }
 
     #[test]
     fn a_missing_leaf_for_a_required_field_is_an_error() {
-        let got = <i64 as PayloadField>::from_leaf(None);
+        let got = <crate::Int as PayloadField>::from_leaf(None);
         assert_eq!(got.unwrap_err(), "missing field");
     }
 

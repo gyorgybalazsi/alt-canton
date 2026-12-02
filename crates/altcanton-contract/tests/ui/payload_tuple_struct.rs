@@ -9,6 +9,6 @@
 use altcanton_contract::Payload;
 
 #[derive(Payload)]
-pub struct Bad(i64);
+pub struct Bad(altcanton_contract::Int);
 
 fn main() {}

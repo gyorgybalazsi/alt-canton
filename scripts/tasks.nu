@@ -490,6 +490,15 @@ def "main build-contracts" [] {
             --config 'profile.release.overflow-checks=true')
         cp $"target/wasm32-unknown-unknown/release/($component.crate).wasm" $"($fixtures)/($component.fixture).wasm"
     }
+    # `counter` once more with `overflow-checks` off: the build a hostile author could ship.
+    # `tests/overflow.rs` runs it and expects `Int`'s own check to trap all the same, which is the
+    # point of `Int` (overflow guarantee design, O1).
+    (^cargo build --release --target wasm32-unknown-unknown -p counter-guest
+        --config $'target.wasm32-unknown-unknown.linker="($linker)"'
+        --config $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo"]'
+        --config 'profile.release.strip="symbols"'
+        --config 'profile.release.overflow-checks=false')
+    cp "target/wasm32-unknown-unknown/release/counter_guest.wasm" $"($fixtures)/counter_unchecked.wasm"
 }
 
 # Builds the ordering program and its test probe with Anchor, and copies both `.so` files into the
