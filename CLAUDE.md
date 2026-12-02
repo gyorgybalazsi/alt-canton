@@ -241,6 +241,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   shared across the process behind a `OnceLock`. Over the six fixtures, a cold run took 1.476 s
   and a warm one 57.0 ms, at `1af24a1` on Darwin arm64. `just build-contracts` rewrites every fixture's bytes, so it
   makes the next run cold again.
+- **The registry is keyed by package, and a component names its own module.** `ComponentRegistry`
+  maps each package id to its component, and each configured module to the package its new
+  contracts are created under. An existing contract runs the package it recorded, never the one
+  its module maps to today, so a contract whose build is not loaded fails `MissingModule` naming
+  the package. At load the registry calls each component's `module()` export and refuses one
+  configured under another module's name. A test that seeds a contract by hand names its build
+  with `altcanton_execution::testing::fixture_package(module)`.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses

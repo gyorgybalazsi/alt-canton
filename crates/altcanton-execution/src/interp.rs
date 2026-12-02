@@ -5,7 +5,7 @@ use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::fieldmap::FieldMap;
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -51,8 +51,45 @@ fn metered<T>(store: &wasmtime::Store<HostState>, r: wasmtime::Result<T>) -> Res
     })
 }
 
-fn component<'a>(ctx: &'a InterpCtx, module: &str) -> Result<&'a wasmtime::component::Component, ExErr> {
-    ctx.registry.get(module).map_err(|_| ExErr::MissingModule(module.to_string()))
+/// The component of `package`. A participant without that build cannot run the
+/// contract, which conformance reports as missing code rather than a verdict on it.
+fn component<'a>(ctx: &'a InterpCtx, package: &PackageId, code_ref: &CodeRef)
+    -> Result<&'a wasmtime::component::Component, ExErr>
+{
+    ctx.registry.component(package)
+        .ok_or_else(|| ExErr::MissingModule(format!("{} (package {package})", code_ref.module)))
+}
+
+/// The package a new contract of `code_ref` is created under: the module's configured
+/// component. Part 3 resolves this through the domain's topology instead (design C4).
+fn package_for_create(ctx: &InterpCtx, code_ref: &CodeRef) -> Result<PackageId, ExErr> {
+    ctx.registry.package_of(&code_ref.module).ok_or_else(|| ExErr::MissingModule(code_ref.module.clone()))
+}
+
+/// The module a component says it serves, through its `module()` export. Read once per
+/// package per process: `ComponentRegistry::new` runs per request and calls this for
+/// every component, and the answer is a property of the bytes.
+pub(crate) fn module_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> anyhow::Result<String> {
+    static KNOWN: std::sync::OnceLock<Mutex<std::collections::HashMap<PackageId, String>>> =
+        std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(m) = known.lock().expect("module cache lock poisoned").get(&package) {
+        return Ok(m.clone());
+    }
+    let builder = Arc::new(Mutex::new(PartialTx::new(Vec::new(), altcanton_model::Seed::ZERO)));
+    let ctx = InterpCtx::new(registry.clone(), Arc::new(EmptyReader), builder);
+    let comp = registry.component(&package).expect("the caller loaded this package");
+    // No ledger import runs and nothing awaits I/O, so a plain executor serves, inside a
+    // runtime or outside one.
+    let served = pollster::block_on(async {
+        let mut store = store_for(&ctx, Mode::Pure, vec![]).map_err(|e| anyhow!("{e:?}"))?;
+        let b = Contract::instantiate_async(&mut store, comp, registry.linker()).await
+            .map_err(anyhow::Error::from)?;
+        let r = b.call_module(&mut store).await;
+        metered(&store, r).map_err(|e| anyhow!("calling module(): {e:?}"))
+    })?;
+    known.lock().expect("module cache lock poisoned").insert(package, served.clone());
+    Ok(served)
 }
 
 /// One transaction's interpretation. It is `Send`, because a `fetch` awaits the store and the
@@ -116,9 +153,9 @@ fn out(code_ref: &CodeRef, choice: Option<&str>, fm: &FieldMap)
     payload_to_wit(code_ref, choice, fm).map_err(|e| ExErr::Trap(anyhow!(e)))
 }
 
-pub async fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
+pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<Vec<PartyId>, ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+    let comp = component(ctx, package, code_ref)?;
     let code = to_wit(code_ref);
     let ca = out(code_ref, None, contract_arg)?;
     let mut store = store_for(ctx, Mode::Pure, vec![])?;
@@ -162,16 +199,16 @@ pub async fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: Party
 /// An empty answer is a contract logic error: deterministic, reproducible, and
 /// the author's to fix. So it rejects, like a failed precondition, rather than
 /// trapping the guest.
-pub async fn required_parties(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
+pub async fn required_parties(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<NonEmpty<PartyId>, ExErr> {
-    let parties = party_list_export(ctx, code_ref, which, contract_arg, choice, choice_arg).await?;
+    let parties = party_list_export(ctx, package, code_ref, which, contract_arg, choice, choice_arg).await?;
     NonEmpty::new(parties).map_err(|_| {
         ExErr::Reject(format!("{which:?} on {code_ref} returned no parties"))
     })
 }
 
-pub async fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+pub async fn consuming_of(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
+    let comp = component(ctx, package, code_ref)?;
     let mut store = store_for(ctx, Mode::Pure, vec![])?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let r = b.call_consuming(&mut store, &to_wit(code_ref), choice).await;
@@ -179,8 +216,8 @@ pub async fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> 
         .map_err(|msg| ExErr::Reject(format!("Consuming on {code_ref} failed: {msg}")))
 }
 
-pub async fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap) -> Result<(), ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+pub async fn precond(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap) -> Result<(), ExErr> {
+    let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let mut store = store_for(ctx, Mode::Pure, vec![])?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
@@ -191,7 +228,7 @@ pub async fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMa
     }
 }
 
-struct Resolved { target: ContractId, code_ref: CodeRef, arguments: FieldMap }
+struct Resolved { target: ContractId, package: PackageId, code_ref: CodeRef, arguments: FieldMap }
 
 async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     let target = parse_ref(cid);
@@ -199,13 +236,13 @@ async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     // then fall back to the committed store via the reader.
     let in_tx = {
         let b = ctx.builder();
-        b.local(&target).map(|lc| Resolved { target: target.clone(), code_ref: lc.code_ref.clone(), arguments: lc.arguments.clone() })
+        b.local(&target).map(|lc| Resolved { target: target.clone(), package: lc.package, code_ref: lc.code_ref.clone(), arguments: lc.arguments.clone() })
     };
     if let Some(r) = in_tx {
         return Ok(r);
     }
     match ctx.reader.resolve(&target).await {
-        Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
+        Ok(rc) => Ok(Resolved { target, package: rc.package, code_ref: rc.code_ref, arguments: rc.arguments }),
         Err(ReadError::NotFound) => Err(ExErr::NotFound(format!("contract {cid} not found"))),
         // A trap here, because a guest that called `fetch` or `exercise` gets no
         // other way out. The flag is what the top level reports instead.
@@ -219,12 +256,10 @@ async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
 pub async fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: FieldMap) -> Result<ContractId, ExErr> {
     ctx.count_node()?;
     let empty = FieldMap::default();
-    precond(ctx, code_ref, &args).await?;
-    let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
-    let obs = party_list_export(ctx, code_ref, PartyExport::Observers, &args, "", &empty).await?;
-    // `precond` already ran the module's component, so the registry holds it.
-    let package = ctx.registry.package_of(&code_ref.module)
-        .ok_or_else(|| ExErr::MissingModule(code_ref.module.clone()))?;
+    let package = package_for_create(ctx, code_ref)?;
+    precond(ctx, &package, code_ref, &args).await?;
+    let sigs = required_parties(ctx, &package, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
+    let obs = party_list_export(ctx, &package, code_ref, PartyExport::Observers, &args, "", &empty).await?;
     Ok(ctx.builder().record_create(package, code_ref.clone(), args, sigs, obs))
 }
 
@@ -259,14 +294,17 @@ pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &st
         check_agreement(&code_ref, claim.code_ref.as_ref(), choice, claim.choice.as_deref())
             .map_err(ExErr::Reject)?;
         let contract_args = r.arguments.clone();
-        let consuming = consuming_of(ctx, &code_ref, choice).await?;
-        let actors = required_parties(ctx, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
-        let cobs = party_list_export(ctx, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
+        // An existing contract runs the build it was created under, never whatever the
+        // module's newest component is (design C4: no contract changes code under its holders).
+        let package = r.package;
+        let consuming = consuming_of(ctx, &package, &code_ref, choice).await?;
+        let actors = required_parties(ctx, &package, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
+        let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
         // Re-entrancy discipline: push a per-body frame, run the guest with NO builder borrow held
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder().push_frame();
-        let body = run_choice_body(ctx, &code_ref, &contract_args, choice, &arg, actors.to_vec()).await;
+        let body = run_choice_body(ctx, &package, &code_ref, &contract_args, choice, &arg, actors.to_vec()).await;
         let (consequences, derived_at) = ctx.builder().pop_frame();
         let result = body?;
         ctx.builder().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
@@ -276,9 +314,9 @@ pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &st
     out
 }
 
-async fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap,
+async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap,
     choice: &str, choice_arg: &FieldMap, actors: Vec<PartyId>) -> Result<FieldMap, ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+    let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
     let mut store = store_for(ctx, Mode::Update, actors)?;

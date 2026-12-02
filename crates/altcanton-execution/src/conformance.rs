@@ -1,4 +1,5 @@
 use crate::interp::{Command, ExErr, Interpreter};
+use crate::reader::{ContractReader, ReadError};
 use altcanton_ledger::{validate_and_commit, LedgerError};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_store::{Committed, SurrealStore};
@@ -27,6 +28,9 @@ pub enum ConformanceError {
     /// The view's anchors do not describe a subtree, so there is nothing to
     /// compare re-interpretation against.
     Reassembly(ReassemblyError),
+    /// A contract the view declares as an input differs from this participant's own
+    /// record of it. The string names the contract and the first field that differs.
+    InputMismatch(String),
 }
 
 /// One mapping for both conformance entry points. `check_conformance` runs a
@@ -111,4 +115,54 @@ pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result
             recorded: Box::new(expected), produced: Box::new(produced) }),
         Err(e) => Err(error_of(e)),
     }
+}
+
+/// A view's declared inputs, against this participant's own record (issue #71). For every
+/// contract in the subtree's inputs that the store holds, active or archived, the declared
+/// package, code ref, arguments, signatories and observers must equal the stored ones.
+///
+/// **Why it exists.** Checks 3, 6 and 7 answer from the declared inputs before the store,
+/// so a submitter that declares a false copy steers all three. A false package runs other
+/// code under a held contract's id; false signatories change the informees every recipient
+/// recomputes. §6.6 binds the inputs into the view hash, which stops the submitter telling
+/// two recipients different stories, and this is what stops one story being false.
+///
+/// **It concedes a contract this participant does not hold**, as check 4 does: nothing here
+/// can judge a copy without a record to judge it against.
+///
+/// **A store failure is not a rejection.** It comes back as `ConformanceError::Store`, which
+/// the caller turns into a stopped node (§19 point 18).
+///
+/// **`own` is the participant's store, not the interpreter's reader.** The validating
+/// interpreter reads the view's inputs alone, so a core reaches only what the submitter
+/// declared, at every recipient alike. Giving it the store too would let a recipient that
+/// holds an undeclared contract conform where the others cannot.
+pub async fn check_view_inputs(own: &dyn ContractReader, view: &View) -> Result<(), ConformanceError> {
+    for declared in view.inputs_deep() {
+        let stored = match own.resolve(&declared.contract_id).await {
+            Ok(r) => r,
+            Err(ReadError::NotFound) => continue,
+            Err(ReadError::Backend(m)) =>
+                return Err(ConformanceError::Store(altcanton_validation::StoreError::Backend(m))),
+        };
+        let differs = if declared.package != stored.package { Some("package") }
+            else if declared.code_ref != stored.code_ref { Some("code ref") }
+            else if declared.arguments != stored.arguments { Some("arguments") }
+            else if !same_parties(&declared.signatories, &stored.signatories) { Some("signatories") }
+            else if !same_parties(&declared.observers, &stored.observers) { Some("observers") }
+            else { None };
+        if let Some(field) = differs {
+            return Err(ConformanceError::InputMismatch(format!(
+                "input contract {} declares {field} other than this participant's record",
+                declared.contract_id.0)));
+        }
+    }
+    Ok(())
+}
+
+/// Two party lists name the same set. A store returns a contract's parties in the order
+/// of its own edges, so order is not part of what a submitter can falsify.
+fn same_parties(a: &[altcanton_model::PartyId], b: &[altcanton_model::PartyId]) -> bool {
+    use std::collections::BTreeSet;
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
 }

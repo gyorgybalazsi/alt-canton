@@ -1,5 +1,6 @@
 //! §9's check 3, for one view, and the boundary it does not cover.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::conformance::{check_view_conformance, ConformanceError};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
@@ -20,7 +21,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, count: i64) -> InputContract {
-    InputContract { package: altcanton_model::PackageId([7; 32]),
+    InputContract { package: fixture_package("counter"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![p(owner)], observers: vec![],
@@ -34,8 +35,8 @@ fn input(id: &str, owner: &str, count: i64) -> InputContract {
 /// the subview is a nested core with no ancestor.
 async fn transaction_and_views() -> (altcanton_model::transaction::Transaction, Vec<View>) {
     let mut own = InMemoryContracts::new();
-    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
-    own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
             fm!{"other" => "6#0"}).await.unwrap();
@@ -160,7 +161,7 @@ async fn a_view_whose_topmost_action_is_a_create_conforms() {
 #[tokio::test]
 async fn a_view_whose_topmost_action_is_a_fetch_conforms() {
     let mut own = InMemoryContracts::new();
-    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
             target: "5#0".into(), actors: vec![p("alice")] }]).await.unwrap();
@@ -182,8 +183,9 @@ async fn a_view_whose_topmost_action_is_a_fetch_conforms() {
 async fn a_core_naming_an_unregistered_module_reports_missing_code() {
     let (_tx, views) = transaction_and_views().await;
     let empty = Interpreter::new(vec![]).unwrap();
+    let want = format!("counter (package {})", fixture_package("counter"));
     assert!(matches!(check_view_conformance(&empty, &views[0]).await,
-        Err(ConformanceError::MissingCode(m)) if m == "counter"));
+        Err(ConformanceError::MissingCode(m)) if m == want));
 }
 
 /// Every view of the transaction conforms, checked the way a recipient holding

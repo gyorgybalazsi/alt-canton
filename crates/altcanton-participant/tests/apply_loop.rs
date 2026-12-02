@@ -632,6 +632,55 @@ async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
     assert!(resp.reason.contains("undeclared_consumption"), "{}", resp.reason);
 }
 
+/// The synchronizer's client, rewriting the holder's record of every contract to name
+/// another package just before it orders a consume. The submitter has already declared
+/// its inputs by then, so the holder's own copy and the declared one now differ.
+#[derive(Clone)]
+struct Rerecording(altcanton_proto::SequencerClient<tonic::transport::Channel>, altcanton_store::SurrealStore);
+
+impl altcanton_chain::Orderer for Rerecording {
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let (client, store) = (self.0.clone(), self.1.clone());
+        async move {
+            if !item.nullifiers.is_empty() {
+                altcanton_store::testing::query(&store, &format!("UPDATE created SET package = '{}'",
+                    "08".repeat(32))).await;
+            }
+            altcanton_chain::Orderer::order(&client, item).await
+        }
+    }
+}
+
+/// Issue #71, through the apply loop: the node compares each declared input with its
+/// own store's record, and refuses the view under `input_contract` when they differ.
+/// Without the loop handing the check a reader over its store, the check reads nothing
+/// and the exercise applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_unlike_the_holders_record_is_rejected_by_the_holder() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let submitter = Rerecording(client::connect(addr.clone()).await.unwrap(), store.inner.clone());
+    let (mut client, _apply) =
+        start_participant_with(&addr, store, components, responder, submitter, false).await;
+
+    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+    let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "a create consumes nothing, so its order leaves the store alone: {}", resp.reason);
+    let id = active_contract_id(&reader, "counter", "Counter").await;
+
+    let resp = client.submit_commands(req(2, exercise_increment(&id))).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32, "{}", resp.reason);
+    assert!(resp.reason.contains("input_contract"), "{}", resp.reason);
+}
+
 /// `Increment` is consuming, so the second command targets an archived contract.
 /// The interpreter does not check activeness, so it interprets cleanly and Layer 1
 /// rejects it at apply time — the behaviour §7's last paragraph describes and the

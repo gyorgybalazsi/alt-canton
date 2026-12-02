@@ -17,6 +17,7 @@ pub trait Guest {
     fn choice_observers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
     fn consuming(code: CodeRef, c: String) -> Result<bool, String>;
     fn precond(code: CodeRef, ca: Payload) -> Result<(), String>;
+    fn module() -> String;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {

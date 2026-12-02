@@ -1,7 +1,7 @@
 use crate::interp;
 use crate::interp::InterpCtx;
 use anyhow::anyhow;
-use altcanton_model::PartyId;
+use altcanton_model::{PackageId, PartyId};
 use std::collections::HashMap;
 use wasmtime::component::{bindgen, Component, HasSelf, Linker};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimitsBuilder};
@@ -154,9 +154,11 @@ fn cache_or_warn(config: CacheConfig) -> Option<Cache> {
 pub struct ComponentRegistry {
     engine: Engine,
     linker: Linker<HostState>,
-    components: HashMap<String, Component>,
-    /// Each module's package id: the SHA-256 of the component file it was loaded from.
-    packages: HashMap<String, altcanton_model::PackageId>,
+    /// Every loaded component, by its package id: the SHA-256 of its bytes (design C1, C3).
+    components: HashMap<PackageId, Component>,
+    /// The package a module's new contracts are created under: the one component
+    /// configured for it. An existing contract runs the package it records instead.
+    modules: HashMap<String, PackageId>,
 }
 
 impl ComponentRegistry {
@@ -175,7 +177,7 @@ impl ComponentRegistry {
 
     /// `new`, with the cache chosen by the caller. Tests use it to point at a
     /// directory of their own; nothing else should.
-    pub fn new_with_cache(components: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
+    pub fn new_with_cache(components_in: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
         -> anyhow::Result<Self>
     {
         let mut config = Config::new();
@@ -198,19 +200,13 @@ impl ComponentRegistry {
         // The ledger is the only thing linked. No WASI: `admission` refuses a component that
         // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
-        let mut map = HashMap::new();
-        let mut packages = HashMap::new();
-        for (id, path) in components {
-            // A duplicate module id used to overwrite silently, last one wins. Registering two
-            // components under one name is a deployment fault, and the symptom is a contract-logic
-            // rejection: every call to the shadowed package comes back "unknown template", as
-            // though the guest had no such row. Cross-package work makes multi-component registries
-            // the normal case, so this fails at startup where it can still be read.
-            //
-            // Its twin is still silent: nothing ties a registered id to the package the component
-            // behind it actually serves, so a swapped path produces the same misleading symptom.
-            // No WIT export names a component's package, so there is no cheap check here. Issue #37.
-            if map.contains_key(&id) {
+        let mut components = HashMap::new();
+        let mut modules: HashMap<String, PackageId> = HashMap::new();
+        let mut paths = Vec::new();
+        for (id, path) in components_in {
+            // Two components configured for one module would leave it ambiguous which one a
+            // new contract runs. A deployment fault, so it fails at startup.
+            if modules.contains_key(&id) {
                 return Err(anyhow!("module {id} is registered twice; each module needs one component"));
             }
             // The bytes are read once: admission checks them, their hash names the
@@ -220,21 +216,34 @@ impl ComponentRegistry {
                 .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
             crate::admission::admit(&bytes)
                 .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
-            packages.insert(id.clone(), altcanton_model::PackageId::of_bytes(&bytes));
-            map.insert(id, Component::new(&engine, &bytes)?);
+            let package = PackageId::of_bytes(&bytes);
+            if let Some(other) = modules.iter().find(|(_, p)| **p == package).map(|(m, _)| m.clone()) {
+                return Err(anyhow!("module {id} ({}) is the same component as module {other}", path.display()));
+            }
+            components.insert(package, Component::new(&engine, &bytes)?);
+            modules.insert(id.clone(), package);
+            paths.push((id, path, package));
         }
-        Ok(Self { engine, linker, components: map, packages })
+        let registry = std::sync::Arc::new(Self { engine, linker, components, modules });
+        // Issue #37: a component's own `module()` export says which module it serves, so a
+        // swapped path or a copied `module!` declaration fails here, not as "unknown
+        // template" on every later call.
+        for (id, path, package) in paths {
+            let served = crate::interp::module_of(&registry, package)?;
+            if served != id {
+                return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
+                    path.display()));
+            }
+        }
+        Ok(std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check")))
     }
     pub fn engine(&self) -> &Engine { &self.engine }
     pub fn linker(&self) -> &Linker<HostState> { &self.linker }
-    pub fn get(&self, module: &str) -> anyhow::Result<&Component> {
-        self.components.get(module).ok_or_else(|| anyhow!("unknown module: {module}"))
-    }
+    /// The component a package names, if this registry loaded it.
+    pub fn component(&self, package: &PackageId) -> Option<&Component> { self.components.get(package) }
 
-    /// The package a module's component was loaded from (design C1).
-    pub fn package_of(&self, module: &str) -> Option<altcanton_model::PackageId> {
-        self.packages.get(module).copied()
-    }
+    /// The package a module's new contracts are created under.
+    pub fn package_of(&self, module: &str) -> Option<PackageId> { self.modules.get(module).copied() }
 }
 
 /// Why no store could start.

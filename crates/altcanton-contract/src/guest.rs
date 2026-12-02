@@ -415,6 +415,12 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
+            // Step 1's asserts hold every listed template to this crate's `module!`, so the
+            // first one's module is the crate's. Naming `__ALTCANTON_MODULE` here instead would
+            // report a missing declaration twice.
+            fn module() -> $crate::__private::String {
+                $crate::__private::String::from(<$first as $crate::Template>::MODULE)
+            }
             fn consuming(code: crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,

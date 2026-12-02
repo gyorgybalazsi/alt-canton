@@ -1,4 +1,5 @@
 use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::fieldmap::canonical_bytes;
 use altcanton_model::transaction::Action;
@@ -12,8 +13,8 @@ fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "c
 /// one its body reaches.
 fn reader() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("5#0", CodeRef::new("counter", "Counter"), counter(0), &["alice"], &[]);
-    r.insert("6#0", CodeRef::new("counter", "Counter"), counter(40), &["alice"], &[]);
+    r.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter(0), &["alice"], &[]);
+    r.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter(40), &["alice"], &[]);
     r
 }
 

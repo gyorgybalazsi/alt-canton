@@ -17,9 +17,10 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 async-trait = "0.1"
+pollster = "0.4"
 
 [dev-dependencies]
-pollster = "0.4"
+
 wat = "1"
 altcanton-store = { path = "../altcanton-store", features = ["testing"] }
 altcanton-testkit = { path = "../altcanton-testkit" }

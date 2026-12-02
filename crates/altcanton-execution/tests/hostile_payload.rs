@@ -8,6 +8,7 @@
 //! The probe builds each payload by hand. `#[derive(Payload)]` emits one leaf per
 //! field, named after the field, so it can produce none of these four.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, PartyId, Seed};
@@ -17,7 +18,7 @@ use std::sync::Arc;
 /// derive could not have built. `which` selects the malformation.
 async fn malformed(which: i64) -> String {
     let mut reader = InMemoryContracts::new();
-    reader.insert("c0", CodeRef::new("probes", "Ticker"),
+    reader.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"),
                   fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
@@ -66,7 +67,7 @@ async fn a_guest_that_sends_a_reserved_leaf_name_is_rejected() {
 #[tokio::test]
 async fn the_same_hand_built_path_succeeds_on_a_well_formed_payload() {
     let mut reader = InMemoryContracts::new();
-    reader.insert("c0", CodeRef::new("probes", "Ticker"),
+    reader.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"),
                   fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()

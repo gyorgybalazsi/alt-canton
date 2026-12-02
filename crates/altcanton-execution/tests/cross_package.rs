@@ -10,6 +10,7 @@
 //! `market` defines `Listing` and imports the `token` package's Rust types from `token-lib`.
 //! `Mint` creates a `Token`; `Resell` exercises `Transfer` on one.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
@@ -40,9 +41,9 @@ fn alice() -> Vec<PartyId> {
 /// authorized nothing at that point in the tree. See the note on `Token` in `token-lib`.
 fn facts() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
     r.insert(
-        "2#0",
+        fixture_package("token"), "2#0",
         CodeRef::new("token", "Token"),
         fm!{"issuer" => "acme", "owner" => "alice", "amount" => 7i64},
         &["acme"],
@@ -122,7 +123,7 @@ fn registering_one_module_twice_fails_at_startup() {
 #[tokio::test]
 async fn a_call_into_an_unregistered_package_aborts_and_names_it() {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
 
     let err = Interpreter::new(vec![("market".into(), "tests/fixtures/market.wasm".into())])
         .unwrap()
@@ -147,7 +148,7 @@ async fn a_call_into_an_unregistered_package_aborts_and_names_it() {
 #[tokio::test]
 async fn the_defining_package_runs_the_precondition() {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
 
     let err = Interpreter::new(both_components())
         .unwrap()

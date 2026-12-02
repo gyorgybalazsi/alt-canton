@@ -11,4 +11,5 @@ pub mod interp;
 pub mod limits;
 pub mod store_reader;
 pub mod reader;
+pub mod testing;
 pub mod wire;
