@@ -10,9 +10,9 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
              PartyId
              String
              Vec<T>
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Option<Option<String>>` to implement `PayloadField`
 note: required by a bound in `assert_field`
   --> tests/ui/payload_nested_option.rs:11:10
@@ -33,9 +33,9 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
              PartyId
              String
              Vec<T>
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Option<Option<String>>` to implement `payload::sealed::Field`
 note: required by a bound in `to_leaf`
   --> src/payload.rs
@@ -58,9 +58,9 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
              PartyId
              String
              Vec<T>
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Option<Option<String>>` to implement `payload::sealed::Field`
 note: required by a bound in `from_leaf`
   --> src/payload.rs

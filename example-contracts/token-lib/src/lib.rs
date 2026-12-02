@@ -36,7 +36,7 @@ altcanton_contract::module!("token");
 pub struct Token {
     pub issuer: Party,
     pub owner: Party,
-    pub amount: i64,
+    pub amount: Int,
 }
 #[altcanton_contract::template]
 impl Template for Token {

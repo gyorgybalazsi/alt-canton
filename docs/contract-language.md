@@ -41,7 +41,7 @@ a signatory" is a deterministic function of the data. This is the authorization 
 `Party` is an alias for `PartyId`, a newtype over `String`, so a party field and a contract-id field are
 different types.
 
-**A field's type is checked at compile time.** A payload field is `bool`, `i64`, `String`, `PartyId`,
+**A field's type is checked at compile time.** A payload field is `bool`, `Int`, `String`, `PartyId`,
 `ContractId`, `Timestamp`, a `Vec` of those, or an `Option` of those. Anything else — a float, a
 `u64`, a map, a nested record, a `Vec<Vec<T>>` — is a compile error, with a message naming the rule.
 Payloads are flat: a field name is one identifier and carries no dot.
@@ -107,7 +107,7 @@ aimed at another package's contract.
 altcanton_contract::module!("counter");           // once, at the crate root
 
 #[derive(Payload)]
-pub struct Counter { pub owner: Party, pub count: i64 }
+pub struct Counter { pub owner: Party, pub count: Int }
 
 #[altcanton_contract::template]
 impl Template for Counter {
@@ -349,7 +349,7 @@ component crate lists them and defines nothing.
 altcanton_contract::module!("token");
 
 #[derive(Payload)]
-pub struct Token { pub issuer: Party, pub owner: Party, pub amount: i64 }
+pub struct Token { pub issuer: Party, pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Token { /* … */ }
 ```
@@ -705,10 +705,11 @@ either a compile error or a host rejection.
 
 **Rejected at compile time, by the three sealed payload traits and `#[derive(Payload)]`:**
 
-- **A field must be one of** `bool`, `i64`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
-  of those, or an `Option` of those. Everything else names the rule it broke.
+- **A field must be one of** `bool`, `Int`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
+  of those, or an `Option` of those. Everything else names the rule it broke. An integer is
+  `Int`, never `i64`: the derive refuses an `i64` field and its note names `Int`.
 - **No floats and no `u64`.** `f64` is not a `PayloadField`, and neither is `u64`: the wire carries
-  `s64`. Amounts must be an `i64` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
+  `s64`. Amounts must be an `Int` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
 - **No nested records.** No struct implements the leaf trait, so a field whose type is another
   payload struct does not compile. Payloads are flat.
 - **No maps.** `HashMap<String, _>` is not a payload type, so the "field names are statically known
@@ -807,10 +808,15 @@ participant holding one subtree re-derive every id inside it.
   model's async builtins, is refused by every participant, whoever compiled it. The host links no
   WASI, so a contract has no clock, randomness, stdio, filesystem or network. A contract has no
   time. A guest built with `std` imports WASI, so it is refused.
-- **Integer overflow traps.** `just build-contracts` builds with `overflow-checks`, so an `i64`
-  overflow fails the transaction, as Daml's `Int` overflow does, instead of wrapping. The setting is
-  the author's build, so it binds honest authors: a contract built without it only wraps its own
-  arithmetic, the same way on every participant.
+- **Integer overflow traps, whatever the build.** A payload integer is `altcanton_contract::Int`
+  (in the prelude), a 64-bit signed integer whose `+ - * / %`, negation and `abs` call `checked_*`
+  in the contract crate's own code and panic on overflow or division by zero. The panic traps and
+  the transaction fails, as Daml's `Int` overflow does. Because the check is in `Int`, not in a
+  build flag, a contract its author built without `overflow-checks` still traps:
+  `tests/overflow.rs` runs `counter_unchecked.wasm`, built exactly that way, to prove it. Write a
+  value as `Int::new(5)` or `5.into()`; `count + 1`, `count < 0` and `amount == 100` work as on
+  `i64`. `Int::get()` hands back an `i64`, and arithmetic on that follows the build's flags again,
+  so keep arithmetic on `Int`. `just build-contracts` still turns `overflow-checks` on for the rest.
 - **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
   no field for, so a create or a choice argument with an extra field is rejected, naming it.
 - **Limits are per transaction as well as per call.** Each export call gets at most

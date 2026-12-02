@@ -210,7 +210,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // never holds a code ref and an argument set separately, so it cannot pair one
     // template's ref with another's values.
     let create_shared = create_args(
-        &Shared { owner: alice.into(), watcher: bob.into(), amount: 100 },
+        &Shared { owner: alice.into(), watcher: bob.into(), amount: altcanton_contract::Int::new(100) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
@@ -228,7 +228,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let shared = active_contract_id(store, Shared::MODULE, Shared::NAME).await?;
 
     let create_private = create_args(
-        &Private { owner: alice.into(), amount: 7 },
+        &Private { owner: alice.into(), amount: altcanton_contract::Int::new(7) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
@@ -328,7 +328,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // Piece 5-3: carol is external, so her participant cannot submit for her on its own.
     let (carol, carol_key) = carol;
     let create_carols = || create_args(
-        &Private { owner: carol.0.as_str().into(), amount: 3 },
+        &Private { owner: carol.0.as_str().into(), amount: altcanton_contract::Int::new(3) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),

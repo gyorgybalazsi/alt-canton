@@ -502,7 +502,7 @@ mod tests {
     fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
 
     #[derive(crate::Payload)]
-    pub struct Counter { pub owner: PartyId, pub count: i64 }
+    pub struct Counter { pub owner: PartyId, pub count: crate::Int }
     #[crate::template]
     impl Template for Counter {
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -581,7 +581,7 @@ mod tests {
     fn wit(p: &Payload) -> crate::bindings::Payload { __altcanton_bridge::payload_out(p) }
 
     fn counter_args() -> crate::bindings::Payload {
-        wit(&crate::payload_of(&Counter { owner: party("alice"), count: 1 }))
+        wit(&crate::payload_of(&Counter { owner: party("alice"), count: crate::Int::new(1) }))
     }
     fn bump_arg() -> crate::bindings::Payload { wit(&crate::choice_payload(&Bump)) }
 
@@ -674,7 +674,7 @@ mod tests {
 
     #[test]
     fn precond_still_reports_an_author_failure() {
-        let ca = wit(&crate::payload_of(&Counter { owner: party("alice"), count: -1 }));
+        let ca = wit(&crate::payload_of(&Counter { owner: party("alice"), count: crate::Int::new(-1) }));
         assert_eq!(Component::precond(demo("Counter"), ca), Err("count must be >= 0".to_string()));
     }
 
