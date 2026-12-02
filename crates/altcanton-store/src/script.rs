@@ -196,7 +196,8 @@ pub fn scalar_to_value(s: &PayloadValue) -> Result<Value, StoreError> {
 }
 
 /// A payload as one object, its leaves as fields. **The payload is a field of its own**,
-/// `arguments` on a contract and `argument` on an exercise, rather than being mixed into
+/// `create_arguments` on a contract and `choice_argument` on an exercise, the names
+/// canton-event-graph-syncer gives them, rather than being mixed into
 /// the record's structural fields.
 pub fn fieldmap_to_value(fm: &FieldMap) -> Result<Value, StoreError> {
     let mut o = Object::new();

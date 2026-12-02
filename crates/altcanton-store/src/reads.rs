@@ -30,7 +30,7 @@ fn contract_query(s: &mut Script, id: &ContractId) -> usize {
         "RETURN {{ exists: record::exists({c}), archived: array::len({c}<-consumes) > 0, \
          domain: {c}.domain, reassigned_to: {c}.reassigned_to, \
          counter: {c}.reassignment_counter ?? 0, \
-         package: {c}.package, module: {c}.template_module, name: {c}.template_name, arguments: {c}.arguments, \
+         package: {c}.package, module: {c}.template_module, name: {c}.template_name, create_arguments: {c}.create_arguments, \
          sigs: array::distinct({c}->signatory->party.party_id), \
          obs: array::distinct({c}->observer->party.party_id) }}"))
 }
@@ -107,7 +107,7 @@ impl SurrealStore {
         let package = row.str("package").ok().as_deref().and_then(altcanton_model::PackageId::from_hex)
             .ok_or_else(|| backend("package: a created record holds no 64-hex-digit package id"))?;
         let active = !row.bool("archived")? && row.get("reassigned_to").is_none();
-        let arguments = value_to_fieldmap(row.get("arguments"))?;
+        let arguments = value_to_fieldmap(row.get("create_arguments"))?;
         Ok(Some(ContractRow {
             package,
             code_ref,

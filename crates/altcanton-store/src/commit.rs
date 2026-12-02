@@ -9,7 +9,7 @@ pub use crate::script::{scalar_to_value, timestamp_is_storable};
 /// Names no payload field may take: the structural properties a `Created` node
 /// carried under Neo4j, where the payload's leaves were properties beside them.
 ///
-/// **SurrealDB keeps the payload apart**, as one `arguments` object, so none of
+/// **SurrealDB keeps the payload apart**, as one `create_arguments` object, so none of
 /// these can collide with a structural field any more. The list stays as the
 /// protocol's reserved set, unchanged by the store migration: relaxing it changes
 /// which transactions every node accepts, so it is a decision of its own, not a
@@ -21,7 +21,7 @@ pub use crate::script::{scalar_to_value, timestamp_is_storable};
 /// transaction exists.
 ///
 /// **The host rejects these names in every payload, not only a create.** A
-/// choice argument is its own `argument` object, so it cannot collide. That
+/// choice argument is its own `choice_argument` object, so it cannot collide. That
 /// layout is one writer's detail rather than a guarantee, and an author should
 /// not have to know which payload makes a name legal.
 ///
@@ -47,7 +47,7 @@ pub use crate::script::{scalar_to_value, timestamp_is_storable};
 /// contract was created under, and a payload field of that name would replace it.
 ///
 /// **`choice_name` is deliberately absent**, though `altcanton-view` once listed
-/// it. It belongs to an `exercised` record, whose payload is its own `argument`
+/// it. It belongs to an `exercised` record, whose payload is its own `choice_argument`
 /// object. No writer sets or removes it on a `created` record.
 pub const RESERVED_CREATED: &[&str] = &[
     "contract_id", "template_module", "template_name", "offset", "domain", "tmp_offset",
@@ -159,7 +159,7 @@ fn write_action(
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                 template_name: {name}, domain: {dom}, offset: {off}, arguments: {args} }} RETURN NONE"));
+                 template_name: {name}, domain: {dom}, offset: {off}, create_arguments: {args} }} RETURN NONE"));
             wire_parties(s, &n, "signatory", &c.signatories);
             wire_parties(s, &n, "observer", &c.observers);
             Ok(n)
@@ -170,7 +170,7 @@ fn write_action(
             let n = s.let_var(format!("type::record('exercised', [{dom}, {off}, {i}])"));
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ choice_name: {choice}, domain: {dom}, offset: {off}, \
-                 argument: {arg} }} RETURN NONE"));
+                 choice_argument: {arg} }} RETURN NONE"));
             let c = link_target(s, &n, off, &ex.target.0);
             if ex.consuming {
                 link_consumes(s, &n, &c, &ex.target.0);

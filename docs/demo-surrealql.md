@@ -20,16 +20,16 @@ arrives, and a query pasted over several lines fails to parse. SurrealDB Explore
 
 **Records.** Every record's id is its natural key, so a lookup by key reads one record.
 
-- `created:⟨contract_id⟩ {contract_id, package, template_module, template_name, domain, offset, arguments}` —
+- `created:⟨contract_id⟩ {contract_id, package, template_module, template_name, domain, offset, create_arguments}` —
   a contract instance. `contract_id` is a **64-char lowercase hex SHA-256** string (content-addressed,
   authenticated — see `derive_contract_id` in `crates/altcanton-model/src/ids.rs`). A code ref is two
   fields: `template_module` holds the package (`"counter"`, `"iou"`) and `template_name` holds the
   template (`"Counter"`, `"Iou"`). `package` is the 64-character hex SHA-256 of the component that
-  created the contract, so it names the exact build. **The payload is one object**, `arguments`, one field per leaf
-  (e.g. `arguments.amount = 100`, `arguments.tags = ["x","y"]`), kept apart from the record's own
+  created the contract, so it names the exact build. **The payload is one object**, `create_arguments`, one field per leaf
+  (e.g. `create_arguments.amount = 100`, `create_arguments.tags = ["x","y"]`), kept apart from the record's own
   fields.
-- `exercised:[domain, offset, idx] {choice_name, domain, offset, argument}` — a choice exercise. The
-  choice argument is one object, `argument`, stored the same way as a contract's payload. Whether
+- `exercised:[domain, offset, idx] {choice_name, domain, offset, choice_argument}` — a choice exercise. The
+  choice argument is one object, `choice_argument`, stored the same way as a contract's payload. Whether
   the exercise was consuming is the presence of its `consumes` edge.
 - `fetched:[domain, offset, idx] {domain, offset}` — a fetch action.
 - `transaction:[domain, offset] {domain, offset, seed}` — one committed transaction. `seed` is the
@@ -118,8 +118,8 @@ FROM consumes
 
 ```sql
 -- Consuming Increment: old Counter -> exercise -> successor Counter (the create consequence).
-SELECT out.arguments.count AS before, in.choice_name AS choice,
-       in->consequence->created.arguments.count AS after
+SELECT out.create_arguments.count AS before, in.choice_name AS choice,
+       in->consequence->created.create_arguments.count AS after
 FROM consumes WHERE out.template_module = 'counter' AND out.template_name = 'Counter'
 ```
 
@@ -148,14 +148,14 @@ FROM exercised ORDER BY offset
 
 ```sql
 -- Fetch actions (Act 2: FetchAndFlag reads the other Iou) and what was read.
-SELECT ->target->created.contract_id AS fetched, ->target->created.arguments.amount AS amount
+SELECT ->target->created.contract_id AS fetched, ->target->created.create_arguments.amount AS amount
 FROM fetched
 ```
 
 ```sql
 -- The value-dependent result: the Iou created by FetchAndFlag (amount 999 because 50 > 10).
-SELECT contract_id, arguments.amount AS amount FROM created
-WHERE template_module = 'iou' AND template_name = 'Iou' AND arguments.amount = 999
+SELECT contract_id, create_arguments.amount AS amount FROM created
+WHERE template_module = 'iou' AND template_name = 'Iou' AND create_arguments.amount = 999
 ```
 
 ## Authorization / disclosure (party roles)
@@ -253,7 +253,7 @@ Run this in **both** databases. The results differ, and that is the whole point.
 SELECT contract_id AS contract, template_module AS module,
        template_name AS template,
        array::len(<-consumes) = 0 AS active,
-       arguments
+       create_arguments
 FROM created
 ORDER BY offset
 ```
