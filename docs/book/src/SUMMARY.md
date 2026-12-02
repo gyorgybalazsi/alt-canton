@@ -32,6 +32,7 @@
 
 # Theory
 
+- [Why local validation is enough](theory/local-validation.md)
 - [What Daml's Update monad guarantees](theory/update-monad.md)
 
 # Reference

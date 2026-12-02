@@ -82,7 +82,7 @@ Validation judges a transaction against a **given** ledger state. Choosing which
 
 ## Why per-party views are enough
 
-The whole ledger is consistent if and only if every party's projection is consistent. The hinge is that a contract's signatories are informees of every action on it, so each contract's whole history sits inside at least one party's view, and can be checked there. That is why each participant can store only its parties' projection and the projections still add up to one consistent ledger ([`ledger-model-foundations.md`](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/theory/ledger-model-foundations.md)).
+If every signatory's projection is consistent, the whole ledger is consistent. The hinge is that a contract's signatories are informees of every action on it, so each contract's whole history sits inside at least one party's view, and can be checked there. The guarantee holds for honest parties: signatories who collude can still break their own contracts. That is why each participant can store only its parties' projection and the projections still add up to one consistent ledger ([Why local validation is enough](../theory/local-validation.md)).
 
 ## What alt-canton adds
 
