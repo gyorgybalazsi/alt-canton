@@ -13,7 +13,7 @@
 use crate::transaction as tx;
 use altcanton_model::fieldmap::{FieldMap, Scalar};
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Seed};
 
 /// Why a wire `Transaction` could not become a model `Transaction`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -141,6 +141,13 @@ pub fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError>
     Ok(FieldMap(m))
 }
 
+/// A package id is exactly 32 bytes, so a dropped field fails here rather than
+/// decoding to some default package.
+pub(crate) fn package_of(b: &[u8], field: &'static str) -> Result<PackageId, CodecError> {
+    let a: [u8; 32] = b.try_into().map_err(|_| CodecError::BadLength { field, len: b.len() })?;
+    Ok(PackageId(a))
+}
+
 fn action_to_proto(a: &Action) -> tx::Action {
     let kind = match a {
         Action::Create(c) => tx::action::Kind::Create(tx::Create {
@@ -152,6 +159,7 @@ fn action_to_proto(a: &Action) -> tx::Action {
             signatories: ps(&c.signatories),
             observers: ps(&c.observers),
             arguments: args_to_proto(&c.arguments),
+            package: c.package.0.to_vec(),
         }),
         Action::Exercise(e) => tx::action::Kind::Exercise(tx::Exercise {
             target: e.target.0.clone(),
@@ -172,7 +180,7 @@ fn action_to_proto(a: &Action) -> tx::Action {
 
 fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
     Ok(match a.kind.as_ref().ok_or(CodecError::MissingField("Action.kind"))? {
-        tx::action::Kind::Create(c) => Action::Create(Create {
+        tx::action::Kind::Create(c) => Action::Create(Create { package: package_of(&c.package, "Create.package")?,
             contract_id: ContractId(c.contract_id.clone()),
             code_ref: {
                 let cr = c.code_ref.as_ref().ok_or(CodecError::MissingField("Create.code_ref"))?;

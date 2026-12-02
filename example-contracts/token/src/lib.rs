@@ -7,6 +7,9 @@
 //! This is the shape the orphan rule blocked while `guest!` emitted bare `Listed` impls: the trait
 //! and `Token` are both foreign here. `ListedIn<AltcantonGuest>` names a local type in the
 //! parameter position, so the impl is legal and guard 4 still checks type identity.
+
+#![cfg_attr(not(test), no_std)]
+
 #[allow(warnings)]
 mod bindings;
 

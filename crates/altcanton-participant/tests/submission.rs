@@ -4,7 +4,7 @@
 //! The paths that do reach the store are covered by the integration tests this file's
 //! sibling module drives; see the plan's Task 6 integration step.
 
-use altcanton_participant::submission::{status_of, validate_request};
+use altcanton_participant::submission::{change_of, status_of, validate_request};
 use altcanton_proto::participant::{
     command::Kind, Arguments, Command, CreateCommand, SubmitCommandsRequest,
 };
@@ -26,6 +26,7 @@ fn a_create() -> Command {
 
 fn req(act_as: &[&str], seed_len: usize, commands: Vec<Command>) -> SubmitCommandsRequest {
     SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: act_as.iter().map(|s| s.to_string()).collect(),
         seed: vec![0u8; seed_len],
@@ -41,6 +42,17 @@ fn a_well_formed_request_validates() {
         validate_request(req(&["alice"], 32, vec![a_create()]), HOSTED).unwrap();
     assert_eq!(submitters.len(), 1);
     assert_eq!(commands.len(), 1);
+}
+
+/// A request names the change it makes, and an empty command id names none.
+#[test]
+fn an_empty_command_id_is_refused() {
+    let mut r = req(&["alice"], 32, vec![a_create()]);
+    change_of(&r).unwrap();
+    r.command_id.clear();
+    let err = change_of(&r).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("command_id"), "{}", err.message());
 }
 
 /// A participant that acted for a party it does not host would build a transaction
@@ -108,6 +120,7 @@ fn each_interpreter_failure_gets_its_own_status() {
 #[test]
 fn a_request_built_without_the_contract_crate_validates() {
     let hand_built = SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".to_string()],
         seed: vec![9u8; 32],

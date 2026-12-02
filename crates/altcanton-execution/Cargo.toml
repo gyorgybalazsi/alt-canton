@@ -10,7 +10,8 @@ altcanton-validation = { path = "../altcanton-validation" }
 altcanton-store = { path = "../altcanton-store" }
 altcanton-ledger = { path = "../altcanton-ledger" }
 wasmtime.workspace = true
-wasmtime-wasi.workspace = true
+# The version wasmtime 50 itself parses with, so the lockfile carries no second copy.
+wasmparser = "0.261"
 anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -19,6 +20,7 @@ async-trait = "0.1"
 
 [dev-dependencies]
 pollster = "0.4"
+wat = "1"
 altcanton-store = { path = "../altcanton-store", features = ["testing"] }
 altcanton-testkit = { path = "../altcanton-testkit" }
 # Both are dev-only, and deliberately so. §14 item 5 says typed client commands need no host

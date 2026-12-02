@@ -12,6 +12,7 @@
 //! | `counter` | `[name]` for Layer 1's offset counter, `[name, domain]` for a participant's watermark |
 //! | `topology_transaction` | `[domain, offset, position]`: piece 3's place of a topology transaction, which is the order a restarted participant folds them in |
 //! | `reassignment` | `[domain, offset]` |
+//! | `dedup` | `[command id, sorted act-as parties]`: a participant's command deduplication record, a document outside the event graph (`altcanton_view::dedup`) |
 //!
 //! **An edge's id is `[in, out]`**, with a unique index on `in, out`, so writing an edge
 //! twice is idempotent the way Neo4j's `MERGE` was.
@@ -31,6 +32,7 @@ DEFINE TABLE IF NOT EXISTS party TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS counter TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS topology_transaction TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS reassignment TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS dedup TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS consequence TYPE RELATION IN exercised OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS target TYPE RELATION IN exercised | fetched OUT created SCHEMALESS;
@@ -58,4 +60,6 @@ DEFINE INDEX IF NOT EXISTS keys_in_out ON keys FIELDS in, out UNIQUE;
 DEFINE INDEX IF NOT EXISTS unassigns_in_out ON unassigns FIELDS in, out UNIQUE;
 DEFINE INDEX IF NOT EXISTS assigns_in_out ON assigns FIELDS in, out UNIQUE;
 DEFINE INDEX IF NOT EXISTS topology_domain ON topology_transaction FIELDS domain;
+DEFINE INDEX IF NOT EXISTS dedup_root ON dedup FIELDS domain, root_hash;
+DEFINE INDEX IF NOT EXISTS dedup_at ON dedup FIELDS at;
 ";

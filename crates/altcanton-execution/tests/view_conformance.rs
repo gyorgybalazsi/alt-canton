@@ -20,7 +20,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, count: i64) -> InputContract {
-    InputContract {
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![p(owner)], observers: vec![],
@@ -223,7 +223,7 @@ async fn a_view_whose_create_is_refused_reports_nonconformant_reject() {
         core: vec![CoreAction {
             node_seed: Seed::ZERO,
             parent: None,
-            kind: CoreKind::Create(Create {
+            kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("probes#0".into()),
                 code_ref: CodeRef::new("probes", "Refuses"),
                 signatories: NonEmpty::one(p("alice")),
@@ -262,4 +262,34 @@ async fn a_view_whose_exercise_recurses_without_bound_reports_interp() {
     };
     assert!(matches!(check_view_conformance(&interp(), &view).await,
         Err(ConformanceError::Interp(_))));
+}
+
+struct FailingStore;
+#[async_trait::async_trait]
+impl altcanton_execution::reader::ContractReader for FailingStore {
+    async fn resolve(&self, _: &ContractId)
+        -> Result<altcanton_execution::reader::ResolvedContract, altcanton_execution::reader::ReadError>
+    {
+        Err(altcanton_execution::reader::ReadError::Backend("the store is down".into()))
+    }
+}
+
+fn strip_inputs(v: &mut View) {
+    v.inputs.clear();
+    for s in &mut v.subviews { strip_inputs(&mut s.view); }
+}
+
+/// A store failure under re-interpretation is `ConformanceError::Store`, which the
+/// participant's check 3 turns into a stopped node. It used to be `Interp`, a
+/// `Conformance` rejection of a view that may have been valid (safety report,
+/// finding 10). The view carries no inputs here, so the interpreter has to ask the
+/// store for the target.
+#[tokio::test]
+async fn a_store_failure_under_re_interpretation_is_a_store_error() {
+    let (_tx, mut views) = transaction_and_views().await;
+    strip_inputs(&mut views[0]);
+    let err = check_view_conformance(&interp().with_reader(Arc::new(FailingStore)), &views[0])
+        .await.unwrap_err();
+    assert!(matches!(&err, ConformanceError::Store(altcanton_validation::StoreError::Backend(m))
+        if m == "the store is down"), "got {err:?}");
 }

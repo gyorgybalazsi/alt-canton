@@ -71,7 +71,37 @@ impl Buffer {
     }
 }
 
+/// A global subscriber that records nothing and never lets `tracing` cache a callsite as
+/// disabled. Without it, a test thread with no subscriber of its own that is first to reach a
+/// callsite caches it as `never` for the whole process: while at most one dispatcher is
+/// registered, tracing-core 0.1.36 (`callsite.rs`, `rebuild_callsite_interest` under
+/// `Rebuilder::JustOne`) asks only the *calling thread's* default. A capturing test on another
+/// thread then receives nothing from that callsite. `recording_a_skip_cannot_jump_the_watermark_over_a_gap`
+/// reaches the gap event uncaptured, and the gap test's capture came back empty 3 times in 100
+/// runs on 2026-12-02. Answering `sometimes` makes every event ask the current thread's
+/// subscriber instead.
+struct Undecided;
+
+impl tracing::Subscriber for Undecided {
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 async fn start() -> (TestServer, ParticipantStore) {
+    static UNDECIDED: std::sync::Once = std::sync::Once::new();
+    UNDECIDED.call_once(|| tracing::subscriber::set_global_default(Undecided).unwrap());
     let container = TestServer::start().await;
     let uri = container.database("store").await;
     let store = ParticipantStore::connect("alice-node", &uri).await.unwrap();
@@ -89,7 +119,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 /// One root create, as an `Action` rather than a `Transaction`: `apply_views`
 /// takes reassembled subtrees, not a transaction.
 fn a_create_action(cid: &str) -> Action {
-    Action::Create(Create {
+    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(cid.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")),
@@ -102,7 +132,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -218,7 +248,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
         roots: vec![
-            Action::Create(Create {
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId(cid.into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(sig.into())),
@@ -273,6 +303,7 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"v" => 1i64});
     assert_eq!(row.code_ref, CodeRef::new("m", "T"));
+    assert_eq!(row.package, altcanton_model::PackageId([7; 32]), "the view writes the package the store reads back");
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
 
@@ -330,7 +361,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             choice_observers: vec![],
             argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("bob".into())),
@@ -356,7 +387,7 @@ fn create_with_payload(cid: &str, sig: &str, args: altcanton_model::FieldMap) ->
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -449,6 +480,26 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
             "timestamp {t} should reject, not error: got {outcome:?}"
+        );
+        assert_eq!(count_label(&store, "created").await, 0);
+        query(&store.inner, "UPSERT counter:['applied_seq', 'default'] SET value = 0").await;
+    }
+}
+
+/// The same timestamp as an item of a list. `scalar_to_value` converts a list's items, so
+/// before this was checked a peer could halt the node by wrapping the value in a list.
+#[tokio::test]
+async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::fieldmap::Scalar;
+    for t in [i64::MAX, i64::MIN] {
+        let tx = create_with_payload("cx", "alice",
+            fm!{"at" => Scalar::List(vec![Scalar::Timestamp(0), Scalar::Timestamp(t)])});
+        let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
+        assert!(
+            matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
+            "timestamp {t} in a list should reject, not error: got {outcome:?}"
         );
         assert_eq!(count_label(&store, "created").await, 0);
         query(&store.inner, "UPSERT counter:['applied_seq', 'default'] SET value = 0").await;

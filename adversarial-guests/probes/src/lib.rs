@@ -1,3 +1,7 @@
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 #[allow(warnings)]
 mod bindings;
 use bindings::Guest;
@@ -99,6 +103,68 @@ impl Choice for Malformed {
     }
 }
 
+
+#[derive(Payload)]
+pub struct Fanout { pub n: i64 }
+#[altcanton_contract::choice]
+impl Choice for Fanout {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
+        for i in 0..self.n { ac::create(l, &Ticker { owner: t.owner.clone(), seq: i }); }
+        Ok(())
+    }
+}
+/// Burns its whole fuel budget in precond, so every create of a `Burner` costs a full call budget.
+#[derive(Payload)]
+pub struct Burner { pub owner: Party, pub k: i64 }
+#[altcanton_contract::template]
+impl Template for Burner {
+    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+    fn precond(&self) -> Result<(), String> {
+        let mut x: u64 = self.k as u64;
+        for i in 0..(self.k as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        if x == 42 { Err("unlikely".into()) } else { Ok(()) }
+    }
+}
+#[derive(Payload)]
+pub struct Burn { pub n: i64, pub k: i64 }
+#[altcanton_contract::choice]
+impl Choice for Burn {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
+        for _ in 0..self.n { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
+        Ok(())
+    }
+}
+/// Burns `k` iterations in its own body, then dives one level deeper on a fresh
+/// `Ticker`, `depth` times. Each level burns before the level below starts, so a
+/// budget charged only when a store finishes hands every level a fresh call's fuel.
+#[derive(Payload)]
+pub struct Dive { pub depth: i64, pub k: i64 }
+#[altcanton_contract::choice]
+impl Choice for Dive {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
+        let mut x: u64 = self.k as u64;
+        for i in 0..(self.k as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        if x == 42 { return Err("unlikely".into()); }
+        if self.depth > 0 {
+            let next = ac::create(l, &Ticker { owner: t.owner.clone(), seq: self.depth });
+            ac::exercise(l, &next, &Dive { depth: self.depth - 1, k: self.k })?;
+        }
+        Ok(())
+    }
+}
+
 struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
@@ -129,6 +195,12 @@ impl Guest for Component {
                 ac::run_choice::<Tick>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Mute") =>
                 ac::run_choice::<Mute>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Fanout") =>
+                ac::run_choice::<Fanout>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Burn") =>
+                ac::run_choice::<Burn>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Dive") =>
+                ac::run_choice::<Dive>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Malformed") =>
                 ac::run_choice::<Malformed>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             _ => Err(format!("no choice {c}")),
@@ -139,6 +211,7 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str()) {
             ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca).map(ac::party_strings),
             ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca).map(ac::party_strings),
+            ("probes", "Burner") => ac::tpl_signatories::<Burner>(&ca).map(ac::party_strings),
             // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
             // The module stays `probes`, because purity.rs reaches this arm as
             // `probes#Naughty` and the trap must fire before any registry lookup.
@@ -178,6 +251,12 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") =>
                 ac::choice_controllers::<Tick>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Fanout") =>
+                ac::choice_controllers::<Fanout>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Burn") =>
+                ac::choice_controllers::<Burn>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Dive") =>
+                ac::choice_controllers::<Dive>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Malformed") =>
                 ac::choice_controllers::<Malformed>(&ca, &a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
@@ -191,6 +270,9 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
             ("probes", "Ticker", "Mute") => Ok(ac::choice_consuming::<Mute>()),
+            ("probes", "Ticker", "Fanout") => Ok(ac::choice_consuming::<Fanout>()),
+            ("probes", "Ticker", "Burn") => Ok(ac::choice_consuming::<Burn>()),
+            ("probes", "Ticker", "Dive") => Ok(ac::choice_consuming::<Dive>()),
             ("probes", "Ticker", "Malformed") => Ok(ac::choice_consuming::<Malformed>()),
             _ => Ok(false),
         }
@@ -200,6 +282,7 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str()) {
             ("probes", "Ticker") => ac::tpl_precond::<Ticker>(&ca),
             ("probes", "Silent") => ac::tpl_precond::<Silent>(&ca),
+            ("probes", "Burner") => ac::tpl_precond::<Burner>(&ca),
             _ => Ok(()),
         }
     }

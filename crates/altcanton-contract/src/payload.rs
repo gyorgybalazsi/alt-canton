@@ -5,6 +5,8 @@
 //! to the guest crate. So it owns these types and `guest!` converts at the
 //! boundary, the same reason `CodeRef` is built inside that expansion.
 
+use crate::prelude::*;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScalarLeaf { Boolean(bool), Num(i64), Text(String), Timestamp(i64) }
 

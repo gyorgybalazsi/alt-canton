@@ -43,12 +43,15 @@ pub use crate::script::{scalar_to_value, timestamp_is_storable};
 /// the contract sits on rather than the one it was created on. A payload field
 /// of either name would overwrite the counter or put the contract in transit.
 ///
+/// **`package` joined with code identity.** It holds the hex package id the
+/// contract was created under, and a payload field of that name would replace it.
+///
 /// **`choice_name` is deliberately absent**, though `altcanton-view` once listed
 /// it. It belongs to an `exercised` record, whose payload is its own `argument`
 /// object. No writer sets or removes it on a `created` record.
 pub const RESERVED_CREATED: &[&str] = &[
     "contract_id", "template_module", "template_name", "offset", "domain", "tmp_offset",
-    "tmp_idx", "tmp_tx", "_lock", "reassignment_counter", "reassigned_to",
+    "tmp_idx", "tmp_tx", "_lock", "reassignment_counter", "reassigned_to", "package",
 ];
 
 #[derive(Debug)]
@@ -148,13 +151,14 @@ fn write_action(
                 }
             }
             let cid = s.bind(string(c.contract_id.0.clone()));
+            let package = s.bind(string(c.package.to_hex()));
             let module = s.bind(string(c.code_ref.module.clone()));
             let name = s.bind(string(c.code_ref.name.clone()));
             let args = s.bind(fieldmap_to_value(&c.arguments)?);
             let n = s.let_var(format!("type::record('created', {cid})"));
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
-                "CREATE {n} CONTENT {{ contract_id: {cid}, template_module: {module}, \
+                "CREATE {n} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                  template_name: {name}, domain: {dom}, offset: {off}, arguments: {args} }} RETURN NONE"));
             wire_parties(s, &n, "signatory", &c.signatories);
             wire_parties(s, &n, "observer", &c.observers);

@@ -1,9 +1,24 @@
 name: CI
 
+# A change that touches only Markdown, such as a design PR, runs no CI. GitHub reads the
+# patterns in order and a later one wins, so the last line brings back the one Markdown file
+# a test reads: guide_queries.rs includes docs/demo-surrealql.md. The mdBook brings its own
+# workflow, docs.yml (PR #203), which these filters do not touch. No check is required here,
+# so a skipped run cannot leave a PR waiting on a pending check.
 on:
   pull_request:
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!docs/**"
+      - "docs/demo-surrealql.md"
   push:
     branches: [main]
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!docs/**"
+      - "docs/demo-surrealql.md"
 
 # Cancel superseded runs on the same ref to save runner minutes.
 concurrency:

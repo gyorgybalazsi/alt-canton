@@ -167,6 +167,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain:
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
     client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],

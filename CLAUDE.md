@@ -35,8 +35,9 @@ from the repository root.
 - Build: `cargo build --workspace`
 - Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the eight guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the six WASM components for
-  `wasm32-wasip3` with plain `cargo build` (no `cargo component`) and copies them into
+- Guest fixtures: `just build-contracts` — builds the six `no_std` WASM components for
+  `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
+  `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
   `crates/altcanton-execution/tests/fixtures/`.
 - Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
@@ -235,6 +236,14 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   §2 of the 3d design carries the policy in full.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
+- **A guest is `no_std`, and the host links no WASI.** `altcanton-execution::admission` refuses at
+  load any component that imports anything but `alt:contract/ledger` (and its type aliases), or
+  uses floats, SIMD, threads, GC or the component model's async builtins. `wasm32-wasip3` cannot link a
+  `no_std` guest, because its startup object needs wasi-libc. `tests/fixtures/hostile/std_counter.wasm`
+  is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
+- **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
+  shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
+  `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
 - **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
   `ComponentRegistry::new` (`altcanton-execution::host`) compiles every guest through one cache,
   shared across the process behind a `OnceLock`. Over the six fixtures, a cold run took 1.476 s
@@ -253,7 +262,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, are the whole guarantee.
+  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS` and `SEED_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests

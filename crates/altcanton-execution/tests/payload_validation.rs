@@ -108,6 +108,25 @@ fn an_unrepresentable_timestamp_leaf_is_rejected() {
     }
 }
 
+/// The same timestamp as an item of a list. `scalar_to_value` converts a list's
+/// items, so it is the same store error, and the boundary rejects it on both paths:
+/// a guest's leaves and a client's field map.
+#[test]
+fn an_unrepresentable_timestamp_inside_a_list_is_rejected() {
+    for t in [i64::MAX, i64::MIN] {
+        let bad = ledger::Leaf { path: "at".into(), val: ledger::Scalar::Items(vec![
+            ledger::ScalarLeaf::Timestamp(0), ledger::ScalarLeaf::Timestamp(t)]) };
+        let err = payload_from_wit(payload(vec![bad])).unwrap_err();
+        assert!(err.contains("at") && err.contains("outside the range"), "{err}");
+
+        use altcanton_model::fieldmap::Scalar;
+        let fm = altcanton_model::FieldMap(std::collections::BTreeMap::from([("at".to_string(),
+            Scalar::List(vec![Scalar::Timestamp(0), Scalar::Timestamp(t)]))]));
+        let err = altcanton_execution::wire::check_field_map(&fm).unwrap_err();
+        assert!(err.contains("outside the range"), "{err}");
+    }
+}
+
 /// The control: a timestamp the store *can* represent passes. Without it a check that
 /// rejected every timestamp would read the same.
 #[test]

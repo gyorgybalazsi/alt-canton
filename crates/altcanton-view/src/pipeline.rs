@@ -107,13 +107,22 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
             let key = format!("{prefix}{k}");
             // Same reason as the reserved names: left to the write path an unrepresentable
             // timestamp is a store error, and a store error stops the node.
-            if let altcanton_model::fieldmap::Scalar::Timestamp(t) = v
-                && !altcanton_store::commit::timestamp_is_storable(*t)
-            {
-                return Err(format!(
-                    "payload field `{key}` holds timestamp {t}, which is outside the \
-                     range a SurrealDB datetime can hold"
-                ));
+            // A list's items are checked too: `scalar_to_value` converts them, so an
+            // unstorable timestamp inside a list is the same store error.
+            let top = std::slice::from_ref(v);
+            let items = match v {
+                altcanton_model::fieldmap::Scalar::List(items) => items.as_slice(),
+                _ => top,
+            };
+            for item in items {
+                if let altcanton_model::fieldmap::Scalar::Timestamp(t) = item
+                    && !altcanton_store::commit::timestamp_is_storable(*t)
+                {
+                    return Err(format!(
+                        "payload field `{key}` holds timestamp {t}, which is outside the \
+                         range a SurrealDB datetime can hold"
+                    ));
+                }
             }
             // A list inside a list is no payload value — the wire refuses one, and the
             // store refuses to write one — but a peer can send one: `proto_to_scalar`
@@ -127,8 +136,6 @@ fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), S
                      value"
                 ));
             }
-            // Same reason as the reserved names: left to the write path an unrepresentable
-            // timestamp is a store error, and a store error stops the node.
         }
     }
     Ok(())
@@ -143,7 +150,7 @@ pub(crate) fn check_payloads_of_create(c: &altcanton_validation::InputContract) 
     let shell = Transaction {
         seed: altcanton_model::Seed::ZERO,
         submitters: Vec::new(),
-        roots: vec![Action::Create(altcanton_model::transaction::Create {
+        roots: vec![Action::Create(altcanton_model::transaction::Create { package: c.package,
             contract_id: c.contract_id.clone(),
             code_ref: c.code_ref.clone(),
             signatories,
@@ -517,6 +524,9 @@ async fn write_projection(
             sc.stmt(format!(
                 "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, root_hash: {rh}, \
                  request_signature: {sig}, party_signers: {signers}, party_signatures: {psigs} }} RETURN NONE"));
+            // The submitting node's deduplication record, if this node submitted
+            // it: accepted in the same transaction, so a restart cannot lose it.
+            crate::dedup::accept_in(&mut sc, &d, &off, &rh, &t);
         }
         None => {
             let seed = sc.bind(bytes(tx.seed.0.to_vec()));
@@ -532,12 +542,13 @@ async fn write_projection(
         let v = match n.action {
             Action::Create(c) => {
                 let cid = sc.bind(string(c.contract_id.0.clone()));
+                let package = sc.bind(string(c.package.to_hex()));
                 let module = sc.bind(string(c.code_ref.module.clone()));
                 let name = sc.bind(string(c.code_ref.name.clone()));
                 let args = sc.bind(payload(&c.arguments)?);
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
-                    "CREATE {v} CONTENT {{ contract_id: {cid}, template_module: {module}, \
+                    "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                      template_name: {name}, domain: {d}, offset: {off}, arguments: {args} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);

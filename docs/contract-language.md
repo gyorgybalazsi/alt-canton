@@ -193,8 +193,14 @@ trusts them and checks authorization against them:
 
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
-A guest is a `cdylib` crate built for `wasm32-wasip3` with plain `cargo build`; that target links a
-component directly. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
+A guest is a `no_std` `cdylib` crate built for `wasm32-unknown-unknown` with plain `cargo build`,
+with the toolchain's `wasm-component-ld` as the linker, which links a component directly. It opens
+with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, which brings in
+`String`, `Vec`, `Box`, `BTreeMap`, `BTreeSet`, `ToString`, `ToOwned`, `format!` and `vec!` from
+`alloc`; `altcanton-contract` supplies the heap and the panic handler. `std` is out of reach, so
+`std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
+errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
+"realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
 `bindings` module from the shared WIT at `crates/altcanton-execution/wit/contract.wit` at compile
 time, and the crate holds one `guest!` invocation,
 which derives the seven dispatch exports from your types:
@@ -644,7 +650,7 @@ it answers, and `run_choice::<C>` uses both.
 ## Build & run
 
 ```sh
-just build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
+just build-contracts      # cargo build --release --target wasm32-unknown-unknown, copies fixtures
 just demo-contracts-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
 ```
 
@@ -721,7 +727,8 @@ pinned by the exact message an author sees.
   the boundary (`crates/altcanton-execution/src/wire.rs`). A choice *result* gets the same four
   checks: it comes from the same untrusted guest.
 - **Reserved names.** A payload field must not be named `contract_id`, `template_module`,
-  `template_name`, `offset`, `tmp_offset`, `tmp_idx`, `tmp_tx`, or `_lock`. A store writes each of
+  `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`,
+  `reassignment_counter`, `reassigned_to`, or `package`. A store writes each of
   these on the node a payload lands on, so a field of the same name is overwritten, stripped, or
   both. `crates/altcanton-store/src/commit.rs` holds the one list, and both the boundary and the
   commit read it.
@@ -760,8 +767,9 @@ graph schema and query examples.
 
 A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
-string. It's derived from a fixed domain-separation tag (`altcanton-cid-v1`, hashed first, so contract ids
-can never collide with a hash computed for another purpose), the create's **node seed**, the code ref's `module`
+string. It's derived from a fixed domain-separation tag (`altcanton-cid-v2`, hashed first, so contract ids
+can never collide with a hash computed for another purpose), the create's **node seed**, the **package id**
+(the SHA-256 of the component that ran the create, so the id names the exact build), the code ref's `module`
 and `name` as two length-prefixed fields, the canonical byte encoding of the field map (`canonical_bytes`),
 and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
 (different node seeds), and the id can't be forged without reproducing all of its inputs.
@@ -784,8 +792,26 @@ participant holding one subtree re-derive every id inside it.
   listed, checked by type identity rather than by name. A table written by hand gets none of that, which
   is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
-- Determinism requires bodies to be pure functions of their inputs + ledger reads — no wall-clock,
-  randomness, or I/O (the host links a deny-all WASI, so these aren't reachable anyway).
+- Determinism requires bodies to be pure functions of their inputs and ledger reads, and the host
+  enforces it when it loads a component (`altcanton_execution::admission`). A component that
+  imports anything but `alt:contract/ledger`, or uses a float, SIMD, threads or the component
+  model's async builtins, is refused by every participant, whoever compiled it. The host links no
+  WASI, so a contract has no clock, randomness, stdio, filesystem or network. A contract has no
+  time. A guest built with `std` imports WASI, so it is refused.
+- **Integer overflow traps.** `just build-contracts` builds with `overflow-checks`, so an `i64`
+  overflow fails the transaction, as Daml's `Int` overflow does, instead of wrapping. The setting is
+  the author's build, so it binds honest authors: a contract built without it only wraps its own
+  arithmetic, the same way on every participant.
+- **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
+  no field for, so a create or a choice argument with an extra field is rejected, naming it.
+- **Limits are per transaction as well as per call.** Each export call gets at most
+  `FUEL_PER_CALL` fuel, and the whole transaction at most `FUEL_PER_TRANSACTION`
+  (`altcanton-execution::limits`), at most `MAX_NODES` actions, at most
+  `MAX_MEMORY_PER_TRANSACTION` of linear memory across its live stores, and a
+  `TRANSACTION_DEADLINE` of wall time as a backstop. Past the fuel, action or memory limit the
+  transaction traps. Past the deadline it is a local fault, never a verdict.
+- **The guest `log` import is a `tracing` event** on the `altcanton_guest` target, escaped, cut to
+  `MAX_LOG_CHARS`, and dropped past `MAX_LOG_LINES` calls per transaction.
 
 ## Keeping this current
 

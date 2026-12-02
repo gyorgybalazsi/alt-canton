@@ -4,7 +4,6 @@ use altcanton_execution::builder::PartialTx;
 use altcanton_execution::reader::{ContractReader, ReadError, ResolvedContract};
 use altcanton_model::{CodeRef, ContractId, PartyId};
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 struct NoReader;
@@ -15,12 +14,8 @@ impl ContractReader for NoReader {
 
 fn ctx() -> InterpCtx {
     let reg = ComponentRegistry::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
-    InterpCtx {
-        registry: Arc::new(reg),
-        reader: Arc::new(NoReader),
-        builder: Arc::new(Mutex::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))),
-        depth: Arc::new(AtomicU32::new(0)),
-    }
+    InterpCtx::new(Arc::new(reg), Arc::new(NoReader),
+        Arc::new(Mutex::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))))
 }
 
 #[tokio::test]
