@@ -71,23 +71,6 @@ pub const fn count_triple(
 /// keeps checking type identity rather than comparing two strings.
 pub trait ListedIn<G> {}
 
-/// Maps the payload value types between `altcanton_contract` and the `bindings` module
-/// `cargo component` generates in a guest crate.
-///
-/// `altcanton-contract` cannot name `crate::bindings`, because that module belongs to the
-/// guest crate. So the mapping is generated where both sides are in scope. Every arm is a
-/// one-to-one variant map, and the two enums differ only in that the host's integer case is
-/// called `Int` and this one is called `Num`.
-///
-/// **`guest!` invokes this itself**, so an ordinary guest never writes it. A guest that
-/// hand-writes its dispatch table invokes it directly, at its crate root, once:
-///
-/// ```ignore
-/// altcanton_contract::payload_bridge!();
-/// ```
-///
-/// `adversarial-guests/probes` is the one guest that does, because its hand-written table is
-/// the thing it exists to measure.
 /// Defines the guest's panic handler on `wasm32-unknown-unknown`. It formats the panic's message
 /// and passes it to the host's `abort`, which traps with it, so a rejection says why: an overflow
 /// reads `attempt to add with overflow`, and a `panic!` its own text. Only the message is sent,
@@ -114,6 +97,23 @@ macro_rules! panic_handler {
     };
 }
 
+/// Maps the payload value types between `altcanton_contract` and the `bindings` module
+/// `cargo component` generates in a guest crate.
+///
+/// `altcanton-contract` cannot name `crate::bindings`, because that module belongs to the
+/// guest crate. So the mapping is generated where both sides are in scope. Every arm is a
+/// one-to-one variant map, and the two enums differ only in that the host's integer case is
+/// called `Int` and this one is called `Num`.
+///
+/// **`guest!` invokes this itself**, so an ordinary guest never writes it. A guest that
+/// hand-writes its dispatch table invokes it directly, at its crate root, once:
+///
+/// ```ignore
+/// altcanton_contract::payload_bridge!();
+/// ```
+///
+/// `adversarial-guests/probes` is the one guest that does, because its hand-written table is
+/// the thing it exists to measure.
 // `crate::bindings` is deliberate, for the reason `guest!` records below.
 #[allow(clippy::crate_in_macro_def)]
 #[macro_export]

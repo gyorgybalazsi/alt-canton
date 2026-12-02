@@ -199,7 +199,9 @@ with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`
 `String`, `Vec`, `Box`, `BTreeMap`, `BTreeSet`, `ToString`, `ToOwned`, `format!` and `vec!` from
 `alloc`; `altcanton-contract` supplies the heap, and `guest!` defines the panic handler, which
 sends the panic's message to the host's `abort` import before it traps, so a rejection reads
-`contract aborted: attempt to add with overflow` or your `panic!` text. `std` is out of reach, so
+`contract aborted: attempt to add with overflow` or your `panic!` text. A guest that hand-writes its
+exports instead of calling `guest!` calls `altcanton_contract::panic_handler!();` itself, as
+`adversarial-guests/probes` does; without it the guest does not link. `std` is out of reach, so
 `std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
 errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
 "realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
