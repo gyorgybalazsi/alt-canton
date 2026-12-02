@@ -1,8 +1,13 @@
 # Nested payload values
 
-**Goal:** a contract argument, a choice argument and a choice result can hold any Daml-LF
-serializable value: records, variants, enums, optionals, lists, maps, numerics, dates, parties and
-contract ids, nested to any depth up to a limit. The flat rule, "payloads do not nest", goes.
+**Goal:** a contract argument, a choice argument and a choice result can hold a nested value:
+records, variants, enums, optionals, lists, maps, numerics, dates, parties and contract ids, nested
+to any depth up to a limit. The flat rule, "payloads do not nest", goes.
+
+alt-canton has no Daml-LF: its contracts are Rust compiled to WebAssembly, and its values are its
+own `Value` type (V1). Daml-LF appears in this document only as the reference the kinds are taken
+from, so that a Canton value maps onto an alt-canton value one to one, and so that
+canton-event-graph-syncer and alt-canton can store the same shapes (V7).
 
 **Status:** design only, 2026-12-01, read at `fd1df82` (main). Nothing here is built until György
 approves it. György decided on 2026-12-01 that payloads must nest. This document decides how.
