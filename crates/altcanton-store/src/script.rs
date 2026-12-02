@@ -187,9 +187,10 @@ pub fn scalar_to_value(s: &PayloadValue) -> Result<Value, StoreError> {
             Value::Datetime(Datetime::from(dt))
         }
         // Stage N3 of the nested payload values design stores these, as canonical bytes
-        // beside a projection. Until then nothing builds one: the guest's leaves are flat
-        // and a peer's flat leaves decode to the flat kinds. Reaching here is a bug, and
-        // reporting it beats storing what no reader can read back.
+        // beside a projection. Until then the guest's leaves are flat, and a peer's canonical
+        // bytes, which can hold any kind, are stopped first by `altcanton-view`'s
+        // `check_payloads` (`storable_yet`). Reaching here is a bug, and reporting it beats
+        // storing what no reader can read back.
         other => return Err(backend(format!(
             "{other:?} is not a payload value this store holds yet"))),
     })

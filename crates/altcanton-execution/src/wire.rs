@@ -180,9 +180,10 @@ fn scalar_to_wit(s: &Value) -> Result<crate::host::ledger::Scalar, String> {
     })
 }
 
-/// A value the WIT leaves have no shape for yet. Nothing builds one before stage N4, so
-/// reaching here is a host bug, and reporting it beats substituting something the guest
-/// would then read as real data.
+/// A value the WIT leaves have no shape for yet (stage N4 gives them one). A peer's
+/// canonical bytes can carry one into a view's core or input contracts, so this is
+/// reachable: the error becomes a trap, and conformance rejects the view. Reporting it
+/// beats substituting something the guest would then read as real data.
 fn not_flat(v: &Value) -> String {
     format!("{v:?} is not representable in a flat payload")
 }
