@@ -1,3 +1,40 @@
+//! The contract-author surface. It is `no_std` plus `alloc`, and so is every guest built on it:
+//! a guest that reaches for `std::time`, `std::collections::HashMap` or any other piece of std
+//! fails to compile, and a component that imports anything but `alt:contract/ledger` is refused
+//! when a participant loads it (`altcanton_execution::admission`). See
+//! `docs/superpowers/specs/2026-11-30-altcanton-contract-guarantees-design.md`.
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+// A native build of a guest (the workspace build, and its tests) still needs std's panic handler
+// and allocator. Linking std here supplies them without putting `std` in the guest's own scope.
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+extern crate std;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod runtime;
+
+/// What a contract body needs from `alloc`, which a `no_std` crate's prelude lacks.
+/// Write `use altcanton_contract::prelude::*;` at the top of a guest.
+pub mod prelude {
+    pub use alloc::borrow::ToOwned;
+    pub use alloc::boxed::Box;
+    pub use alloc::collections::{BTreeMap, BTreeSet};
+    pub use alloc::string::{String, ToString};
+    pub use alloc::vec::Vec;
+    pub use alloc::{format, vec};
+}
+
+/// The paths `guest!` and `#[derive(Payload)]` expand to. Not for authors.
+#[doc(hidden)]
+pub mod __private {
+    pub use alloc::format;
+    pub use alloc::string::{String, ToString};
+    pub use alloc::vec::Vec;
+}
+
+use prelude::*;
+
 mod guest;
 pub use guest::{count_pair, count_triple, str_eq, ListedIn};
 pub use altcanton_contract_macros::{choice, template, Payload};

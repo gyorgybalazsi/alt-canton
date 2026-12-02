@@ -227,13 +227,13 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
             };
         });
         writes.push(quote! {
-            if let Some(v) = ::altcanton_contract::PayloadField::to_leaf(&self.#id) {
-                out.push(::altcanton_contract::Leaf { path: #path.to_string(), val: v });
+            if let ::core::option::Option::Some(v) = ::altcanton_contract::PayloadField::to_leaf(&self.#id) {
+                out.push(::altcanton_contract::Leaf { path: ::altcanton_contract::__private::ToString::to_string(#path), val: v });
             }
         });
         reads.push(quote! {
             #id: <#ty as ::altcanton_contract::PayloadField>::from_leaf(p.get(#path))
-                .map_err(|e| ::std::format!("field `{}`: {}", #path, e))?,
+                .map_err(|e| ::altcanton_contract::__private::format!("field `{}`: {}", #path, e))?,
         });
     }
 
@@ -245,42 +245,42 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     Ok(quote! {
         #(#asserts)*
         impl ::altcanton_contract::ToPayload for #name {
-            fn leaves(&self) -> ::std::vec::Vec<::altcanton_contract::Leaf> {
-                let mut out = ::std::vec::Vec::new();
+            fn leaves(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Leaf> {
+                let mut out = ::altcanton_contract::__private::Vec::new();
                 #(#writes)*
                 out
             }
             fn from_leaves(p: &::altcanton_contract::Payload)
-                -> ::std::result::Result<Self, ::std::string::String>
+                -> ::core::result::Result<Self, ::altcanton_contract::__private::String>
             {
                 // Every leaf must name a field of this type. Daml type-checks a
                 // value against its template; without this a contract could carry
                 // data no template ever saw, and that data would reach the
                 // contract id and the store (safety report, finding 4).
                 const FIELDS: &[&str] = &[#(#paths),*];
-                if let ::std::option::Option::Some(l) =
+                if let ::core::option::Option::Some(l) =
                     p.leaves.iter().find(|l| !FIELDS.contains(&l.path.as_str()))
                 {
-                    return ::std::result::Result::Err(::std::format!(
+                    return ::core::result::Result::Err(::altcanton_contract::__private::format!(
                         "unknown field `{}`: the type has no field of that name", l.path));
                 }
-                Ok(#ctor)
+                ::core::result::Result::Ok(#ctor)
             }
         }
         // A derived struct is also usable as a choice result, so a result may
         // carry more than one value. `ChoiceResult` cannot be blanket-implemented
         // for `ToPayload` types, because that would overlap the scalar impls.
         impl ::altcanton_contract::ChoiceResult for #name {
-            fn to_leaves(&self) -> ::std::vec::Vec<::altcanton_contract::Leaf> {
+            fn to_leaves(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Leaf> {
                 ::altcanton_contract::ToPayload::leaves(self)
             }
             fn from_leaves(leaves: &[::altcanton_contract::Leaf])
-                -> ::std::result::Result<Self, ::std::string::String>
+                -> ::core::result::Result<Self, ::altcanton_contract::__private::String>
             {
                 let p = ::altcanton_contract::Payload {
-                    module: ::std::string::String::new(),
-                    name: ::std::string::String::new(),
-                    choice: ::std::option::Option::None,
+                    module: ::altcanton_contract::__private::String::new(),
+                    name: ::altcanton_contract::__private::String::new(),
+                    choice: ::core::option::Option::None,
                     leaves: leaves.to_vec(),
                 };
                 <Self as ::altcanton_contract::ToPayload>::from_leaves(&p)

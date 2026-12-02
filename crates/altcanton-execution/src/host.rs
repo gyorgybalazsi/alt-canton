@@ -3,9 +3,8 @@ use crate::interp::InterpCtx;
 use anyhow::anyhow;
 use altcanton_model::PartyId;
 use std::collections::HashMap;
-use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
+use wasmtime::component::{bindgen, Component, HasSelf, Linker};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimitsBuilder};
-use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 bindgen!({ path: "wit", world: "contract", imports: { default: async | trappable }, exports: { default: async } });
 // Task 1 CONFIRMED the generated import module is `alt::contract::ledger` (from WIT package
@@ -23,38 +22,6 @@ pub const MAX_TABLES: usize = 32;
 pub const MAX_TABLE_ELEMENTS: usize = 100_000;
 /// The guest log's longest message, in characters, before it is cut.
 pub const MAX_LOG_CHARS: usize = 1024;
-/// What every `wasi:random` call returns, cycled. Any fixed bytes do; what matters is
-/// that every participant returns the same ones.
-const FIXED_RANDOM: [u8; 8] = [0x9e, 0x37, 0x79, 0xb9, 0x7f, 0x4a, 0x7c, 0x15];
-
-/// A clock that never moves. Contracts have no time (see `docs/contract-language.md`),
-/// and a guest that reads the real clock makes a transaction that re-runs to something
-/// else on every other participant (safety report, finding 1). Every read returns the
-/// Unix epoch.
-struct FrozenClock;
-impl wasmtime_wasi::HostWallClock for FrozenClock {
-    fn resolution(&self) -> std::time::Duration { std::time::Duration::from_secs(1) }
-    fn now(&self) -> std::time::Duration { std::time::Duration::ZERO }
-}
-impl wasmtime_wasi::HostMonotonicClock for FrozenClock {
-    fn resolution(&self) -> u64 { 1_000_000_000 }
-    fn now(&self) -> u64 { 0 }
-}
-
-/// The guest's WASI context. The builder's defaults grant no environment, arguments,
-/// stdio, filesystem or network, but they do grant the real wall clock, the real
-/// monotonic clock and an OS-seeded RNG. Those three are replaced here. Rust's std
-/// seeds every `HashMap` from `wasi:random`, so without the fixed RNG an author's
-/// `HashMap` iterates in a different order on every run.
-fn deterministic_wasi() -> WasiCtx {
-    WasiCtx::builder()
-        .wall_clock(FrozenClock)
-        .monotonic_clock(FrozenClock)
-        .secure_random(wasmtime_wasi::Deterministic::new(FIXED_RANDOM.to_vec()))
-        .insecure_random(wasmtime_wasi::Deterministic::new(FIXED_RANDOM.to_vec()))
-        .insecure_random_seed(u128::from_le_bytes([0x5a; 16]))
-        .build()
-}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode { Update, Pure }
@@ -66,18 +33,10 @@ pub struct HostState {
     pub limits: crate::limits::TxLimiter,
     /// The fuel this store was given, so its spend can be charged to the transaction.
     pub fuel_given: u64,
-    pub wasi: WasiCtx,
-    pub table: ResourceTable,
 }
 
-// `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because WASI 0.3's async store
-// lets the runtime move a guest call between workers at any await.
-
-// wasm32-wasip3 guests import WASI 0.3 (and some 0.2) interfaces; the host must satisfy them to
-// instantiate them.
-impl WasiView for HostState {
-    fn ctx(&mut self) -> WasiCtxView<'_> { WasiCtxView { ctx: &mut self.wasi, table: &mut self.table } }
-}
+// `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because the async store lets
+// the runtime move a guest call between workers at any await.
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error`, and `ExErr::Trap`
 // carries an `anyhow::Error`. Host-import methods must return a `wasmtime::Error` to trap, so this
@@ -221,11 +180,9 @@ impl ComponentRegistry {
         config.consume_fuel(true);
         // A wall-clock backstop per transaction (`limits::TRANSACTION_DEADLINE`).
         config.epoch_interruption(true);
-        // Payloads forbid floats, but a guest can still compute with floats or SIMD
-        // and store the result as an integer. Relaxed SIMD lowers to each platform's
-        // native instructions by default, and NaN bit patterns are left as the
-        // hardware makes them, so an x86-64 and an arm64 participant could compute
-        // different results (safety report, finding 7). Both are pinned here.
+        // `admission` refuses any component holding a float or SIMD instruction, which settles
+        // the safety report's finding 7. These two settings stay as a backstop: they cost
+        // nothing, and would keep results equal across platforms if a hole opened in admission.
         config.relaxed_simd_deterministic(true);
         config.cranelift_nan_canonicalization(true);
         // §12 measured this over the six committed fixtures at `703c1ee`, in the
@@ -236,10 +193,8 @@ impl ComponentRegistry {
         let engine = Engine::new(&config)?;
         crate::limits::tick_epochs_of(&engine);
         let mut linker = Linker::new(&engine);
-        // WASI 0.3 makes the store async, so the WASI 0.2 linker is the async one too.
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-        // wasm32-wasip3 guests import WASI 0.3's interfaces as well.
-        wasmtime_wasi::p3::add_to_linker(&mut linker)?;
+        // The ledger is the only thing linked. No WASI: `admission` refuses a component that
+        // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut map = HashMap::new();
         for (id, path) in components {
@@ -255,7 +210,11 @@ impl ComponentRegistry {
             if map.contains_key(&id) {
                 return Err(anyhow!("module {id} is registered twice; each module needs one component"));
             }
-            map.insert(id, Component::from_file(&engine, &path)?);
+            let bytes = std::fs::read(&path)
+                .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
+            crate::admission::admit(&bytes)
+                .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
+            map.insert(id, Component::new(&engine, &bytes)?);
         }
         Ok(Self { engine, linker, components: map })
     }
@@ -277,8 +236,7 @@ pub enum StoreStart {
 /// A store for one export call. Errs when the transaction is past its deadline or
 /// its fuel budget, before any guest code runs.
 ///
-/// Fresh WASI context and table per call, so no state carries from one call to the
-/// next (§6), and the WASI context is `deterministic_wasi`'s.
+/// A fresh store per call, so no state carries from one call to the next (§6).
 pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
     -> Result<Store<HostState>, StoreStart>
 {
@@ -295,8 +253,6 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
         ctx: ctx.clone(), mode, current_actors,
         limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
         fuel_given: fuel,
-        wasi: deterministic_wasi(),
-        table: ResourceTable::new(),
     });
     store.limiter(|s| &mut s.limits);
     store.set_fuel(fuel).expect("fuel enabled on engine");
