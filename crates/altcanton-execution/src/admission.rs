@@ -14,7 +14,8 @@
 //! 3. uses SIMD, which also rules out relaxed SIMD's per-platform results (safety report,
 //!    finding 7); or
 //! 4. uses threads, shared memory, atomics or the component model's async builtins, any of which
-//!    lets a guest wait outside the fuel meter.
+//!    lets a guest wait outside the fuel meter; or
+//! 5. uses GC, whose collections run in the host, outside the fuel meter.
 //!
 //! Rules 2 to 4 are wasm features, so wasmparser's validator enforces them with those features
 //! off. Rule 1 reads the outermost component's import section.
@@ -50,7 +51,7 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The features a contract may use: wasmtime's defaults, less floats, SIMD, threads and the
+/// The features a contract may use: wasmtime's defaults, less floats, SIMD, threads, GC and the
 /// component model's async builtins.
 pub fn features() -> WasmFeatures {
     let mut f = WasmFeatures::default();
@@ -64,6 +65,9 @@ pub fn features() -> WasmFeatures {
     f.remove(WasmFeatures::CM_ASYNC_STACKFUL);
     f.remove(WasmFeatures::CM_MORE_ASYNC_BUILTINS);
     f.remove(WasmFeatures::CM_THREADING);
+    // GC's collections run in the host, outside the fuel meter, and no guest needs a GC heap.
+    // `GC_TYPES` stays: it also carries `funcref`, which every indirect call's table holds.
+    f.remove(WasmFeatures::GC);
     f
 }
 
@@ -85,7 +89,8 @@ pub fn admit(bytes: &[u8]) -> Result<(), Refusal> {
                     let import = import.map_err(|e| Refusal::Feature(e.to_string()))?;
                     let name = import.name.full_name();
                     // A world's `use ledger.{code-ref, ...}` imports each type under its own name,
-                    // bound equal to the ledger's. An alias grants nothing, so it passes. A
+                    // bound equal to the ledger's. Any equality-bound type passes, whatever its
+                    // name: it only restates a type, and the host supplies nothing for it. A
                     // resource type (`sub resource`) does not: it is a handle to something.
                     let alias = matches!(import.ty,
                         ComponentTypeRef::Type(TypeBounds::Eq(_)));

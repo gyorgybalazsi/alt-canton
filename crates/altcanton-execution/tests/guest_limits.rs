@@ -25,6 +25,27 @@ async fn ex(choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
         choice: choice.into(), arg }]).await
 }
 
+/// Finding 4. A create naming a field the template does not have is refused, by the
+/// guest's own decode, before any contract is recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_with_a_field_the_template_lacks_is_rejected() {
+    let r = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Create {
+        code_ref: CodeRef::new("probes", "Ticker"),
+        args: fm!{"owner" => "alice", "seq" => 0i64, "junk" => "anything"} }]).await;
+    let Err(ExErr::Reject(msg)) = r else { panic!("expected a rejection, got {r:?}") };
+    assert!(msg.contains("junk"), "{msg}");
+}
+
+/// The control: the same create without the extra field is accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_with_exactly_the_templates_fields_is_accepted() {
+    let r = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Create {
+        code_ref: CodeRef::new("probes", "Ticker"), args: fm!{"owner" => "alice", "seq" => 0i64} }]).await;
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Finding 5. `Burn` creates `n` contracts whose `precond` each spends about half a
+/// call's fuel. Every create starts fresh stores, so with fuel per call alone any `n`
 /// passed. Thirty of them pass the transaction's budget.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_past_its_fuel_budget_traps() {

@@ -100,3 +100,20 @@ fn an_imported_resource_type_is_refused_but_a_type_alias_is_not() {
     let resource = wat::parse_str("(component (import \"handle\" (type (sub resource))))").unwrap();
     assert_eq!(admit(&resource), Err(Refusal::Import("handle".into())));
 }
+
+/// Rule 4's async half: `context.get` needs no import, only the component model's async
+/// builtins, so the import rule cannot catch it.
+#[test]
+fn an_async_builtin_is_refused() {
+    let bytes = wat::parse_str("(component (core func (canon context.get i32 0)))").unwrap();
+    assert!(matches!(admit(&bytes), Err(Refusal::Feature(_))), "{:?}", admit(&bytes));
+    assert!(load(&bytes).is_err());
+}
+
+/// Rule 5: a GC array, which grows a heap the host collects outside the fuel meter.
+#[test]
+fn a_gc_array_is_refused() {
+    let bytes = component_with("(type $a (array (mut i8))) (func (result (ref $a)) i32.const 1 array.new_default $a)");
+    assert!(matches!(admit(&bytes), Err(Refusal::Feature(_))), "{:?}", admit(&bytes));
+    assert!(load(&bytes).is_err());
+}

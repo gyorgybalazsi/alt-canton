@@ -477,7 +477,10 @@ def "main build-contracts" [] {
     let linker = ([(^rustc --print sysroot | str trim) lib rustlib $host bin wasm-component-ld] | path join)
     # A panic location in a dependency, `dlmalloc`'s among them, names its source file under Cargo's
     # home, which differs from machine to machine. Remapped, every machine writes `/cargo`.
-    let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo))
+    let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
+    # remap with them, so the build runs without it.
+    hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     for component in $components {
         let package = ($component.crate | str replace --all "_" "-")
         (^cargo build --release --target wasm32-unknown-unknown -p $package
@@ -513,7 +516,10 @@ def "main build-program" [] {
     cd $root
     do {
         cd solana-programs/ordering
-        let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo))
+        let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
+    # remap with them, so the build runs without it.
+    hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
         $env.PATH = ($env.PATH | prepend [
             (agave-bin)
             ($cargo_home | path join bin)

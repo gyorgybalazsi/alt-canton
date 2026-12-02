@@ -180,9 +180,11 @@ impl ComponentRegistry {
         config.consume_fuel(true);
         // A wall-clock backstop per transaction (`limits::TRANSACTION_DEADLINE`).
         config.epoch_interruption(true);
-        // No float or SIMD instruction reaches the compiler: `admission` refuses any component
-        // that holds one, which settles the safety report's finding 7 before wasmtime's own
-        // relaxed-SIMD and NaN settings could matter.
+        // `admission` refuses any component holding a float or SIMD instruction, which settles
+        // the safety report's finding 7. These two settings stay as a backstop: they cost
+        // nothing, and would keep results equal across platforms if a hole opened in admission.
+        config.relaxed_simd_deterministic(true);
+        config.cranelift_nan_canonicalization(true);
         // §12 measured this over the six committed fixtures at `703c1ee`, in the
         // dev profile: 1346 ms to compile them cold, 55 ms warm in a new
         // process. The first run after `just build-contracts` pays the cold cost

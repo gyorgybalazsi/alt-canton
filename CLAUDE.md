@@ -230,7 +230,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   line in the style of the file it joins.
 - **A guest is `no_std`, and the host links no WASI.** `altcanton-execution::admission` refuses at
   load any component that imports anything but `alt:contract/ledger` (and its type aliases), or
-  uses floats, SIMD, threads or the component model's async builtins. `wasm32-wasip3` cannot link a
+  uses floats, SIMD, threads, GC or the component model's async builtins. `wasm32-wasip3` cannot link a
   `no_std` guest, because its startup object needs wasi-libc. `tests/fixtures/hostile/std_counter.wasm`
   is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
