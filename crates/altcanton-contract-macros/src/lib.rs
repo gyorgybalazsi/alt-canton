@@ -227,7 +227,7 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
             };
         });
         writes.push(quote! {
-            if let Some(v) = ::altcanton_contract::PayloadField::to_leaf(&self.#id) {
+            if let ::core::option::Option::Some(v) = ::altcanton_contract::PayloadField::to_leaf(&self.#id) {
                 out.push(::altcanton_contract::Leaf { path: ::altcanton_contract::__private::ToString::to_string(#path), val: v });
             }
         });
@@ -264,7 +264,7 @@ fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
                     return ::core::result::Result::Err(::altcanton_contract::__private::format!(
                         "unknown field `{}`: the type has no field of that name", l.path));
                 }
-                Ok(#ctor)
+                ::core::result::Result::Ok(#ctor)
             }
         }
         // A derived struct is also usable as a choice result, so a result may

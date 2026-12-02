@@ -354,12 +354,12 @@ macro_rules! guest {
                     &__altcanton_bridge::payload_out(args),
                 )
             }
-            fn fetch(&self, cid: &str) -> Result<$crate::Payload, $crate::__private::String> {
+            fn fetch(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
                 crate::bindings::alt::contract::ledger::fetch(cid)
                     .map(__altcanton_bridge::payload_in)
             }
             fn exercise(&self, cid: &str, choice: &str, arg: &$crate::Payload)
-                -> Result<$crate::__private::Vec<$crate::Leaf>, $crate::__private::String>
+                -> ::core::result::Result<$crate::__private::Vec<$crate::Leaf>, $crate::__private::String>
             {
                 crate::bindings::alt::contract::ledger::exercise(
                     cid, choice, &__altcanton_bridge::payload_out(arg),
@@ -374,7 +374,7 @@ macro_rules! guest {
         impl crate::bindings::Guest for Component {
             fn exercise_choice(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
                 c: $crate::__private::String, a: crate::bindings::Payload)
-                -> Result<$crate::__private::Vec<crate::bindings::Leaf>, $crate::__private::String>
+                -> ::core::result::Result<$crate::__private::Vec<crate::bindings::Leaf>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca);
                 let a = __altcanton_bridge::payload_in(a);
@@ -384,11 +384,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::run_choice::<$ch>(&HostLedger, &ca, &a)
                                .map(__altcanton_bridge::leaves_out),)*
-                    _ => Err($crate::__private::format!("no choice {c}")),
+                    _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
             fn controllers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
-                c: $crate::__private::String, a: crate::bindings::Payload) -> Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+                c: $crate::__private::String, a: crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca);
                 let a = __altcanton_bridge::payload_in(a);
@@ -398,11 +398,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::choice_controllers::<$ch>(&ca, &a)
                                .map($crate::party_strings),)*
-                    _ => Err($crate::__private::format!("no choice {c}")),
+                    _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
             fn choice_observers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
-                c: $crate::__private::String, a: crate::bindings::Payload) -> Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+                c: $crate::__private::String, a: crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca);
                 let a = __altcanton_bridge::payload_in(a);
@@ -412,20 +412,20 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::choice_observers_of::<$ch>(&ca, &a)
                                .map($crate::party_strings),)*
-                    _ => Err($crate::__private::format!("no choice {c}")),
+                    _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
-            fn consuming(code: crate::bindings::CodeRef, c: $crate::__private::String) -> Result<bool, $crate::__private::String> {
+            fn consuming(code: crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => Ok($crate::choice_consuming::<$ch>()),)*
-                    _ => Err($crate::__private::format!("no choice {c}")),
+                        => ::core::result::Result::Ok($crate::choice_consuming::<$ch>()),)*
+                    _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
             fn signatories(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
-                -> Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca);
                 match (code.module.as_str(), code.name.as_str()) {
@@ -433,11 +433,11 @@ macro_rules! guest {
                         => $crate::tpl_signatories::<$first>(&ca).map($crate::party_strings),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
                         => $crate::tpl_signatories::<$tpl>(&ca).map($crate::party_strings),)*
-                    _ => Err($crate::__private::ToString::to_string("unknown template")),
+                    _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
             fn observers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
-                -> Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca);
                 match (code.module.as_str(), code.name.as_str()) {
@@ -445,11 +445,11 @@ macro_rules! guest {
                         => $crate::tpl_observers::<$first>(&ca).map($crate::party_strings),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
                         => $crate::tpl_observers::<$tpl>(&ca).map($crate::party_strings),)*
-                    _ => Err($crate::__private::ToString::to_string("unknown template")),
+                    _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
             fn precond(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
-                -> Result<(), $crate::__private::String>
+                -> ::core::result::Result<(), $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca);
                 match (code.module.as_str(), code.name.as_str()) {
@@ -457,7 +457,7 @@ macro_rules! guest {
                         => $crate::tpl_precond::<$first>(&ca),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
                         => $crate::tpl_precond::<$tpl>(&ca),)*
-                    _ => Err($crate::__private::ToString::to_string("unknown template")),
+                    _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
         }
