@@ -1,3 +1,7 @@
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 #[allow(warnings)]
 mod bindings;
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};

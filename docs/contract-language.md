@@ -193,8 +193,14 @@ trusts them and checks authorization against them:
 
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
-A guest is a `cdylib` crate built for `wasm32-wasip3` with plain `cargo build`; that target links a
-component directly. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
+A guest is a `no_std` `cdylib` crate built for `wasm32-unknown-unknown` with plain `cargo build`,
+with the toolchain's `wasm-component-ld` as the linker, which links a component directly. It opens
+with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, which brings in
+`String`, `Vec`, `Box`, `BTreeMap`, `BTreeSet`, `ToString`, `ToOwned`, `format!` and `vec!` from
+`alloc`; `altcanton-contract` supplies the heap and the panic handler. `std` is out of reach, so
+`std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
+errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
+"realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
 `bindings` module from the shared WIT at `crates/altcanton-execution/wit/contract.wit` at compile
 time, and the crate holds one `guest!` invocation,
 which derives the seven dispatch exports from your types:
@@ -644,7 +650,7 @@ it answers, and `run_choice::<C>` uses both.
 ## Build & run
 
 ```sh
-just build-contracts      # cargo build --release --target wasm32-wasip3, copies fixtures
+just build-contracts      # cargo build --release --target wasm32-unknown-unknown, copies fixtures
 just demo-contracts-up    # start SurrealDB, build guests, run the Layer 2 demo end-to-end
 ```
 
@@ -791,11 +797,16 @@ participant holding one subtree re-derive every id inside it.
   listed, checked by type identity rather than by name. A table written by hand gets none of that, which
   is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
-- Determinism requires bodies to be pure functions of their inputs and ledger reads. WASI grants
-  no environment, filesystem, network or stdio. It does grant a clock and randomness, because
-  `std` needs them, but both are fixed: every clock reads the Unix epoch, and `wasi:random`
-  returns the same bytes on every participant, so a `HashMap` iterates in one order everywhere.
-  A contract has no time. Reading the clock is not an error, it just never moves.
+- Determinism requires bodies to be pure functions of their inputs and ledger reads, and the host
+  enforces it when it loads a component (`altcanton_execution::admission`). A component that
+  imports anything but `alt:contract/ledger`, or uses a float, SIMD, threads or the component
+  model's async builtins, is refused by every participant, whoever compiled it. The host links no
+  WASI, so a contract has no clock, randomness, stdio, filesystem or network. A contract has no
+  time. A guest built with `std` imports WASI, so it is refused.
+- **Integer overflow traps.** `just build-contracts` builds with `overflow-checks`, so an `i64`
+  overflow fails the transaction, as Daml's `Int` overflow does, instead of wrapping. The setting is
+  the author's build, so it binds honest authors: a contract built without it only wraps its own
+  arithmetic, the same way on every participant.
 - **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
   no field for, so a create or a choice argument with an extra field is rejected, naming it.
 - **Limits are per transaction as well as per call.** Each export call gets at most

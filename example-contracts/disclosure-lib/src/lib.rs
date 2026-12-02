@@ -17,6 +17,11 @@
 //! `module!` places the constant at *this* crate's root, and `#[template]` reads it here. So
 //! `Shared::MODULE` is `"disclosure"` whichever crate imports the type, which is exactly what an
 //! import needs.
+
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("disclosure");
