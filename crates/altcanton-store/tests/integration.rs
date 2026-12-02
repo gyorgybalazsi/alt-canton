@@ -326,7 +326,7 @@ async fn created_record_has_native_typed_arguments() {
     // amount comes back as a native integer and meta_ref as a native string, inside
     // the `arguments` object, which a SurrealQL reader can query into.
     let row = q(&store,
-        "SELECT arguments.amount AS amount, arguments.meta_ref AS meta_ref, \
+        "SELECT create_arguments.amount AS amount, create_arguments.meta_ref AS meta_ref, \
                 template_module AS module, template_name AS name \
          FROM ONLY created:⟨cid-native⟩"
     ).await;
@@ -395,7 +395,7 @@ async fn exercised_record_has_native_typed_argument() {
 
     // to/qty come back as native typed values inside the `argument` object.
     let row = q(&store,
-        "SELECT argument.to AS to, argument.qty AS qty FROM ONLY exercised \
+        "SELECT choice_argument.to AS to, choice_argument.qty AS qty FROM ONLY exercised \
          WHERE choice_name = 'Transfer' LIMIT 1"
     ).await;
     let Value::Object(row) = row else { panic!("{row:?}") };

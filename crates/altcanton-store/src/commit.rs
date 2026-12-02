@@ -159,7 +159,7 @@ fn write_action(
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                 template_name: {name}, domain: {dom}, offset: {off}, arguments: {args} }} RETURN NONE"));
+                 template_name: {name}, domain: {dom}, offset: {off}, create_arguments: {args} }} RETURN NONE"));
             wire_parties(s, &n, "signatory", &c.signatories);
             wire_parties(s, &n, "observer", &c.observers);
             Ok(n)
@@ -170,7 +170,7 @@ fn write_action(
             let n = s.let_var(format!("type::record('exercised', [{dom}, {off}, {i}])"));
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ choice_name: {choice}, domain: {dom}, offset: {off}, \
-                 argument: {arg} }} RETURN NONE"));
+                 choice_argument: {arg} }} RETURN NONE"));
             let c = link_target(s, &n, off, &ex.target.0);
             if ex.consuming {
                 link_consumes(s, &n, &c, &ex.target.0);
