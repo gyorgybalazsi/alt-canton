@@ -66,8 +66,9 @@ whether Canton states a reason. **The rule is reimplement, never port.**
    `Observation` (`TP:27-38`), and an `onboarding` flag (`TP:268-281`). The proto calls a mapping
    with `threshold > 1` "a consortium party", and says its hosts "must be Confirmation or
    Observation" (`TP:286-291`). The code does not enforce that sentence at the fold. It enforces it
-   at submission instead (finding 7). **Reason stated** for the threshold: `DEC:138-148` and the
-   trust argument at `DEC:20-46`.
+   at submission instead (finding 7). "If all participants have Observation permission, the
+   confirmation treshold [sic] is ignored, making the party a purely observing party" (`TP:292-293`).
+   **Reason stated** for the threshold: `DEC:138-148` and the trust argument at `DEC:20-46`.
 
 2. **There are no participant weights, and party weights are pinned to "unanimous".** A
    `Quorum` maps each confirming *party* to a positive weight, plus a threshold
@@ -77,7 +78,8 @@ whether Canton states a reason. **The rule is reimplement, never port.**
    `informeesParticipantsAndThreshold`). `ViewConfirmationParameters.create` says so in words:
    "Currently, only thresholds equal to the total weight of all confirmers are supported"
    (`B/data/ViewCommonData.scala:197-206`). Each *host* is one vote inside its party. **No reason
-   stated** for keeping party weights in the wire format.
+   stated** for keeping party weights in the wire format, and Canton calls them unnecessary itself:
+   `TODO(#30923): Remove unnecessary confirmer weight and quorum threshold parameters` (`CRP:693`).
 
 3. **The mediator reads each party's threshold and its confirming hosts from topology, not from
    the request.** `ResponseAggregation.mkInitialState` (`RA:624-656`) builds one
@@ -91,14 +93,16 @@ whether Canton states a reason. **The rule is reimplement, never port.**
    - **Rejected** when `rejections >= threshold`, *or* when the threshold can no longer be reached:
      `rejections + abstains + threshold > hosts`.
    - **An abstain** counts towards "unreachable" and never towards `rejections`.
-   - **A host's first vote stands.** A second, contradictory one is reported as
-     `ParticipantEquivocation` and ignored (`RA:205-216`).
+   - **A host's first vote stands.** Every repeat vote is ignored (`update`, `RA:479-487`). A
+     contradictory one is also reported as `ParticipantEquivocation` (`RA:205-216`), but only while
+     some party it answers for is still pending (`RA:199-216`).
    - **Once a party has settled, later votes for it are ignored** (`RA:186-197`: `newlyResponded`
      is the still-pending parties only).
-   - **The docs give the consequence and its reason** (`DEC:148-160`): with 2-of-4, "it is
+   - **The docs state the consequence, with no reason** (`DEC:155-160`): with 2-of-4, "it is
      actually possible that both outcomes reach the threshold … the Mediator picks the outcome
-     that reached the threshold earlier." So with threshold 1 of 3, **the first host to answer
-     decides**, whether it approves or rejects.
+     that reached the threshold earlier." The same code gives the 1-of-`n` case, which the docs do
+     not discuss: **the first host to approve or reject decides**. A first abstain does not, because
+     `0 + 1 + 1 <= 3` leaves the threshold reachable (`RA:492-495`).
 
 5. **A view's party quorum is satisfied when every confirming party approved.** `updateQuorumState`
    subtracts a settled party's weight (`RA:329-352`). The request is approved when every view's
@@ -142,13 +146,15 @@ whether Canton states a reason. **The rule is reimplement, never port.**
 11. **The mediator checks one confirming host per party, not `threshold` of them.**
     `validateAuthorizedConfirmingParties` (`CRP:660-725`) requires each declared confirming party
     to have at least one host with `canConfirm`. A party whose confirming hosts number fewer than
-    its threshold reaches the timeout. **No reason stated.**
+    its threshold can never approve: it reaches the timeout if every host approves or stays silent,
+    and settles rejected at the first reject or abstain, because the threshold is already
+    unreachable (`RA:492-495`). **No reason stated.**
 
 12. **An approved verdict is committed even by a host that voted against it.**
     `TransactionProcessingSteps` (`P/TransactionProcessingSteps.scala:1461-1530`) commits on
     `Verdict.Approve`. It drops only the views that failed *model conformance*, and rejects outright
     when no view passed. A local activeness or authorization rejection does not stop the commit.
-    **The reason is stated in a comment** (`:1515-1516`): rejecting when there is no valid subview
+    **The reason is stated in a comment** (`:1518-1519`): rejecting when there is no valid subview
     is safe "as no participant will commit a subtransaction and violate transparency". Finding 6's
     reason covers the commit itself.
 
@@ -158,8 +164,8 @@ whether Canton states a reason. **The rule is reimplement, never port.**
 
 14. **The gap rule counts every host, whatever its permission.** `checkAuthorizersAreNotHosted`
     (`P/validation/AuthorizationValidator.scala:117-127`) calls `hostedOn`
-    (`B/topology/client/IdentityProvidingServiceClient.scala:341`), which filters on no
-    permission. So an observing host applies the gap rule too. **Reason stated** in the comment
+    (declared at `B/topology/client/IdentityProvidingServiceClient.scala:341`, implemented at
+    `:1003-1012`), which filters on no permission. So an observing host applies the gap rule too. **Reason stated** in the comment
     there: a participant that hosts an authorizer "should also have received the parent view".
     That holds for every host, because every host receives every view (finding 6).
 
@@ -183,13 +189,21 @@ whether Canton states a reason. **The rule is reimplement, never port.**
     (`TM` requiredAuth, finding 9; `ParticipantAttributes.canConfirm`). Replication is a whole
     subsystem (`community/participant/.../admin/party/`).
 
+18. **Canton's documented route to a decentralized party starts centralized.** `DEC:240-249`: "the
+    party is initially allocated with a threshold of 1 on a single Participant Node", submits its
+    genesis contracts, and "is decentralized by distributing it over multiple Participant Nodes and
+    increasing its threshold." **Reason stated** (`DEC:240-243`): a party can be a signatory only
+    if it submits, or delegated that right earlier, and a party at threshold > 1 cannot submit
+    (finding 7).
+
 ---
 
 ## 3. The model, in one paragraph
 
 A party has a **host set**. Each host has a permission: `Submission`, `Confirmation` or
 `Observation`. The party also has a **threshold** `t`, which is at least 1 and at most the number of
-its confirming hosts (`Submission` and `Confirmation`). Every host receives every view the party is
+its confirming hosts (`Submission` and `Confirmation`). A party with no confirming host is purely
+observing, and its `t` is ignored (H8). Every host receives every view the party is
 an informee of. For each view where the party confirms, the mediator settles the party's vote as
 finding 4 does: approve at `t` approvals, reject at `t` rejections or as soon as `t` approvals
 become unreachable. The view still needs every confirming party, and the transaction still needs
@@ -229,8 +243,9 @@ the ones that change behaviour he would see. The others follow from those.
   that has settled are ignored. **Three consequences need saying:**
   - **At `t = 1, n = 1`, the rule is today's**, piece 2c's abstain included, because one abstain
     makes `t` unreachable at once.
-  - **At `t = 1, n > 1`, the first host to answer decides**, whichever way it votes. That is
-    Canton's rule (finding 4), and it means `1-of-n` buys availability, not fault tolerance.
+  - **At `t = 1, n > 1`, the first host to approve or reject decides.** An abstain does not
+    decide, until abstains leave no host that could approve. That is Canton's code (finding 4), and
+    it means `1-of-n` buys availability, not fault tolerance.
   - **At `t = 2, n = 3`, one dissenting host neither blocks nor decides.** This is the shape the
     LLM idea in section 8 wants.
 
@@ -251,6 +266,13 @@ the ones that change behaviour he would see. The others follow from those.
   (finding 17), and that is a subsystem of its own. *Alternative:* adopt the onboarding flag now,
   with a manual ACS import as a later piece. A host that cannot confirm until an import that does
   not exist yet adds nothing today.
+  - **Canton's route to a decentralized party (finding 18) still works, in a changed order.** Name
+    every host in the party's first `Hosting`, at `t = 1`, with one `Submission` host. Submit the
+    genesis contracts through that host. Then raise `t` and downgrade `Submission` to
+    `Confirmation` in one owner-signed `Hosting`. H6 allows that, because it adds no host.
+  - **What H6 forbids is decentralizing a party later**, onto hosts it did not name at creation.
+    Under #214's one-level rule, such a party can then gain a signatory position only through
+    contracts it was already a signatory of.
 
 - **H7. Consent follows Canton's diff rules.** *Implementation detail, given H1.* **Default:** the
   topology key signs every transaction, as T6 and K7 require. Beyond it, `Topology::consent`
@@ -262,17 +284,26 @@ the ones that change behaviour he would see. The others follow from those.
   - **A permission upgrade:** the owner *and* that host.
   - **A permission downgrade:** the owner *or* that host.
 
+  - **Removing the whole mapping (`Op::Remove`):** the owner alone, as Canton requires.
+
   **The owner** is the party's key for an external party (K4). For a local party, it is the member
-  key that the party's fingerprint names (K12), which is the host that created it. `Consent` already
+  key that the party's fingerprint names (K12). The first `Hosting` of a local party must name that
+  member among its hosts, which is the K12 check generalized from one host to a set. `Consent` already
   has `all` and `any` sets. A diff with two "either" clauses needs a list of `any` sets, and that is
   the one structural change.
 
 - **H8. A threshold the hosts cannot reach.** *Changes what György gets.* **Default:** two parts.
-  - **The fold refuses an owner-signed `Hosting` whose threshold exceeds its confirming hosts.**
-    Observers do not count. Canton's advisory check counts observers (finding 10). The check counts
-    the hosts that can vote, because those are what the mediator waits on (finding 3).
-  - **A host's unilateral removal or downgrade always folds**, so a participant keeps its right to
-    leave (finding 9, reason stated). The mediator's check 4 then rejects at once any view naming a
+  - **The fold refuses a `Hosting` that adds hosts or changes `t` while `t` exceeds its
+    confirming hosts**, unless it has no confirming host at all. Canton's advisory check counts
+    observers (finding 10). The check counts the hosts that can vote, because those are what the
+    mediator waits on (finding 3). A party with only observers is purely observing, as Canton's
+    proto allows (finding 1), and `t` is then ignored.
+  - **A `Hosting` whose only changes are removals and downgrades always folds**, whoever signs it,
+    so a participant keeps its right to leave (finding 9, reason stated). The owner-host can leave
+    too. If it must also lower `t`, the change is no longer only a removal, and the owner signs it.
+    The owner stays the owner after it leaves, because its key is still the one the fingerprint
+    names. If that member is later removed, the party has no owner and is frozen. Piece 5 already
+    accepts that a lost key freezes a party. The mediator's check 4 then rejects at once any view naming a
     confirming party with fewer than `t` confirming hosts at the request's sequence. The rejection
     is `UnanswerableView`.
 
@@ -282,17 +313,27 @@ the ones that change behaviour he would see. The others follow from those.
   threshold, so a host cannot leave until the owner lowers `t`.
 
 - **H9. A host that was outvoted writes the approved views.** *Changes what György gets, and
-  revisits a pilot decision.* **Default:** on an approving verdict, a participant writes every view
-  it holds that passed the checks that judge **the view itself**. Those are check 1 (spine and
-  hashes), check 2 (seeds and ids), check 3 (re-interpretation, Canton's model conformance) and
-  check 7 (the informee set). A view that failed only check 4 (consistency against its own
-  store), check 5 or 6 (authorization), check 8 (in-flight locks) or a future judgment check is
-  written anyway, with a warning naming the check. That is Canton's rule (finding 12), and its reason is finding 6: every host of a party
-  must hold the same contracts. Without it, every outvote splits a party's hosts. The ACS
-  commitment check (PR #206) would then flag each split as a fork.
+  revisits a pilot decision.* **Default:** the non-blocking set is short and named. On an
+  approving verdict, a view that failed **only** check 5 or 6 (authorization, the gap rule
+  included) or a future judgment check is written anyway, with a warning naming the check. Every
+  other failure blocks, as it does today. That covers checks 1, 2, 3 and 7. It also covers check
+  4 and check 8, both per view and envelope-wide, and #71's input-contract check, reassembly,
+  piece 2a's wrong-domain check, piece 4's view coverage and check 0
+  (`altcanton-participant/src/confirm.rs`).
+  - **Why activeness blocks here, when Canton commits through it** (finding 12): Canton's ACS can
+    record an archival of a contract it already holds as archived. This store cannot. `consumes`
+    is unique on `out`, so the write throws, the whole script is discarded, and the node stops.
+    Honest hosts disagree on activeness only after their stores have already diverged, so
+    blocking loses nothing that was still in agreement.
+  - **Why input contracts block:** written anyway, a host would store a submitter's declared copy
+    of a contract over its own record. Canton authenticates contracts inside model conformance,
+    which blocks there too.
+  - **The reason for the rule is finding 6:** every host of a party must hold the same contracts.
+    Without H9, every authorization outvote splits a party's hosts. A future ACS commitment check
+    (designed in PR #206, not built) would then flag each split as a fork.
   - **This narrows 3d §18 accept 1** (pilot, 2026-08-29). That accept discards any view this
-    participant rejected. Under H9 it discards only a view that is malformed or does not conform,
-    which is what Canton's own wording of the accept says.
+    participant rejected. Under H9 it keeps doing so, except for authorization and judgment
+    failures.
   - **It applies to every participant, not only to a multi-host one.** With one host per party, an
     approving verdict after a local rejection arises only for a plain informee, or for a host whose
     vote was not needed. The rule is simpler stated once.
@@ -302,20 +343,28 @@ the ones that change behaviour he would see. The others follow from those.
 - **H10. The verdict names the host of each counted vote, and the audit learns thresholds.**
   *Implementation detail, given H4 and H9.* **Default:** `CountedResponse` gains `participant`. The
   mediator keeps the votes that settled each party: the `t` matching votes, plus any earlier
-  dissent. §11's checks change in three ways:
+  dissent. §11's checks change in four ways:
+  - **Check 1.** Today an approving verdict with any non-approving counted entry fails the audit
+    (`apply.rs`, `audit_verdict`). Under H10, a counted dissent is legitimate. The check becomes:
+    every party a non-approving entry names still reached `t` approves.
   - **Check 2.** For every confirming party of a view this participant holds, the counted entries
     hold at least `t` approves, from distinct hosts that the topology at the request's sequence
     gives a confirming permission. The participant holds that topology.
-  - **Check 3.** This participant's own answer must appear unchanged *when it appears*. It may be
-    absent, because the party can settle before it arrives, and it may disagree with the verdict.
-    That is an outvote, not tampering.
+  - **Check 3, which revisits a pilot decision.** This participant's own answer must appear
+    unchanged *when it appears*. It may be absent, because the party can settle before it
+    arrives. It may also disagree with the verdict, which is an outvote, not tampering. On
+    2026-09-09 the pilot made a missing own answer always fatal (`apply.rs`, the comment above
+    check 3). That reason assumed every answer is needed, and with `t < n` one is not. This
+    relaxation is question 9 in section 10.
   - **The signature carries the change.** The response signature already binds the sender
     (piece 5-2), so a counted entry that names a host which never sent that vote is still
     detectable by that host, and by nobody else. That is no weaker than check 3 today.
 
   **Verdict privacy:** a counted entry now names a host. A recipient already holds the domain's
-  topology, so the entry reveals which hosts voted, and nothing about any party the recipient
-  could not already see.
+  topology, so knowing which hosts voted reveals nothing new. A counted dissent is different: it
+  shows a co-host's reason code, which is a fact about that participant's local state. A recipient
+  of the view already holds the view, so the reason reveals no party it could not see. Section 9
+  lists it as a gap.
 
 - **H11. Reassignment adopts Canton's counting.** *Implementation detail, given H1.* **Default:**
   a reassignment's participants are, per stakeholder, the hosts it has on both domains. Every
@@ -331,7 +380,9 @@ the ones that change behaviour he would see. The others follow from those.
     section 5 moves to them.
   - **6-2, the confirmation.** The submitter and mediator addressing reach every host. Then H4's
     aggregation, H8's check 4, H5's check 0, H13's gap rule, H9's write rule and H10's verdict
-    and audit.
+    and audit. The verdict and the settlement notice (`run.rs`) reach every host, observers
+    included. A subscriber's declared hosted set (`service.rs`, read by `apply.rs`) includes the
+    parties it observes, because it receives their views.
   - **6-3, reassignment and the demo.** H11. Then a demo step with one party on three
     participants at 2-of-3, where one host is configured to reject and the transaction still
     commits on all three.
@@ -355,12 +406,13 @@ the ones that change behaviour he would see. The others follow from those.
 | `altcanton-validation` | `topology.rs` checks a list of `any` sets. `check_submitters` gets H5. Check 6's gap rule asks whether this participant is any host of the authorizer (H13). `reassignment.rs` gets H11. The topology signature hash covers the new fields, under a new domain separator, which `no_domain_separator_is_a_prefix_of_another` must pass. |
 | `altcanton-proto` | `Hosting { party, threshold, repeated HostEntry hosts }`. `CountedResponse.participant`. A `repeated` field needs a non-empty fixture with **two hosts of different permissions**, because one host or one permission would hide a dropped field. |
 | `altcanton-sync` | The mediator's `check_tree` check 4 (H8) and `recipient_views`, which addresses every host. `Aggregator` keeps a voting state per (view, party), as H4 describes, and `answered` becomes per (view, party, host). |
-| `altcanton-participant` | `envelope_for`'s callers address every host. `confirm` answers for the parties this node hosts with a confirming permission. `audit_verdict` follows H10, the apply path follows H9, and `submission.rs` follows H5. |
+| `altcanton-participant` | `envelope_for`'s callers address every host: `request.rs`, `submission.rs` and the `hosts` wrapper in `topology.rs`. The subscription's declared hosted set includes observed parties. `confirm` answers for the parties this node hosts with a confirming permission. `audit_verdict` follows H10, the apply path follows H9, and `submission.rs` follows H5. |
 | `altcanton-view` | The `TopologyTransaction` record's shape, and `rebuild_topology`. |
 
 **What does not change:** the view tree, the view hash, the informee tree and
-`InformeeView.threshold`, check 6's internal well-authorization half, the locks, piece 4's order-time conflicts, and
-every guest.
+`InformeeView.threshold`, check 6's internal well-authorization half, the lock registry, piece 4's
+order-time conflicts, and every guest. Each host locks and releases on its own, exactly as a single
+host does today.
 
 ---
 
@@ -378,9 +430,11 @@ are dishonest**. That is Canton's bound (finding 16).
   unreachable, and H4 settles the party as rejected. So the gap-rule argument in 3d §18 survives,
   with "an honest participant" read as "the party's honest hosts". It does **not** survive with
   a single honest host among `t` or more dishonest ones. That is Canton's bound again.
-- **Liveness.** A party needs `t` honest hosts that respond before the deadline. `t` dishonest
-  hosts can reject anything that names the party. That is no change from today, where one host
-  can.
+- **Liveness.** A party needs `t` honest hosts that respond before the deadline. Dishonest hosts
+  can block a party with `min(t, n - t + 1)` of them: `t` rejections settle it, and `n - t + 1`
+  non-approvals make `t` unreachable. At 3-of-4, two hosts block, which is fewer than `t`. Today
+  one host can block, so no threshold makes blocking easier than it is now, and a high `t` makes
+  it easier than a middle one.
 - **Local soundness** (§18.1's first half) narrows under H9. An honest participant's store holds
   only views that passed the checks judging the view itself, and that every confirming party's
   hosts approved at their threshold. The default of H9 trades the old, wider claim for agreement
@@ -396,7 +450,7 @@ pin them.
 Each row reddens a named test, and each is run before its PR merges.
 
 - **Vote counting.** Tables over `(n, t, votes in order)`. They cover 1-of-1, 1-of-3 (the first
-  vote decides, both ways), 2-of-3 with one dissenter (approves), 2-of-3 with two abstains
+  approve or reject decides, both ways, and a first abstain does not), 2-of-3 with one dissenter (approves), 2-of-3 with two abstains
   (rejects as unreachable), 2-of-4 with both outcomes reachable (the earlier wins), and an
   equivocating host (its second vote is ignored).
 - **Boundary rows.** Each flips one comparison, the kind of boundary issue #154 found:
@@ -408,7 +462,13 @@ Each row reddens a named test, and each is run before its PR merges.
   `t > 1`, a refused infeasible owner change, and a unilateral removal that folds and then gets
   refused at check 4 (H8). Also each consent clause of H7, with one row per clause: drop a
   co-signer from the required set, and the matching test must redden.
-- **Audit.** An outvoted host applies the approved view (H9). A verdict with `t - 1` approves for
+- **Removal boundary (H8).** A removal-only `Hosting` that leaves `t` above the confirming hosts
+  folds. The same transaction with a threshold change added is refused. Run as a sabotage row:
+  make the removal-only test go through the feasibility check, and it must redden.
+- **Audit.** An outvoted host applies the approved view when it failed only check 6 (H9). An
+  outvoted host that failed check 4 does not write it, and stays running. An approving verdict
+  carrying one counted dissent and `t` approves passes the audit (H10). That is a sabotage row
+  against today's "no non-approving entry" rule, which must redden it. A verdict with `t - 1` approves for
   a held view rejects with `verdict_evidence` (H10). A counted entry naming a host without a
   confirming permission rejects too.
 - **Round trip.** `Hosting` with two hosts of different permissions and `t = 2`, and a verdict whose
@@ -443,6 +503,11 @@ Each needs György's accept, or a change to the decision it follows from.
 - **No party replication** (H6). Adding a host to a live party waits for a later piece.
 - **No cross-host read check.** Canton advises that an application which distrusts any one host
   read several and compare them (`DEC:250-270`). That is the application's job here too.
+- **A party cannot be decentralized onto new hosts later** (H6). The hosts it will ever have are
+  named at creation.
+- **An outvoted host that disagrees on activeness stops writing that view** (H9), so its store
+  diverges from its co-hosts'. That already follows from an earlier divergence.
+- **A counted dissent shows a co-host's reason code** to the view's recipients (H10).
 - **`1-of-n` is a race** (H4). It is Canton's rule. It is written down so nobody mistakes it for
   fault tolerance.
 
@@ -457,5 +522,8 @@ Each needs György's accept, or a change to the decision it follows from.
 5. H5: no local submission at `t > 1`, and no `Submission` host there? **yes** / no
 6. H6: hosts fixed at creation, removals allowed? **yes** / adopt the onboarding flag now
 7. H8: a host may always leave, and check 4 then rejects at once? **yes** / refuse the removal
-8. H9: an outvoted host writes the approved views, narrowing 3d §18 accept 1? **yes** / keep accept 1
-9. Section 9's four gaps: accepted? **yes** / no
+8. H9: an outvoted host writes a view it rejected only on authorization grounds, narrowing 3d §18
+   accept 1? **yes** / keep accept 1
+9. H10: an own answer may be absent from, or outvoted in, an approving verdict, relaxing the
+   2026-09-09 rule? **yes** / no
+10. Section 9's seven gaps: accepted? **yes** / no
