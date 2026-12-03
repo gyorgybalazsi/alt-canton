@@ -155,7 +155,7 @@ fn write_action(
             let module = s.bind(string(c.code_ref.module.clone()));
             let name = s.bind(string(c.code_ref.name.clone()));
             let args = s.bind(fieldmap_to_value(&c.arguments)?);
-            let canon = s.bind(fieldmap_canon(&c.arguments));
+            let canon = s.bind(fieldmap_canon(&c.arguments)?);
             let n = s.let_var(format!("type::record('created', {cid})"));
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
@@ -169,7 +169,7 @@ fn write_action(
         Action::Exercise(ex) => {
             let choice = s.bind(string(ex.choice.clone()));
             let arg = s.bind(fieldmap_to_value(&ex.argument)?);
-            let canon = s.bind(fieldmap_canon(&ex.argument));
+            let canon = s.bind(fieldmap_canon(&ex.argument)?);
             let n = s.let_var(format!("type::record('exercised', [{dom}, {off}, {i}])"));
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ choice_name: {choice}, domain: {dom}, offset: {off}, \

@@ -138,7 +138,7 @@ pub async fn apply_reassignment(
         let module = sc.bind(string(c.code_ref.module.clone()));
         let name = sc.bind(string(c.code_ref.name.clone()));
         let args = sc.bind(fieldmap_to_value(&c.arguments)?);
-        let canon = sc.bind(fieldmap_canon(&c.arguments));
+        let canon = sc.bind(fieldmap_canon(&c.arguments)?);
         let fresh = sc.let_var(format!("!record::exists({cv})"));
         sc.stmt(format!(
             "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \

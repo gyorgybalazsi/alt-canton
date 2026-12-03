@@ -190,8 +190,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   A changed message, or a case with a second error, means a case no longer isolates its guard.
 - **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
   `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
-- **One `value_to_surreal` serves both writers.** `altcanton-store::script` holds it, and
-  `altcanton-view` calls it, so a new kind's projection goes in one place. Spec §19.1 decision 1 asked for
+- **One projection serves both writers.** `altcanton-store::script` holds `fieldmap_to_value`
+  (and `value_to_surreal`, one value's projection), and `altcanton-view` calls it, so a new kind's
+  projection goes in one place. `fieldmap_canon` validates before it encodes, so no writer stores
+  bytes the strict read refuses. Spec §19.1 decision 1 asked for
   that dedup, and the SurrealDB port made it.
 - **A write is one SurrealQL script, run as `BEGIN … COMMIT`.** The server discards the whole
   script on the first failing statement, a `THROW` included, so no rollback-on-error path exists to

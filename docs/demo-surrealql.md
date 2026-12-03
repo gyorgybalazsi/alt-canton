@@ -20,15 +20,16 @@ arrives, and a query pasted over several lines fails to parse. SurrealDB Explore
 
 **Records.** Every record's id is its natural key, so a lookup by key reads one record.
 
-- `created:⟨contract_id⟩ {contract_id, package, template_module, template_name, domain, offset, create_arguments}` —
+- `created:⟨contract_id⟩ {contract_id, package, template_module, template_name, domain, offset, create_arguments, create_arguments_canon}` —
   a contract instance. `contract_id` is a **64-char lowercase hex SHA-256** string (content-addressed,
   authenticated — see `derive_contract_id` in `crates/altcanton-model/src/ids.rs`). A code ref is two
   fields: `template_module` holds the package (`"counter"`, `"iou"`) and `template_name` holds the
   template (`"Counter"`, `"Iou"`). `package` is the 64-character hex SHA-256 of the component that
   created the contract, so it names the exact build. **The payload is one object**, `create_arguments`, one field per leaf
   (e.g. `create_arguments.amount = 100`, `create_arguments.tags = ["x","y"]`), kept apart from the record's own
-  fields.
-- `exercised:[domain, offset, idx] {choice_name, domain, offset, choice_argument}` — a choice exercise. The
+  fields. `create_arguments` is a projection for queries; `create_arguments_canon` holds the
+  payload's canonical bytes, which are the truth and what every read decodes.
+- `exercised:[domain, offset, idx] {choice_name, domain, offset, choice_argument, choice_argument_canon}` — a choice exercise. The
   choice argument is one object, `choice_argument`, stored the same way as a contract's payload. Whether
   the exercise was consuming is the presence of its `consumes` edge.
 - `fetched:[domain, offset, idx] {domain, offset}` — a fetch action.

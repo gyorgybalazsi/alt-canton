@@ -156,7 +156,8 @@ pub fn timestamp_is_storable(micros: i64) -> bool {
 /// f9fc322 on 2026-12-02), row for row, so one SurrealQL query or explorer view reads both
 /// sources. It loses detail (a party and text are both strings, `Some(None)` and `None` both
 /// `null`), which is why it is never read back: the canonical bytes beside it are the truth.
-/// `altcanton-view` writes the same record shapes, so it calls this rather than keeping a copy.
+/// [`fieldmap_to_value`] projects a whole payload through the same function, and both
+/// writers, this crate's `commit` and `altcanton-view`, call that rather than keeping a copy.
 ///
 /// **Fallible on purpose.** A timestamp or date chrono cannot represent has no datetime.
 /// Substituting one would store a value that disagrees with the bytes in silence. Every
@@ -274,8 +275,13 @@ pub fn fieldmap_to_value(fm: &FieldMap) -> Result<Value, StoreError> {
 
 /// A payload's canonical bytes, stored beside its projection as `create_arguments_canon` or
 /// `choice_argument_canon`. These are what a read rebuilds the payload from.
-pub fn fieldmap_canon(fm: &FieldMap) -> Value {
-    bytes(altcanton_model::fieldmap::canonical_bytes(fm))
+///
+/// It refuses a payload `validate` refuses. The read decodes strictly, so bytes written past
+/// that check would leave a contract no read can resolve. Every writer upstream validates
+/// first; this keeps a direct Layer 1 `commit` from writing what it cannot read back.
+pub fn fieldmap_canon(fm: &FieldMap) -> Result<Value, StoreError> {
+    fm.validate().map_err(|e| StoreError::Backend(format!("payload refused before the write: {e}")))?;
+    Ok(bytes(altcanton_model::fieldmap::canonical_bytes(fm)))
 }
 
 /// The payload a record stores at `field`, from its canonical bytes, by the strict decoder.

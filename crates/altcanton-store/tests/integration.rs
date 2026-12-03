@@ -437,6 +437,18 @@ async fn a_payload_whose_stored_bytes_are_damaged_fails_the_read() {
     assert!(format!("{err:?}").contains("create_arguments_canon: absent"), "{err:?}");
 }
 
+/// A payload `validate` refuses is refused at the write, so no contract is stored that the
+/// strict read could never resolve. Without the check in `fieldmap_canon`, the commit
+/// succeeds and every later read of the contract fails.
+#[tokio::test]
+async fn a_payload_validate_refuses_is_refused_at_the_write() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let err = store.commit(&create_of("cid-unnamed", fm!{"a b" => 1i64})).await.unwrap_err();
+    assert!(format!("{err:?}").contains("is not a name"), "{err:?}");
+    assert!(store.resolve_contract(&ContractId("cid-unnamed".into())).await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn created_record_has_native_typed_arguments() {
     let (_c, store) = start().await;
