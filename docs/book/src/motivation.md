@@ -10,6 +10,10 @@ The starting point is a sentence in Digital Asset's [Canton Network white paper]
 
 > Canton implements Daml's ledger model as described above. Canton currently supports the Daml language, though it can support any language with a similar hierarchical sub-transaction privacy model.
 
+The earlier [Canton white paper](https://www.digitalasset.com/hubfs/Canton/canton-whitepaper.pdf), which describes the protocol itself, makes the same allowance:
+
+> The code, written in Daml – though Canton can support any other language with the same transaction model – precisely describes the allowed interactions between the different parties of a business workflow.
+
 The ledger model, not Daml, is the core; the contract language is replaceable. A concrete direction for replacing it came from Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) (February 2025), which says: "If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language." That suggested a question: what would Daml-style contracts look like if WebAssembly were their only runtime?
 
 We answer it with contracts written in Rust. Rust macros (`#[template]`, `#[choice]`, `#[derive(Payload)]`) give a template the shape of a Daml template, with signatories, observers and choices, and the crate compiles to a WebAssembly component that a Wasmtime host runs in a sandbox. Rust is not the only possible choice: the host sees only a component's interface, so in principle any language that compiles to a WebAssembly component could implement contracts. Rust's macro system makes it an especially good fit, though, and we do not explore the alternatives.
