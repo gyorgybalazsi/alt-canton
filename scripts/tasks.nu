@@ -340,7 +340,7 @@ def "main explorer-stop" [] {
 
 # --- Demos and admin clients ---
 
-# One-shot for a participant example (the network or the multi-domain demo): start SurrealDB
+# One-shot for a participant example (the network, the multi-domain or the multi-host demo): start SurrealDB
 # (and with `solana` the Solana validator), open SurrealDB Explorer on each participant's
 # database, build the guest fixtures, then run the example with that ordering. The explorer
 # windows open before the example runs, so each graph fills in as the participant applies
@@ -352,13 +352,13 @@ def "main demo-up" [example: string, ordering: string] {
     if $ordering not-in [grpc solana] {
         die $"the demo takes grpc or solana, not ($ordering)"
     }
+    if $ordering == "solana" and $example == "demo_multihost" {
+        die "the multi-host demo runs on gRPC only"
+    }
     # The network demo runs alice's and bob's participants, the multi-host demo three hosts, and
     # the multi-domain demo alice's.
     let stores = (if $example == "demo_network" { [alice bob] } else if $example == "demo_multihost" { [p1 p2 p3] } else { [alice] })
     main surreal
-    if $ordering == "solana" and $example == "demo_multihost" {
-        die "the multi-host demo runs on gRPC only"
-    }
     if $ordering == "solana" { main solana-validator }
     # The explorer is a view, not part of the demo: a failed install (offline, or a machine
     # without its GUI libraries) warns and the demo runs without it.
@@ -367,7 +367,7 @@ def "main demo-up" [example: string, ordering: string] {
         try {
             for db in $stores { main explorer $db }
         } catch {|err|
-            print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer alice` retries."
+            print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer ($stores | first)` retries."
         }
     }
     main build-contracts

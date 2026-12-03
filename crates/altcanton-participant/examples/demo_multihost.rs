@@ -226,10 +226,10 @@ async fn main() -> Result<(), BoxError> {
     let (_, resp) = altcanton_participant::wallet::submit(&mut submitter, request, &dave, &dave_signing).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "dave's Private: {}", resp.reason);
     println!("seq {}: dave's wallet creates a Private contract through p1. dave confirms, so all", resp.sequence);
-    println!("        three hosts receive the view. p1 and p2 approve; p3 holds no code for it and");
-    println!("        rejects. Two of three is dave's threshold, so the mediator approved at seq {}.",
+    println!("        three hosts receive the view. p3 is configured with no code for it, so it rejects;");
+    println!("        two approves are dave's threshold, and the mediator approved at seq {}.",
         resp.verdict_sequence);
-    println!("        p3's rejection is on stderr: a `discarded a view` warning at gate `conformance`.\n");
+    println!("        Look for p3's `discarded a view` warning on stderr.\n");
 
     for (host, store) in &stores {
         wait_for(store, host, resp.verdict_sequence as i64).await?;
@@ -239,10 +239,15 @@ async fn main() -> Result<(), BoxError> {
         r.take(0)?
     };
     let cid = ContractId(ids.into_iter().next().ok_or("p1 holds no contract")?);
+    // What each store holds, read rather than assumed: the demo fails if the outcome differs.
     for (host, store) in &stores {
         let held = store.inner.resolve_contract(&cid).await?.is_some();
+        if held == (*host == DISSENTER) {
+            return Err(format!("{host} {} dave's contract, which this demo does not expect",
+                if held { "holds" } else { "does not hold" }).into());
+        }
         println!("{host}: {}", if held {
-            "holds dave's contract, committed by the vote it took part in"
+            "holds dave's contract, committed by the vote"
         } else {
             "outvoted, and holds nothing: it could not check the view, so it does not write it"
         });
