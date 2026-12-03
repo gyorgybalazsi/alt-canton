@@ -10,7 +10,7 @@ The starting point is a sentence in Digital Asset's [Canton Network white paper]
 
 > Canton implements Daml's ledger model as described above. Canton currently supports the Daml language, though it can support any language with a similar hierarchical sub-transaction privacy model.
 
-The earlier [Canton white paper](https://www.digitalasset.com/hubfs/Canton/canton-whitepaper.pdf), which describes the protocol itself, makes the same allowance:
+The earlier [Canton white paper](https://www.digitalasset.com/hubfs/Canton/canton-whitepaper.pdf) makes the same allowance:
 
 > The code, written in Daml – though Canton can support any other language with the same transaction model – precisely describes the allowed interactions between the different parties of a business workflow.
 
