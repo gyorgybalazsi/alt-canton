@@ -378,9 +378,9 @@ impl Topology {
     /// The participant hosting `party`, as of `seq`, **when it is the party's
     /// only host, submits for it, and the threshold is 1**: the one shape
     /// every hosting had before piece 6 ([`Mapping::sole_host`]). `None` for
-    /// any other party. Confirmation reads [`Topology::hosts_of`] since piece
-    /// 6-2; reassignment still reads this until 6-3, so a multi-host party
-    /// cannot be reassigned yet. **No caller caches the answer for the process
+    /// any other party. Every production path reads [`Topology::hosts_of`]
+    /// since piece 6 (6-3 moved reassignment); tests read this for the
+    /// one-host shape. **No caller caches the answer for the process
     /// lifetime**: it moves with the sequence.
     pub fn hosts(&self, party: &PartyId, seq: u64) -> Option<&str> {
         self.active_at(&MappingKey::Hosting(party.clone()), seq)?.mapping.sole_host()

@@ -390,9 +390,17 @@ impl ApplyState {
         if let Err(r) = self.locks.take(root, lock_ids) {
             return answer(&Err(r));
         }
+        // Piece 6, H10: each confirming stakeholder's rule on the delivering
+        // domain, which is the topology the mediator counts it under.
+        let rules = maps.get(domain).filter(|m| !m.is_empty())
+            .map(|m| altcanton_validation::reassignment::confirming(&env.view).into_iter().map(|party| {
+                let rule = VoteRule::of(m, &party, seq);
+                (party, rule)
+            }).collect())
+            .unwrap_or_default();
         self.pending.insert((domain.clone(), root), Pending {
             node: node.to_string(),
-            rules: BTreeMap::new(),
+            rules,
             root_hash: root,
             submitters: vec![env.submitter.clone()],
             request_signature: env.request_signature,

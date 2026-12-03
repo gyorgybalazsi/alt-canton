@@ -390,6 +390,22 @@ impl Half {
     }
 }
 
+/// Who receives one reassignment half ordered on `domain`: **every host of
+/// every stakeholder there, observers included** (piece 6), the set the
+/// mediator's own recipient map computes from the same informees.
+pub fn half_recipients(informees: &[altcanton_validation::Informee], topologies: &Topologies,
+    domain: &DomainId) -> Result<BTreeSet<String>, Status>
+{
+    let mut hosts = BTreeSet::new();
+    for i in informees {
+        let of = topologies.hosts_of(domain, &i.party, LATEST)
+            .ok_or_else(|| Status::failed_precondition(format!(
+                "domain {domain}'s topology places no participant for stakeholder {}", i.party.0)))?;
+        hosts.extend(of.into_keys());
+    }
+    Ok(hosts)
+}
+
 /// How many assignments `Reassign` sends before it reports the last one's
 /// rejection. Piece 2c's design, §8.
 pub const ASSIGN_ATTEMPTS: u32 = 3;
@@ -406,14 +422,7 @@ where
         -> Result<Half, Status>
     {
         let route = &self.routes[domain];
-        let mut hosts: BTreeSet<String> = BTreeSet::new();
-        for i in &env.view.informees {
-            let host = self.topologies.hosts(domain, &i.party, LATEST)
-                .ok_or_else(|| Status::failed_precondition(format!(
-                    "domain {domain}'s topology places no participant for stakeholder {}",
-                    i.party.0)))?;
-            hosts.insert(host);
-        }
+        let hosts = half_recipients(&env.view.informees, &self.topologies, domain)?;
         let mut tree = altcanton_validation::reassignment::informee_tree(env);
         let root_hash = tree.root_hash;
         // Piece 5-2: the mediator verifies the tree's signature before anything
@@ -494,6 +503,15 @@ where
         let target_topology_seq =
             pstore.applied_seq(&target).await.map_err(internal)?.max(0) as u64;
         let (informees, threshold) = stakeholder_informees(&contract);
+        // Piece 6, H11: refused here, before submission, when a signatory
+        // could not reach its threshold through hosts on both domains. An
+        // observer without a host on both is left to the vote, which piece 2c
+        // settles with the signatory's abstain.
+        let signatories: Vec<_> = informees.iter()
+            .filter(|i| i.role == altcanton_validation::Role::Confirming).cloned().collect();
+        altcanton_validation::reassignment::check_reassigning_participants(&signatories,
+            (&self.topologies.snapshot(&source), LATEST), (&self.topologies.snapshot(&target), LATEST))
+            .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
         let counter = state.counter + 1;
         let view = ReassignmentView {
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },
@@ -1170,6 +1188,24 @@ mod tests {
         let e = hosted_on("n1", &dom("a"), &mapped("a", "alice=n1"), &[PartyId("carol".into())])
             .unwrap_err();
         assert_eq!(e.code(), tonic::Code::InvalidArgument);
+    }
+
+    /// **Piece 6: a reassignment half reaches every host of every
+    /// stakeholder**, observers included, not only a sole host.
+    #[test]
+    fn a_reassignment_half_reaches_every_host_of_every_stakeholder() {
+        use altcanton_model::topology::{Mapping, Permission::{Confirmation as C, Observation as O}};
+        use altcanton_validation::{Informee, Role};
+        let p = |s: &str| PartyId(s.into());
+        let alice = Mapping::Hosting { party: p("alice"), threshold: 2,
+            hosts: [("n1".to_string(), C), ("n2".to_string(), C), ("n3".to_string(), O)].into() };
+        let t = Topologies::from_genesis([(dom("a"), altcanton_model::Topology::from_hostings([alice,
+            Mapping::single_host(p("bob"), "n4")]))]);
+        let informees = [Informee { party: p("alice"), role: Role::Confirming },
+            Informee { party: p("bob"), role: Role::Plain }];
+        let got = half_recipients(&informees, &t, &dom("a")).unwrap();
+        assert_eq!(got, BTreeSet::from(["n1", "n2", "n3", "n4"].map(String::from)));
+        assert!(half_recipients(&informees[..1], &t, &dom("b")).is_err(), "no topology for b");
     }
 
     fn routes(names: &[&str]) -> BTreeMap<DomainId, SubmitRoute<()>> {

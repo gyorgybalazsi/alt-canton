@@ -739,7 +739,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     }
     for node in nodes {
         for party in parties.values() {
-            while node.hosts(&domain, party, LATEST).is_none() {
+            while node.hosts_of(&domain, party, LATEST).is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }

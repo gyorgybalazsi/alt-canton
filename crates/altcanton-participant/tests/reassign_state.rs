@@ -134,3 +134,28 @@ fn a_half_its_sender_did_not_sign_is_refused_before_it_is_judged() {
             "{:?}", pending.discarded[0]);
     }
 }
+
+/// **Piece 6, H10 for a reassignment: the audit knows each signatory's rule**,
+/// read from the delivering domain, so an approve credited to a host that does
+/// not confirm for alice is evidence, as it is for a transaction. Without the
+/// rule, any name would do.
+#[test]
+fn a_reassignment_verdict_crediting_a_non_confirming_host_is_evidence() {
+    let env = assign(1);
+    let (mut s, _) = judge(&env, &ReassignmentState::unknown());
+    let rule = &s.pending(&dom("b"), &root_hash_of(&env)).unwrap().rules[&p("alice")];
+    assert_eq!((rule.threshold, rule.confirmers.iter().map(String::as_str).collect::<Vec<_>>()),
+        (1, vec!["alice-node"]));
+    let vh = altcanton_validation::reassignment::view_hash(&env.view);
+    let verdict = |host: &str| altcanton_validation::Verdict { signature: [6; 64],
+        root_hash: root_hash_of(&env), approve: true, reason: None, reject_view_hash: None,
+        counted: vec![altcanton_validation::CountedResponse { view_hash: vh, party: p("alice"),
+            participant: host.into(), approve: true }] };
+    let settled = s.on_verdict(&dom("b"), &verdict("mallory-node")).expect("pending");
+    let r = settled.rejected.expect("mallory-node does not confirm for alice");
+    assert!(r.detail.contains("does not confirm"), "{}", r.detail);
+
+    let (mut s, _) = judge(&env, &ReassignmentState::unknown());
+    let settled = s.on_verdict(&dom("b"), &verdict("alice-node")).expect("pending");
+    assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
+}

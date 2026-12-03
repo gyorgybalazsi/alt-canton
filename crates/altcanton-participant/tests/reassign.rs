@@ -283,3 +283,38 @@ async fn an_external_party_reassigns_through_its_wallet() {
     let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
     assert_eq!((state.status, state.domain, state.counter), (ContractStatus::Active, Some(named("b")), 1));
 }
+
+/// **Piece 6, H11: a signatory short of its threshold in hosts on both domains
+/// is refused before submission.** alice is alice-node's alone on `a`, and
+/// 2-of-2 over alice-node and p2 on `b`, so one host on both domains confirms
+/// for her where two must. bob, the observer, submits: a local party at
+/// threshold 2 has no submitting host (H5). Nothing is ordered, so the contract
+/// stays on `a`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submission() {
+    use altcanton_model::topology::{Mapping, Permission};
+    let (_c, uri) = surreal().await;
+    let p = |s: &str| altcanton_model::PartyId(s.into());
+    let bob = || Mapping::single_host(p("bob"), NODE);
+    let a = Topology::from_hostings([Mapping::single_host(p("alice"), NODE), bob()]);
+    let b = Topology::from_hostings([Mapping::Hosting { party: p("alice"), threshold: 2,
+        hosts: [(NODE.to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Confirmation)].into() },
+        bob()]);
+    let keyed = altcanton_validation::testing::keyed;
+    let (store, mut client) = start_node_with(&uri, keyed(a), keyed(b)).await;
+
+    let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![
+        entry("owner", tx::value::V::Str("alice".into())),
+        entry("watcher", tx::value::V::Str("bob".into())),
+        entry("amount", tx::value::V::Int(5))])).await;
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let cid = only_contract(&store).await;
+
+    let err = client.reassign(ReassignRequest { submitter: "bob".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    assert!(err.message().contains("fewer confirming participants"), "{}", err.message());
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter),
+        (ContractStatus::Active, Some(named("a")), 0));
+}
