@@ -8,7 +8,11 @@ The sources are the Canton ledger model reference on docs.canton.network: [Integ
 
 ## The claim in the Canton Network white paper
 
-The [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%20Network%20-%20White%20Paper.pdf) makes the same claim in its section on the ledger model. Because no party stores the whole ledger, it asks how any party can "know whether their smart contract is accurate", and answers that Daml "solves this problem by ensuring that each party's view is a subset of a single global, virtual ledger", one that "does not exist in any one data store". The Canton protocol is "the mechanism that ensures that the views of all properly functioning nodes in the network are consistent subsets of a single valid, global, virtual ledger". Earlier, it says each party's view "is always a valid ledger that can be verified locally by the party's node", checked for consistency, conformance and authorization.
+The [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%20Network%20-%20White%20Paper.pdf) makes the same claim in its section on the ledger model. Because no party stores the whole ledger, it asks how any party can "know whether their smart contract is accurate", and answers that Daml "solves this problem by ensuring that each party's view is a subset of a single global, virtual ledger", one that "does not exist in any one data store". Its essential claim follows:
+
+> **"The Canton protocol, described below, is the mechanism that ensures that the views of all properly functioning nodes in the network are consistent subsets of a single valid, global, virtual ledger."**
+
+Earlier, it says each party's view "is always a valid ledger that can be verified locally by the party's node", checked for consistency, conformance and authorization.
 
 **The white paper states the result; it does not prove it.** It describes what each node checks and how the protocol orders and commits transactions, and for the formal definitions it refers the reader to the Daml ledger model documentation. That is a fair choice for a white paper. The argument itself lives in the ledger model reference, and the rest of this chapter follows it.
 
