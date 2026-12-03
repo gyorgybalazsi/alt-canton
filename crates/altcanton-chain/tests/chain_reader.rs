@@ -273,7 +273,7 @@ fn order_with_receipt(relay: &Keypair, submitter: &solana_address::Address, root
     let receipt = relay::receipt_message(root, submitter);
     let signature = relay.sign_message(&receipt);
     vec![solana::receipt_instruction(&relay.pubkey(), &receipt, &signature),
-        solana::order_instruction(submitter, &relay.pubkey(), root, &[], None)]
+        solana::order_instruction(submitter, &relay.pubkey(), root, &[], None, None)]
 }
 
 /// §5A's ninth rule keeps a sender opaque: an order signed by a key no member holds is delivered
@@ -338,7 +338,7 @@ async fn a_transaction_that_names_the_counter_and_is_not_an_order_is_skipped() {
 async fn a_failed_order_in_the_history_is_skipped() {
     let net = net().await;
     let mut r2 = reading(&net, "p2", &net.p2, Start::Live).await;
-    let failed = send_raw(&net.p1, &[solana::order_instruction(&net.p1.pubkey(), &net.relay.pubkey(), &Hash([4; 32]), &[], None)])
+    let failed = send_raw(&net.p1, &[solana::order_instruction(&net.p1.pubkey(), &net.relay.pubkey(), &Hash([4; 32]), &[], None, None)])
         .await;
     assert!(history(&net).await.contains(&failed.to_string()), "the failed order must be in the counter's history");
     let o1 = orderer(&net, "p1", &net.p1).await;

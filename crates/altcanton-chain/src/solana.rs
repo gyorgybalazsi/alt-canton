@@ -98,7 +98,7 @@ pub struct ChainRelease {
 /// counter; the instructions sysvar; the system program. Then the release's `(lock, payer)`
 /// pairs, then one lock account per nullifier, in the order `nullifiers` lists them.
 pub fn order_instruction(submitter: &Address, relay: &Address, root: &Hash, nullifiers: &[Hash],
-    release: Option<&ChainRelease>) -> Instruction
+    release: Option<&ChainRelease>, max_record_time: Option<i64>) -> Instruction
 {
     let counter = counter_address(relay);
     let mut data = discriminator("order").to_vec();
@@ -107,6 +107,10 @@ pub fn order_instruction(submitter: &Address, relay: &Address, root: &Hash, null
     for n in nullifiers { data.extend_from_slice(&n.0); }
     match release {
         Some(r) => { data.push(1); data.extend_from_slice(&r.holder.to_le_bytes()); }
+        None => data.push(0),
+    }
+    match max_record_time {
+        Some(t) => { data.push(1); data.extend_from_slice(&t.to_le_bytes()); }
         None => data.push(0),
     }
     let mut accounts = vec![
@@ -424,7 +428,8 @@ impl Inner {
             .get_latest_blockhash_with_commitment(CommitmentConfig::finalized()).await.map_err(chain)?;
         let message = Message::new(
             &[receipt_instruction(&self.relay_key, &receipt, &signature),
-              order_instruction(&submitter, &self.relay_key, &root, nullifiers, release.as_ref())],
+              order_instruction(&submitter, &self.relay_key, &root, nullifiers, release.as_ref(),
+                  None)],
             Some(&submitter));
         Ok((Transaction::new(&[&self.keypair], message, blockhash), last_valid))
     }
@@ -508,21 +513,25 @@ impl Inner {
         };
         // Unreachable under the program's rules 3 and 4, which keep `order`'s return data last.
         match data.as_ref().and_then(sequence_from_return_data) {
-            Some(sequence) => Ok(Some(sequence)),
+            Some((sequence, _record_time)) => Ok(Some(sequence)),
             None => Err(OrderError::NoReturnData { signature: signature.to_string() }),
         }
     }
 }
 
-/// The sequence `order` returned, read from a transaction's return data: the ordering program's
-/// id, and eight little-endian bytes. `None` for anything else.
-pub fn sequence_from_return_data(data: &UiTransactionReturnData) -> Option<u64> {
+/// The sequence and record time `order` returned, read from a transaction's return data: the
+/// ordering program's id, and sixteen bytes, a little-endian `u64` then a little-endian `i64`.
+/// `None` for anything else.
+pub fn sequence_from_return_data(data: &UiTransactionReturnData) -> Option<(u64, i64)> {
     // The RPC's only return-data encoding is base64, so the program id is the one field to check.
     if data.program_id != ORDERING_PROGRAM_ID {
         return None;
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(&data.data.0).ok()?;
-    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+    let bytes: [u8; 16] = base64::engine::general_purpose::STANDARD.decode(&data.data.0).ok()?
+        .try_into().ok()?;
+    let sequence = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes"));
+    let record_time = i64::from_le_bytes(bytes[8..].try_into().expect("eight bytes"));
+    Some((sequence, record_time))
 }
 
 /// One salt per leaf, from the operating system's RNG.
