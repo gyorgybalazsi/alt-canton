@@ -42,6 +42,19 @@ The second layer, it continues, "is a sequencing protocol that receives encrypte
 
 **Where it stops fitting.** The name invites a comparison with proof of work and proof of stake. Those mechanisms decide which of many anonymous nodes may extend a single shared chain: a node proves that it spent computation, or that it locked up value it would lose by cheating. Nothing in Canton works that way. A stakeholder is a party with an interest in a contract, not a holder of staked value, and no one proves anything to win the right to order. The participants involved are known by their keys on the topology ledger. The sequencer orders requests, and the stakeholders' participants validate their views and confirm or reject them. A mediator then combines the answers into one verdict. The white paper's own description, a two-phase commit together with a sequencer, is the precise one, and [Life of a transaction](../architecture/transaction-lifecycle.md) follows it step by step. The name is best read as "consensus among the stakeholders", not as a relative of proof of work or proof of stake.
 
+### "Agree"
+
+The white paper uses the verb *agree* for several different things. In everyday language, agreeing means that people compare positions and settle on one. In Canton, almost none of these steps involves a comparison between parties. Each sense has a precise meaning:
+
+| The white paper says | What actually happens |
+|---|---|
+| "a mechanism by which the different parties agree on the order of transactions" | **Nobody votes on the order.** The sequencer gives each request a place in one total order, and every participant reads the same stream. On a distributed domain, the sequencer nodes reach consensus among themselves; the parties do not take part. |
+| "the various parties who see it must always agree on whether it is active or archived" | **Each participant reaches the same state on its own.** It applies the same verdicts in the same order, and its checks are deterministic, so every participant that holds a contract records the same status for it. No message compares their states. |
+| "Signatories can jointly agree to archive, upgrade, or create new contract instances" | **Consent is authorization.** A signatory consents by authorizing an action: by submitting it, or by having signed a contract whose choice performs it. The ledger checks that every required authorizer is in scope. |
+| "The asset swap will succeed only if the signatories agree" | **Approval is a confirmation.** Each confirming party's participant validates its view and sends an approving or rejecting response. The mediator commits the transaction only if every required party approved. |
+
+Read this way, "consensus is maintained" means that every participant that sees a contract holds the same, valid history for it, because all of them applied one ordered stream of verdicts. That is a precise property, and [Why local validation is enough](local-validation.md) explains why it holds.
+
 ### Canton's own mental models
 
 The documentation has a page called [Mental Models for Canton](https://docs.canton.network/appdev/modules/m1-mental-models). It, too, works through analogies: a network of private databases, a synchronizer as "a post office" that orders sealed letters, an observer as someone "CC'd on an email". Some of its models come close to precise ones. "Think of contracts not as code that executes, but as **facts** that exist", with each change archiving old facts and creating new ones, is very near to how the ledger model defines contracts.
