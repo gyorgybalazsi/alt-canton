@@ -1,7 +1,7 @@
 # Ledger time for contracts
 
 2026-12-02, revised 2026-12-03 after an independent review. **Approved by György on 2026-12-03
-with every recommendation (Q1 to Q10).** Model (b) goes to the external-party work. It answers his question of 2026-12-02: how Daml's `getTime` reads an agreed
+with every recommendation (Q1 to Q10).** Model (b) goes to the external-party work, as issue #240. It answers his question of 2026-12-02: how Daml's `getTime` reads an agreed
 network time, and how a contract here should do the same without the host clock. #215 decision G5
 deferred ledger time to a design of its own, and #223 left `Timestamp`'s arithmetic to it. This is
 that design.
