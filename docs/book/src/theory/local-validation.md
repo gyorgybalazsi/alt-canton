@@ -46,7 +46,7 @@ The result is about honest parties, and Canton says so plainly. Honest means tha
 
 - **Signatories who cheat together can break their own contract.** If every signatory of a contract colludes to spend it twice, nobody honest checks that contract's history, and the Virtual Global Ledger holds both spends. Canton's documentation puts it bluntly: "this is their decision". It harms no honest party's own contracts.
 - **What no honest party sees is not checked.** An action that no honest party is an informee of may be invalid. That is acceptable, because such an action changes nothing an honest party relies on.
-- **A party trusts the participant that hosts it.** The participant does the checking on the party's behalf. alt-canton has one host per party today. Parties hosted on several participants with a confirmation threshold are the multi-host design, which removes that single point of trust. [Who stands behind a party id](parties.md) describes the roles behind a party.
+- **A party trusts the participant that hosts it.** The participant does the checking on the party's behalf. Parties hosted on several participants with a confirmation threshold, which remove that single point of trust, are being built in piece 6. [Who stands behind a party id](parties.md) describes the roles behind a party.
 
 So the precise claim is: **the ledger is valid for the honest parties, and each of them sees its own projection of it.**
 

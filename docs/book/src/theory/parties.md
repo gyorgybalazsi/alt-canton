@@ -69,7 +69,7 @@ A principal can be several organizations. Canton then uses a **decentralized par
 
 Canton Network runs on such a party, the DSO, owned by the super validators. Every super validator node hosts it, and a DSO transaction needs confirmations from two thirds of those hosts, so with seven hosts, five. The DSO signs the network's core rules, while each member votes and collects rewards as its own party. So the DSO has two thresholds: hosts confirming each transaction, and members voting on each change.
 
-**alt-canton does not have this yet.** Each party has exactly one host, so a party trusts that one participant to check on its behalf, as [Why local validation is enough](local-validation.md) notes. Parties hosted on several participants with a confirmation threshold are the design of piece 6, which is not built.
+**alt-canton is adding this in piece 6.** Until then each party has exactly one host, so a party trusts that one participant to check on its behalf, as [Why local validation is enough](local-validation.md) notes. Piece 6 hosts a party on several participants with a confirmation threshold, as Canton does.
 
 ## Four roles, three shapes
 
@@ -79,6 +79,6 @@ Canton Network runs on such a party, the DSO, owned by the super validators. Eve
 | **Agent** | an app that signs it in | a wallet that holds the keys | each member's own app |
 | **Host** | one node, holds the keys | one node, never submits alone | many nodes, one threshold |
 | **Identifier** | in the host's namespace | in its own namespace | a shared namespace, plus each member's own id |
-| **In alt-canton** | built | built | not built |
+| **In alt-canton** | built | built | being built in piece 6 |
 
 One name on the ledger, and many ways to stand behind it.
