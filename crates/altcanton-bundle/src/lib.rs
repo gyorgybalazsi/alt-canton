@@ -226,6 +226,9 @@ pub fn files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
             ensure!(!t.is_symlink(), "{} is a symlink", e.path().display());
             if t.is_dir() { todo.push(e.path()); continue; }
             let rel = slash(e.path().strip_prefix(dir)?)?;
+            // A file system's own case folding and normalization of other characters differ from
+            // anything this tool could compute, so a bundle keeps to ASCII paths.
+            ensure!(rel.is_ascii(), "{rel} is not an ASCII path");
             out.push((rel, std::fs::read(e.path())?));
         }
     }
@@ -333,16 +336,27 @@ const PLATFORM_CRATES: &[(&str, &str)] =
 /// another directory or is borrowed by a renamed dependency, or in which any crate but the
 /// platform's has a build script or a proc macro. With none of those, no code of the publisher's
 /// runs at build time, where it could overwrite the artifact `verify` reads.
-pub fn check_packages(src: &Path, cargo_home: &Path) -> Result<()> {
+pub fn check_packages(src: &Path, cargo_home: &Path, members: &BTreeSet<String>) -> Result<()> {
     let mut c = clean("cargo", src, cargo_home);
-    c.args(["metadata", "--no-deps", "--offline", "--format-version", "1"]);
+    c.args(["metadata", "--offline", "--format-version", "1"]);
     let meta: serde_json::Value = serde_json::from_slice(&run(c, "cargo metadata")?)?;
+    let workspace: BTreeSet<&str> = meta["workspace_members"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).collect();
     let platform_name = |n: &str| PLATFORM_CRATES.iter().any(|(p, _)| *p == n.replace('_', "-"));
+    let mut member_dirs = BTreeSet::new();
+    // Every package of the resolved graph, not only the members: a path dependency cargo does not
+    // count as a member (one spelled through `/proc/self/cwd`, say) still builds, scripts and all.
     for p in meta["packages"].as_array().ok_or_else(|| anyhow!("cargo metadata lists no packages"))? {
         let name = p["name"].as_str().unwrap_or_default();
+        if !p["source"].is_null() {
+            ensure!(p["source"] == CRATES_IO, "{name} comes from {}, not crates.io", p["source"]);
+            continue;
+        }
+        ensure!(workspace.contains(p["id"].as_str().unwrap_or_default()),
+            "{name} is a path package but no workspace member, so no check reached it");
         let manifest = Path::new(p["manifest_path"].as_str().unwrap_or_default());
         let dir = slash(manifest.parent().and_then(|d| d.strip_prefix(src).ok())
             .ok_or_else(|| anyhow!("{name} sits outside the bundle"))?)?;
+        member_dirs.insert(dir.clone());
         let platform = PLATFORM_CRATES.iter().any(|(_, d)| *d == dir);
         if platform_name(name) {
             ensure!(PLATFORM_CRATES.contains(&(name, dir.as_str())), "the bundle's {dir} is named {name}, a platform crate's name");
@@ -360,8 +374,12 @@ pub fn check_packages(src: &Path, cargo_home: &Path) -> Result<()> {
                 "the bundle's {name} has a build script or a proc macro, which would run at build time");
         }
     }
+    ensure!(&member_dirs == members, "cargo reads the members as {member_dirs:?}, and the manifest's list as {members:?}");
     Ok(())
 }
+
+/// The registry every vendored package must come from.
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// Refuses a bundle lockfile that is not exactly the one cargo writes for the workspace at `src`
 /// from `root_lock`, this repository's. The bundle's lockfile is never parsed: cargo prunes the
@@ -407,9 +425,11 @@ pub fn build(bundle: &Path, scratch: &Path) -> Result<Vec<u8>> { build_files(&re
 /// Rebuilds a bundle read into memory.
 ///
 /// The steering files and the layout are checked first, then everything but `vendor/` is written
-/// to `scratch/src` and cargo reads the workspace there ([`check_packages`]). The vendored sources
-/// are fetched again for the lockfile, from cargo's cache or the registry, and must equal the
-/// bundle's, so its hash still names what was built. The build runs with a cleared environment
+/// to `scratch/src`, where cargo prunes the trusted lockfile for comparison ([`check_lock`]). The
+/// vendored sources are fetched again for the lockfile, from cargo's cache or the registry, and
+/// must equal the bundle's, so its hash still names what was built. Then cargo resolves the whole
+/// graph and every package in it is checked ([`check_packages`]). No step before the build runs
+/// any code from the bundle. The build runs with a cleared environment
 /// and an empty `CARGO_HOME`, into a target directory outside the copy.
 pub fn build_files(bundle: &Files, scratch: &Path) -> Result<Vec<u8>> {
     let (recipe, package) = manifest(bundle)?;
@@ -431,7 +451,6 @@ pub fn build_files(bundle: &Files, scratch: &Path) -> Result<Vec<u8>> {
     }
     let cargo_home = scratch.join("cargo-home");
     std::fs::create_dir_all(&cargo_home)?;
-    check_packages(&src, &cargo_home)?;
     // Pruning the lockfile and `cargo vendor` must read the registry, not the source replacement
     // `vendor` is about to fill.
     std::fs::rename(src.join(".cargo"), scratch.join("cargo-config"))?;
@@ -443,6 +462,7 @@ pub fn build_files(bundle: &Files, scratch: &Path) -> Result<Vec<u8>> {
     let fetched: Files = files(&src.join("vendor"))?.into_iter().map(|(rel, b)| (format!("vendor/{rel}"), b)).collect();
     let shipped: Files = bundle.iter().filter(|(rel, _)| rel.starts_with("vendor/")).map(|(r, b)| (r.clone(), b.clone())).collect();
     ensure!(fetched == shipped, "the bundle's vendored sources are not what its Cargo.lock pins");
+    check_packages(&src, &cargo_home, &members)?;
     let target = scratch.join("target");
     let rustc = |arg: &str| -> Result<String> {
         let mut c = clean("rustc", &src, &cargo_home);
@@ -634,30 +654,37 @@ mod tests {
     /// publisher's, however the manifest spells it, or a platform name on another crate, is refused.
     #[test]
     fn no_publisher_crate_runs_at_build_time_or_borrows_a_platform_name() {
-        let check = |g: &str, platform: bool| -> Result<()> {
+        let check_with = |g: &str, platform: bool, extra: Option<&str>| -> Result<()> {
             let dir = scratch_dir(&std::env::temp_dir());
             let write = |rel: &str, text: &str| {
                 std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
                 std::fs::write(dir.join(rel), text).unwrap();
             };
             let mut members = vec!["\"g\"", "\"c\""];
+            let mut dirs: BTreeSet<String> = ["g".to_string(), "c".to_string()].into_iter().collect();
             if platform {
                 members.push("\"crates/altcanton-contract\"");
+                dirs.insert("crates/altcanton-contract".into());
                 write("crates/altcanton-contract/Cargo.toml", "[package]\nname = \"altcanton-contract\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
                 write("crates/altcanton-contract/src/lib.rs", "");
             }
+            dirs.extend(extra.map(String::from));
             write("Cargo.toml", &format!("[workspace]\nresolver = \"3\"\nmembers = [{}]\n", members.join(", ")));
             write("g/Cargo.toml", g);
-            for f in ["g/src/lib.rs", "g/gen.rs", "c/src/lib.rs"] { write(f, ""); }
+            for f in ["g/src/lib.rs", "g/gen.rs", "c/src/lib.rs", "g/x/src/lib.rs", "g/x/b.rs"] { write(f, ""); }
+            write("g/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\nbuild = \"b.rs\"\n");
             write("c/Cargo.toml", "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
             let home = dir.join("home");
             std::fs::create_dir_all(&home).unwrap();
-            let r = check_packages(&dir.canonicalize().unwrap(), &home);
+            let r = check_packages(&dir.canonicalize().unwrap(), &home, &dirs);
             std::fs::remove_dir_all(&dir).unwrap();
             r
         };
+        let check = |g: &str, platform: bool| check_with(g, platform, None);
         let pkg = "[package]\nname = \"g\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
         check(pkg, true).unwrap();
+        // The member list this tool read must be the one cargo reads.
+        assert!(check_with(pkg, true, Some("d")).unwrap_err().to_string().contains("cargo reads the members"));
         let refused = |g: String, platform: bool, why: &str| {
             let err = check(&g, platform).unwrap_err().to_string();
             assert!(err.contains(why), "{g}: {err}");
@@ -667,6 +694,11 @@ mod tests {
         refused(format!("{pkg}\n[lib]\n\"proc\\u002Dmacro\" = true\n"), true, "build script or a proc macro");
         refused(pkg.replace("name = \"g\"", "name = \"altcanton-contract\""), false, "a platform crate's name");
         refused(format!("{pkg}\n[dependencies]\naltcanton_contract = {{ path = \"../c\", package = \"c\" }}\n"), true, "renames");
+        // Cargo counts a path dependency as a member only when its path starts with the root's, so
+        // one spelled another way builds unchecked unless the whole graph is read.
+        #[cfg(target_os = "linux")]
+        refused(format!("{pkg}\n[dependencies]\nx = {{ path = \"/proc/self/cwd/g/x\" }}\n"), true, "no workspace member");
+        refused(format!("{pkg}\n[dependencies]\nx = {{ path = \"x\" }}\n"), true, "build script or a proc macro");
     }
 
     #[test]
@@ -682,6 +714,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.rs"), b"one").unwrap();
         std::fs::write(dir.join("A.rs"), b"two").unwrap();
+        std::fs::write(dir.join("crate\u{17f}.rs"), b"three").unwrap();
+        assert!(source_of(&dir).unwrap_err().to_string().contains("not an ASCII path"));
+        std::fs::remove_file(dir.join("crate\u{17f}.rs")).unwrap();
         // A case-insensitive file system holds one file, and then nothing collides.
         if std::fs::read(dir.join("a.rs")).unwrap() == b"one" {
             assert!(source_of(&dir).unwrap_err().to_string().contains("only in case"));
