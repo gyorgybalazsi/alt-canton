@@ -306,6 +306,28 @@ pub fn check_reassigning_participants(informees: &[Informee], (src, source_seq):
     Ok(())
 }
 
+/// The stakeholders `node` hosts on both domains, each side read at the
+/// sequence that side names, given the delivering domain's `seq`. Empty when
+/// `node` is not reassigning, or does not read both domains.
+///
+/// **Piece 6: a reassigning participant approves only for these**, and
+/// abstains for any other confirming party it hosts, so a host on the source
+/// alone never counts towards a signatory's threshold there (H11), even when
+/// another stakeholder makes it reassigning.
+pub fn reassigning_for(v: &ReassignmentView, seq: u64, maps: &BTreeMap<DomainId, Topology>, node: &str)
+    -> BTreeSet<PartyId>
+{
+    let (source_seq, target_seq) = match &v.kind {
+        ReassignmentKind::Unassign { target_topology_seq } => (seq, *target_topology_seq),
+        ReassignmentKind::Assign { unassignment_seq, .. } => (*unassignment_seq, seq),
+    };
+    let (Some(src), Some(tgt)) = (maps.get(&v.source), maps.get(&v.target)) else { return BTreeSet::new() };
+    let on = |map: &Topology, seq: u64, party: &PartyId| map.hosts_of(party, seq)
+        .is_some_and(|h| h.contains_key(node));
+    v.informees.iter().filter(|i| on(src, source_seq, &i.party) && on(tgt, target_seq, &i.party))
+        .map(|i| i.party.clone()).collect()
+}
+
 /// The design's §6, over one delivered reassignment. `Ok` approves; an `Err`
 /// whose code `is_abstain` abstains; any other `Err` rejects.
 ///
@@ -407,12 +429,7 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
         return Err(ViewRejection::new(ReasonCode::NotReassigning,
             "this participant does not read both of the reassignment's domains"));
     };
-    let hosts_on = |map: &Topology, seq: u64, party: &PartyId| map.hosts_of(party, seq)
-        .is_some_and(|h| h.contains_key(j.node));
-    let reassigning = v.informees.iter().any(|i| {
-        hosts_on(src, source_seq, &i.party) && hosts_on(tgt, target_seq, &i.party)
-    });
-    if !reassigning {
+    if reassigning_for(v, j.seq, j.maps, j.node).is_empty() {
         return Err(ViewRejection::new(ReasonCode::NotReassigning,
             "this participant hosts no stakeholder on both domains"));
     }

@@ -510,7 +510,8 @@ where
         let signatories: Vec<_> = informees.iter()
             .filter(|i| i.role == altcanton_validation::Role::Confirming).cloned().collect();
         altcanton_validation::reassignment::check_reassigning_participants(&signatories,
-            (&self.topologies.snapshot(&source), LATEST), (&self.topologies.snapshot(&target), LATEST))
+            (&self.topologies.snapshot(&source), LATEST),
+            (&self.topologies.snapshot(&target), target_topology_seq))
             .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
         let counter = state.counter + 1;
         let view = ReassignmentView {
