@@ -200,7 +200,7 @@ pub fn pack(repo: &Path, package: &str, out: &Path) -> Result<SourceId> {
     // Cargo drops the entries no member needs and changes no version, because every one it keeps
     // is pinned. The check below makes sure of the second half.
     let mut prune = cargo(out);
-    prune.args(["metadata", "--format-version", "1", "--offline"]);
+    prune.args(["metadata", "--format-version", "1"]);
     run(prune, "pruning Cargo.lock")?;
     let extra: Vec<_> = locked(&std::fs::read_to_string(out.join("Cargo.lock"))?)
         .difference(&locked(&root_lock)).cloned().collect();
@@ -368,6 +368,8 @@ pub fn check_packages(src: &Path, cargo_home: &Path, members: &BTreeSet<String>)
         }
         if platform { continue; }
         for t in p["targets"].as_array().into_iter().flatten() {
+            ensure!(!platform_name(t["name"].as_str().unwrap_or_default()),
+                "the bundle's {name} names a target {}, a platform crate's name", t["name"]);
             let kinds: Vec<&str> = t["kind"].as_array().into_iter().flatten().chain(t["crate_types"].as_array().into_iter().flatten())
                 .filter_map(|k| k.as_str()).collect();
             ensure!(!kinds.iter().any(|k| *k == "custom-build" || *k == "proc-macro"),
@@ -383,14 +385,14 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// Refuses a bundle lockfile that is not exactly the one cargo writes for the workspace at `src`
 /// from `root_lock`, this repository's. The bundle's lockfile is never parsed: cargo prunes the
-/// trusted one to what the members need, offline, and the two must be equal byte for byte. Cargo's
+/// trusted one to what the members need, and the two must be equal byte for byte. Cargo's
 /// own output is then read for its registry pins, which must all be `root_lock`'s, with their
 /// checksums, so a dependency the root does not pin is refused even when cargo's cache could
 /// resolve it. `src` must hold no source replacement while this runs.
 pub fn check_lock(src: &Path, bundle_lock: &str, root_lock: &str) -> Result<()> {
     std::fs::write(src.join("Cargo.lock"), root_lock)?;
     let mut prune = cargo(src);
-    prune.args(["metadata", "--format-version", "1", "--offline"]);
+    prune.args(["metadata", "--format-version", "1"]);
     run(prune, "pruning this repository's Cargo.lock to the bundle's members")?;
     let pruned = std::fs::read_to_string(src.join("Cargo.lock"))?;
     let foreign: Vec<_> = registry_pins(&pruned)?.difference(&registry_pins(root_lock)?)
@@ -694,6 +696,7 @@ mod tests {
         refused(format!("{pkg}\n[lib]\n\"proc\\u002Dmacro\" = true\n"), true, "build script or a proc macro");
         refused(pkg.replace("name = \"g\"", "name = \"altcanton-contract\""), false, "a platform crate's name");
         refused(format!("{pkg}\n[dependencies]\naltcanton_contract = {{ path = \"../c\", package = \"c\" }}\n"), true, "renames");
+        refused(format!("{pkg}\n[lib]\nname = \"altcanton_contract\"\n"), true, "names a target");
         // Cargo counts a path dependency as a member only when its path starts with the root's, so
         // one spelled another way builds unchecked unless the whole graph is read.
         #[cfg(target_os = "linux")]
