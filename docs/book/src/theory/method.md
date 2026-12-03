@@ -67,6 +67,48 @@ An analogy is judged by how familiar it feels. A model is judged by whether its 
 - **Is the ledger valid if nobody holds all of it?** No analogy answers this. The answer comes from a precise rule of the privacy model, that a contract's signatories see every action on it, and a short argument built on it ([Why local validation is enough](local-validation.md)).
 - **What time does a contract see?** "The contract reads the clock" is the familiar answer and the wrong one. The precise model has two times, ledger time and record time, and a tolerance between them ([How contracts tell the time](ledger-time.md)).
 
+## Clearer diagrams
+
+A precise model also gives clearer pictures. When the nodes of a diagram are the model's real objects, every box and every arrow has one meaning, and a reader can check the picture against the ledger.
+
+Figure 5 of the [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%20Network%20-%20White%20Paper.pdf), "Atomic asset swap transaction", shows Bob accepting Alice's offer to swap two assets. It draws five contracts as boxes: Alice's `SwapOffer` with its `Swap` choice for Bob, Alice's asset issued by Issuer1, Bob's asset issued by Issuer2, and the two new assets with their owners exchanged. Numbered arrows connect them:
+
+1. "Bob exercises choice Swap"
+2. "archive SwapOffer"
+3. (3a, 3b) "Alice & Bob exercise choice Transfer"
+4. (4a, 4b) "archive Asset1", "archive Asset2"
+5. (5a, 5b) "Issuer1 & Bob create new AssetType1 contract", and the same for Issuer2 and Alice
+
+Shaded regions show that Alice and Bob see the whole transaction, while each issuer sees only its own asset's part.
+
+The figure carries the right information, and it is a fair summary of the swap. It is harder to read than it needs to be, because it mixes two kinds of object:
+
+- **Contracts and events share one picture.** The boxes are contracts, but the arrows are events, written as labels. An exercise has no box of its own, so nothing can point at it or hang its consequences from it.
+- **An archive is drawn as a step of its own**, an arrow from a contract back to itself. On the ledger, the archive is the consuming exercise: `Swap` archives the offer by being exercised on it. Nothing else happens to the contract.
+- **The numbers suggest a sequence.** Steps 1 to 5 read as five actions one after another. The transaction is one atomic tree: `Swap` has two `Transfer` exercises as its consequences, and each `Transfer` has a create as its own consequence.
+- **"Issuer1 & Bob create" names the new contract's signatories, not someone who acts.** The create is a consequence of the `Transfer` exercise, and the authority for it comes from that exercise.
+
+Drawn as an event graph, the same transaction is:
+
+```text
+transaction (submitted by Bob)
+  └─ exercised Swap (Bob) ──target, consumes──> created SwapOffer (Alice; observer Bob)
+       ├─ exercised Transfer ──target, consumes──> created AssetType1 (Issuer1; owner Alice)
+       │    └─ created AssetType1 (Issuer1; owner Bob)
+       └─ exercised Transfer ──target, consumes──> created AssetType2 (Issuer2; owner Bob)
+            └─ created AssetType2 (Issuer2; owner Alice)
+```
+
+Every node is an event, and every edge has one meaning. The tree edges say what each choice did; the `target, consumes` edges say which earlier contract each exercise used and archived. The three archives of the figure are the three `consumes` edges, and the order of the figure's numbers is the depth-first order of the tree.
+
+The privacy regions also become simple to state. Each party sees a subtree, its projection:
+
+- **Issuer1** sees the first `Transfer` and what lies under it, but not the `Swap` above it or the other asset.
+- **Issuer2** sees the second `Transfer` and what lies under it.
+- **Alice and Bob** see the whole tree, because they are stakeholders of the offer that the root exercise consumes.
+
+The figure's shaded regions draw the same thing; the event graph says it with one rule that holds for every transaction.
+
 ## How this book uses analogies
 
 We still use analogies, because they help. The rule is that each one introduces a precise model and comes with its limits stated:
