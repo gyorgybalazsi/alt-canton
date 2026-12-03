@@ -58,13 +58,7 @@ So the precise claim is: **the ledger is valid for the honest parties, and each 
 
 ## Where the causality graph fits
 
-Canton's documentation makes this argument over a **causality graph**. Its nodes are whole transactions, and an edge from one transaction to another means the first must come before the second. Each party's view of that graph is its *local ledger*. Canton states that "all the local ledgers can in theory be combined into a consistent single causality graph of which they are projections", and that this shared graph "exists only as a concept, to reason about Canton ledger guarantees".
-
-alt-canton's event graph is a different kind of object. Its nodes are individual events (creates, exercises and fetches), not whole transactions, so the two do not compare node for node. What alt-canton does give is a working picture of Canton's reasoning:
-
-- **Each participant's database is one local ledger**, stored as a graph.
-- **The order between transactions can be read off it.** A transaction comes after another when one of its events uses a contract the other created, and the `target` and `consumes` edges hold exactly that.
-- **No database holds the shared graph.** The network demo runs alice's and bob's participants side by side, with an explorer window on each. Each window shows one local ledger, they differ, and neither shows everything. The virtual shared ledger is the thing both are projections of, as in Canton.
+Canton's documentation makes this argument over a **causality graph**, whose nodes are whole transactions. Each party's view of it is its *local ledger*, and the shared graph that all local ledgers are projections of "exists only as a concept". In alt-canton each participant's database is one local ledger, stored as an event graph, and no database holds the shared one. [Why we call it an event graph](event-graph.md) compares the two graphs.
 
 ## Where alt-canton does the checking
 

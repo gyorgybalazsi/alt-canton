@@ -32,6 +32,7 @@
 
 # Theory
 
+- [Why we call it an event graph](theory/event-graph.md)
 - [Why local validation is enough](theory/local-validation.md)
 - [What Daml's Update monad guarantees](theory/update-monad.md)
 

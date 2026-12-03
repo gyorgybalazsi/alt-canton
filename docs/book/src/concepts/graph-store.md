@@ -6,7 +6,7 @@ This page describes how alt-canton stores the ledger in SurrealDB: the records a
 
 A Canton ledger is a graph already. Each transaction is a tree of actions, a contract is created by one action and archived by at most one other, and the order between transactions follows from those links. Canton itself keeps a participant's ledger in a relational database, PostgreSQL, so it has to flatten that graph into tables and rebuild it with joins. alt-canton stores it as it is drawn, so the questions you ask of a ledger become short graph queries: which contracts are active, what a transaction did level by level, which party saw which event.
 
-Two structures share the graph. The **tree inside a transaction** is carried by `action` and `consequence` edges. The **causal order between transactions** follows from `target` and `consumes` edges, which point from an action to a contract an earlier transaction created. No happens-before edge is stored; causality is reachability.
+Two structures share the graph. The **tree inside a transaction** is carried by `action` and `consequence` edges. The **causal order between transactions** follows from `target` and `consumes` edges, which point from an action to a contract an earlier transaction created. No happens-before edge is stored; causality is reachability. [Why we call it an event graph](../theory/event-graph.md) explains the name, and how it relates to the graphs in Canton's own documentation.
 
 ## Records
 
