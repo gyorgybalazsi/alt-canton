@@ -230,10 +230,13 @@ fn reject(detail: impl Into<String>) -> ViewRejection {
     ViewRejection::new(ReasonCode::Reassignment, detail)
 }
 
-/// Two copies of one contract agree, parties compared as sets.
+/// Two copies of one contract agree, parties compared as sets. The package counts:
+/// a copy naming another build would otherwise be stored under it by a target that
+/// never held the contract.
 fn same_contract(a: &InputContract, b: &InputContract) -> bool {
     let set = |v: &[PartyId]| v.iter().cloned().collect::<BTreeSet<_>>();
-    a.contract_id == b.contract_id && a.code_ref == b.code_ref && a.arguments == b.arguments
+    a.contract_id == b.contract_id && a.package == b.package && a.code_ref == b.code_ref
+        && a.arguments == b.arguments
         && set(&a.signatories) == set(&b.signatories) && set(&a.observers) == set(&b.observers)
 }
 

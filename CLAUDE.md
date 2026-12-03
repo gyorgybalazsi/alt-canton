@@ -35,9 +35,12 @@ from the repository root.
 - Build: `cargo build --workspace`
 - Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the eight guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the six WASM components for
-  `wasm32-wasip3` with plain `cargo build` (no `cargo component`) and copies them into
-  `crates/altcanton-execution/tests/fixtures/`.
+- Guest fixtures: `just build-contracts` — builds the six `no_std` WASM components for
+  `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
+  `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
+  `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
+  `overflow-checks` off, as `counter_unchecked.wasm`, which `tests/overflow.rs` expects to trap
+  all the same, because `Int` checks in its own code.
 - Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
@@ -127,7 +130,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
 - **CI runs five of the seven groups.** `.github/workflows/ci.yml` builds the workspace, runs
   clippy at `-D warnings` as a gate, and runs the five local groups against a `surreal` binary
-  it downloads, on every pull request and every push to `main`. The two Solana groups stay
+  it downloads, on every pull request and every push to `main`. A second job, `fixtures`,
+  deletes the top-level guest fixtures, runs `just build-contracts` from a clean target, and fails
+  if a committed fixture comes back different or not at all, if a new one appears, if anything
+  else in the tree changed, or if a crate in `components` never compiled. `hostile/` is never
+  rebuilt, so the job does not check it. The two Solana groups stay
   manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
@@ -144,7 +151,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **A squash merge builds its body from the branch's commit messages, not the PR body.** Each
   subject arrives `*`-prefixed. Every commit message therefore reaches `main`, closing keywords
   included, so write each one with care.
-- **The build is reproducible across hosts and paths.** A forced rebuild of the six fixtures produces
+- **The build is reproducible across hosts and paths.** A forced rebuild of the guest fixtures produces
   identical bytes on Linux and on a Mac, at any checkout path, because `build-contracts` strips
   them: unstripped, the mangled symbol names carry a per-crate hash that follows the host. **An unchanged hash has two causes**: the build reproduced, or it never ran.
   Count the `Compiling <name>-guest v` lines first. Zero lines means the hashes measured nothing.
@@ -154,12 +161,15 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   can move them too.
 - **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
   installs both with the pin, so a bump carries them to every machine.
-- **`rust-src` moves a fixture only under one condition.** The guest must compile inlined std
-  code that can panic, such as `str::split`. rustc then embeds the local std path instead of
-  `/rustc/<hash>/`. Today's guests compile none, so their bytes do not change (issue #30).
+- **`rust-src` would move every fixture, so `build-contracts` remaps it.** A guest that compiles
+  inlined std code that can panic, such as `String`'s, embeds the std path. With `rust-src`
+  installed that is the local sysroot, not `/rustc/<hash>/` (issue #30). Every guest does so since
+  #226's panic handler, and CI's `fixtures` job caught it: the runner's bytes differed by 4 to 8
+  bytes. `build-contracts` remaps the sysroot's `lib/rustlib/src/rust` to `/rustc/<commit>`, the
+  path rustc writes without `rust-src`.
 - **The demo rebuilds the fixtures, silently.** `just demo-network-up` runs `just
   build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
-  committed bytes. Six modified `.wasm` files after a demo run mean the pin, the root
+  committed bytes. Modified `.wasm` files after a demo run mean the pin, the root
   `Cargo.lock` or the guest source differs from the commit's. Restore them
   with `git checkout -- crates/altcanton-execution/tests/fixtures/`. Never commit them.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
@@ -227,9 +237,12 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   §2 of the 3d design carries the policy in full.
 - **`cargo fmt --all --check` is not a gate.** Never reformat an existing line, and write a new
   line in the style of the file it joins.
-- **A guest's WASI is deterministic, and its limits are per transaction.** `host.rs`'s
-  `deterministic_wasi` freezes both clocks at the Unix epoch and fixes `wasi:random`'s bytes,
-  because std seeds `HashMap` from it. `altcanton-execution::limits` holds the transaction's
+- **A guest is `no_std`, and the host links no WASI.** `altcanton-execution::admission` refuses at
+  load any component that imports anything but `alt:contract/ledger` (and its type aliases), or
+  uses floats, SIMD, threads, GC or the component model's async builtins. `wasm32-wasip3` cannot link a
+  `no_std` guest, because its startup object needs wasi-libc. `tests/fixtures/hostile/std_counter.wasm`
+  is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
+- **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
 - **The wasm compilation cache is on, process-wide, and its directory is wasmtime's default.**
@@ -237,6 +250,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   shared across the process behind a `OnceLock`. Over the six fixtures, a cold run took 1.476 s
   and a warm one 57.0 ms, at `1af24a1` on Darwin arm64. `just build-contracts` rewrites every fixture's bytes, so it
   makes the next run cold again.
+- **The registry is keyed by package, and a component names its own module.** `ComponentRegistry`
+  maps each package id to its component, and each configured module to the package its new
+  contracts are created under. An existing contract runs the package it recorded, never the one
+  its module maps to today, so a contract whose build is not loaded fails `MissingModule` naming
+  the package. At load the registry calls each component's `module()` export and refuses one
+  configured under another module's name. A test that seeds a contract by hand names its build
+  with `altcanton_execution::testing::fixture_package(module)`.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
@@ -250,7 +270,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, are the whole guarantee.
+  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS` and `SEED_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
@@ -341,7 +361,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through) and `topology` (a domain's topology ledger: `Member`, `Hosting` and `PartyKey` transactions folded into a history that `hosts`, `parties_of`, `members` and `party_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting` and `PartyKey` transactions folded into a history that `hosts`, `parties_of`, `members` and `party_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, and piece 5-2's check 0: the request signature and the sender hosting every submitter), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
@@ -361,8 +381,12 @@ prevents.
 
 **The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of
 named scalar leaves. A guest builds its own leaves, so the host validates what arrives:
-`crates/altcanton-execution/src/wire.rs` rejects an empty leaf name, a dot, and a duplicate,
-and compares the code ref a caller claims against the one it resolved. Payloads do not nest.
+`crates/altcanton-execution/src/wire.rs` rejects a duplicate and a reserved name, runs
+`altcanton_model::value::validate` (every name an identifier, depth 100, 1 MiB, 100,000 nodes,
+storable timestamps and dates), and compares the code ref a caller claims against the one it
+resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves,
+a client's `FieldEntry` and the store are still flat until that design's stages N3 to N5. A peer's
+payload is canonical bytes, run through the strict decoder (`value::decode_fields`).
 
 **Where identity is checked, and where it deliberately is not.** A payload names the type it
 came from. Compare that against an independently resolved name wherever both exist — a client

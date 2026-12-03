@@ -8,6 +8,7 @@
 //! thread back. A fetch that blocked would never be released. That hangs the runtime's
 //! thread, timers included, so the watchdog is a plain thread outside it.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::{ContractReader, InMemoryContracts, ReadError, ResolvedContract};
 use altcanton_model::transaction::Action;
@@ -56,9 +57,9 @@ fn a_guests_fetch_gives_the_thread_back_while_the_store_answers() {
 
 async fn run_one_thread() {
     let mut inner = InMemoryContracts::new();
-    inner.insert("i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
+    inner.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
                  &["alice"], &[]);
-    inner.insert("i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
+    inner.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
                  &["alice"], &[]);
     let (waiting_tx, waiting_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -89,5 +90,5 @@ async fn run_one_thread() {
     let Action::Fetch(f) = &ex.consequences[0] else { panic!("expected a fetch first") };
     assert_eq!(f.target.0, "i1");
     let Action::Create(c) = &ex.consequences[1] else { panic!("expected a create second") };
-    assert_eq!(c.arguments.0["amount"], altcanton_model::Scalar::Int(999));
+    assert_eq!(c.arguments.0["amount"], altcanton_model::Value::Int64(999));
 }

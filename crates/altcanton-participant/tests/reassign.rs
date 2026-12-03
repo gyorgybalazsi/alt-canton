@@ -123,6 +123,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, se
     command: Command) -> altcanton_proto::participant::SubmitCommandsResponse
 {
     client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
@@ -245,7 +246,7 @@ async fn an_external_party_reassigns_through_its_wallet() {
             entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
-    let request = SubmitCommandsRequest { domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
+    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", tx::value::V::Str(carol().0)),
             entry("count", tx::value::V::Int(0))])] };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();

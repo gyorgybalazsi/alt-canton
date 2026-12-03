@@ -12,6 +12,11 @@
 //! `module!` places the constant at *this* crate's root, and `#[template]` reads it here. So
 //! `Token::MODULE` is `"token"` whichever crate imports the type, which is exactly what an import
 //! needs.
+
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("token");
@@ -31,7 +36,7 @@ altcanton_contract::module!("token");
 pub struct Token {
     pub issuer: Party,
     pub owner: Party,
-    pub amount: i64,
+    pub amount: Int,
 }
 #[altcanton_contract::template]
 impl Template for Token {

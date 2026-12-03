@@ -13,6 +13,11 @@
 //! A crate declaring `module!("token")` is another matter — the guards treat it as part of that
 //! package. `module!` is self-declared, so package identity is a deployment fact rather than a
 //! compile-time one. Issue #38.
+
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 #[allow(warnings)]
 mod bindings;
 
@@ -37,7 +42,7 @@ impl Template for Listing {
 /// component rather than to this one.
 #[derive(Payload)]
 pub struct Mint {
-    pub amount: i64,
+    pub amount: Int,
 }
 #[altcanton_contract::choice]
 impl Choice for Mint {

@@ -1,5 +1,17 @@
 name: CI
 
+# The workflow runs on every pull request and every push to `main`, and its first job, `changes`,
+# decides whether the rest have anything to check. A pull request whose every changed file is
+# Markdown or under `docs/` needs no build, so `test` and `fixtures` skip. The one exception is
+# docs/demo-surrealql.md, which guide_queries.rs includes, so it counts as code. A push to `main`
+# always counts as code. The setup is meant for a ruleset on `main` that requires the two checks
+# `build / clippy / five local test groups` and `guest fixtures reproduce`. GitHub counts a skipped
+# job as passing, so a docs-only PR would still merge while a red or running build holds every
+# other one. The filter lives in a job
+# rather than under `on:` because a workflow a path filter never starts leaves a required check
+# pending forever. The two jobs run unless `changes` said `code=false`, because a job whose `needs`
+# failed is skipped too, and that skip would also pass. The mdBook brings its own workflow,
+# docs.yml (PR #203), which this does not touch.
 on:
   pull_request:
   push:
@@ -22,8 +34,49 @@ env:
   SURREAL_VERSION: v4.0.1
 
 jobs:
+  # Outputs `code=true` unless the change is docs only. Anything it cannot read counts as code: a
+  # failed diff, an empty one, and a push. `--no-renames` lists a rename's old path too, so moving
+  # a source file under docs/ still counts as code. The diff is against `main` whatever the PR's
+  # base: retargeting a PR starts no run, so a stacked PR that was docs only against its first base
+  # would otherwise reach `main` on that stale skip. core.quotePath=false keeps a non-ASCII name
+  # unquoted, so the patterns below still match it.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Diff against main
+        id: diff
+        shell: bash
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && files=$(git -c core.quotePath=false diff --no-renames --name-only origin/main...HEAD) && [ -n "$files" ]; then
+            code=false
+            while IFS= read -r f; do
+              case "$f" in
+                docs/demo-surrealql.md) code=true ;;
+                *.md|docs/*) ;;
+                *) code=true ;;
+              esac
+              echo "$f"
+            done <<< "$files"
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   test:
     name: build / clippy / five local test groups
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -79,3 +132,64 @@ jobs:
           if grep 'test result' test.log | grep -v '; 0 filtered out;'; then
             echo "a result line filtered tests out"; exit 1
           fi
+
+  # The fixtures are committed, and a participant runs the bytes it is given, so the bytes must be
+  # what their source builds to. This job deletes every top-level fixture, rebuilds them from a
+  # clean target, and fails if any committed one comes back different or not at all, if a new one
+  # appears, or if the build touched anything else in the tree, such as `Cargo.lock` (the overflow
+  # guarantee design, O-Q4). `hostile/` holds fixtures that are never rebuilt, so it is left out.
+  # It also fails if a guest in the task's `components` table never compiled: an unchanged hash has
+  # two causes, and its `Compiling <name> v` line tells them apart. Nothing is cached.
+  fixtures:
+    name: guest fixtures reproduce
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The build runs guest build scripts and proc-macros, so no token stays in `.git/config`.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      # Third-party actions are pinned by commit, and the tools by version.
+      - name: Install just
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: just@1.59.0
+
+      # scripts/tasks.nu needs 0.117 or newer.
+      - name: Install Nushell
+        uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3
+        with:
+          version: "0.117.0"
+
+      - name: Rebuild the guest fixtures
+        shell: bash
+        run: |
+          set -o pipefail
+          rm crates/altcanton-execution/tests/fixtures/*.wasm
+          just build-contracts 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Compare with the committed bytes
+        shell: bash
+        run: |
+          # The workflow's CARGO_TERM_COLOR colours the log, so strip the escapes first.
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/plain.log"
+          # Every crate in tasks.nu's `components` table must have compiled.
+          crates=$(sed -n '/^const components = \[/,/^\]/p' scripts/tasks.nu | sed -nE 's/^ *\[([a-z0-9_]+) +[a-z0-9_]+\]$/\1/p' | tr _ -)
+          test -n "$crates" || { echo "read no crates from the components table"; exit 1; }
+          missing=0
+          for c in $crates; do
+            if grep -qE "^ +Compiling $c v" "$RUNNER_TEMP/plain.log"; then echo "compiled $c"
+            else echo "never compiled: $c"; missing=1; fi
+          done
+          test "$missing" = 0
+          # A deleted, changed or new fixture, a fixture the ignore rules hide, and any other file
+          # the build changed all show here.
+          changes=$(git status --porcelain; git status --porcelain --ignored -- crates/altcanton-execution/tests/fixtures | grep '^!!' || true)
+          if [ -n "$changes" ]; then echo "$changes"; git diff --stat; exit 1; fi
