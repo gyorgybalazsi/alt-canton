@@ -6,6 +6,12 @@ No node in Canton, or in alt-canton, holds the whole ledger. Each participant st
 
 The sources are the Canton ledger model reference on docs.canton.network: [Integrity](https://docs.canton.network/overview/reference/ledger-model/integrity), [Privacy](https://docs.canton.network/overview/reference/ledger-model/privacy) and [Causality](https://docs.canton.network/overview/reference/ledger-model/causality), read on 2026-12-02.
 
+## The claim in the Canton Network white paper
+
+The [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%20Network%20-%20White%20Paper.pdf) makes the same claim in its section on the ledger model. Because no party stores the whole ledger, it asks how any party can "know whether their smart contract is accurate", and answers that Daml "solves this problem by ensuring that each party's view is a subset of a single global, virtual ledger", one that "does not exist in any one data store". The Canton protocol is "the mechanism that ensures that the views of all properly functioning nodes in the network are consistent subsets of a single valid, global, virtual ledger". Earlier, it says each party's view "is always a valid ledger that can be verified locally by the party's node", checked for consistency, conformance and authorization.
+
+**The white paper states the result; it does not prove it.** It describes what each node checks and how the protocol orders and commits transactions, and for the formal definitions it refers the reader to the Daml ledger model documentation. That is a fair choice for a white paper. The argument itself lives in the ledger model reference, and the rest of this chapter follows it.
+
 ## The terms
 
 - **The ledger** is the list of all committed transactions, in order. Canton calls it the *Virtual Global Ledger*: it exists only as an idea, because privacy keeps any node from holding all of it.
@@ -54,6 +60,7 @@ So the precise claim is: **the ledger is valid for the honest parties, and each 
 
 - **For consistency**, Canton's documentation gives the result with a short proof sketch, and the argument above is a complete version of it. It is a simple covering argument and easy to check by hand. It is not a formal, machine-checked proof.
 - **For full validity**, the documentation goes further but is more careful. It uses a weaker notion of validity that ignores who submitted each commit, because projections drop that information. Under that notion, if the projections to several groups of parties are each valid, the projection to all of them together is valid too.
+- **The Canton Network white paper** states the result and refers to the ledger model documentation for the definitions. It gives no argument of its own.
 - **For alt-canton**, nothing is formally verified. The design follows the same informee rules, and the tests check projections and validation case by case.
 
 ## Where the causality graph fits
