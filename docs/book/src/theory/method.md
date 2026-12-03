@@ -109,6 +109,22 @@ The privacy regions also become simple to state. Each party sees a subtree, its 
 
 The figure's shaded regions draw the same thing; the event graph says it with one rule that holds for every transaction.
 
+## Atomic commitment
+
+The event graph also explains why a transaction commits atomically: all of it, or none of it. A transaction is one tree. Its consuming exercises archive existing contracts, and its creates bring new contracts into being as consequences of those same exercises. The tree is added to the ledger as a whole or not at all. So in the swap above, no ledger holds the archived offer without the two new assets, or Alice's asset moved without Bob's.
+
+Under the contract-only picture, atomicity is a rule to remember about a list of archives and creates. Under the event graph, it follows from what a transaction is. The archives and the creates are parts of one tree, and a commit adds the tree.
+
+The tree says *what* is committed atomically. The protocol says *how*, since no participant holds the whole tree. Each participant receives only its own views, and every one of them waits for the same verdict. The mediator commits the transaction once every confirming party has approved, and rejects it on a refusal or when its deadline passes. Each participant then adds its own projection of the tree, or none of it. In alt-canton a participant writes its part as one SurrealDB transaction, so its own store, too, takes its projection whole or not at all. [Life of a transaction](../architecture/transaction-lifecycle.md) walks through the steps.
+
+**What Canton's material says.** It states atomicity clearly and names the mechanism. None of the pages we could read, on 2026-12-03, walks through the mechanism in detail:
+
+- The [Structure](https://docs.canton.network/overview/reference/ledger-model/structure) page defines it: "A **transaction** is a list of actions that are executed atomically." That is a definition, with no mechanism; the page is about the abstract ledger model.
+- The [architecture overview](https://docs.canton.network/overview/learn/architecture) sketches the flow in three steps: participants "Send confirmation/rejection verdict to mediator", the mediator "Aggregates verdicts, determines outcome", and all participants "Apply transaction to local ledger shard". It does not say that this makes the commit all or nothing, or what happens when a confirmation never arrives.
+- The [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%20Network%20-%20White%20Paper.pdf) says that "new transactions are atomic changes appended to the end of the transaction graph", and calls its first consensus layer "a two-phase commit protocol", "similar to the atomic commit protocols of sharded databases". Figure 5's caption says the swap "will succeed only if the signatories agree to both sub-transactions", and the swap passage ends "the transaction is applied atomically across all signatories or rejected". It also explains why a transaction across sync domains needs one domain that all its participants share. For the protocol itself, it refers the reader to the Canton protocol white paper, which we could not reach.
+
+The material therefore says *that* a transaction commits atomically, and *by what* in outline. The event graph adds *what* the unit is, a tree whose archives and creates cannot come apart.
+
 ## How this book uses analogies
 
 We still use analogies, because they help. The rule is that each one introduces a precise model and comes with its limits stated:
