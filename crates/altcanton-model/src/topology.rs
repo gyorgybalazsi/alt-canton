@@ -357,15 +357,16 @@ impl Topology {
     }
 
     /// The participant hosting `party`, as of `seq`, **when it is the party's
-    /// only host**. `None` for a party with several hosts, which every caller
+    /// only host, submits for it, and the threshold is 1**: the one shape
+    /// every hosting had before piece 6 ([`Mapping::sole_host`]). A sole
+    /// observer or confirmer would otherwise pass check 0 as a submitter, and
+    /// a sole observer settle a confirmation. `None` for any other party, which every caller
     /// then treats as unhosted: the mediator refuses a view naming it, and no
     /// envelope is addressed for it. Piece 6-2 moves every caller to
     /// [`Topology::hosts_of`] and removes this. **No caller caches the answer
     /// for the process lifetime**: it moves with the sequence.
     pub fn hosts(&self, party: &PartyId, seq: u64) -> Option<&str> {
-        let hosts = self.hosts_of(party, seq)?;
-        if hosts.len() != 1 { return None; }
-        hosts.keys().next().map(String::as_str)
+        self.active_at(&MappingKey::Hosting(party.clone()), seq)?.mapping.sole_host()
     }
 
     /// Every host of `party` and its permission, as of `seq` (piece 6).
@@ -500,10 +501,14 @@ impl Topology {
                 };
                 match prev {
                     // A party's first hosting: every host it names, and the
-                    // owner, which for an external party is its key.
+                    // owner, which for an external party is its key. A
+                    // hosting after a remove needs the owner as well, local or
+                    // not: K12's check runs only at creation, so without it a
+                    // remaining host could re-create the party on itself.
                     None => {
                         for host in hosts.keys() { c.all.insert(self.consenting_member(host)?); }
                         if let Some(k) = self.party_key_latest(party) { c.all.insert(k); }
+                        if self.history.contains_key(&MappingKey::Hosting(party.clone())) { need_owner(&mut c)?; }
                     }
                     Some((old_t, old)) => {
                         let mut changed = false;
@@ -537,8 +542,14 @@ impl Topology {
                 }
             }
             // Removing the mapping: the owner, or the party's host when it has
-            // only one. That keeps piece 5's "either side unhosts alone" for a
-            // single host. A host of several leaves with a replace instead.
+            // only one. **This departs from H7's "the owner alone"**: it keeps
+            // piece 5's K7, "either side unhosts alone", and Canton's own
+            // reason that a participant can unilaterally unhost a party
+            // (`TopologyMapping.scala`, finding 9), for a sole host, which
+            // cannot leave with a replace because a hosting needs a host. The
+            // host cannot then re-create the party on itself: a hosting after
+            // a remove needs the owner. A host of several leaves with a
+            // replace instead.
             (Mapping::Hosting { party, hosts, .. }, Op::Remove) => {
                 let mut set: BTreeSet<[u8; 32]> = self.owner_latest(party).into_iter().collect();
                 if hosts.len() == 1
@@ -1312,6 +1323,57 @@ mod tests {
         // No change at all: the owner, Canton's fallback.
         let c = t.consent(&multi(2, "alice", 1, &[("p1", S), ("p2", O), ("p3", C)])).unwrap();
         assert_eq!(c.all, BTreeSet::from([owner]));
+    }
+
+    /// `hosts` answers piece 3's shape only, so a sole observer or confirmer
+    /// neither submits through check 0 nor settles a confirmation.
+    #[test]
+    fn hosts_answers_only_a_sole_host_that_submits_at_threshold_one() {
+        let mut t = three();
+        t.fold(4, multi(1, "alice", 1, &[("p1", S), ("p2", O)])).unwrap();
+        t.fold(5, multi(2, "alice", 1, &[("p2", O)])).unwrap();
+        assert_eq!(t.hosts(&p("alice"), 6), None, "a sole observer");
+        let mut u = three();
+        u.fold(4, multi(1, "alice", 1, &[("p1", C)])).unwrap();
+        assert_eq!(u.hosts(&p("alice"), 5), None, "a sole confirmer");
+        u.fold(5, multi(2, "alice", 1, &[("p1", S)])).unwrap();
+        assert_eq!(u.hosts(&p("alice"), 6), Some("p1"), "piece 3's shape");
+    }
+
+    /// The review's case: a host left alone after the owner leaves cannot
+    /// remove the party and re-create it on itself, with any permission.
+    #[test]
+    fn a_hosting_after_a_remove_needs_the_owner() {
+        let mut t = three();
+        t.fold(4, multi(1, "alice", 1, &[("p1", S), ("p2", C)])).unwrap();
+        t.fold(5, multi(2, "alice", 1, &[("p2", C)])).unwrap();
+        t.fold(6, remove(multi(3, "alice", 1, &[("p2", C)]), 3)).unwrap();
+        let back = multi(4, "alice", 1, &[("p2", S)]);
+        assert_eq!(t.consent(&back).unwrap().all, BTreeSet::from([key_of("p1"), key_of("p2")]));
+    }
+
+    /// H8's exemption covers only removals and downgrades: an upgrade that
+    /// leaves the threshold unreachable is refused. The sabotage row that
+    /// drops `p <= was` reddens this.
+    #[test]
+    fn an_upgrade_that_leaves_the_threshold_unreachable_is_refused() {
+        let mut t = three();
+        t.fold(4, multi(1, "alice", 3, &[("p1", C), ("p2", C), ("p3", C)])).unwrap();
+        t.fold(5, multi(2, "alice", 3, &[("p1", C), ("p2", O), ("p3", O)])).unwrap();
+        assert_eq!(t.fold(6, multi(3, "alice", 3, &[("p1", C), ("p2", C), ("p3", O)])),
+            Err(TopologyRejection::ThresholdUnreachable { party: p("alice"), threshold: 3, confirming: 2 }));
+    }
+
+    /// An owner whose member is gone leaves the party frozen (H8): a change
+    /// that needs it is refused with `NoOwner`.
+    #[test]
+    fn a_party_whose_owner_left_the_domain_has_no_owner() {
+        let mut t = three();
+        t.fold(4, multi(1, "alice", 1, &[("p1", C), ("p2", C)])).unwrap();
+        t.fold(5, multi(2, "alice", 1, &[("p2", C)])).unwrap();
+        t.fold(6, remove(member(2, "p1", k("p1")), 2)).unwrap();
+        assert_eq!(t.consent(&multi(3, "alice", 2, &[("p2", C)])),
+            Err(TopologyRejection::NoOwner { party: p("alice") }));
     }
 
     /// Removing the mapping: the owner, or a sole host.

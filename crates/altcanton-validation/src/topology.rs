@@ -436,6 +436,29 @@ mod tests {
         fold(&mut t, &d, 4, &signed(&d, unhost, &[&own(11), &own(21)])).unwrap();
     }
 
+    /// Piece 6, H7: each either-or clause needs one of its keys. Dropping two
+    /// hosts makes two clauses, and the second host's consent cannot stand in
+    /// for the third's. The sabotage row that checks only the first clause
+    /// reddens this.
+    #[test]
+    fn every_either_or_clause_needs_its_own_consent() {
+        let d = domain("a");
+        let mut t = ledger(&d);
+        fold(&mut t, &d, 2, &signed(&d, member(1, "p2", &own(12)), &[&own(12)])).unwrap();
+        fold(&mut t, &d, 3, &signed(&d, member(1, "p3", &own(13)), &[&own(13)])).unwrap();
+        let hosting = |serial, hosts: &[&str]| TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::Hosting { party: p("carol"), threshold: 1,
+                hosts: hosts.iter().map(|h| (h.to_string(), Permission::Confirmation)).collect() } };
+        fold(&mut t, &d, 4, &signed(&d, hosting(1, &["p1", "p2", "p3"]), &[&own(11), &own(12), &own(13)])).unwrap();
+        let shrink = hosting(2, &["p1"]);
+        assert!(matches!(fold(&mut t.clone(), &d, 5, &signed(&d, shrink.clone(), &[&own(12)])),
+            Err(TopologyCheckError::MissingConsent { .. })), "p3 never agreed to leave");
+        assert!(matches!(fold(&mut t.clone(), &d, 5, &signed(&d, shrink.clone(), &[&own(13)])),
+            Err(TopologyCheckError::MissingConsent { .. })), "nor p2");
+        fold(&mut t.clone(), &d, 5, &signed(&d, shrink.clone(), &[&own(12), &own(13)])).unwrap();
+        fold(&mut t, &d, 5, &signed(&d, shrink, &[&own(11)])).unwrap();
+    }
+
     /// A key off the curve cannot prove possession of itself, so consent
     /// refuses it, and no separate curve check is needed.
     #[test]
