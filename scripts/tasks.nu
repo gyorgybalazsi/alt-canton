@@ -20,13 +20,13 @@ const root = path self ..
 
 # Every demo's store: one SurrealDB 4 server, holding one database per store. The Layer 1 and
 # Layer 2 demos write `ledger`, and Layer 3 gives every participant its own database, `alice` and
-# `bob`. Each database has a user of its own name, which is what a node signs in as, as the
+# `bob`, and piece 6's demo `p1`, `p2` and `p3`. Each database has a user of its own name, which is what a node signs in as, as the
 # canton-event-graph-syncer does: a node never signs in as root.
 const surreal_image = "surrealdb/surrealdb:v4"
 const surreal_name = "altcanton-surreal"
 const surreal_port = 8000
 const surreal_ns = "altcanton"
-const surreal_databases = [ledger alice bob]
+const surreal_databases = [ledger alice bob p1 p2 p3]
 const surreal_password = "password"
 
 # SurrealDB Explorer draws a store's event graph in its Canton view. The demos open one window per
@@ -352,9 +352,13 @@ def "main demo-up" [example: string, ordering: string] {
     if $ordering not-in [grpc solana] {
         die $"the demo takes grpc or solana, not ($ordering)"
     }
-    # The network demo runs alice's and bob's participants; the multi-domain demo runs alice's.
-    let stores = (if $example == "demo_network" { [alice bob] } else { [alice] })
+    # The network demo runs alice's and bob's participants, the multi-host demo three hosts, and
+    # the multi-domain demo alice's.
+    let stores = (if $example == "demo_network" { [alice bob] } else if $example == "demo_multihost" { [p1 p2 p3] } else { [alice] })
     main surreal
+    if $ordering == "solana" and $example == "demo_multihost" {
+        die "the multi-host demo runs on gRPC only"
+    }
     if $ordering == "solana" { main solana-validator }
     # The explorer is a view, not part of the demo: a failed install (offline, or a machine
     # without its GUI libraries) warns and the demo runs without it.
@@ -376,7 +380,7 @@ def "main demo-up" [example: string, ordering: string] {
 # Nothing to stop is not an error here.
 @category demo
 def "main demo-stop" [] {
-    ^pkill -f "examples/demo_(network|multidomain)" | complete | ignore
+    ^pkill -f "examples/demo_(network|multidomain|multihost)" | complete | ignore
     main explorer-stop
     main surreal-stop
     main solana-validator-stop
