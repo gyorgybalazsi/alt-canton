@@ -143,41 +143,75 @@ pub fn take(response: &mut surrealdb::IndexedResults, index: usize) -> Result<Va
 ///
 /// chrono spans about plus or minus 262,000 years, and an i64 of microseconds spans
 /// about 292,000, so the extremes have no datetime: SurrealDB's datetime is chrono's.
-/// [`scalar_to_value`] fails on one of them, and a store error stops the node. Every
-/// writer upstream rejects first, and each calls this so the three cannot disagree about
-/// the range.
+/// [`value_to_surreal`] fails on one of them, and a store error stops the node. Every
+/// writer upstream rejects first, through `altcanton_model::value::validate` or the strict
+/// decoder, and both call the model's copy of this, so they cannot disagree about the range.
 pub fn timestamp_is_storable(micros: i64) -> bool {
     altcanton_model::value::timestamp_is_storable(micros)
 }
 
-/// Convert one payload scalar to the value SurrealDB stores. `altcanton-view` writes the
-/// same record shapes, so it calls this rather than keeping a copy.
-pub fn scalar_to_value(s: &PayloadValue) -> Result<Value, StoreError> {
-    Ok(match s {
-        PayloadValue::Int64(i) => Value::Number(Number::Int(*i)),
+/// One payload value as the natural SurrealDB value a query reads: the **projection**.
+///
+/// It is canton-event-graph-syncer's `daml_to_value` (`syncer/src/daml_value.rs`, read at
+/// f9fc322 on 2026-12-02), row for row, so one SurrealQL query or explorer view reads both
+/// sources. It loses detail (a party and text are both strings, `Some(None)` and `None` both
+/// `null`), which is why it is never read back: the canonical bytes beside it are the truth.
+/// `altcanton-view` writes the same record shapes, so it calls this rather than keeping a copy.
+///
+/// **Fallible on purpose.** A timestamp or date chrono cannot represent has no datetime.
+/// Substituting one would store a value that disagrees with the bytes in silence. Every
+/// writer upstream refuses one first, so reaching the error is a bug, reported.
+pub fn value_to_surreal(v: &PayloadValue) -> Result<Value, StoreError> {
+    project(v, PROJECTION_LEVELS)
+}
+
+/// How many levels of SurrealDB objects and arrays a payload's projection may nest, the
+/// payload's own object included.
+///
+/// **SurrealDB 4.0.1 does not answer a write nested about 97 levels deep or more**: the call
+/// hangs until `CALL_TIMEOUT`, and a store error stops the node. Measured on 2026-12-03 with
+/// one record, list, variant or gen map wrapped around another: 96 levels stored, 98 did
+/// not. A value may nest 100 deep (`value::MAX_DEPTH`), and a gen map entry or a variant
+/// projects as two levels or one, so the projection needs a bound of its own. 64 leaves a
+/// third of the measured limit as margin.
+pub const PROJECTION_LEVELS: usize = 64;
+
+/// What the projection holds in place of a value nested past [`PROJECTION_LEVELS`]. The
+/// value itself is in the canonical bytes beside it, which every read decodes.
+pub const PROJECTED_TOO_DEEP: &str = "<nested deeper than the projection holds: read the _canon bytes>";
+
+/// `v` projected with `room` levels of objects and arrays left to nest in.
+fn project(v: &PayloadValue, room: usize) -> Result<Value, StoreError> {
+    let levels = match v {
+        PayloadValue::Record(_) | PayloadValue::TextMap(_) | PayloadValue::List(_)
+            | PayloadValue::Variant(..) | PayloadValue::Unit => 1,
+        PayloadValue::GenMap(_) => 2,
+        _ => 0,
+    };
+    if levels > room {
+        return Ok(Value::String(PROJECTED_TOO_DEEP.to_string()));
+    }
+    let inner = room - levels;
+    Ok(match v {
+        PayloadValue::Unit => Value::Object(Object::new()),
         PayloadValue::Bool(b) => Value::Bool(*b),
-        PayloadValue::Text(s) => Value::String(s.clone()),
-        PayloadValue::List(items) => {
-            // SurrealDB would store a list inside a list, but the payload has no such
-            // value: the wire refuses one (`altcanton-execution::wire`) and the apply
-            // pipeline rejects one a peer sends. Refusing it here too keeps the three in
-            // step, and reports it rather than storing what no reader expects.
-            let vals: Vec<Value> = items.iter()
-                .map(|it| match it {
-                    PayloadValue::List(_) => Err(backend(
-                        "a nested list is not a payload value")),
-                    other => scalar_to_value(other),
-                })
-                .collect::<Result<_, _>>()?;
-            Value::Array(Array::from(vals))
-        }
-        // A datetime, not an integer, so a SurrealQL reader sees a datetime.
+        PayloadValue::Int64(i) => Value::Number(Number::Int(*i)),
+        // As the syncer: a decimal where `rust_decimal` holds it, which is about 28 digits,
+        // and otherwise the decimal text. Daml's Numeric holds 38.
         //
-        // **Fallible on purpose.** chrono represents about plus or minus 262,000 years and
-        // an i64 of micros spans about 292,000, so `i64::MAX` and `i64::MIN` have no
-        // datetime. Substituting one would store the Unix epoch for a value the contract
-        // id was hashed from, and the store's copy would disagree with its own id in
-        // silence. Report it instead.
+        // **Built from the parts, never parsed from the text.** `rust_decimal` parses a
+        // number with more digits than it holds by rounding, without an error: a 38-digit
+        // numeric came back as 10^28 (measured 2026-12-03). The syncer parses the text, so
+        // its own projection rounds the same way; this one does not.
+        PayloadValue::Numeric(n) => {
+            match surrealdb::types::Decimal::try_from_i128_with_scale(n.mantissa(), n.scale().into()) {
+                Ok(d) => Value::Number(Number::Decimal(d)),
+                Err(_) => Value::String(n.to_string()),
+            }
+        }
+        PayloadValue::Text(s) | PayloadValue::Party(s) | PayloadValue::ContractId(s) => {
+            Value::String(s.clone())
+        }
         PayloadValue::Timestamp(t) => {
             let dt = chrono::DateTime::from_timestamp_micros(*t).ok_or_else(|| {
                 backend(format!(
@@ -186,62 +220,76 @@ pub fn scalar_to_value(s: &PayloadValue) -> Result<Value, StoreError> {
             })?;
             Value::Datetime(Datetime::from(dt))
         }
-        // Stage N3 of the nested payload values design stores these, as canonical bytes
-        // beside a projection. Until then the guest's leaves are flat, and a peer's canonical
-        // bytes, which can hold any kind, are stopped first by `altcanton-view`'s
-        // `check_payloads` (`storable_yet`). Reaching here is a bug, and reporting it beats
-        // storing what no reader can read back.
-        other => return Err(backend(format!(
-            "{other:?} is not a payload value this store holds yet"))),
+        // Midnight UTC of the day, as the syncer writes a Daml date.
+        PayloadValue::Date(d) => {
+            let dt = chrono::DateTime::from_timestamp(i64::from(*d) * 86_400, 0).ok_or_else(|| {
+                backend(format!("date {d} is outside the range a SurrealDB datetime can hold"))
+            })?;
+            Value::Datetime(Datetime::from(dt))
+        }
+        PayloadValue::Record(m) | PayloadValue::TextMap(m) => {
+            let mut o = Object::new();
+            for (k, x) in m {
+                o.insert(k.clone(), project(x, inner)?);
+            }
+            Value::Object(o)
+        }
+        PayloadValue::Optional(x) => match x {
+            Some(x) => project(x, room)?,
+            None => Value::Null,
+        },
+        PayloadValue::List(items) => Value::Array(Array::from(
+            items.iter().map(|x| project(x, inner)).collect::<Result<Vec<_>, _>>()?)),
+        PayloadValue::GenMap(entries) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for (k, x) in entries {
+                let mut o = Object::new();
+                o.insert("key".to_string(), project(k, inner)?);
+                o.insert("value".to_string(), project(x, inner)?);
+                out.push(Value::Object(o));
+            }
+            Value::Array(Array::from(out))
+        }
+        PayloadValue::Variant(c, x) => {
+            let mut o = Object::new();
+            o.insert("constructor".to_string(), Value::String(c.clone()));
+            o.insert("value".to_string(), project(x, inner)?);
+            Value::Object(o)
+        }
+        PayloadValue::Enum(c) => Value::String(c.clone()),
     })
 }
 
-/// A payload as one object, its leaves as fields. **The payload is a field of its own**,
-/// `create_arguments` on a contract and `choice_argument` on an exercise, the names
-/// canton-event-graph-syncer gives them, rather than being mixed into
-/// the record's structural fields.
+/// A payload's projection: one object, its fields as fields. **The payload is a field of
+/// its own**, `create_arguments` on a contract and `choice_argument` on an exercise, the
+/// names canton-event-graph-syncer gives them, rather than being mixed into the record's
+/// structural fields.
 pub fn fieldmap_to_value(fm: &FieldMap) -> Result<Value, StoreError> {
     let mut o = Object::new();
     for (k, v) in &fm.0 {
-        o.insert(k.clone(), scalar_to_value(v)?);
+        o.insert(k.clone(), project(v, PROJECTION_LEVELS - 1)?);
     }
     Ok(Value::Object(o))
 }
 
-/// Reconstruct a payload leaf from a stored value, or an error naming the field when the
-/// stored value is not one a payload holds. **A value no writer produced is an error, not
-/// an absent leaf**: dropping it would rebuild a payload that disagrees with the contract
-/// id hashed from it.
-pub fn value_to_scalar(field: &str, v: &Value) -> Result<PayloadValue, StoreError> {
-    Ok(match v {
-        Value::Number(Number::Int(i)) => PayloadValue::Int64(*i),
-        Value::Bool(b) => PayloadValue::Bool(*b),
-        Value::String(s) => PayloadValue::Text(s.clone()),
-        Value::Array(a) => PayloadValue::List(a.iter()
-            .map(|x| value_to_scalar(field, x))
-            .collect::<Result<_, _>>()?),
-        Value::Datetime(dt) => {
-            let utc: chrono::DateTime<chrono::Utc> = (*dt).into();
-            PayloadValue::Timestamp(utc.timestamp_micros())
-        }
-        other => return Err(backend(format!(
-            "payload field `{field}` holds {other:?}, which no payload writes"))),
-    })
+/// A payload's canonical bytes, stored beside its projection as `create_arguments_canon` or
+/// `choice_argument_canon`. These are what a read rebuilds the payload from.
+pub fn fieldmap_canon(fm: &FieldMap) -> Value {
+    bytes(altcanton_model::fieldmap::canonical_bytes(fm))
 }
 
-/// The payload object stored at `field`, or an empty one when the record has none.
-pub fn value_to_fieldmap(v: Option<&Value>) -> Result<FieldMap, StoreError> {
-    let mut fm = std::collections::BTreeMap::new();
+/// The payload a record stores at `field`, from its canonical bytes, by the strict decoder.
+///
+/// **An absent or undecodable field is an error, not an empty payload**: a participant
+/// re-hashes what it reads, and a payload that disagrees with the contract id hashed from
+/// it would be accepted in silence.
+pub fn fieldmap_from_canon(field: &str, v: Option<&Value>) -> Result<FieldMap, StoreError> {
     match v {
-        None | Some(Value::None) | Some(Value::Null) => {}
-        Some(Value::Object(o)) => {
-            for (k, x) in o.iter() {
-                fm.insert(k.clone(), value_to_scalar(k, x)?);
-            }
-        }
-        Some(other) => return Err(backend(format!("a stored payload is {other:?}, not an object"))),
+        Some(Value::Bytes(b)) => FieldMap::decode(b)
+            .map_err(|e| backend(format!("{field}: stored bytes are no payload: {e}"))),
+        None | Some(Value::None) => Err(backend(format!("{field}: absent"))),
+        Some(other) => Err(backend(format!("{field}: expected bytes, found {other:?}"))),
     }
-    Ok(FieldMap(fm))
 }
 
 /// Field accessors over one returned object, each naming the field in its error.

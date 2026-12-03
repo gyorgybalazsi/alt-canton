@@ -1,10 +1,10 @@
-use crate::script::{self, fieldmap_to_value, int, string, bytes, Script};
+use crate::script::{self, fieldmap_canon, fieldmap_to_value, int, string, bytes, Script};
 use crate::SurrealStore;
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, Offset, PartyId};
 use altcanton_validation::StoreError;
 
-pub use crate::script::{scalar_to_value, timestamp_is_storable};
+pub use crate::script::{timestamp_is_storable, value_to_surreal};
 
 /// Names no payload field may take: the structural properties a `Created` node
 /// carried under Neo4j, where the payload's leaves were properties beside them.
@@ -155,11 +155,13 @@ fn write_action(
             let module = s.bind(string(c.code_ref.module.clone()));
             let name = s.bind(string(c.code_ref.name.clone()));
             let args = s.bind(fieldmap_to_value(&c.arguments)?);
+            let canon = s.bind(fieldmap_canon(&c.arguments));
             let n = s.let_var(format!("type::record('created', {cid})"));
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                 template_name: {name}, domain: {dom}, offset: {off}, create_arguments: {args} }} RETURN NONE"));
+                 template_name: {name}, domain: {dom}, offset: {off}, create_arguments: {args}, \
+                 create_arguments_canon: {canon} }} RETURN NONE"));
             wire_parties(s, &n, "signatory", &c.signatories);
             wire_parties(s, &n, "observer", &c.observers);
             Ok(n)
@@ -167,10 +169,11 @@ fn write_action(
         Action::Exercise(ex) => {
             let choice = s.bind(string(ex.choice.clone()));
             let arg = s.bind(fieldmap_to_value(&ex.argument)?);
+            let canon = s.bind(fieldmap_canon(&ex.argument));
             let n = s.let_var(format!("type::record('exercised', [{dom}, {off}, {i}])"));
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ choice_name: {choice}, domain: {dom}, offset: {off}, \
-                 choice_argument: {arg} }} RETURN NONE"));
+                 choice_argument: {arg}, choice_argument_canon: {canon} }} RETURN NONE"));
             let c = link_target(s, &n, off, &ex.target.0);
             if ex.consuming {
                 link_consumes(s, &n, &c, &ex.target.0);

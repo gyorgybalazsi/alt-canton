@@ -74,6 +74,22 @@ impl Numeric {
     pub fn scale(&self) -> u8 { self.scale }
 }
 
+/// The decimal text: the mantissa's digits with `scale` of them after the point, as
+/// Daml's ledger API writes a Numeric, for example `-123.45` at scale 2 and `7` at scale 0.
+impl std::fmt::Display for Numeric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let digits = self.mantissa.unsigned_abs().to_string();
+        let scale = self.scale as usize;
+        let sign = if self.mantissa < 0 { "-" } else { "" };
+        if scale == 0 {
+            return write!(f, "{sign}{digits}");
+        }
+        let padded = format!("{digits:0>width$}", width = scale + 1);
+        let (int, frac) = padded.split_at(padded.len() - scale);
+        write!(f, "{sign}{int}.{frac}")
+    }
+}
+
 /// One payload value.
 ///
 /// A record's fields and a text map's keys are sorted by their bytes, because both are
@@ -291,7 +307,7 @@ pub fn validate(fields: &BTreeMap<String, Value>) -> Result<(), ValueError> {
     for (name, v) in fields {
         check_name(name)?;
         w.add_size(4 + name.len())?;
-        w.value(v, 1)?;
+        w.value(v, 1, None)?;
     }
     Ok(())
 }
@@ -311,7 +327,14 @@ impl Walk {
         if self.size > MAX_CANONICAL_BYTES { Err(ValueError::TooLarge) } else { Ok(()) }
     }
 
-    fn value(&mut self, v: &Value, depth: usize) -> Result<(), ValueError> {
+    /// Checks `v` at `depth`. When `out` is given, also appends `v`'s canonical encoding to
+    /// it, which is how a gen map's key is compared with the one before it.
+    ///
+    /// **The key's encoding is built by this walk, not by [`encode`].** Encoding each key
+    /// separately re-encodes every gen map inside it once per enclosing gen map, so a key
+    /// nested 98 gen maps deep cost 191 ms on a 1 MB payload (the review of #233). Here each
+    /// value is visited once, and a nested key's bytes are copied up once per level.
+    fn value(&mut self, v: &Value, depth: usize, mut out: Option<&mut Vec<u8>>) -> Result<(), ValueError> {
         if depth > MAX_DEPTH {
             return Err(ValueError::TooDeep);
         }
@@ -320,73 +343,90 @@ impl Walk {
             return Err(ValueError::TooManyNodes);
         }
         self.add_size(1)?;
+        // A scalar's bytes are exactly the encoder's, so they come from it.
+        let mut scalar = |w: &mut Walk, n: usize, out: Option<&mut Vec<u8>>| {
+            w.add_size(n)?;
+            if let Some(out) = out { put_value(out, v); }
+            Ok::<(), ValueError>(())
+        };
         match v {
-            Value::Unit => {}
-            Value::Bool(_) => self.add_size(1)?,
-            Value::Int64(_) => self.add_size(8)?,
+            Value::Unit => scalar(self, 0, out)?,
+            Value::Bool(_) => scalar(self, 1, out)?,
+            Value::Int64(_) => scalar(self, 8, out)?,
             Value::Timestamp(t) => {
                 if !timestamp_is_storable(*t) {
                     return Err(ValueError::UnstorableTimestamp(*t));
                 }
-                self.add_size(8)?;
+                scalar(self, 8, out)?;
             }
             Value::Date(d) => {
                 if !date_is_storable(*d) {
                     return Err(ValueError::UnstorableDate(*d));
                 }
-                self.add_size(4)?;
+                scalar(self, 4, out)?;
             }
-            Value::Numeric(_) => self.add_size(17)?,
-            Value::Text(s) | Value::Party(s) | Value::ContractId(s) => self.add_size(4 + s.len())?,
+            Value::Numeric(_) => scalar(self, 17, out)?,
+            Value::Text(s) | Value::Party(s) | Value::ContractId(s) => scalar(self, 4 + s.len(), out)?,
+            Value::Enum(c) => {
+                check_name(c)?;
+                scalar(self, 4 + c.len(), out)?;
+            }
             Value::List(items) => {
                 self.add_size(4)?;
-                for it in items { self.value(it, depth + 1)?; }
+                if let Some(o) = out.as_deref_mut() {
+                    o.push(tag::LIST);
+                    put_u32(o, items.len() as u32);
+                }
+                for it in items { self.value(it, depth + 1, out.as_deref_mut())?; }
             }
             Value::Optional(x) => {
                 self.add_size(1)?;
-                if let Some(x) = x { self.value(x, depth + 1)?; }
-            }
-            Value::TextMap(m) => {
-                self.add_size(4)?;
-                for (k, x) in m {
-                    self.add_size(4 + k.len())?;
-                    self.value(x, depth + 1)?;
+                if let Some(o) = out.as_deref_mut() {
+                    o.push(tag::OPTIONAL);
+                    o.push(x.is_some() as u8);
                 }
+                if let Some(x) = x { self.value(x, depth + 1, out)?; }
             }
-            Value::Record(m) => {
+            Value::TextMap(m) | Value::Record(m) => {
+                let record = matches!(v, Value::Record(_));
                 self.add_size(4)?;
+                if let Some(o) = out.as_deref_mut() {
+                    o.push(if record { tag::RECORD } else { tag::TEXT_MAP });
+                    put_u32(o, m.len() as u32);
+                }
                 for (k, x) in m {
-                    check_name(k)?;
+                    if record { check_name(k)?; }
                     self.add_size(4 + k.len())?;
-                    self.value(x, depth + 1)?;
+                    if let Some(o) = out.as_deref_mut() { put_bytes(o, k.as_bytes()); }
+                    self.value(x, depth + 1, out.as_deref_mut())?;
                 }
             }
             Value::GenMap(entries) => {
                 self.add_size(4)?;
+                if let Some(o) = out.as_deref_mut() {
+                    o.push(tag::GEN_MAP);
+                    put_u32(o, entries.len() as u32);
+                }
                 let mut prev: Option<Vec<u8>> = None;
                 for (k, x) in entries {
-                    // The key first, so its depth and size are bounded before it is encoded.
-                    self.value(k, depth + 1)?;
-                    self.value(x, depth + 1)?;
-                    let kb = encode(k);
+                    let mut kb = Vec::new();
+                    self.value(k, depth + 1, Some(&mut kb))?;
                     if let Some(p) = &prev {
-                        match p.as_slice().cmp(&kb) {
-                            std::cmp::Ordering::Less => {}
-                            std::cmp::Ordering::Equal => return Err(ValueError::Duplicate("gen map")),
-                            std::cmp::Ordering::Greater => return Err(ValueError::Unsorted("gen map")),
-                        }
+                        order(p, &kb, "gen map")?;
                     }
+                    if let Some(o) = out.as_deref_mut() { o.extend_from_slice(&kb); }
+                    self.value(x, depth + 1, out.as_deref_mut())?;
                     prev = Some(kb);
                 }
             }
             Value::Variant(c, x) => {
                 check_name(c)?;
                 self.add_size(4 + c.len())?;
-                self.value(x, depth + 1)?;
-            }
-            Value::Enum(c) => {
-                check_name(c)?;
-                self.add_size(4 + c.len())?;
+                if let Some(o) = out.as_deref_mut() {
+                    o.push(tag::VARIANT);
+                    put_bytes(o, c.as_bytes());
+                }
+                self.value(x, depth + 1, out)?;
             }
         }
         Ok(())
@@ -700,6 +740,18 @@ mod tests {
     }
 
     #[test]
+    fn a_numeric_prints_its_scale_digits() {
+        let n = |m, s| Numeric::new(m, s).unwrap().to_string();
+        assert_eq!(n(-12_345, 2), "-123.45");
+        assert_eq!(n(5, 3), "0.005");
+        assert_eq!(n(-5, 1), "-0.5");
+        assert_eq!(n(100, 2), "1.00");
+        assert_eq!(n(7, 0), "7");
+        assert_eq!(n(0, 2), "0.00");
+        assert_eq!(n(NUMERIC_BOUND - 1, 37), format!("9.{}", "9".repeat(37)));
+    }
+
+    #[test]
     fn a_gen_map_sorts_by_key_encoding_and_refuses_a_duplicate() {
         let a = Value::gen_map(vec![(Value::Int64(2), Value::Unit), (Value::Int64(1), Value::Unit)]).unwrap();
         assert_eq!(a, Value::GenMap(vec![(Value::Int64(1), Value::Unit), (Value::Int64(2), Value::Unit)]));
@@ -819,9 +871,42 @@ mod tests {
         let mut w = Walk { nodes: 0, size: 4 };
         for (k, v) in &all.0 {
             w.add_size(4 + k.len()).unwrap();
-            w.value(v, 1).unwrap();
+            w.value(v, 1, None).unwrap();
         }
         assert_eq!(w.size, canonical_bytes(&all).len());
+    }
+
+    /// The walk builds a gen map's key encoding itself, so it must write the encoder's
+    /// bytes exactly, for every kind. A difference would compare keys in an order the
+    /// decoder does not, and two peers would disagree about which payloads are valid.
+    #[test]
+    fn the_walk_writes_the_encoders_bytes_for_every_kind() {
+        let mut kinds = every_kind();
+        kinds.push(Value::Optional(None));
+        kinds.push(Value::gen_map(vec![
+            (Value::gen_map(vec![(Value::Text("k".into()), Value::Unit)]).unwrap(), Value::Int64(1)),
+            (Value::Record(text_map(&[("a", Value::Unit)])), Value::Int64(2)),
+        ]).unwrap());
+        for v in kinds {
+            let mut w = Walk { nodes: 0, size: 0 };
+            let mut out = Vec::new();
+            w.value(&v, 1, Some(&mut out)).unwrap();
+            assert_eq!(out, encode(&v), "{v:?}");
+        }
+    }
+
+    /// A key nested in gen-map keys 98 deep, around 1 MB of text: the walk visits each
+    /// value once, so it stays near the decoder's cost rather than growing with depth
+    /// squared. 191 ms before, in release; the bound here is loose for debug builds.
+    #[test]
+    fn a_deeply_nested_gen_map_key_validates_in_linear_time() {
+        let mut v = Value::Text("x".repeat(MAX_CANONICAL_BYTES - 4_096));
+        for _ in 0..98 { v = Value::GenMap(vec![(v, Value::Unit)]); }
+        let fm = payload(v);
+        let start = std::time::Instant::now();
+        assert_eq!(fm.validate(), Ok(()));
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_millis(500), "validate took {took:?}");
     }
 
     #[test]
