@@ -14,7 +14,28 @@ The [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%
 
 Earlier, it says each party's view "is always a valid ledger that can be verified locally by the party's node", checked for consistency, conformance and authorization.
 
-**The white paper states the result; it does not prove it.** It describes what each node checks and how the protocol orders and commits transactions, and for the formal definitions it refers the reader to the Daml ledger model documentation. That is a fair choice for a white paper. The argument itself lives in the ledger model reference, and the rest of this chapter follows it.
+### Does the white paper argue for it?
+
+The claim itself is stated, not proven. But a later passage, written around the atomic swap of the white paper's Figure 5 (redrawn [as an event graph](method.md#clearer-diagrams)), can be read as an argument for it:
+
+> "Not all parties involved in the transaction can determine if it is valid, but every party can determine that the sub-transaction they are allowed to see is valid. For example, Issuer2 is only entitled to see assets that it has issued and not assets issued by Issuer1 or the bilateral SwapAgreement between Alice and Bob. And, Issuer1 should only accept the transaction if it is sure that Alice authorized the transfer. To ensure resilience against malicious participants, Canton achieves consensus by processing transactions in two steps. First, the submitter sends a confirmation request to every other signatory, attaching only the part of the transaction the other signatory should see, encrypted. Each signatory decrypts their sub-transaction, checks whether the request is valid, and responds with a signed confirmation response. Their checks ensure two things: First, they ensure that the Daml authorization model is respected and that the correct parties are notified of the transaction, thwarting any malicious behavior by the submitter. Second, they prevent double-spending. […] The sync domain's total ordering and Daml's determinism allow everyone to resolve conflicts in the same way. This way, the transaction is applied atomically across all signatories or rejected; while each party has a different view of the ledger, consensus is maintained."
+
+Read as an argument, the passage has four steps:
+
+| Step | What it says | Does it hold? |
+|---|---|---|
+| 1 | Each signatory checks the part of the transaction it may see. | Yes. This is the local validation the chapter asks about. |
+| 2 | The checks cover authorization, the right informees, and double spending. | Yes. These are authorization and consistency; conformance is inside "checks whether the request is valid". |
+| 3 | Total ordering and determinism make everyone resolve conflicts the same way. | Yes. Every honest participant applies the same verdicts in the same order. |
+| 4 | So the transaction is applied atomically across all signatories, or rejected. | Yes, given steps 1 to 3. |
+
+These steps prove **agreement**: every honest participant reaches the same outcome for every transaction, and each checked its own part. That is real, and it is what the passage's last sentence calls consensus ([the precise meaning of "agree"](method.md#agree)).
+
+The thesis needs one more step: that **valid parts make a valid whole**. The passage's first sentence names exactly this gap: no party can determine whether the whole transaction is valid. It then does not close it. The step it leaves out is the covering argument of the next sections: each validity condition is about one contract or one action, and **a contract's signatories see every action on it**, so some signatory's part holds each contract's whole history. The passage comes close. It sends the request to "every other signatory", and Issuer1 checks that Alice authorized the transfer of the asset Issuer1 signed. But it never says why a signatory's part holds every action on its contract, or why that is enough. Its own wording, "every party can determine that the sub-transaction they are allowed to see is valid", holds for an observer too, and an observer's valid part, as shown below, proves nothing about the contract.
+
+The passage also guards against two threats only: a malicious submitter and conflicting concurrent workflows. It does not consider signatories who cheat together, or a participant that fails the party it hosts. Those are the limits listed under [What it does not promise](#what-it-does-not-promise).
+
+**So the passage is an argument, and a sound one for agreement. For validity, it is a sketch with the central step left implicit.** That is a fair choice for a white paper, which refers the reader to the Daml ledger model documentation for the definitions. The ledger model reference supplies the missing step, and the rest of this chapter follows it.
 
 ## The terms
 
@@ -64,7 +85,7 @@ So the precise claim is: **the ledger is valid for the honest parties, and each 
 
 - **For consistency**, Canton's documentation gives the result with a short proof sketch, and the argument above is a complete version of it. It is a simple covering argument and easy to check by hand. It is not a formal, machine-checked proof.
 - **For full validity**, the documentation goes further but is more careful. It uses a weaker notion of validity that ignores who submitted each commit, because projections drop that information. Under that notion, if the projections to several groups of parties are each valid, the projection to all of them together is valid too.
-- **The Canton Network white paper** states the result and refers to the ledger model documentation for the definitions. It gives no argument of its own.
+- **The Canton Network white paper** states the result, and its passage on the atomic swap argues for part of it: it shows that honest participants agree on every outcome, and leaves implicit the step from valid parts to a valid whole. For the definitions it refers to the ledger model documentation.
 - **For alt-canton**, nothing is formally verified. The design follows the same informee rules, and the tests check projections and validation case by case.
 
 ## Where the causality graph fits
