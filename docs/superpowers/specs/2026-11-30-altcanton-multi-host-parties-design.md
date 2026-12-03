@@ -1,7 +1,7 @@
 # Multi-host parties and confirmation thresholds — design (piece 6)
 
-**Status:** draft, awaiting György. Nothing here is built. Section 4 lists thirteen decisions, each
-with a recommended default; nothing is implemented until he answers them.
+**Status:** approved by György on 2026-12-03, with every recommended default in section 10 and
+the seven gaps in section 9 accepted. Nothing here is built yet.
 
 **What this closes.** The piece 5 design (`2026-09-27-altcanton-piece-5-party-keys-design.md`,
 section 11) accepted one gap on 2026-10-02: with one host per party (T4), a dishonest host can
@@ -514,6 +514,8 @@ Each needs György's accept, or a change to the decision it follows from.
 ---
 
 ## 10. Questions for György
+
+**Answered 2026-12-03: every bold default below.**
 
 1. H1: one `Hosting` per party, carrying the whole host set? **yes** / per pair
 2. H2: three permissions? **yes** / confirm-only
