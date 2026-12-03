@@ -167,7 +167,9 @@ pub async fn initialize(rpc: &RpcClient, relay: &Keypair, mediator: &Address, lo
 /// instruction 0, which `a_second_initialize_fails` pins.
 ///
 /// **A counter found is kept as it is**, whatever mediator and `D` it holds: `D` is fixed at
-/// initialize (piece 4, N9), and a new relay key starts a new counter.
+/// initialize (piece 4, N9), and a new relay key starts a new counter. A counter made before the
+/// ledger time design's T1 lacks `record_time`, so every order against it fails Anchor's
+/// `AccountDidNotDeserialize` (3003); such a counter needs a new relay key or a reset ledger.
 pub async fn initialize_if_absent(rpc: &RpcClient, relay: &Keypair, mediator: &Address, lock_ttl: u64)
     -> Result<bool, OrderError>
 {

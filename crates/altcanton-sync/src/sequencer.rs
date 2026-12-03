@@ -200,6 +200,7 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                 tracing::info!(
                     node = SYNCHRONIZER,
                     seq = sequence,
+                    record_time,
                     sender = %sender,
                     envelopes = envelopes.len(),
                     bytes = envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),

@@ -146,6 +146,12 @@ async fn a_live_reader_delivers_every_order_in_counter_order() {
     assert!(seen[1].message.envelopes.is_empty(), "p1 was addressed nothing at sequence 1");
     assert_eq!(payloads(&seen[2]), vec!["c to both", "c to all"]);
     assert_eq!(seen[2].message.envelopes[0].recipients, vec!["p1".to_string(), "p2".to_string()]);
+    // The ledger time design's L1: the record time the program stamped reaches the message, never
+    // going backwards, and it is the cluster's clock, which on this validator tracks the host's.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64;
+    let times: Vec<i64> = seen.iter().map(|d| d.message.record_time).collect();
+    assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+    assert!(times.iter().all(|t| (now - 120_000_000..=now + 5_000_000).contains(t)), "{now} {times:?}");
 
     let theirs: Vec<Delivery> = vec![delivery(&mut r2).await, delivery(&mut r2).await, delivery(&mut r2).await];
     assert_eq!(payloads(&theirs[0]), vec!["a to p2", "a to all"]);
