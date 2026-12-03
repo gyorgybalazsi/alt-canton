@@ -1,7 +1,9 @@
 # Ledger time for contracts
 
 2026-12-02, revised 2026-12-03 after an independent review. **Approved by György on 2026-12-03
-with every recommendation (Q1 to Q10).** Model (b) goes to the external-party work, as issue #240. It answers his question of 2026-12-02: how Daml's `getTime` reads an agreed
+with every recommendation (Q1 to Q10).** Model (b) goes to the external-party work, as issue #240.
+**Amended on 2026-12-03 after a second independent review** (§9). Q11 to Q14 are new and await
+György, and Q4's premise is corrected. It answers his question of 2026-12-02: how Daml's `getTime` reads an agreed
 network time, and how a contract here should do the same without the host clock. #215 decision G5
 deferred ledger time to a design of its own, and #223 left `Timestamp`'s arithmetic to it. This is
 that design.
@@ -95,7 +97,8 @@ belongs with the external-party work, as a later design. Q1.
 
 `SequencedMessage` gains `record_time`, microseconds since the epoch, non-decreasing per domain.
 
-- **gRPC sequencer:** its own clock, clamped so each stamp is greater than the last.
+- **gRPC sequencer:** its own clock, clamped so each stamp is greater than the last. The last stamp
+  is persisted with the sequence, so the clamp survives a restart.
 - **Solana counter:** the program reads the `Clock` sysvar's `unix_timestamp`, clamps it to the
   counter's last value, stores it in the counter, and returns `(sequence, record_time)`. The counter's
   layout and the return data both change, so the reader's decoding changes too, existing counters are
@@ -113,49 +116,91 @@ design.
 
 The participant that interprets the command picks the ledger time as the later of:
 
-- the domain's last observed record time plus an expected ordering latency, and
+- the domain's current time, read fresh at submission, and
 - the latest creation time among the inputs it knows.
 
-Basing it on the domain's own record time, not the node's wall clock, means a skewed Solana clock
-skews both sides equally. If interpretation meets an input created later than the chosen time, it
-re-runs with the later time, up to a retry limit, as Canton does.
+**The domain's current time.** Canton takes the participant's wall clock
+(`ApiInteractiveSubmissionService`, `currentLedgerTime`, read 2026-12-03 at `3694e3f`). A gRPC domain
+does the same, because its sequencer's clock is a machine clock like the participant's. A Solana
+domain's record time is the cluster's `Clock`, which can drift from any machine's, so the participant
+reads the latest finalized slot's `getBlockTime` instead: a fresh reading from the authority itself,
+the role Canton's time proofs play (`SynchronizerTimeTracker.fetchTime`). An earlier draft used the
+domain's *last observed* record time; that rejected the first request after any quiet spell longer
+than the tolerance, because a record time moves only when something is ordered. Q11.
+
+**A ledger time ahead of the domain waits.** When an input's `created_at` pushes the ledger time past
+the domain's current time, the participant delays the submission until the domain's time reaches it,
+as Canton's `CommandSubmissionServiceImpl.submitTransactionWithDelay` does. A request is then delayed,
+never rejected for a time the submitter could not avoid. If interpretation meets an input created
+later than the chosen time, it re-runs with the later time, up to a retry limit, as Canton does.
 
 **Wire and hash.** `ledger_time` travels on the envelope beside the submitters. The mediator rebuilds
-the root hash from `InformeeTree { root_hash, submitters_hash }` (`confirmation.proto`,
-`hash.rs` `root_hash_from_parts`), so the tree gains `ledger_time` too, and `root_hash_from_parts`
-hashes it under a new domain separator that passes `no_domain_separator_is_a_prefix_of_another`.
+the root hash from `InformeeTree { root_hash, submitters_hash, root_view_hashes }`
+(`confirmation.proto`, `hash.rs` `root_hash_from_parts`), so the tree gains `ledger_time` too.
+`ROOT_DS` moves from `altcanton-root-v1` to `-v2`, and the body appends the ledger time as a fixed
+eight-byte big-endian `i64`. A decoder refuses a ledger time outside SurrealDB's datetime range.
 Re-interpretation is handed the envelope's ledger time, which is a change to the conformance path.
 
+**Reassignments carry no ledger time.** `reassignment.rs`'s `root_hash_of` and `informee_tree`, the
+wallet's `review_reassign` and the mediator's reassignment path keep their own root hash, with no
+ledger time in it. A reassigned contract's `created_at` and salt travel inside the contract, which
+that hash covers (L3). Canton's unassignment carries no ledger time either.
+
 **Wallets.** A wallet signs a root hash that covers the ledger time, so a slow wallet fails the
-tolerance. `Prepare` answers with the time and the latest record time by which `Execute` must be
-ordered, so a wallet can tell its user. Q2.
+tolerance. `PrepareResponse` gains `ledger_time`, and the wallet's recomputation of the root hash
+(`wallet.rs`) includes it, so the wallet signs a time it has seen. The wallet also refuses a ledger
+time more than the tolerance from its own clock, so a dishonest participant cannot pick a time just
+past one of its user's deadlines. Q2, Q12.
 
 ### L3. Each created contract commits to its creation time
 
 A contract's `created_at` is the ledger time of the transaction that created it. Under (a) it is known
-while the contract runs, so the id derivation (`builder.rs`, `seeds.rs`) hashes it in. It is written
-to the `created` record and carried in every place the contract travels: an `InputContract` in a view
-(and so in the inputs hash), and a reassignment (and so `reassignment.rs`'s `root_hash_of`, or an
-unassignment could change it). Every contract id changes once. Q5.
+while the contract runs, so the id derivation hashes it in (L4 gives the derivation). It is written,
+with the salt, to the `created` record and carried in every place the contract travels: an
+`InputContract` in a view (its proto and so the inputs hash), and a reassignment (and so
+`reassignment.rs`'s `root_hash_of`, or an unassignment could change it). Every contract id changes
+once. Q5.
 
 ### L4. Input contracts are authenticated
 
 Binding `created_at` into the id proves nothing to a participant that cannot recompute the id.
-`InputContract` gains the contract's salt: a 32-byte value the creating node derives from its node
-seed, so the seed itself stays private. A recipient recomputes the id from the salt, `created_at`, the
-package, the code ref, the parties and the arguments, and refuses a mismatch with
-`ReasonCode::ContractId`. This closes #71's gap for every field, not only the time. It is Canton's
-`ContractAuthenticationData` and `recomputeUnicum`, reimplemented. Q6.
+`InputContract` gains the contract's salt. The derivation in `ids.rs` becomes:
+
+- `salt = SHA-256(SALT_DS ‖ node_seed)`, a new separator, so the salt reveals nothing of the seed and
+  no other node's seed derives from it;
+- `id = SHA-256(CID_DS ‖ salt ‖ created_at ‖ package ‖ code ref ‖ arguments ‖ parties)`, with
+  `CID_DS` bumped a version and `created_at` as a fixed eight-byte `i64`.
+
+Both separators must pass `no_domain_separator_is_a_prefix_of_another`. Check 2
+(`seeds.rs`, `check_seeds_and_ids`) derives the salt from the seed it re-derives and takes the
+envelope's ledger time as `created_at`. A recipient of an input recomputes its id from the salt and
+the fields, and refuses a mismatch with `ReasonCode::ContractId`. This closes #71's gap for every
+field, not only the time.
+
+This is Canton's `ContractAuthenticationData` and `recomputeUnicum`, reimplemented. Canton's salt is
+built differently (`UnicumGenerator`, `ContractSalt.createV1`, read 2026-12-03 at `3694e3f`): an HMAC
+keyed by the view's salt over the synchronizer, the mediator, a UUID, the view position and the create
+index. alt-canton's node seed already binds the transaction (its seed is drawn from the participant's
+entropy, `derive_transaction_seed`) and the create's position (§6.4), so one hash of it gives the same
+two properties Canton's salt has: unique per create, and unlinkable to other nodes' secrets. Q6.
 
 ### L5. Two new recipient checks, after Canton
 
 In §9, beside the existing checks:
 
-- **Time tolerance:** `|ledger_time − record_time| ≤ tolerance`, else a new `ReasonCode::LedgerTime`.
+- **Time tolerance:** reject when `ledger_time < record_time − tolerance` or
+  `ledger_time > record_time + tolerance`, Canton's two-sided form (`TimeValidator.checkTimestamps`),
+  with saturating arithmetic and never `abs()`, which panics at `i64::MIN`. Else a new
+  `ReasonCode::LedgerTime`.
 - **Inputs in the past:** every input's `created_at ≤ ledger_time`, else a new
   `ReasonCode::InputFromTheFuture`.
 
-Both are pure functions of ordered, authenticated data, so every confirmer reaches the same answer.
+The two codes extend §7.2's closed set, and this design amends §7.2 to list them. Both checks are
+pure functions of ordered, authenticated data, so every confirmer reaches the same answer.
+
+**A deadline is soft by the tolerance.** A submitter may pick any ledger time within the tolerance
+of the record time, so it can act up to 60 s past a deadline, or claim to be up to 60 s early.
+Canton behaves the same way. The contract docs name this. Q13.
 That holds for every host of a multi-host party (#211), since all of them read the same record time
 and tolerance.
 
@@ -182,7 +227,8 @@ it for deadlines.
 `Timestamp` stops exposing its field. It gains a `Duration` (microseconds, an `Int`-style checked
 wrapper) and checked `+`, `-` and `Timestamp − Timestamp`, which trap on overflow under any build as
 #223 decided for `Int`. A result outside SurrealDB's datetime range traps too, matching #233's
-`UnstorableTimestamp`. `Date` gets checked `add_days` and `sub_days` on the same terms. The host's
+`UnstorableTimestamp`. The contract crate has no `Date` yet (only the host's `Value` does); when the
+nested-values stages give guests one, it gets checked `add_days` and `sub_days` on the same terms. The host's
 `ledger-time-before` treats `t` at the minimum timestamp as "never before" rather than computing
 `t − 1µs`. Q7.
 
@@ -199,8 +245,13 @@ like the others, and read as of the request's sequence. Genesis sets 60 s. Q8.
 
 A submit carries `max_record_time = ledger_time + tolerance`. The gRPC sequencer refuses to order it
 later. On Solana, `order` sees only a batch root, nullifiers and a release, so `max_record_time`
-becomes a new instruction argument, checked against the `Clock` before any lock is taken. L5's check
-stays the rule; this saves work and frees locks early. Q9.
+becomes a new instruction argument, an `Option<i64>` because the mediator's release orders carry no
+ledger time. The program checks it against `Clock.unix_timestamp × 10⁶`, computed with checked
+arithmetic, before any lock is taken, and refuses with a new `OrderingError` variant at the end of the
+enum. The chain reader's `order_arguments` accepts exactly the instruction's arguments and nothing
+after, so it changes in the same step, or every order would stop parsing. The argument is public on
+the chain, which §5A rule 3 permits: it is a time, not a party or a payload. L5's check stays the
+rule; this saves work and frees locks early. Q9.
 
 ## 5. Reassignment across domains
 
@@ -220,11 +271,12 @@ one hash per input, the same order of work as the view hash.
 ## 7. Stages
 
 - **T0:** measure `Clock.unix_timestamp`'s drift on the test validator.
-- **T1:** L1 on both orderers.
+- **T1:** L1 on both orderers, with L8's program and reader changes, so the program, its `.so`
+  fixtures and the reader change once.
 - **T2:** L2, L5's tolerance check, L7, and L6's interface with the `Timestamp` API.
 - **T3:** L3 and L4, and L5's input check. Every contract id changes here, so the fixtures and pinned
   ids move.
-- **T4:** L8.
+- **T4:** the rest of L8: the gRPC sequencer's refusal and the submitter setting `max_record_time`.
 
 ## 8. Questions for György
 
@@ -236,8 +288,12 @@ one hash per input, the same order of work as the view hash.
   resolution, with the ledger time based on the domain's last record time rather than the node's
   clock? *Recommended: yes, after T0 measures the drift.* Using the relay's clock instead would make
   the relay a time authority no member can check.
-- **Q4.** Leave out Canton's preparation time while alt-canton has no command deduplication?
-  *Recommended: yes.* It returns with model (b), where it keys the seed and bounds a slow signer.
+- **Q4.** Leave out Canton's preparation time? *Recommended: yes.* **Corrected 2026-12-03:** the
+  question said alt-canton has no command deduplication, which is wrong; #213 added it
+  (`altcanton-participant/src/dedup.rs`), with a window on the participant's wall clock. The
+  recommendation stands for another reason: Canton's preparation time keys the transaction seed, and
+  `ids.rs`'s `derive_transaction_seed` already draws the participant's entropy instead. It returns
+  with model (b), where it bounds a slow signer. Q14 asks about the dedup window.
 - **Q5.** Commit `created_at` into the contract id, at the cost of every contract id changing once?
   *Recommended: yes*, as Canton does.
 - **Q6.** Authenticate input contracts with a salt (L4), which also closes #71? *Recommended: yes.*
@@ -250,3 +306,30 @@ one hash per input, the same order of work as the view hash.
 - **Q9.** Drop late requests at the orderer (L8), last? *Recommended: yes.*
 - **Q10.** Move the mediator's wall-clock backstop onto record time, so a decentralized mediator keeps
   it (§5A rule 6), as a follow-up after T1? *Recommended: yes*, outside this design's build.
+- **Q11.** Take a gRPC domain's current time from the participant's clock, as Canton does, and a
+  Solana domain's from the latest finalized slot's block time, read fresh at submission; and delay a
+  submission whose ledger time is ahead of the domain's? *Recommended: yes.*
+- **Q12.** A wallet sees the ledger time in `Prepare`'s answer and refuses one more than the tolerance
+  from its own clock? *Recommended: yes.*
+- **Q13.** Accept that a contract's deadline is soft by the tolerance (60 s), as in Canton, and say so
+  in the contract docs? *Recommended: yes.*
+- **Q14.** Measure the deduplication window in record time rather than the participant's clock, as a
+  follow-up once T1 lands? *Recommended: yes*, outside this design's build.
+
+## 9. The second review, 2026-12-03
+
+A second independent reviewer read the approved design against main and Canton. It found one blocking
+problem and seven others, and the sections above now carry the fixes:
+
+- **Blocking:** basing the ledger time on the last observed record time rejected the first request
+  after a quiet spell. L2 now reads the domain's time fresh and delays a request that is ahead (Q11).
+- Q4's premise was wrong (Q4 corrected, Q14).
+- Reassignments' root hash was unspecified (L2).
+- The salt and id derivation were not spelled out, and Canton's salt was not cited (L4).
+- L8's extra argument would have made the reader drop every order (L8, T1).
+- A wallet could not see the ledger time it signs (L2, Q12).
+- The tolerance check needed exact arithmetic (L5).
+- A deadline's softness needed a named accept (L5, Q13).
+- Nits: `ROOT_DS` is bumped rather than a new separator added, the contract crate has no `Date`, the
+  public `max_record_time`, the sequencer's clamp across restarts, §7.2's reason-code amendment, and
+  `root_view_hashes` in the informee tree.
