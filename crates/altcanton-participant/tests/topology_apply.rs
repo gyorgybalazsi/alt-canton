@@ -92,7 +92,7 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     // Piece 5: p1's own key consents to its admission and to every hosting on it.
     let p1_key = p1_key();
     let p1 = || Mapping::Member { id: "p1".into(), key: Some(p1_key.pubkey().to_bytes()) };
-    let hosting = |name: &str| Mapping::Hosting { party: party(name), participant: "p1".into() };
+    let hosting = |name: &str| Mapping::single_host(party(name), "p1");
 
     let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
     let feed = start_loop(&uri, key.pubkey().to_bytes(), topologies.clone()).await;

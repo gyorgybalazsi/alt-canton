@@ -152,7 +152,7 @@ impl Net {
     async fn admit(&self, node: &Node, alice: &PartyId) {
         for d in &self.domains {
             let member = Mapping::Member { id: NODE.to_string(), key: Some(self.node_key.pubkey().to_bytes()) };
-            let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
+            let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
             for mapping in [member, hosting] {
                 order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }

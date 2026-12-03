@@ -43,7 +43,7 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifyin
 fn topology() -> Topology {
     let mut t = keyed(Topology::parse("alice=p1").unwrap());
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-        Mapping::Hosting { party: carol(), participant: NODE.into() }]
+        Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
     }

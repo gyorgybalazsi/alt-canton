@@ -346,7 +346,7 @@ where
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
-        let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
+        let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
         for mapping in [member, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));

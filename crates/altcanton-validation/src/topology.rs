@@ -17,7 +17,7 @@
 
 use crate::hash::{hash_with, Hash, TOPOLOGY_DS};
 use altcanton_model::canon::{put_bool, put_str, put_u32};
-use altcanton_model::topology::{Consent, Mapping, Op, Topology, TopologyRejection, TopologyTransaction};
+use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
 use altcanton_model::DomainId;
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 /// Re-exported so that a caller co-signing with [`co_sign`] needs no
@@ -57,10 +57,21 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
                 Some(k) => { put_bool(&mut out, true); out.extend_from_slice(k); }
             }
         }
-        Mapping::Hosting { party, participant } => {
-            out.push(0x02);
+        // Piece 6 retired tag 0x02, the one-host shape, so no hosting signed
+        // before it verifies as a hosting after it.
+        Mapping::Hosting { party, threshold, hosts } => {
+            out.push(0x04);
             put_str(&mut out, &party.0);
-            put_str(&mut out, participant);
+            put_u32(&mut out, *threshold);
+            put_u32(&mut out, hosts.len() as u32);
+            for (host, permission) in hosts {
+                put_str(&mut out, host);
+                out.push(match permission {
+                    Permission::Observation => 0x01,
+                    Permission::Confirmation => 0x02,
+                    Permission::Submission => 0x03,
+                });
+            }
         }
         Mapping::PartyKey { party, key } => {
             out.push(0x03);
@@ -149,20 +160,24 @@ pub fn consent_and_fold(
     seq: u64,
     signed: &SignedTopologyTransaction,
 ) -> Result<(), TopologyCheckError> {
-    let Consent { all, any } = topology.consent(&signed.tx).map_err(TopologyCheckError::Refused)?;
+    let consent = topology.consent(&signed.tx).map_err(TopologyCheckError::Refused)?;
+    let allowed = consent.allowed();
     let mut present = std::collections::BTreeSet::new();
     for (key, _) in &signed.co_signatures {
-        if !present.insert(*key) || !(all.contains(key) || any.contains(key)) {
+        if !present.insert(*key) || !allowed.contains(key) {
             return Err(TopologyCheckError::UnexpectedSignature { key: *key });
         }
     }
-    if let Some(key) = all.iter().find(|k| !present.contains(*k)) {
+    if let Some(key) = consent.all.iter().find(|k| !present.contains(*k)) {
         return Err(TopologyCheckError::MissingConsent { key: *key });
     }
-    if let Some(key) = any.first()
-        && !any.iter().any(|k| present.contains(k))
-    {
-        return Err(TopologyCheckError::MissingConsent { key: *key });
+    // Each either-or clause (piece 6, H7) needs one of its keys.
+    for set in &consent.any {
+        if let Some(key) = set.first()
+            && !set.iter().any(|k| present.contains(k))
+        {
+            return Err(TopologyCheckError::MissingConsent { key: *key });
+        }
     }
     let hash = signing_hash(domain, &signed.tx);
     for (key, signature) in &signed.co_signatures {
@@ -220,7 +235,7 @@ mod tests {
     }
 
     fn hosting(op: Op, serial: u32, party: &str, participant: &str) -> TopologyTransaction {
-        TopologyTransaction { op, serial, mapping: Mapping::Hosting { party: p(party), participant: participant.into() } }
+        TopologyTransaction { op, serial, mapping: Mapping::single_host(p(party), participant) }
     }
 
     fn party_key(op: Op, serial: u32, party: &str, k: &SigningKey) -> TopologyTransaction {
@@ -308,7 +323,7 @@ mod tests {
             TopologyTransaction { mapping: Mapping::Member { id: "p2".into(), key: Some([9; 32]) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: Some([8; 32]) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: None }, ..base.clone() },
-            TopologyTransaction { mapping: Mapping::Hosting { party: p("p1"), participant: String::new() }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
             TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: [9; 32] }, ..base.clone() },
         ];
         assert!(verify(&pubkey(), &d, &s));

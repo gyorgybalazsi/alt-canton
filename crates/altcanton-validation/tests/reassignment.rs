@@ -331,7 +331,7 @@ mod signatures {
     fn topo() -> Topology {
         let mut t = Topology::parse("alice=p1").unwrap().with_member_keys(|_| p1().verifying_key().to_bytes());
         for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-            Mapping::Hosting { party: carol(), participant: "p1".into() }]
+            Mapping::single_host(carol(), "p1")]
         {
             t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
         }

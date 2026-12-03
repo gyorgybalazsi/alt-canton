@@ -384,8 +384,8 @@ mod tests {
         let mut t = Topology::genesis();
         for mapping in [Mapping::Member { id: "p1".into(), key: Some(key("p1").verifying_key().to_bytes()) },
             Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-            Mapping::Hosting { party: carol(), participant: "p1".into() },
-            Mapping::Hosting { party: alice, participant: "p1".into() }]
+            Mapping::single_host(carol(), "p1"),
+            Mapping::single_host(alice, "p1")]
         {
             t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
         }
