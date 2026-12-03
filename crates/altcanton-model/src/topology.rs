@@ -542,7 +542,7 @@ impl Topology {
                 }
             }
             // Removing the mapping: the owner, or the party's host when it has
-            // only one. **This departs from H7's "the owner alone"**: it keeps
+            // only one, as H7 reads since its 2026-12-03 amendment. It keeps
             // piece 5's K7, "either side unhosts alone", and Canton's own
             // reason that a participant can unilaterally unhost a party
             // (`TopologyMapping.scala`, finding 9), for a sole host, which
