@@ -97,8 +97,10 @@ belongs with the external-party work, as a later design. Q1.
 
 `SequencedMessage` gains `record_time`, microseconds since the epoch, non-decreasing per domain.
 
-- **gRPC sequencer:** its own clock, clamped so each stamp is greater than the last. The last stamp
-  is persisted with the sequence, so the clamp survives a restart.
+- **gRPC sequencer:** its own clock, clamped so each stamp is greater than the last. The clamp lives
+  as long as the numbering does: today's sequencer persists neither, so a restart starts a new
+  numbering and a new clamp together. A sequencer that persists its sequence persists the last stamp
+  with it.
 - **Solana counter:** the program reads the `Clock` sysvar's `unix_timestamp`, clamps it to the
   counter's last value, stores it in the counter, and returns `(sequence, record_time)`. The counter's
   layout and the return data both change, so the reader's decoding changes too, existing counters are
@@ -246,8 +248,9 @@ like the others, and read as of the request's sequence. Genesis sets 60 s. Q8.
 A submit carries `max_record_time = ledger_time + tolerance`. The gRPC sequencer refuses to order it
 later. On Solana, `order` sees only a batch root, nullifiers and a release, so `max_record_time`
 becomes a new instruction argument, an `Option<i64>` because the mediator's release orders carry no
-ledger time. The program checks it against `Clock.unix_timestamp × 10⁶`, computed with checked
-arithmetic, before any lock is taken, and refuses with a new `OrderingError` variant at the end of the
+ledger time. The program checks it against the record time it would stamp, `Clock.unix_timestamp × 10⁶`
+computed with checked arithmetic and clamped to the counter's last stamp, before any lock is taken,
+so a clock that went back cannot let a late request in, and refuses with a new `OrderingError` variant at the end of the
 enum. The chain reader's `order_arguments` accepts exactly the instruction's arguments and nothing
 after, so it changes in the same step, or every order would stop parsing. The argument is public on
 the chain, which §5A rule 3 permits: it is a time, not a party or a payload. L5's check stays the
