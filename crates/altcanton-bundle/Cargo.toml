@@ -11,6 +11,10 @@ rust-version.workspace = true
 altcanton-model = { path = "../altcanton-model" }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[build-dependencies]
+sha2 = { workspace = true }
 
 [[bin]]
 name = "altcanton-bundle"

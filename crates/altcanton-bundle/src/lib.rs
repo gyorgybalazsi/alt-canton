@@ -53,13 +53,18 @@ const PIN: &str = include_str!("../../../rust-toolchain.toml");
 const ROOT_MANIFEST: &str = include_str!("../../../Cargo.toml");
 const ROOT_LOCK: &str = include_str!("../../../Cargo.lock");
 
+include!(concat!(env!("OUT_DIR"), "/platform.rs"));
+
 /// The source replacement that points cargo at the vendored copies.
 const VENDOR_CONFIG: &str =
     "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n";
 
 /// The variables a build keeps. Every other one goes, `CARGO_*` and `RUSTFLAGS` among them, and
 /// `CARGO_HOME` points at an empty directory, so no setting outside the recipe reaches cargo.
-const KEPT_ENV: &[&str] = &["PATH", "HOME", "RUSTUP_HOME", "TMPDIR", "LANG", "SYSTEMROOT"];
+/// The rest are what the host's own linker needs for build scripts and proc macros on macOS and
+/// Windows; none of them reaches a `wasm32-unknown-unknown` compile.
+const KEPT_ENV: &[&str] = &["PATH", "HOME", "RUSTUP_HOME", "TMPDIR", "LANG", "SDKROOT", "DEVELOPER_DIR",
+    "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LIB", "LIBPATH", "INCLUDE"];
 
 /// Variables that would change the build behind the recipe's back. `RUSTUP_TOOLCHAIN` goes too,
 /// so rustup reads the bundle's own `rust-toolchain.toml`.
@@ -242,13 +247,53 @@ fn members(manifest: &str) -> Result<BTreeSet<String>> {
         .map(String::from).ok_or_else(|| anyhow!("the bundle's members list holds {l}"))).collect()
 }
 
-/// Every registry package a lockfile pins: name, version, source and checksum.
-fn registry_pins(lock: &str) -> BTreeSet<[String; 4]> {
-    lock.split("[[package]]").filter_map(|block| {
+/// Every registry package a lockfile pins: name, version, source and checksum. A package with a
+/// source and no checksum is refused rather than left out.
+fn registry_pins(lock: &str) -> Result<BTreeSet<[String; 4]>> {
+    let mut out = BTreeSet::new();
+    for block in lock.split("[[package]]").skip(1) {
         let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(" = "))
             .map(|v| v.trim_matches('"').to_string());
-        Some([field("name")?, field("version")?, field("source")?, field("checksum")?])
-    }).collect()
+        let Some(source) = field("source") else { continue };
+        let name = field("name").ok_or_else(|| anyhow!("a Cargo.lock package names no name"))?;
+        let (version, checksum) = (field("version"), field("checksum"));
+        let (Some(version), Some(checksum)) = (version, checksum)
+            else { bail!("Cargo.lock pins {name} from {source} with no version or no checksum") };
+        out.insert([name, version, source, checksum]);
+    }
+    Ok(out)
+}
+
+/// Refuses a bundle whose platform crates or WIT differ from the ones this tool was built with,
+/// or whose own crates run code at build time. The platform is what every guest builds against
+/// and no publisher writes, so an operator vetting a package reads the guest's crates and not it;
+/// a changed copy would change the build unseen. A build script or a proc macro of the
+/// publisher's would run at build time, where it can overwrite the artifact `verify` reads.
+pub fn check_platform(bundle: &Path) -> Result<()> {
+    let want: BTreeMap<&str, [u8; 32]> = PLATFORM_FILES.iter().copied().collect();
+    let mut have = BTreeMap::new();
+    for (rel, bytes) in files(bundle)? {
+        if rel.starts_with("vendor/") { continue; }
+        if PLATFORM_DIRS.iter().any(|d| rel.starts_with(&format!("{d}/"))) {
+            have.insert(rel, <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(&bytes)));
+            continue;
+        }
+        ensure!(!rel.starts_with("crates/"), "the bundle holds {rel}, under crates/ but in no platform crate");
+        let name = rel.rsplit('/').next().unwrap_or_default();
+        ensure!(name != "build.rs", "the bundle's {rel} is a build script, which would run at build time");
+        if name == "Cargo.toml" && rel.contains('/') {
+            let text = String::from_utf8_lossy(&bytes);
+            for line in text.lines().map(str::trim) {
+                let key = line.split('=').next().unwrap_or_default().trim();
+                ensure!(key != "build" && !key.ends_with(".build") && !line.contains("proc-macro") && !line.contains("proc_macro"),
+                    "the bundle's {rel} declares a build script or a proc macro: {line}");
+            }
+        }
+    }
+    let differ: Vec<&str> = want.keys().copied().filter(|k| have.get(*k) != want.get(k))
+        .chain(have.keys().map(String::as_str).filter(|k| !want.contains_key(k))).collect();
+    ensure!(differ.is_empty(), "the bundle's platform files are not the ones this tool was built with: {differ:?}");
+    Ok(())
 }
 
 /// Refuses a bundle whose build-steering files are not the ones [`pack`] writes from this
@@ -262,7 +307,7 @@ pub fn check_steering(bundle: &Path) -> Result<()> {
         "the bundle's Cargo.toml is not this repository's, cut to its members");
     ensure!(read(".cargo/config.toml")? == VENDOR_CONFIG, "the bundle's .cargo/config.toml is not the source replacement pack writes");
     ensure!(!bundle.join(".cargo/config").exists(), "the bundle holds a .cargo/config, which cargo would also read");
-    let foreign: Vec<_> = registry_pins(&read("Cargo.lock")?).difference(&registry_pins(ROOT_LOCK))
+    let foreign: Vec<_> = registry_pins(&read("Cargo.lock")?)?.difference(&registry_pins(ROOT_LOCK)?)
         .map(|[n, v, ..]| format!("{n} {v}")).collect();
     ensure!(foreign.is_empty(), "the bundle's Cargo.lock pins registry packages this repository's does not, or with other checksums: {foreign:?}");
     Ok(())
@@ -312,6 +357,7 @@ pub fn build(bundle: &Path, scratch: &Path) -> Result<Vec<u8>> {
     let (recipe, package) = manifest(bundle)?;
     ensure!(recipe == RECIPE, "the bundle names recipe {recipe}, and this tool builds {RECIPE}");
     check_steering(bundle)?;
+    check_platform(bundle)?;
     ensure!(!scratch.exists(), "{} already exists", scratch.display());
     let src = scratch.join("src");
     copy_tree(bundle, &src, &["vendor", ".cargo", "target"])?;
@@ -466,6 +512,50 @@ mod tests {
         write("rust-toolchain", "nightly");
         assert!(check_steering(&dir).unwrap_err().to_string().contains("rust-toolchain file"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The platform must be the tool's own, and the publisher's crates may run nothing at build
+    /// time: an edited `Int`, a build script or a proc macro is refused.
+    #[test]
+    fn a_bundle_carries_the_tools_platform_and_no_build_time_code() {
+        let dir = scratch_dir(&std::env::temp_dir());
+        let write = |rel: &str, bytes: &[u8]| {
+            std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(rel), bytes).unwrap();
+        };
+        let honest = || {
+            let _ = std::fs::remove_dir_all(&dir);
+            for (rel, _) in PLATFORM_FILES { write(rel, &std::fs::read(repo().join(rel)).unwrap()); }
+            write("example-contracts/g/Cargo.toml", b"[package]\nname = \"g\"\n\n[build-dependencies]\n");
+            write("example-contracts/g/src/lib.rs", b"");
+            write("vendor/x-1.0.0/build.rs", b"fn main() {}");
+        };
+        honest();
+        check_platform(&dir).unwrap();
+        let refused = |rel: &str, bytes: &[u8], why: &str| {
+            honest();
+            write(rel, bytes);
+            let err = check_platform(&dir).unwrap_err().to_string();
+            assert!(err.contains(why), "{rel}: {err}");
+        };
+        refused("crates/altcanton-contract/src/int.rs", b"// wraps", "platform files are not");
+        refused("crates/altcanton-contract/build.rs", b"fn main() {}", "platform files are not");
+        refused("crates/altcanton-execution/wit/extra.wit", b"", "platform files are not");
+        refused("crates/other/src/lib.rs", b"", "in no platform crate");
+        refused("example-contracts/g/build.rs", b"fn main() {}", "is a build script");
+        refused("example-contracts/g/Cargo.toml", b"[package]\nname = \"g\"\nbuild = \"gen.rs\"\n", "build script or a proc macro");
+        refused("example-contracts/g/Cargo.toml", b"[lib]\nproc-macro = true\n", "build script or a proc macro");
+        honest();
+        std::fs::remove_file(dir.join("crates/altcanton-contract/Cargo.toml")).unwrap();
+        assert!(check_platform(&dir).unwrap_err().to_string().contains("altcanton-contract/Cargo.toml"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_registry_pin_without_a_checksum_is_refused() {
+        let lock = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n";
+        assert!(registry_pins(lock).unwrap_err().to_string().contains("no checksum"));
+        assert!(registry_pins("version = 4\n\n[[package]]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap().is_empty());
     }
 
     #[test]
