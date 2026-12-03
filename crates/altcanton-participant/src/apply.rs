@@ -229,6 +229,7 @@ impl ApplyState {
         let mut passed: Vec<PassedTop> = Vec::new();
         let mut overrulable: Vec<(PassedTop, ViewRejection)> = Vec::new();
         let mut dropped: Vec<TopEffects> = Vec::new();
+        let mut discarded = Vec::new();
         let mut lock_ids: Vec<ContractId> = Vec::new();
         let mut at = 0usize;
         for top in &env.tops {
@@ -253,7 +254,12 @@ impl ApplyState {
                         Some(r) => overrulable.push((t, r)),
                     }
                 }
-                _ => dropped.push(effects),
+                _ => {
+                    // A dropped top's every failure is discarded, the
+                    // overrulable ones beside the one that blocked it.
+                    discarded.extend(verdicts[at..at + n].iter().filter_map(|v| v.outcome.clone().err()));
+                    dropped.push(effects)
+                }
             }
             at += n;
         }
@@ -274,7 +280,6 @@ impl ApplyState {
         // One response entry per view this participant confirms, and one
         // `Pending` for the verdict phase.
         let mut sent = Vec::new();
-        let mut discarded = Vec::new();
         let mut confirming_by_view = BTreeMap::new();
         let mut at = 0usize;
         for top in &env.tops {
@@ -282,7 +287,6 @@ impl ApplyState {
                 let verdict = &verdicts[at];
                 at += 1;
                 confirming_by_view.insert(verdict.view_hash, confirming(v));
-                if let Err(r) = &verdict.outcome && verdict.blocking { discarded.push(r.clone()); }
                 let mine = mine(v, &hosted.confirming);
                 // §11: it answers only for views where it hosts a confirming
                 // party. §10 warns on a response from a participant hosting
@@ -475,7 +479,8 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
             .map(|c| c.participant.as_str()).collect()
     };
     let reached = |view_hash: &Hash, party: &PartyId| {
-        let t = p.rules.get(party).map_or(1, |r| r.threshold) as usize;
+        // At least one: a threshold of 0 would pass with no approve at all.
+        let t = p.rules.get(party).map_or(1, |r| r.threshold).max(1) as usize;
         approvers(view_hash, party).len() >= t
     };
     // Check 1, piece 6 (H10): a counted dissent is legitimate when its party
@@ -485,7 +490,10 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
     // not ask to confirm, is evidence as before.
     for c in &v.counted {
         let held = p.confirming_by_view.get(&c.view_hash).is_some_and(|ps| ps.contains(&c.party));
-        if !c.approve && !(held && reached(&c.view_hash, &c.party)) {
+        // A party without a rule has one host, so any dissent for it is
+        // evidence, as piece 3 had it.
+        let outvoted = held && p.rules.contains_key(&c.party) && reached(&c.view_hash, &c.party);
+        if !c.approve && !outvoted {
             return evidence(format!("the verdict approves while its counted entry for view {} \
                 rejects and its party did not reach its threshold", c.view_hash));
         }
@@ -537,13 +545,26 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
                  the view with nothing",
                 entry.view_hash));
         }
-        for party in &entry.parties {
-            let mine = v.counted.iter().find(|c| c.view_hash == entry.view_hash && &c.party == party
-                && c.participant == p.node);
-            if let Some(c) = mine && c.approve != entry.approve {
+        // A party without a rule is settled by its sole host, so its answer
+        // must be present, as piece 3 had it.
+        for party in entry.parties.iter().filter(|party| !p.rules.contains_key(*party)) {
+            if !v.counted.iter().any(|c| c.view_hash == entry.view_hash && &c.party == party
+                && c.participant == p.node) {
                 return evidence(format!(
-                    "the verdict alters this participant's own answer for view {}", entry.view_hash));
+                    "the verdict does not carry this participant's own answer for view {}, \
+                     for a party it settles alone", entry.view_hash));
             }
+        }
+    }
+    // **Every counted entry that names this participant must be its answer,
+    // unchanged**, each one and not only the first: a mediator that counts this
+    // host twice, once as sent and once approving, would otherwise turn its
+    // reject into an approve that `approvers` counts.
+    for c in v.counted.iter().filter(|c| c.participant == p.node) {
+        let own = p.sent.iter().find(|e| e.view_hash == c.view_hash && e.parties.contains(&c.party));
+        if own.is_none_or(|e| e.approve != c.approve) {
+            return evidence(format!(
+                "the verdict alters this participant's own answer for view {}", c.view_hash));
         }
     }
     Ok(omitted)

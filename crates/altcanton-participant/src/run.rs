@@ -639,7 +639,7 @@ where
                             .flat_map(|v| v.informees.iter())
                             .filter(|i| i.role == altcanton_validation::Role::Confirming)
                             .map(|i| (i.party.clone(), topo.map(|t| VoteRule::of(t, &i.party, msg.sequence))
-                                .unwrap_or_default()))
+                                .unwrap_or_else(|| VoteRule::of(&altcanton_model::Topology::genesis(), &i.party, 0))))
                             .collect()
                     };
                     let hosted = Hosted { all: hosted.clone(), confirming: confirming.clone(), rules };

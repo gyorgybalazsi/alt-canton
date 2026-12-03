@@ -483,7 +483,14 @@ fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
             parties.iter().map(move |party| CountedResponse {
                 view_hash: *h,
                 party: party.clone(),
-                participant: pending.node.clone(),
+                // This node's own answer where it gave one, and a co-host's
+                // where it did not: the audit refuses an entry in this node's
+                // name that it never sent.
+                participant: if pending.sent.iter().any(|e| e.view_hash == *h && e.parties.contains(party)) {
+                    pending.node.clone()
+                } else {
+                    "co-host".into()
+                },
                 approve: true,
             })
         })
@@ -1351,6 +1358,83 @@ async fn a_party_settled_without_this_hosts_answer_passes_and_an_altered_one_doe
     assert!(r.detail.contains("alters this participant's own answer"), "{}", r.detail);
 }
 
+/// alice and bob each settled by one approve, from this node or from n2.
+fn co_hosted() -> Hosted {
+    hosted_with(&["alice", "bob"], &[("alice", 1, &["node", "n2"]), ("bob", 1, &["node", "n2"])])
+}
+
+/// **H9 needs every blocking check to run after check 5 fails.** The second
+/// request fails check 5, and its consume of a#0, which the first request
+/// holds, also fails check 8. An approving verdict must not write it. The
+/// sabotage row that skips the later checks after check 5 reddens this.
+#[tokio::test]
+async fn a_top_failing_check_five_and_a_blocking_check_is_not_written() {
+    let store = sound_store();
+    let mut state = ApplyState::new();
+    let first = envelope(&two_top_views().await, &["alice", "bob"]);
+    state.on_envelope("node", &dom(), &first, &interp(), &InMemoryContracts::new(), &co_hosted(), &store, None)
+        .await.unwrap().expect("the first request is answered");
+    let second = envelope_for(&one_top_views("a#0", "bob", 12).await, &[p("bob")], &hosted(&["alice", "bob"]));
+    let answer = state.on_envelope("node", &dom(), &second, &interp(), &InMemoryContracts::new(), &co_hosted(),
+        &store, None).await.unwrap().expect("an answer");
+    assert!(answer.views.iter().any(|v| v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::RootAuthorization)),
+        "the fixture must fail check 5: {:?}", answer.views);
+    let counted = counted_by(&state, &second.root_hash, &["n2"]);
+    let settled = state.on_verdict(&dom(), &approve_verdict(second.root_hash, counted)).expect("pending");
+    assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
+    assert!(settled.subtrees.is_empty(), "a top holding a conflict is never written");
+    assert!(settled.overruled.is_empty());
+    assert!(!settled.discarded.is_empty(), "and its failure is warned about");
+}
+
+/// **Every counted entry in this node's name must be its own answer**, not
+/// only the first: a mediator that counts this host's reject and then a forged
+/// approve in its name would otherwise reach alice's threshold of one with it.
+#[tokio::test]
+async fn a_verdict_counting_this_host_twice_is_evidence() {
+    let views = two_top_views().await;
+    let env = envelope_for(&views, &[p("bob")], &hosted(&["alice", "bob"]));
+    let mut state = ApplyState::new();
+    let sole = hosted_with(&["alice", "bob"], &[("alice", 1, &["node"]), ("bob", 1, &["node"])]);
+    let answer = state.on_envelope("node", &dom(), &env, &interp(), &InMemoryContracts::new(), &sole,
+        &sound_store(), None).await.unwrap().expect("an answer");
+    assert!(answer.views.iter().any(|v| !v.approve), "the fixture must reject a view");
+    let mut counted = Vec::new();
+    for v in &answer.views {
+        for party in &v.parties {
+            let c = CountedResponse { view_hash: v.view_hash, party: party.clone(), participant: "node".into(),
+                approve: v.approve };
+            if !v.approve { counted.push(c.clone()); }
+            counted.push(CountedResponse { approve: true, ..c });
+        }
+    }
+    let settled = state.on_verdict(&dom(), &approve_verdict(env.root_hash, counted)).expect("pending");
+    let r = settled.rejected.expect("node rejected, and a second entry says it approved");
+    assert!(r.detail.contains("alters this participant's own answer"), "{}", r.detail);
+}
+
+/// **A party without a vote rule is settled by its sole host**, as before
+/// piece 6: its own answer must be present, and no dissent may stand beside an
+/// approve credited to some other name. A reassignment's pending holds no rule
+/// until 6-3.
+#[tokio::test]
+async fn a_party_without_a_rule_keeps_the_sole_host_audit() {
+    let views = two_top_views().await;
+    let (mut state, env) = answered(&views, &["alice", "bob"]).await;
+    let counted = counted_by(&state, &env.root_hash, &["anyone"]);
+    let settled = state.on_verdict(&dom(), &approve_verdict(env.root_hash, counted)).expect("pending");
+    let r = settled.rejected.expect("this node's answer is missing");
+    assert!(r.detail.contains("does not carry this participant's own answer"), "{}", r.detail);
+
+    let (mut state, env) = answered(&views, &["alice", "bob"]).await;
+    let mut counted = counted_by(&state, &env.root_hash, &["anyone"]);
+    counted.extend(counted_by(&state, &env.root_hash, &["other"]).into_iter().map(|c| CountedResponse {
+        approve: false, ..c }).take(1));
+    let settled = state.on_verdict(&dom(), &approve_verdict(env.root_hash, counted)).expect("pending");
+    let r = settled.rejected.expect("a dissent for a sole-hosted party");
+    assert!(r.detail.contains("did not reach its threshold"), "{}", r.detail);
+}
+
 /// **H9: an outvoted host writes a top it rejected only at check 5**, with the
 /// overruled check named, so it holds what its co-hosts approved. Top 0 is
 /// alice's reveal and the submitters here are bob alone, so its root lacks
@@ -1362,7 +1446,7 @@ async fn an_outvoted_host_writes_a_view_it_rejected_only_for_authorization() {
     let env = envelope_for(&views, &[p("bob")], &hosted(&["alice", "bob"]));
     let mut state = ApplyState::new();
     let answer = state.on_envelope("node", &dom(), &env, &interp(), &InMemoryContracts::new(),
-        &hosted(&["alice", "bob"]), &sound_store(), None).await.unwrap().expect("an answer");
+        &co_hosted(), &sound_store(), None).await.unwrap().expect("an answer");
     let rejected: Vec<ReasonCode> = answer.views.iter().filter_map(|v| v.reason.as_ref().map(|r| r.code))
         .collect();
     assert!(!rejected.is_empty() && rejected.iter().all(|c| *c == ReasonCode::RootAuthorization),
@@ -1384,7 +1468,7 @@ async fn an_outvoted_host_writes_a_view_it_rejected_only_for_authorization() {
 async fn an_outvoted_host_does_not_write_a_view_that_failed_a_blocking_check() {
     let mut views = two_top_views().await;
     corrupt(&mut views, 0);
-    let (mut state, env) = answered(&views, &["alice", "bob"]).await;
+    let (mut state, env) = answered_with(&views, &["alice", "bob"], co_hosted()).await;
     let counted = counted_by(&state, &env.root_hash, &["n2"]);
     let settled = state.on_verdict(&dom(), &approve_verdict(env.root_hash, counted)).expect("pending");
     assert!(settled.rejected.is_none(), "{:?}", settled.rejected);

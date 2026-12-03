@@ -419,6 +419,7 @@ async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization
     let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store(), None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization);
+    assert!(out.iter().all(|v| !v.blocking), "check 5 alone does not block (H9)");
 }
 
 /// The other side of check 5's guard. Addressed to bob, the inner view is the
@@ -454,6 +455,9 @@ async fn an_ungrounded_authorizer_reports_grounding() {
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(parties), &LockRegistry::new(),
             &store, None).await.expect("the store is sound");
         assert_eq!(code_of(&out[0]), ReasonCode::Grounding, "hosting {parties:?}");
+        // Piece 6, H9: a check 6 failure alone does not block, so an approving
+        // verdict may still have this host write the top.
+        assert!(out.iter().all(|v| !v.blocking), "hosting {parties:?}");
     }
 }
 
