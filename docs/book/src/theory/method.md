@@ -1,0 +1,54 @@
+# Precise models over analogies
+
+This chapter states the method behind the rest of the Theory section. When we explain the Canton ledger, **we prefer a precise mental model to a familiar analogy**. That is why this book speaks of an event graph, of projections and of ledger time, where Canton's documentation and white papers often reach for object-oriented programming, SQL schemas or the UTXO model.
+
+> **The short answer.** An analogy helps a newcomer take the first step, and Canton's material uses analogies for exactly that reason. But an analogy also carries over properties that do not hold, and a reader who reasons from it can reach wrong conclusions. A precise model is one you can reason from: it names the real objects and the real rules, so its answers are the ledger's answers. We use an analogy only to introduce a precise model, and we always say where the analogy stops fitting.
+
+## The analogies in Canton's material
+
+The quotes below are from the [Canton Network white paper](https://www.canton.network/hubfs/Canton/Canton%20Network%20-%20White%20Paper.pdf) and from Canton's documentation on docs.canton.network, read on 2026-12-03.
+
+### Object-oriented programming
+
+The white paper introduces templates and choices through classes and methods:
+
+> "Developers define the data schema, workflow semantics, and transaction execution in contract templates. These are equivalent to object-oriented programming language class definitions and SQL database schemas."
+
+> "Choices are equivalent to methods in object-oriented programming classes or stored procedures in databases."
+
+The documentation's [guide for Ethereum developers](https://docs.canton.network/appdev/modules/m2-canton-for-ethereum-devs) maps "Smart Contract" to "Template" and "Function" to "Choice" in the same spirit.
+
+**Where it stops fitting.** An object has an identity that lasts and a state that its methods change. A Canton contract has neither. It is immutable: a consuming choice archives it, and any "new state" is a new contract with a new id. A method runs with the caller's privileges, while a choice runs with the authority of the target's signatories and the exercise's actors, and that authority reaches exactly one level down. A method call leaves no trace, while a choice exercise is itself recorded on the ledger, with its consequences beneath it. The documentation corrects the analogy itself, in the same Ethereum guide: "Unlike Solidity's `transfer()` function, exercising a Daml choice such as `ChangeOwner` doesn't mutate the existing contract."
+
+### SQL schemas and stored procedures
+
+The same two sentences compare templates to "SQL database schemas" and choices to "stored procedures in databases".
+
+**Where it stops fitting.** A schema describes rows that are updated in place, in one database that its administrator controls. A template describes contracts that are never updated, stored in many databases, each holding only its own parties' share. A schema says nothing about who must consent to a row or who may see it; a template's signatories and observers say exactly that, and the ledger enforces it. A stored procedure runs inside one database's transaction, while a choice may span several participants that each validate their own part.
+
+### The UTXO model
+
+The white paper writes that "the ACS is equivalent to bitcoin's UTXO set", and that the model "is similar to the UTXO transaction model used in bitcoin and other public blockchains, with two notable differences". The documentation's [Structure page](https://docs.canton.network/overview/reference/ledger-model/structure) places the ledger model "in the category of (extended) UTxO-style ledgers".
+
+**Where it stops fitting.** The UTXO view captures what goes in and what comes out of a transaction, and it is right that a contract, like an output, is created once and consumed at most once. It leaves out the exercises that connect the inputs to the outputs, and in Canton those carry most of what a transaction means. The Structure page itself lists the hierarchical structure of transactions as one of the two ways Canton extends the UTXO model. [Why we call it an event graph](event-graph.md) takes this up in detail.
+
+### Canton's own mental models
+
+The documentation has a page called [Mental Models for Canton](https://docs.canton.network/appdev/modules/m1-mental-models). It, too, works through analogies: a network of private databases, a synchronizer as "a post office" that orders sealed letters, an observer as someone "CC'd on an email". Some of its models come close to precise ones. "Think of contracts not as code that executes, but as **facts** that exist", with each change archiving old facts and creating new ones, is very near to how the ledger model defines contracts.
+
+## Why the difference matters
+
+An analogy is judged by how familiar it feels. A model is judged by whether its answers are right. Three examples from this book show the gap:
+
+- **Who did what?** Under the UTXO or the class-and-method picture, a transaction is a set of consumed and created contracts. Under the event graph, it is a tree of exercises, fetches and creates. Only the second can say that Alice's `Accept` both paid for the ticket and created the agreement ([Why we call it an event graph](event-graph.md)).
+- **Is the ledger valid if nobody holds all of it?** No analogy answers this. The answer comes from a precise rule of the privacy model, that a contract's signatories see every action on it, and a short argument built on it ([Why local validation is enough](local-validation.md)).
+- **What time does a contract see?** "The contract reads the clock" is the familiar answer and the wrong one. The precise model has two times, ledger time and record time, and a tolerance between them ([How contracts tell the time](ledger-time.md)).
+
+## How this book uses analogies
+
+We still use analogies, because they help. The rule is that each one introduces a precise model and comes with its limits stated:
+
+- [Who stands behind a party id](parties.md) compares a party id with an email address, and then says where the comparison ends: a namespace points to a key, not to servers, and the topology ledger answers as of a point in the order, not "now".
+- [Why we call it an event graph](event-graph.md) credits the white paper's contract-to-contract figure as a shorthand for the simplest update, and then shows where it no longer holds.
+
+An analogy that is followed by its limits teaches the model. An analogy that stands alone can replace it.
