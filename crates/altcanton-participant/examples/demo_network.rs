@@ -214,7 +214,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -232,7 +232,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -253,7 +253,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target: private.clone(),
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         },
@@ -276,7 +276,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target,
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         })
@@ -332,7 +332,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );

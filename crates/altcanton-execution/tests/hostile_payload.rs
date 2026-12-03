@@ -1,6 +1,6 @@
 //! The host against a guest that builds its own leaves badly.
 //!
-//! `tests/payload_validation.rs` pins the same four rules by calling
+//! `tests/payload_validation.rs` pins the same rules by calling
 //! `payload_from_wit` directly. These do not re-prove the rules. They prove the
 //! real WebAssembly path reaches them: a guest reaches the host through
 //! `Ledger::create`, and nothing between the two flattens a payload any more.
@@ -45,13 +45,13 @@ async fn a_guest_that_names_one_leaf_twice_is_rejected() {
 #[tokio::test]
 async fn a_guest_that_sends_an_unnamed_leaf_is_rejected() {
     let err = malformed(1).await;
-    assert!(err.contains("empty name"), "{err}");
+    assert!(err.contains("`` is not a name"), "{err}");
 }
 
 #[tokio::test]
 async fn a_guest_that_sends_a_dotted_leaf_name_is_rejected() {
     let err = malformed(2).await;
-    assert!(err.contains("owner.inner") && err.contains("flat"), "{err}");
+    assert!(err.contains("`owner.inner` is not a name"), "{err}");
 }
 
 #[tokio::test]

@@ -59,7 +59,7 @@ async fn fetching_the_expected_template_still_reads_its_fields() {
     assert_eq!(f.target.0, "i1");
     let Action::Create(c) = &ex.consequences[1] else { panic!("expected a create second") };
     assert_eq!(c.code_ref, CodeRef::new("iou", "Iou"));
-    assert_eq!(c.arguments.0["amount"], altcanton_model::Scalar::Int(999));
+    assert_eq!(c.arguments.0["amount"], altcanton_model::Value::Int64(999));
 
     // A tree of the right shape is not a tree the ledger accepts. This repo learned that
     // the hard way: four review rounds passed over a flagship example that built an

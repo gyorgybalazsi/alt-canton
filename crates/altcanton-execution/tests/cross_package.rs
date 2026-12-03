@@ -70,7 +70,7 @@ async fn a_package_creates_another_packages_template() {
     // The load-bearing assertion. `market` ran the choice body, and the created contract belongs to
     // `token`, because `ac::create` passed `Token::MODULE` from the library crate.
     assert_eq!(token.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(token.arguments.0["amount"], altcanton_model::Scalar::Int(7));
+    assert_eq!(token.arguments.0["amount"], altcanton_model::Value::Int64(7));
     // The signatories are the ones the `token` component computed, not the ones `market` would.
     assert_eq!(token.signatories.to_vec(), vec![PartyId("alice".into())]);
 
@@ -170,8 +170,8 @@ async fn a_package_exercises_another_packages_choice() {
         panic!("expected Transfer to create, got {:?}", transfer.consequences[0])
     };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments.0["owner"], altcanton_model::Scalar::Str("bob".into()));
-    assert_eq!(moved.arguments.0["amount"], altcanton_model::Scalar::Int(7));
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Text("bob".into()));
+    assert_eq!(moved.arguments.0["amount"], altcanton_model::Value::Int64(7));
 
     // The issuer carries over and still signs; only the holder changed, and a holder is an observer.
     // That is what makes the transfer authorizable at all.
@@ -223,7 +223,7 @@ async fn a_client_builds_a_create_command_from_the_template_type() {
 
     let Action::Create(created) = &tx.roots[0] else { panic!("expected a create root") };
     assert_eq!(created.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(created.arguments.0["amount"], altcanton_model::Scalar::Int(3));
+    assert_eq!(created.arguments.0["amount"], altcanton_model::Value::Int64(3));
     assert_eq!(created.signatories.to_vec(), vec![PartyId("alice".into())]);
 }
 
@@ -255,7 +255,7 @@ async fn a_client_builds_an_exercise_command_from_the_choice_type() {
     assert!(ex.consuming);
     let Action::Create(moved) = &ex.consequences[0] else { panic!("expected Transfer to create") };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments.0["owner"], altcanton_model::Scalar::Str("bob".into()));
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Text("bob".into()));
 }
 
 /// The claim `exercise_args` supplies is not decoration. A target of the wrong template

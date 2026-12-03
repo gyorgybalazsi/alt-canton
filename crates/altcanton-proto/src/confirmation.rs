@@ -9,7 +9,7 @@
 //! length of `bytes`, so decoding reports a `CodecError` rather than trusting
 //! the sender.
 
-use crate::codec::{args_to_proto, proto_to_args, ps, sp, sp_required, CodecError};
+use crate::codec::{args_from_bytes, args_to_bytes, ps, sp, sp_required, CodecError};
 use crate::confirmation_proto as conf;
 // The participant service's generated code names these two as
 // `super::confirmation::*`, which is this module, not the wire types'. They are
@@ -71,8 +71,8 @@ fn input_contract(c: &InputContract) -> conf::InputContract {
         code_ref: Some(code_ref(&c.code_ref)),
         signatories: ps(&c.signatories),
         observers: ps(&c.observers),
-        arguments: args_to_proto(&c.arguments),
         package: c.package.0.to_vec(),
+        arguments: args_to_bytes(&c.arguments),
     }
 }
 
@@ -82,7 +82,7 @@ fn input_contract_of(p: &conf::InputContract) -> Result<InputContract, CodecErro
         code_ref: code_ref_of(&p.code_ref, "InputContract.code_ref")?,
         signatories: sp(&p.signatories),
         observers: sp(&p.observers),
-        arguments: proto_to_args(&p.arguments)?,
+        arguments: args_from_bytes(&p.arguments, "InputContract.arguments")?,
     })
 }
 
@@ -92,7 +92,7 @@ fn core_exercise(e: &CoreExercise) -> conf::CoreExercise {
         choice: e.choice.clone(),
         actors: ps(&e.actors),
         choice_observers: ps(&e.choice_observers),
-        argument: args_to_proto(&e.argument),
+        argument: args_to_bytes(&e.argument),
         consuming: e.consuming,
     }
 }
@@ -103,7 +103,7 @@ fn core_exercise_of(p: &conf::CoreExercise) -> Result<CoreExercise, CodecError> 
         choice: p.choice.clone(),
         actors: sp_required(&p.actors, "CoreExercise.actors")?,
         choice_observers: sp(&p.choice_observers),
-        argument: proto_to_args(&p.argument)?,
+        argument: args_from_bytes(&p.argument, "CoreExercise.argument")?,
         consuming: p.consuming,
     })
 }
@@ -118,8 +118,8 @@ fn core_create(c: &Create) -> tx::Create {
         code_ref: Some(code_ref(&c.code_ref)),
         signatories: ps(&c.signatories),
         observers: ps(&c.observers),
-        arguments: args_to_proto(&c.arguments),
         package: c.package.0.to_vec(),
+        arguments: args_to_bytes(&c.arguments),
     }
 }
 
@@ -129,7 +129,7 @@ fn core_create_of(p: &tx::Create) -> Result<Create, CodecError> {
         code_ref: code_ref_of(&p.code_ref, "Create.code_ref")?,
         signatories: sp_required(&p.signatories, "Create.signatories")?,
         observers: sp(&p.observers),
-        arguments: proto_to_args(&p.arguments)?,
+        arguments: args_from_bytes(&p.arguments, "Create.arguments")?,
     })
 }
 

@@ -351,8 +351,8 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await;
     match metered(&store, r)? {
-        // A result comes from the same untrusted guest a payload does, so its leaf
-        // names get the same four checks. The reserved-name rule reaches a result that
+        // A result comes from the same untrusted guest a payload does, so it gets the
+        // same checks: no duplicate or reserved name, and `value::validate`. The reserved-name rule reaches a result that
         // never becomes a node property, which the uniform rule accepts on purpose.
         Ok(leaves) => crate::wire::fieldmap_from_leaves(leaves)
             .map_err(|e| ExErr::Reject(format!("Exercise on {code_ref} returned a bad result: {e}"))),

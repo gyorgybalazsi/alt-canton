@@ -258,7 +258,7 @@ async fn resolve_contract_reconstructs_the_payload_including_a_timestamp() {
     // entirely and the round trip loses a field without erroring.
     let args = fm!{
         "amount" => 100i64, "owner" => "alice", "tags" => vec!["x", "y"],
-        "at" => altcanton_model::Scalar::Timestamp(1_700_000_000_000_000),
+        "at" => altcanton_model::Value::Timestamp(1_700_000_000_000_000),
     };
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
@@ -284,7 +284,7 @@ async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted
         roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("cid-farfuture".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: fm!{"at" => altcanton_model::Scalar::Timestamp(i64::MAX)},
+            arguments: fm!{"at" => altcanton_model::Value::Timestamp(i64::MAX)},
         })] };
     let err = store.commit(&tx).await.unwrap_err();
     assert!(format!("{err:?}").contains("outside the range"), "{err:?}");
@@ -298,14 +298,14 @@ async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted
 /// rather than storing what no reader expects.
 #[tokio::test]
 async fn a_nested_list_is_reported_rather_than_stored() {
-    use altcanton_model::Scalar;
+    use altcanton_model::Value;
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("cid-nested".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: fm!{"xs" => Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])])},
+            arguments: fm!{"xs" => Value::List(vec![Value::List(vec![Value::Int64(1)])])},
         })] };
     let err = store.commit(&tx).await.unwrap_err();
     assert!(format!("{err:?}").contains("nested list"), "{err:?}");

@@ -29,7 +29,7 @@ async fn mutable_global_does_not_leak_across_calls() {
     let t = tick().await;
     match &t.roots[0] {
         altcanton_model::transaction::Action::Exercise(ex) => match &ex.consequences[0] {
-            altcanton_model::transaction::Action::Create(c) => assert_eq!(c.arguments.0["seq"], altcanton_model::Scalar::Int(1)),
+            altcanton_model::transaction::Action::Create(c) => assert_eq!(c.arguments.0["seq"], altcanton_model::Value::Int64(1)),
             _ => panic!(),
         },
         _ => panic!(),
