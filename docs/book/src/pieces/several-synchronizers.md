@@ -38,9 +38,9 @@ The parser refuses a domain given twice, two domains with one mediator name, two
 
 ## Compared with Canton
 
-What Canton calls a synchronizer, this project calls a domain. As in Canton, each orders independently, a participant connects to several, there is **no global order across them**, and a transaction runs on one. Unlike Canton, the router never moves inputs for you: a request whose inputs sit on two domains is refused, and the client [reassigns](reassignment.md) first. There is one mediator per domain, not a group.
+What Canton calls a synchronizer, we call a domain. As in Canton, each orders independently, a participant connects to several, there is **no global order across them**, and a transaction runs on one. Unlike Canton, the router never moves inputs for you: a request whose inputs sit on two domains is refused, and the client [reassigns](reassignment.md) first. There is one mediator per domain, not a group.
 
-An earlier plan ordered a party's events across domains with vector clocks. Canton's code at the revision read has no cross-synchronizer causality tracking, and that plan was dropped on 2026-09-26.
+An earlier plan ordered a party's events across domains with vector clocks. Canton's code at the revision read has no cross-synchronizer causality tracking, so we dropped that plan on 2026-09-26.
 
 ## Limits
 

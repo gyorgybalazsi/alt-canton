@@ -64,7 +64,7 @@ confirmation ([3d §6][3d]).
   an exercise or fetch by the target's signatories together with the actors. Every other informee
   of a view is a plain informee, which receives and checks the view but never votes (§6.2).
 - **The threshold is all of them.** Every confirming party must approve. Canton supports weights
-  and lower thresholds; this project does not.
+  and lower thresholds; we do not.
 - **A view carries what a stranger needs to check it**: one node seed per core action, its input
   contracts (so a non-stakeholder actor can re-run the choice), its informees with their roles, its
   threshold, its subviews, and explicit anchors saying where each piece hangs (§6.3).

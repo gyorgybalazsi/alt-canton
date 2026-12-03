@@ -26,7 +26,7 @@ WebAssembly gives the ledger what it needs from a contract language:
 - **Determinism.** Every participant that re-runs a contract must get the same transaction. A sandbox with no hidden inputs makes that achievable, and the host checks each component for it before running it.
 - **A typed, language-neutral boundary.** The WebAssembly Component Model declares the interface once, in a WIT file, and checks it on both sides. Another Component Model language could write contracts too.
 
-Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction. alt-canton agrees with its Wasm work on the decision that matters most: a contract **calls back into the host** for `create`, `fetch` and `exercise` while it runs, so a choice can read a contract and branch on what it found.
+Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction. We agree with its Wasm work on the decision that matters most: a contract **calls back into the host** for `create`, `fetch` and `exercise` while it runs, so a choice can read a contract and branch on what it found.
 
 ## Templates and choices
 
