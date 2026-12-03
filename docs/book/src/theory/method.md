@@ -93,9 +93,9 @@ Drawn as an event graph, the same transaction is:
 ```text
 transaction (submitted by Bob)
   └─ exercised Swap (Bob) ──target, consumes──> created SwapOffer (Alice; observer Bob)
-       ├─ exercised Transfer ──target, consumes──> created AssetType1 (Issuer1; owner Alice)
+       ├─ exercised Transfer (Alice) ──target, consumes──> created AssetType1 (Issuer1; owner Alice)
        │    └─ created AssetType1 (Issuer1; owner Bob)
-       └─ exercised Transfer ──target, consumes──> created AssetType2 (Issuer2; owner Bob)
+       └─ exercised Transfer (Bob) ──target, consumes──> created AssetType2 (Issuer2; owner Bob)
             └─ created AssetType2 (Issuer2; owner Alice)
 ```
 
@@ -108,6 +108,20 @@ The privacy regions also become simple to state. Each party sees a subtree, its 
 - **Alice and Bob** see the whole tree, because they are stakeholders of the offer that the root exercise consumes.
 
 The figure's shaded regions draw the same thing; the event graph says it with one rule that holds for every transaction.
+
+**The earlier picture was closer.** The original [Canton white paper](https://www.digitalasset.com/hubfs/Canton/canton-whitepaper.pdf) draws the same swap in its Figure 2, "A sample Daml transaction", and there it is a tree of actions:
+
+```text
+Bob exercises swap on #1: SwapOffer $Alice Bob                 visible to Alice, Bob
+  ├─> Alice exercises transfer on #2: Asset $Issuer1 Alice      also visible to Issuer1
+  │     └─> create #4: Asset $Issuer1 Bob
+  └─> Bob exercises transfer on #3: Asset $Issuer2 Bob          also visible to Issuer2
+        └─> create #5: Asset $Issuer2 Alice
+```
+
+Its caption states the rule the later figure lost: "Outgoing arrows point to the consequences of an action." The nodes are actions, each with its actor; the arrows mean one thing; and the nested regions are the projections. It also settles who acts in each `Transfer`: Alice on her asset, Bob on his, rather than "Alice & Bob" together. This is the action tree of the event graph, and the diagram above follows it.
+
+What the event graph adds is the second kind of edge. In Figure 2 the contract an exercise acts on appears only as an id in its label, such as `#2`, and the transactions that created `#1`, `#2` and `#3` are not in the picture. The event graph draws those references as `target` and `consumes` edges to the earlier `created` events, so a reader can follow a contract from the transaction that created it to the one that archived it. Between the two white papers, the picture moved from this tree to boxes of contracts; the precise model is the reason to move back.
 
 ## Atomic commitment
 
