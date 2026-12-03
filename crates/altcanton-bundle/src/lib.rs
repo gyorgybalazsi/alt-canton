@@ -283,9 +283,9 @@ fn text<'a>(bundle: &'a Files, rel: &str) -> Result<&'a str> {
 /// The files at the bundle's root that steer its build, every one checked by [`check_steering`].
 const STEERING: &[&str] = &["rust-toolchain.toml", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", MANIFEST];
 
-/// Refuses a bundle whose build-steering files are not the ones [`pack`] writes from this
-/// repository, or whose lockfile pins a registry package this repository's does not. Returns the
-/// workspace members it names.
+/// Refuses a bundle whose toolchain pin, workspace manifest or source replacement is not the one
+/// [`pack`] writes from this repository. Returns the workspace members it names. The lockfile is
+/// checked by [`check_lock`], once the workspace is on disk.
 pub fn check_steering(bundle: &Files) -> Result<BTreeSet<String>> {
     ensure!(text(bundle, "rust-toolchain.toml")? == PIN, "the bundle's rust-toolchain.toml is not this repository's pin");
     let manifest = text(bundle, "Cargo.toml")?;
@@ -293,9 +293,6 @@ pub fn check_steering(bundle: &Files) -> Result<BTreeSet<String>> {
     ensure!(manifest == workspace_manifest(ROOT_MANIFEST, &members)?,
         "the bundle's Cargo.toml is not this repository's, cut to its members");
     ensure!(text(bundle, ".cargo/config.toml")? == VENDOR_CONFIG, "the bundle's .cargo/config.toml is not the source replacement pack writes");
-    let foreign: Vec<_> = registry_pins(text(bundle, "Cargo.lock")?)?.difference(&registry_pins(ROOT_LOCK)?)
-        .map(|[n, v, ..]| format!("{n} {v}")).collect();
-    ensure!(foreign.is_empty(), "the bundle's Cargo.lock pins registry packages this repository's does not, or with other checksums: {foreign:?}");
     Ok(members)
 }
 
@@ -319,7 +316,7 @@ pub fn check_layout(bundle: &Files, members: &BTreeSet<String>) -> Result<()> {
         }
         let member = members.iter().find(|m| under(rel, m))
             .ok_or_else(|| anyhow!("the bundle's {rel} sits in no member crate, the platform or vendor/"))?;
-        ensure!(!under(member, "crates"), "the bundle's member {member} is under crates/ but no platform crate");
+        ensure!(member != "crates" && !under(member, "crates"), "the bundle's member {member} is under crates/ but no platform crate");
     }
     let want: BTreeMap<&str, [u8; 32]> = PLATFORM_FILES.iter().copied().collect();
     let differ: Vec<&str> = want.keys().copied().filter(|k| platform.get(k) != want.get(k))
@@ -363,6 +360,25 @@ pub fn check_packages(src: &Path, cargo_home: &Path) -> Result<()> {
                 "the bundle's {name} has a build script or a proc macro, which would run at build time");
         }
     }
+    Ok(())
+}
+
+/// Refuses a bundle lockfile that is not exactly the one cargo writes for the workspace at `src`
+/// from `root_lock`, this repository's. The bundle's lockfile is never parsed: cargo prunes the
+/// trusted one to what the members need, offline, and the two must be equal byte for byte. Cargo's
+/// own output is then read for its registry pins, which must all be `root_lock`'s, with their
+/// checksums, so a dependency the root does not pin is refused even when cargo's cache could
+/// resolve it. `src` must hold no source replacement while this runs.
+pub fn check_lock(src: &Path, bundle_lock: &str, root_lock: &str) -> Result<()> {
+    std::fs::write(src.join("Cargo.lock"), root_lock)?;
+    let mut prune = cargo(src);
+    prune.args(["metadata", "--format-version", "1", "--offline"]);
+    run(prune, "pruning this repository's Cargo.lock to the bundle's members")?;
+    let pruned = std::fs::read_to_string(src.join("Cargo.lock"))?;
+    let foreign: Vec<_> = registry_pins(&pruned)?.difference(&registry_pins(root_lock)?)
+        .map(|[n, v, ..]| format!("{n} {v}")).collect();
+    ensure!(foreign.is_empty(), "the bundle's members need registry packages this repository does not pin: {foreign:?}");
+    ensure!(pruned == bundle_lock, "the bundle's Cargo.lock is not this repository's, pruned to its members");
     Ok(())
 }
 
@@ -416,8 +432,10 @@ pub fn build_files(bundle: &Files, scratch: &Path) -> Result<Vec<u8>> {
     let cargo_home = scratch.join("cargo-home");
     std::fs::create_dir_all(&cargo_home)?;
     check_packages(&src, &cargo_home)?;
-    // `cargo vendor` must read the registry, not the source replacement it is about to fill.
+    // Pruning the lockfile and `cargo vendor` must read the registry, not the source replacement
+    // `vendor` is about to fill.
     std::fs::rename(src.join(".cargo"), scratch.join("cargo-config"))?;
+    check_lock(&src, text(bundle, "Cargo.lock")?, ROOT_LOCK)?;
     let mut vendor = cargo(&src);
     vendor.args(["vendor", "--versioned-dirs", "--locked", "vendor"]);
     run(vendor, "cargo vendor")?;
@@ -453,20 +471,21 @@ pub fn build_files(bundle: &Files, scratch: &Path) -> Result<Vec<u8>> {
 }
 
 /// What a check of a bundle against a package found.
-pub struct Verified { pub source: SourceId, pub built: PackageId }
+pub struct Verified { pub source: SourceId, pub package: String, pub built: PackageId }
 
 /// Reads the bundle once, hashes it, rebuilds it in a fresh directory under `scratch_root`, and
 /// fails unless the build's package id is `expected`. The scratch directory is removed either way.
 pub fn verify(bundle: &Path, expected: &PackageId, scratch_root: &Path) -> Result<Verified> {
     let files = read_bundle(bundle)?;
     let source = SourceId::of_files(&files.iter().map(|(r, b)| (r.clone(), b.clone())).collect::<Vec<_>>());
+    let (_, package) = manifest(&files)?;
     let scratch = scratch_dir(scratch_root);
     let built = build_files(&files, &scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     let built = PackageId::of_bytes(&built?);
     ensure!(&built == expected, "the bundle {} rebuilds to package {}, not {}",
         source.to_hex(), built.to_hex(), expected.to_hex());
-    Ok(Verified { source, built })
+    Ok(Verified { source, package, built })
 }
 
 /// A directory under `root` that does not exist yet.
@@ -538,10 +557,8 @@ mod tests {
     fn a_bundle_steers_its_build_only_with_the_files_pack_writes() {
         let members: BTreeSet<String> = ["example-contracts/counter".to_string()].into_iter().collect();
         let manifest = workspace_manifest(ROOT_MANIFEST, &members).unwrap();
-        let (name, rest) = ROOT_LOCK.split_once("[[package]]\nname = \"anyhow\"").unwrap();
-        let pinned = format!("{name}[[package]]\nname = \"anyhow\"{}", rest.split("\n\n").next().unwrap());
         let honest = bundle(&[("rust-toolchain.toml", PIN.as_bytes()), ("Cargo.toml", manifest.as_bytes()),
-            (".cargo/config.toml", VENDOR_CONFIG.as_bytes()), ("Cargo.lock", pinned.as_bytes())]);
+            (".cargo/config.toml", VENDOR_CONFIG.as_bytes())]);
         assert_eq!(check_steering(&honest).unwrap(), members);
         let refused = |rel: &str, text: String, why: &str| {
             let mut b = honest.clone();
@@ -552,7 +569,34 @@ mod tests {
         refused("Cargo.toml", format!("{manifest}\n[profile.release.package.counter-guest]\noverflow-checks = false\n"), "Cargo.toml is not");
         refused(".cargo/config.toml", format!("{VENDOR_CONFIG}\n[build]\nrustflags = [\"-Coverflow-checks=off\"]\n"), "config.toml is not");
         refused("rust-toolchain.toml", PIN.replace("1.", "2."), "rust-toolchain.toml is not");
-        refused("Cargo.lock", pinned.replacen("checksum = \"", "checksum = \"0", 1), "other checksums");
+    }
+
+    /// The bundle's lockfile must be exactly the trusted one as cargo prunes it, however the
+    /// bundle spells it, and the members may need no registry package the trusted one lacks.
+    #[test]
+    fn a_bundle_lockfile_is_the_trusted_one_pruned_by_cargo() {
+        let dir = scratch_dir(&std::env::temp_dir());
+        std::fs::create_dir_all(dir.join("g/src")).unwrap();
+        std::fs::write(dir.join("g/src/lib.rs"), "").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\nmembers = [\"g\"]\n").unwrap();
+        let pkg = "[package]\nname = \"g\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        std::fs::write(dir.join("g/Cargo.toml"), pkg).unwrap();
+        let head = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n";
+        let g = "\n[[package]]\nname = \"g\"\nversion = \"0.1.0\"\n";
+        let (_, rest) = ROOT_LOCK.split_once("[[package]]\nname = \"anyhow\"").unwrap();
+        let anyhow = format!("\n[[package]]\nname = \"anyhow\"{}\n", rest.split("\n\n").next().unwrap());
+        // The trusted lock pins a package no member needs; cargo drops it.
+        let root = format!("{head}{anyhow}{g}");
+        let pruned = format!("{head}{g}");
+        check_lock(&dir, &pruned, &root).unwrap();
+        let respelled = format!("{pruned}{}", anyhow.replace("source = ", "source="));
+        assert!(check_lock(&dir, &respelled, &root).unwrap_err().to_string().contains("pruned to its members"));
+        // A member that needs a registry package the trusted lock does not pin is refused, even
+        // though cargo's cache resolves it.
+        std::fs::write(dir.join("g/Cargo.toml"), format!("{pkg}\n[dependencies]\nanyhow = \"1\"\n")).unwrap();
+        let err = check_lock(&dir, &pruned, &pruned).unwrap_err().to_string();
+        assert!(err.contains("does not pin") && err.contains("anyhow"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A file must sit in a member crate, the platform, vendor/ or the steering files, and the
@@ -578,6 +622,9 @@ mod tests {
         let mut wider = members.clone();
         wider.insert("crates/other".into());
         refused("crates/other/src/lib.rs", b"", &wider, "no platform crate");
+        let mut named = members.clone();
+        named.insert("crates".into());
+        refused("crates/src/lib.rs", b"", &named, "no platform crate");
         let mut b = honest.clone();
         b.remove("crates/altcanton-contract/Cargo.toml");
         assert!(check_layout(&b, &members).unwrap_err().to_string().contains("altcanton-contract/Cargo.toml"));

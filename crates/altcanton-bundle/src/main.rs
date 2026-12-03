@@ -8,7 +8,8 @@
 //! ```
 //!
 //! `verify` rebuilds the bundle and exits non-zero unless the build is that package. It prints the
-//! source id and the package id on success, which is what a vetting records.
+//! source id, the crate the bundle builds (the one an operator reads as the guest) and the package
+//! id on success, which is what a vetting records.
 
 use altcanton_bundle as bundle;
 use altcanton_model::PackageId;
@@ -56,7 +57,7 @@ fn run() -> Result<()> {
         }
         ["verify", b, p] => {
             let v = bundle::verify(Path::new(b), &package(p)?, &std::env::temp_dir())?;
-            println!("source {}\npackage {}", v.source.to_hex(), v.built.to_hex());
+            println!("source {}\ncrate {}\npackage {}", v.source.to_hex(), v.package, v.built.to_hex());
         }
         _ => bail!(USAGE),
     }
