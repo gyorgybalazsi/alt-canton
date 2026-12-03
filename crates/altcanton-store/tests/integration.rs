@@ -400,6 +400,28 @@ async fn a_payload_at_the_depth_limit_is_stored_and_read_back() {
     }
 }
 
+/// An exercise's argument keeps its canonical bytes beside the projection, so the bytes
+/// are there for whatever reads an exercise's payload exactly.
+#[tokio::test]
+async fn a_committed_choice_argument_keeps_its_canonical_bytes() {
+    use altcanton_model::transaction::Exercise;
+    use altcanton_model::Value as V;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_of("cid-ex", fm!{"n" => 1i64})).await.unwrap();
+    let arg = fm!{"to" => V::Party("bob".into()), "memo" => V::Optional(None)};
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("cid-ex".into()), choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
+            argument: arg.clone(), consuming: false, consequences: vec![],
+        })] };
+    store.commit(&tx).await.unwrap();
+    let Value::Array(a) = q(&store, "SELECT VALUE choice_argument_canon FROM exercised").await else { panic!() };
+    let [Value::Bytes(b)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!(altcanton_model::FieldMap::decode(b), Ok(arg));
+}
+
 /// A stored payload whose bytes no writer produced fails the read, naming the field, rather
 /// than rebuilding a payload that disagrees with the contract id hashed from it.
 #[tokio::test]

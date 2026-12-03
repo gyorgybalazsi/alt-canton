@@ -897,7 +897,8 @@ mod tests {
 
     /// A key nested in gen-map keys 98 deep, around 1 MB of text: the walk visits each
     /// value once, so it stays near the decoder's cost rather than growing with depth
-    /// squared. 191 ms before, in release; the bound here is loose for debug builds.
+    /// squared. In a debug build it took 9 ms, and 492 ms with each key encoded on its own as
+    /// before (measured 2026-12-03), so the bound sits between the two.
     #[test]
     fn a_deeply_nested_gen_map_key_validates_in_linear_time() {
         let mut v = Value::Text("x".repeat(MAX_CANONICAL_BYTES - 4_096));
@@ -906,7 +907,7 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(fm.validate(), Ok(()));
         let took = start.elapsed();
-        assert!(took < std::time::Duration::from_millis(500), "validate took {took:?}");
+        assert!(took < std::time::Duration::from_millis(100), "validate took {took:?}");
     }
 
     #[test]

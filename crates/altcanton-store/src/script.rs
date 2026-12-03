@@ -400,3 +400,46 @@ pub fn rows(v: &Value) -> Result<Vec<Row<'_>>, StoreError> {
         other => Err(backend(format!("expected rows, found {other:?}"))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use altcanton_model::fm;
+
+    /// How many levels of objects and arrays a projected value nests, itself included.
+    fn levels(v: &Value) -> usize {
+        match v {
+            Value::Object(o) => 1 + o.values().map(levels).max().unwrap_or(0),
+            Value::Array(a) => 1 + a.iter().map(levels).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn lists(n: usize) -> PayloadValue {
+        let mut v = PayloadValue::Int64(1);
+        for _ in 0..n { v = PayloadValue::List(vec![v]); }
+        v
+    }
+
+    /// The boundary: a projection that fills exactly `PROJECTION_LEVELS`, the payload's own
+    /// object included, is whole, and one level more is cut.
+    #[test]
+    fn the_projection_is_cut_past_exactly_its_level_bound() {
+        let whole = fieldmap_to_value(&fm!{"v" => lists(PROJECTION_LEVELS - 1)}).unwrap();
+        assert_eq!(levels(&whole), PROJECTION_LEVELS);
+        assert!(!format!("{whole:?}").contains(PROJECTED_TOO_DEEP));
+        let cut = fieldmap_to_value(&fm!{"v" => lists(PROJECTION_LEVELS)}).unwrap();
+        assert_eq!(levels(&cut), PROJECTION_LEVELS);
+        assert!(format!("{cut:?}").contains(PROJECTED_TOO_DEEP));
+    }
+
+    /// A gen map entry projects as two levels, an array and an object, and the bound counts
+    /// both.
+    #[test]
+    fn a_gen_map_counts_two_levels() {
+        let mut v = PayloadValue::Int64(1);
+        for _ in 0..altcanton_model::value::MAX_DEPTH - 1 { v = PayloadValue::GenMap(vec![(PayloadValue::Unit, v)]); }
+        let p = fieldmap_to_value(&fm!{"v" => v}).unwrap();
+        assert!(levels(&p) <= PROJECTION_LEVELS, "{}", levels(&p));
+    }
+}
