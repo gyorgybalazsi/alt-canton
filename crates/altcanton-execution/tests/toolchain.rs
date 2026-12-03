@@ -1,30 +1,21 @@
-use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
+use wasmtime::component::{bindgen, Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store};
-use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 bindgen!({ path: "wit", world: "contract", imports: { default: async | trappable }, exports: { default: async } });
 
 use alt::contract::ledger;
 
-// The `counter` component is built for `wasm32-wasip3` with plain `cargo build`.
-// Even though our WIT world only imports `ledger`, the Rust std runtime's startup
-// path imports WASI interfaces (`wasi:cli` among them, at 0.3), so the linker must
-// also provide a WASI implementation or instantiation fails. WASI 0.3 is async,
-// which makes the store, the imports and the calls async too.
-struct S {
-    wasi: WasiCtx,
-    table: ResourceTable,
-}
-impl WasiView for S {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
-    }
-}
+// The `counter` component is built `no_std` for `wasm32-unknown-unknown`, so it imports only
+// `ledger`, and nothing else is linked: a component that needed WASI would fail to instantiate
+// here. The store is async because the host's `ledger` imports are, so a guest's `fetch` can
+// await the store.
+struct S;
 impl ledger::Host for S {
     async fn create(&mut self, _a: ledger::Payload) -> wasmtime::Result<String> { Err(wasmtime::Error::msg("no")) }
     async fn fetch(&mut self, _c: String) -> wasmtime::Result<Result<ledger::Payload, String>> { Err(wasmtime::Error::msg("no")) }
     async fn exercise(&mut self, _c: String, _ch: String, _a: ledger::Payload) -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>> { Err(wasmtime::Error::msg("no")) }
     async fn log(&mut self, _m: String) -> wasmtime::Result<()> { Ok(()) }
+    async fn abort(&mut self, m: String) -> wasmtime::Result<()> { Err(wasmtime::Error::msg(m)) }
 }
 
 #[test]
@@ -37,9 +28,7 @@ async fn run() {
     let component = Component::from_file(&engine, "tests/fixtures/counter.wasm").unwrap();
     let mut linker = Linker::new(&engine);
     Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s).unwrap();
-    wasmtime_wasi::p2::add_to_linker_async(&mut linker).unwrap();
-    wasmtime_wasi::p3::add_to_linker(&mut linker).unwrap();
-    let mut store = Store::new(&engine, S { wasi: WasiCtx::builder().build(), table: ResourceTable::new() });
+    let mut store = Store::new(&engine, S);
     store.set_fuel(100_000_000).unwrap();
     let bindings = Contract::instantiate_async(&mut store, &component, &linker).await.unwrap();
     // This file carries its own `bindgen!`, so its `CodeRef` is a distinct type

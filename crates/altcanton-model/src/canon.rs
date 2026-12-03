@@ -28,6 +28,9 @@ pub fn put_bool(out: &mut Vec<u8>, b: bool) { out.push(b as u8); }
 /// Fixed width, so no length prefix. A seed is always 32 bytes.
 pub fn put_seed(out: &mut Vec<u8>, s: &Seed) { out.extend_from_slice(&s.0); }
 
+/// Fixed 32 bytes, like a seed, so it carries no length prefix.
+pub fn put_package(out: &mut Vec<u8>, p: &crate::PackageId) { out.extend_from_slice(&p.0); }
+
 /// Module then name, each length-prefixed, so the split is committed to: the
 /// pair `("a", "b#c")` and the pair `("a#b", "c")` canonicalise differently.
 /// `derive_contract_id` commits to the same split for the same reason.

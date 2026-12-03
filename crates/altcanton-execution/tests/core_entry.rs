@@ -1,5 +1,6 @@
 //! `Interpreter::run_core`: one view core, under a seed the caller gives.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::fieldmap::canonical_bytes;
@@ -15,7 +16,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, count: i64) -> InputContract {
-    InputContract {
+    InputContract { package: fixture_package("counter"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![PartyId("alice".into())],
@@ -34,7 +35,7 @@ async fn a_core_resolves_its_target_from_the_views_inputs() {
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     assert_eq!(ex.target, ContractId("5#0".into()));
     match &ex.consequences[0] {
-        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(8)),
+        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Value::Int64(8)),
         _ => panic!("expected the incremented counter"),
     }
 }
@@ -49,7 +50,7 @@ async fn a_cores_nested_create_derives_from_the_given_seed() {
     let action = interp().run_core(given, &cmd, &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     let created = match &ex.consequences[0] { Action::Create(c) => c, _ => panic!() };
-    let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.code_ref,
+    let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.package, &created.code_ref,
         &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
     assert_eq!(created.contract_id, expected);
 }
@@ -60,7 +61,7 @@ async fn a_cores_nested_create_derives_from_the_given_seed() {
 #[tokio::test]
 async fn the_participants_reader_answers_what_the_view_does_not_carry() {
     let mut own = InMemoryContracts::new();
-    own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args(40), &["alice"], &[]);
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args(40), &["alice"], &[]);
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} };
     let action = interp().with_reader(Arc::new(own))
@@ -76,14 +77,14 @@ async fn the_participants_reader_answers_what_the_view_does_not_carry() {
 #[tokio::test]
 async fn a_views_input_stands_in_front_of_the_participants_reader() {
     let mut own = InMemoryContracts::new();
-    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args(100), &["alice"], &[]);
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args(100), &["alice"], &[]);
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "Increment".into(), arg: fm!{} };
     let action = interp().with_reader(Arc::new(own))
         .run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!() };
     match &ex.consequences[0] {
-        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Scalar::Int(8)),
+        Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Value::Int64(8)),
         _ => panic!(),
     }
 }

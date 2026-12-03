@@ -5,6 +5,7 @@
 //! `Iou { owner, amount }` and `Token { issuer, owner, amount }` line up exactly, which is
 //! why these two are the pair under test rather than an invented one.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -14,13 +15,13 @@ use std::sync::Arc;
 
 fn reader() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
+    r.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
              &["alice"], &[]);
-    r.insert("i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
+    r.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
              &["alice"], &[]);
     // A Token, not an Iou. Its payload carries `owner` and `amount` too, so it decodes
     // cleanly as an `Iou` if nothing checks the identity.
-    r.insert("t0", CodeRef::new("token", "Token"),
+    r.insert(fixture_package("token"), "t0", CodeRef::new("token", "Token"),
              fm!{"issuer" => "acme", "owner" => "alice", "amount" => 999i64}, &["acme"], &["alice"]);
     r
 }
@@ -58,7 +59,7 @@ async fn fetching_the_expected_template_still_reads_its_fields() {
     assert_eq!(f.target.0, "i1");
     let Action::Create(c) = &ex.consequences[1] else { panic!("expected a create second") };
     assert_eq!(c.code_ref, CodeRef::new("iou", "Iou"));
-    assert_eq!(c.arguments.0["amount"], altcanton_model::Scalar::Int(999));
+    assert_eq!(c.arguments.0["amount"], altcanton_model::Value::Int64(999));
 
     // A tree of the right shape is not a tree the ledger accepts. This repo learned that
     // the hard way: four review rounds passed over a flagship example that built an

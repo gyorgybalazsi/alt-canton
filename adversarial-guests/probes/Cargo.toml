@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
-wit-bindgen = "0.63"
+# No default features: the defaults pull in std, and a guest is `no_std`.
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }

@@ -4,6 +4,9 @@
 //! them into a WebAssembly component the host can register. That split is what lets the Layer 3
 //! demo name the same Rust types when it builds its commands, instead of writing `"disclosure"` and
 //! `"Reveal"` as strings.
+
+#![cfg_attr(not(test), no_std)]
+
 #[allow(warnings)]
 mod bindings;
 
@@ -44,7 +47,7 @@ mod tests {
     #[test]
     fn the_guest_answers_for_templates_another_crate_defines() {
         let shared = || wit(&payload_of(
-            &Shared { owner: party("alice"), watcher: party("bob"), amount: 100 }));
+            &Shared { owner: party("alice"), watcher: party("bob"), amount: altcanton_contract::Int::new(100) }));
         assert_eq!(Component::signatories(code("Shared"), shared()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(code("Shared"), shared()), Ok(vec!["bob".to_string()]));
         assert_eq!(Component::consuming(code("Shared"), "Archive".into()), Ok(true));
@@ -54,7 +57,7 @@ mod tests {
             Ok(vec!["alice".to_string()])
         );
 
-        let private = || wit(&payload_of(&Private { owner: party("alice"), amount: 7 }));
+        let private = || wit(&payload_of(&Private { owner: party("alice"), amount: altcanton_contract::Int::new(7) }));
         assert_eq!(Component::signatories(code("Private"), private()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(code("Private"), private()), Ok(vec![]));
         assert_eq!(
@@ -63,7 +66,7 @@ mod tests {
             Ok(vec!["bob".to_string()])
         );
 
-        let revealed = wit(&payload_of(&Revealed { owner: party("alice"), amount: 7 }));
+        let revealed = wit(&payload_of(&Revealed { owner: party("alice"), amount: altcanton_contract::Int::new(7) }));
         assert_eq!(Component::signatories(code("Revealed"), revealed), Ok(vec!["alice".to_string()]));
     }
 }

@@ -5,14 +5,14 @@ error[E0277]: `Option<String>` cannot appear in a contract payload
    |                         ^^^^^^^^^^^^^^^^^^^ not a payload type
    |
    = help: the trait `PayloadScalar` is not implemented for `Option<String>`
-   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
    = help: the following other types implement trait `PayloadScalar`:
              ContractId
              PartyId
              String
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Vec<Option<String>>` to implement `PayloadField`
 note: required by a bound in `assert_field`
   --> tests/ui/payload_vec_of_option.rs:10:10
@@ -28,14 +28,14 @@ error[E0277]: `Option<String>` cannot appear in a contract payload
    |          ^^^^^^^ not a payload type
    |
    = help: the trait `PayloadScalar` is not implemented for `Option<String>`
-   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
    = help: the following other types implement trait `PayloadScalar`:
              ContractId
              PartyId
              String
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Vec<Option<String>>` to implement `payload::sealed::Field`
 note: required by a bound in `to_leaf`
   --> src/payload.rs
@@ -53,14 +53,14 @@ error[E0277]: `Option<String>` cannot appear in a contract payload
    |                         ^^^^^^^^^^^^^^^^^^^ not a payload type
    |
    = help: the trait `PayloadScalar` is not implemented for `Option<String>`
-   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
    = help: the following other types implement trait `PayloadScalar`:
              ContractId
              PartyId
              String
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Vec<Option<String>>` to implement `payload::sealed::Field`
 note: required by a bound in `from_leaf`
   --> src/payload.rs

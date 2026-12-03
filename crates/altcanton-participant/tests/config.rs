@@ -524,3 +524,19 @@ fn the_signing_keypair_takes_the_value_its_flag_carries() {
         .map(String::from)).unwrap();
     assert_eq!(cfg.signing_keypair, Some(PathBuf::from("/keys/p1.json")));
 }
+
+/// Code identity, part 2. A component configured under another module's name stops the node
+/// at startup, before it connects to anything, rather than on the first delivered envelope.
+/// The synchronizer address is unreachable, so a node that skipped the check would fail
+/// there instead, with another message.
+#[test]
+fn a_component_under_another_modules_name_stops_the_node_at_startup() {
+    let counter = concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_altcanton-participant"))
+        .args(["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--component", &format!("token={counter}")])
+        .output()
+        .expect("the participant binary runs");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("configured as module token, but the component serves module counter"), "{stderr}");
+}

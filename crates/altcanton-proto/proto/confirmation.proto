@@ -73,12 +73,15 @@ message CoreExercise { string target = 1;
                        string choice = 2;
                        repeated string actors = 3;
                        repeated string choice_observers = 4;
-                       repeated altcanton.transaction.FieldEntry argument = 5;
-                       bool consuming = 6; }
+                       reserved 5;
+                       bool consuming = 6;
+                       bytes argument = 7; }   // canonical bytes, as transaction.Exercise
 
 message InputContract { string contract_id = 1; altcanton.transaction.CodeRef code_ref = 2;
                         repeated string signatories = 3; repeated string observers = 4;
-                        repeated altcanton.transaction.FieldEntry arguments = 5; }
+                        reserved 5;
+                        bytes package = 6;
+                        bytes arguments = 7; }   // canonical bytes, as transaction.Create
 
 // A response batches every view a participant answers at once. The sender is not
 // a field: the sequencer's SequencedMessage carries it, and a second copy inside

@@ -71,7 +71,37 @@ impl Buffer {
     }
 }
 
+/// A global subscriber that records nothing and never lets `tracing` cache a callsite as
+/// disabled. Without it, a test thread with no subscriber of its own that is first to reach a
+/// callsite caches it as `never` for the whole process: while at most one dispatcher is
+/// registered, tracing-core 0.1.36 (`callsite.rs`, `rebuild_callsite_interest` under
+/// `Rebuilder::JustOne`) asks only the *calling thread's* default. A capturing test on another
+/// thread then receives nothing from that callsite. `recording_a_skip_cannot_jump_the_watermark_over_a_gap`
+/// reaches the gap event uncaptured, and the gap test's capture came back empty 3 times in 100
+/// runs on 2026-12-02. Answering `sometimes` makes every event ask the current thread's
+/// subscriber instead.
+struct Undecided;
+
+impl tracing::Subscriber for Undecided {
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 async fn start() -> (TestServer, ParticipantStore) {
+    static UNDECIDED: std::sync::Once = std::sync::Once::new();
+    UNDECIDED.call_once(|| tracing::subscriber::set_global_default(Undecided).unwrap());
     let container = TestServer::start().await;
     let uri = container.database("store").await;
     let store = ParticipantStore::connect("alice-node", &uri).await.unwrap();
@@ -89,7 +119,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 /// One root create, as an `Action` rather than a `Transaction`: `apply_views`
 /// takes reassembled subtrees, not a transaction.
 fn a_create_action(cid: &str) -> Action {
-    Action::Create(Create {
+    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(cid.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")),
@@ -102,7 +132,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -218,7 +248,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
         roots: vec![
-            Action::Create(Create {
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId(cid.into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(sig.into())),
@@ -273,6 +303,7 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"v" => 1i64});
     assert_eq!(row.code_ref, CodeRef::new("m", "T"));
+    assert_eq!(row.package, altcanton_model::PackageId([7; 32]), "the view writes the package the store reads back");
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
 
@@ -330,7 +361,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             choice_observers: vec![],
             argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("bob".into())),
@@ -356,7 +387,7 @@ fn create_with_payload(cid: &str, sig: &str, args: altcanton_model::FieldMap) ->
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -390,7 +421,7 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     }
 }
 
-/// A choice argument is stored as its own `argument` object, so an `offset` inside it
+/// A choice argument is stored as its own `choice_argument` object, so an `offset` inside it
 /// cannot collide with anything. The check still tests the **raw** name, because
 /// `altcanton-execution` does. Testing the prefixed key here would leave the two
 /// paths disagreeing about the same action: rejected when a guest builds it, accepted
@@ -434,6 +465,37 @@ async fn a_payload_field_named_choice_name_applies_and_reads_back() {
     assert_eq!(row.arguments, fm!{"choice_name" => "Transfer", "v" => 1i64});
 }
 
+/// The stored payload fields carry canton-event-graph-syncer's names, `create_arguments`
+/// and `choice_argument`, so one SurrealDB Explorer query reads both sources. Nothing
+/// else reads back the exercise payload this crate writes, so without this a writer that
+/// drifted back to another name would pass every test.
+#[tokio::test]
+async fn payload_fields_are_stored_under_the_syncers_names() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let tx = create_with_payload("c0", "alice", fm!{"v" => 7i64});
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()),
+            choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: fm!{"note" => "hi"},
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+
+    assert_eq!(strings(&store.inner, "SELECT VALUE <string> create_arguments.v FROM created").await,
+               vec!["7".to_string()]);
+    assert_eq!(strings(&store.inner, "SELECT VALUE choice_argument.note FROM exercised").await,
+               vec!["hi".to_string()]);
+}
+
 /// A peer can put any i64 in a timestamp leaf, and chrono cannot represent every one.
 /// Left to the write path that is a store error, and a store error stops the node — so one
 /// peer could halt every participant with a single far-future timestamp. It rejects the
@@ -444,7 +506,7 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     let alice = [PartyId("alice".into())];
     for t in [i64::MAX, i64::MIN] {
         let tx = create_with_payload("cx", "alice",
-            fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(t)});
+            fm!{"at" => altcanton_model::value::Value::Timestamp(t)});
         let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
@@ -461,10 +523,10 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
 async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
+    use altcanton_model::value::Value;
     for t in [i64::MAX, i64::MIN] {
         let tx = create_with_payload("cx", "alice",
-            fm!{"at" => Scalar::List(vec![Scalar::Timestamp(0), Scalar::Timestamp(t)])});
+            fm!{"at" => Value::List(vec![Value::Timestamp(0), Value::Timestamp(t)])});
         let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
@@ -482,24 +544,48 @@ async fn a_representable_timestamp_still_applies() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("cx", "alice",
-        fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
+        fm!{"at" => altcanton_model::value::Value::Timestamp(1_700_000_000_000_000)});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
     assert_eq!(count_label(&store, "created").await, 1);
 }
 
-/// A peer can nest a list: `proto_to_scalar` recurses into `ValueList`, and the model's
-/// `Scalar::List` holds `Vec<Scalar>`. Nothing between the wire and the store flattens it
-/// now that `lower` is gone from the commit path.
+/// A peer can nest a list: its payload is canonical bytes, which hold any kind at any
+/// depth, and the store writes only flat ones until stage N3 of the nested payload values
+/// design. Nothing between the wire and the store flattens it.
 #[tokio::test]
 async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
-    let nested = Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])]);
+    use altcanton_model::value::Value;
+    let nested = Value::List(vec![Value::List(vec![Value::Int64(1)])]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
+}
+
+/// Every kind the store cannot hold yet, from a peer, rejects the transaction rather than
+/// reaching the write path, where it would be a store error, and a store error stops the
+/// node. Each is a valid payload the strict decoder accepts.
+#[tokio::test]
+async fn a_kind_the_store_cannot_hold_yet_does_not_stop_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::value::{Numeric, Value};
+    for (seq, v) in [
+        Value::Unit, Value::Numeric(Numeric::new(1, 0).unwrap()), Value::Date(0),
+        Value::Party("alice".into()), Value::ContractId("c0".into()), Value::Optional(None),
+        Value::TextMap(Default::default()), Value::GenMap(vec![]), Value::Record(Default::default()),
+        Value::Variant("A".into(), Box::new(Value::Unit)), Value::Enum("A".into()),
+        Value::List(vec![Value::Unit]),
+    ].into_iter().enumerate() {
+        let tx = create_with_payload("cx", "alice", fm!{"v" => v.clone()});
+        match apply_sequenced(&store, &dom(), seq as u64, &tx, &alice).await {
+            Ok(ApplyOutcome::Rejected(r)) => assert_eq!(r.code, ReasonCode::Payload, "{v:?}"),
+            other => panic!("{v:?} should reject, not error: got {other:?}"),
+        }
+        assert_eq!(count_label(&store, "created").await, 0);
+    }
 }
 
 /// The codec rejects an empty field name on the way in, so a peer's transaction cannot
@@ -523,8 +609,8 @@ async fn an_empty_field_name_is_rejected_by_the_view_too() {
 async fn a_flat_list_still_applies() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
-    let flat = Scalar::List(vec![Scalar::Str("x".into()), Scalar::Str("y".into())]);
+    use altcanton_model::value::Value;
+    let flat = Value::List(vec![Value::Text("x".into()), Value::Text("y".into())]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => flat});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");

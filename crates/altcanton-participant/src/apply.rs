@@ -137,6 +137,7 @@ impl ApplyState {
         domain: &DomainId,
         env: &ViewEnvelope,
         interp: &Interpreter,
+        own: &dyn altcanton_execution::reader::ContractReader,
         hosted: &BTreeSet<PartyId>,
         store: &(dyn LedgerStore + Sync),
         declared: Option<&[Hash]>,
@@ -159,7 +160,7 @@ impl ApplyState {
             return Ok(refusal(node, env, hosted, &r));
         }
 
-        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store, declared).await?;
+        let verdicts = validate_envelope(env, domain, interp, own, hosted, &self.locks, store, declared).await?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the
@@ -754,7 +755,7 @@ mod tests {
     }
 
     fn create_of(id: &str) -> CoreKind {
-        CoreKind::Create(Create {
+        CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: cid(id),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(party("acme")),

@@ -216,6 +216,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
 
     let response = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
@@ -277,6 +278,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // client and wrote nothing at all.
     let refused = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["mallory".to_string()],
             seed: vec![0u8; 32],
@@ -320,6 +322,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // client-error set would drop a node fault below WARN and the suite would pass.
     let misconfigured = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
@@ -347,6 +350,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // path: it passes `validate_request` and fails inside the guest.
     let after_validation = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],

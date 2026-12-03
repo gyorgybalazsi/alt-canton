@@ -1,11 +1,10 @@
 use crate::interp;
 use crate::interp::InterpCtx;
 use anyhow::anyhow;
-use altcanton_model::PartyId;
+use altcanton_model::{PackageId, PartyId};
 use std::collections::HashMap;
-use wasmtime::component::{bindgen, Component, HasSelf, Linker, ResourceTable};
+use wasmtime::component::{bindgen, Component, HasSelf, Linker};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimitsBuilder};
-use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 bindgen!({ path: "wit", world: "contract", imports: { default: async | trappable }, exports: { default: async } });
 // Task 1 CONFIRMED the generated import module is `alt::contract::ledger` (from WIT package
@@ -23,38 +22,6 @@ pub const MAX_TABLES: usize = 32;
 pub const MAX_TABLE_ELEMENTS: usize = 100_000;
 /// The guest log's longest message, in characters, before it is cut.
 pub const MAX_LOG_CHARS: usize = 1024;
-/// What every `wasi:random` call returns, cycled. Any fixed bytes do; what matters is
-/// that every participant returns the same ones.
-const FIXED_RANDOM: [u8; 8] = [0x9e, 0x37, 0x79, 0xb9, 0x7f, 0x4a, 0x7c, 0x15];
-
-/// A clock that never moves. Contracts have no time (see `docs/contract-language.md`),
-/// and a guest that reads the real clock makes a transaction that re-runs to something
-/// else on every other participant (safety report, finding 1). Every read returns the
-/// Unix epoch.
-struct FrozenClock;
-impl wasmtime_wasi::HostWallClock for FrozenClock {
-    fn resolution(&self) -> std::time::Duration { std::time::Duration::from_secs(1) }
-    fn now(&self) -> std::time::Duration { std::time::Duration::ZERO }
-}
-impl wasmtime_wasi::HostMonotonicClock for FrozenClock {
-    fn resolution(&self) -> u64 { 1_000_000_000 }
-    fn now(&self) -> u64 { 0 }
-}
-
-/// The guest's WASI context. The builder's defaults grant no environment, arguments,
-/// stdio, filesystem or network, but they do grant the real wall clock, the real
-/// monotonic clock and an OS-seeded RNG. Those three are replaced here. Rust's std
-/// seeds every `HashMap` from `wasi:random`, so without the fixed RNG an author's
-/// `HashMap` iterates in a different order on every run.
-fn deterministic_wasi() -> WasiCtx {
-    WasiCtx::builder()
-        .wall_clock(FrozenClock)
-        .monotonic_clock(FrozenClock)
-        .secure_random(wasmtime_wasi::Deterministic::new(FIXED_RANDOM.to_vec()))
-        .insecure_random(wasmtime_wasi::Deterministic::new(FIXED_RANDOM.to_vec()))
-        .insecure_random_seed(u128::from_le_bytes([0x5a; 16]))
-        .build()
-}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode { Update, Pure }
@@ -66,18 +33,10 @@ pub struct HostState {
     pub limits: crate::limits::TxLimiter,
     /// The fuel this store was given, so its spend can be charged to the transaction.
     pub fuel_given: u64,
-    pub wasi: WasiCtx,
-    pub table: ResourceTable,
 }
 
-// `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because WASI 0.3's async store
-// lets the runtime move a guest call between workers at any await.
-
-// wasm32-wasip3 guests import WASI 0.3 (and some 0.2) interfaces; the host must satisfy them to
-// instantiate them.
-impl WasiView for HostState {
-    fn ctx(&mut self) -> WasiCtxView<'_> { WasiCtxView { ctx: &mut self.wasi, table: &mut self.table } }
-}
+// `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because the async store lets
+// the runtime move a guest call between workers at any await.
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error`, and `ExErr::Trap`
 // carries an `anyhow::Error`. Host-import methods must return a `wasmtime::Error` to trap, so this
@@ -162,14 +121,26 @@ impl ledger::Host for HostState {
     async fn log(&mut self, msg: String) -> wasmtime::Result<()> {
         // A count per transaction as well: a call costs the guest almost no fuel.
         if !self.ctx.budget.may_log() { return Ok(()); }
-        let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
-            .escape_debug().to_string();
-        if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+        let text = bounded(&msg);
         // `text`, not `message`: the trailing literal is the event's message, and the
         // guest's words must not take the key a node's own events use.
         tracing::info!(target: "altcanton_guest", text = %text, "guest log");
         Ok(())
     }
+    /// A trap that carries the guest's reason. Allowed in every mode, since a party-set or
+    /// precondition function can panic too. Bounded like `log`, so a guest cannot make the
+    /// rejection message arbitrarily long or forge a line break in it.
+    async fn abort(&mut self, msg: String) -> wasmtime::Result<()> {
+        Err(wasmtime::Error::msg(format!("contract aborted: {}", bounded(&msg))))
+    }
+}
+
+/// A guest's text, escaped and cut to [`MAX_LOG_CHARS`].
+fn bounded(msg: &str) -> String {
+    let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
+        .escape_debug().to_string();
+    if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+    text
 }
 
 /// A cache from `config`, or none with a warning. A cache that cannot be
@@ -195,7 +166,11 @@ fn cache_or_warn(config: CacheConfig) -> Option<Cache> {
 pub struct ComponentRegistry {
     engine: Engine,
     linker: Linker<HostState>,
-    components: HashMap<String, Component>,
+    /// Every loaded component, by its package id: the SHA-256 of its bytes (design C1, C3).
+    components: HashMap<PackageId, Component>,
+    /// The package a module's new contracts are created under: the one component
+    /// configured for it. An existing contract runs the package it records instead.
+    modules: HashMap<String, PackageId>,
 }
 
 impl ComponentRegistry {
@@ -214,18 +189,16 @@ impl ComponentRegistry {
 
     /// `new`, with the cache chosen by the caller. Tests use it to point at a
     /// directory of their own; nothing else should.
-    pub fn new_with_cache(components: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
+    pub fn new_with_cache(components_in: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
         -> anyhow::Result<Self>
     {
         let mut config = Config::new();
         config.consume_fuel(true);
         // A wall-clock backstop per transaction (`limits::TRANSACTION_DEADLINE`).
         config.epoch_interruption(true);
-        // Payloads forbid floats, but a guest can still compute with floats or SIMD
-        // and store the result as an integer. Relaxed SIMD lowers to each platform's
-        // native instructions by default, and NaN bit patterns are left as the
-        // hardware makes them, so an x86-64 and an arm64 participant could compute
-        // different results (safety report, finding 7). Both are pinned here.
+        // `admission` refuses any component holding a float or SIMD instruction, which settles
+        // the safety report's finding 7. These two settings stay as a backstop: they cost
+        // nothing, and would keep results equal across platforms if a hole opened in admission.
         config.relaxed_simd_deterministic(true);
         config.cranelift_nan_canonicalization(true);
         // §12 measured this over the six committed fixtures at `703c1ee`, in the
@@ -236,34 +209,54 @@ impl ComponentRegistry {
         let engine = Engine::new(&config)?;
         crate::limits::tick_epochs_of(&engine);
         let mut linker = Linker::new(&engine);
-        // WASI 0.3 makes the store async, so the WASI 0.2 linker is the async one too.
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-        // wasm32-wasip3 guests import WASI 0.3's interfaces as well.
-        wasmtime_wasi::p3::add_to_linker(&mut linker)?;
+        // The ledger is the only thing linked. No WASI: `admission` refuses a component that
+        // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
-        let mut map = HashMap::new();
-        for (id, path) in components {
-            // A duplicate module id used to overwrite silently, last one wins. Registering two
-            // components under one name is a deployment fault, and the symptom is a contract-logic
-            // rejection: every call to the shadowed package comes back "unknown template", as
-            // though the guest had no such row. Cross-package work makes multi-component registries
-            // the normal case, so this fails at startup where it can still be read.
-            //
-            // Its twin is still silent: nothing ties a registered id to the package the component
-            // behind it actually serves, so a swapped path produces the same misleading symptom.
-            // No WIT export names a component's package, so there is no cheap check here. Issue #37.
-            if map.contains_key(&id) {
+        let mut components = HashMap::new();
+        let mut modules: HashMap<String, PackageId> = HashMap::new();
+        let mut paths = Vec::new();
+        for (id, path) in components_in {
+            // Two components configured for one module would leave it ambiguous which one a
+            // new contract runs. A deployment fault, so it fails at startup.
+            if modules.contains_key(&id) {
                 return Err(anyhow!("module {id} is registered twice; each module needs one component"));
             }
-            map.insert(id, Component::from_file(&engine, &path)?);
+            // The bytes are read once: admission checks them, their hash names the
+            // package, and the same bytes are compiled, so neither the check nor the id
+            // can describe a file that changed in between.
+            let bytes = std::fs::read(&path)
+                .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
+            crate::admission::admit(&bytes)
+                .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
+            let package = PackageId::of_bytes(&bytes);
+            if let Some(other) = modules.iter().find(|(_, p)| **p == package).map(|(m, _)| m.clone()) {
+                return Err(anyhow!("module {id} ({}) is the same component as module {other}", path.display()));
+            }
+            components.insert(package, Component::new(&engine, &bytes)?);
+            modules.insert(id.clone(), package);
+            paths.push((id, path, package));
         }
-        Ok(Self { engine, linker, components: map })
+        let registry = std::sync::Arc::new(Self { engine, linker, components, modules });
+        // Issue #37: a component's own `module()` export says which module it serves, so a
+        // swapped path or a copied `module!` declaration fails here, not as "unknown
+        // template" on every later call. The participant builds one registry at startup for
+        // exactly this, before its apply loop and submission service build their own.
+        for (id, path, package) in paths {
+            let served = crate::interp::module_of(&registry, package)?;
+            if served != id {
+                return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
+                    path.display()));
+            }
+        }
+        Ok(std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check")))
     }
     pub fn engine(&self) -> &Engine { &self.engine }
     pub fn linker(&self) -> &Linker<HostState> { &self.linker }
-    pub fn get(&self, module: &str) -> anyhow::Result<&Component> {
-        self.components.get(module).ok_or_else(|| anyhow!("unknown module: {module}"))
-    }
+    /// The component a package names, if this registry loaded it.
+    pub fn component(&self, package: &PackageId) -> Option<&Component> { self.components.get(package) }
+
+    /// The package a module's new contracts are created under.
+    pub fn package_of(&self, module: &str) -> Option<PackageId> { self.modules.get(module).copied() }
 }
 
 /// Why no store could start.
@@ -277,8 +270,7 @@ pub enum StoreStart {
 /// A store for one export call. Errs when the transaction is past its deadline or
 /// its fuel budget, before any guest code runs.
 ///
-/// Fresh WASI context and table per call, so no state carries from one call to the
-/// next (§6), and the WASI context is `deterministic_wasi`'s.
+/// A fresh store per call, so no state carries from one call to the next (§6).
 pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
     -> Result<Store<HostState>, StoreStart>
 {
@@ -295,8 +287,6 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
         ctx: ctx.clone(), mode, current_actors,
         limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
         fuel_given: fuel,
-        wasi: deterministic_wasi(),
-        table: ResourceTable::new(),
     });
     store.limiter(|s| &mut s.limits);
     store.set_fuel(fuel).expect("fuel enabled on engine");

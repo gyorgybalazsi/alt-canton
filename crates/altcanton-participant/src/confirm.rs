@@ -12,8 +12,9 @@
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
 
-use altcanton_execution::conformance::{check_view_conformance, ConformanceError};
+use altcanton_execution::conformance::{check_view_conformance, check_view_inputs, ConformanceError};
 use altcanton_execution::interp::Interpreter;
+use altcanton_execution::reader::ContractReader;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
 use altcanton_validation::{check_envelope_consistency, check_inclusion, check_seeds_and_ids,
@@ -34,6 +35,10 @@ pub struct ViewVerdict {
 /// `domain` is the domain that delivered `env`. Piece 2a's domain check reads
 /// it, beside check 4.
 ///
+/// `own` reads this participant's own copy of a contract, which issue #71's input
+/// check compares each declared input against. It is not `interp`'s reader: the
+/// validating interpreter reads the view's inputs alone.
+///
 /// `declared` is the nullifier list the ordered item carried (piece 4, N7), and
 /// `None` skips the coverage check. The apply loop always passes `Some`; the tests of
 /// the other checks pass `None`, so that each isolates its own.
@@ -42,6 +47,7 @@ pub async fn validate_envelope(
     env: &ViewEnvelope,
     domain: &DomainId,
     interp: &Interpreter,
+    own: &dyn ContractReader,
     hosted: &BTreeSet<PartyId>,
     locks: &LockRegistry,
     store: &(dyn LedgerStore + Sync),
@@ -81,7 +87,7 @@ pub async fn validate_envelope(
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
-            domain, interp, store).await?;
+            domain, interp, own, store).await?;
         push_view_verdicts(&top.view, &mut out);
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
@@ -178,7 +184,7 @@ pub async fn validate_envelope(
     Ok(out)
 }
 
-/// Checks 2, 3, 4 and 5, and piece 2a's domain check, over one top view and
+/// Checks 2, 3, 4 and 5, issue #71's input check, and piece 2a's domain check, over one top view and
 /// everything below it. Each of them
 /// already covers the whole subtree, so each runs once and its answer belongs to
 /// every view in that subtree. Check 7 does not recurse and runs in the caller's
@@ -189,6 +195,7 @@ async fn whole_subtree_checks(
     env: &ViewEnvelope,
     domain: &DomainId,
     interp: &Interpreter,
+    own: &dyn ContractReader,
     store: &(dyn LedgerStore + Sync),
 ) -> Result<Result<(), ViewRejection>, StoreError> {
     // §19 point 12: a view that does not reassemble gets its own code. It failed
@@ -200,6 +207,14 @@ async fn whole_subtree_checks(
     // 2. Contract ids and node seeds.
     if let Err(e) = check_seeds_and_ids(v) {
         return Ok(Err(ViewRejection::new(ReasonCode::ContractId, format!("{e:?}"))));
+    }
+    // Issue #71. The declared inputs agree with this participant's own copies, before
+    // conformance, because conformance runs on the declared copies: a false package or
+    // false parties would otherwise reach check 3 as a nonconformance, or pass it.
+    match check_view_inputs(own, v).await {
+        Ok(()) => {}
+        Err(ConformanceError::Store(e)) => return Err(e),
+        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::InputContract, format!("{e:?}")))),
     }
     // 3. Conformance. Before check 6, per §9.
     // A store failure under re-interpretation is no verdict on the view, so it

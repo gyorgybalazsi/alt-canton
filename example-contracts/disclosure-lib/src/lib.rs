@@ -17,6 +17,11 @@
 //! `module!` places the constant at *this* crate's root, and `#[template]` reads it here. So
 //! `Shared::MODULE` is `"disclosure"` whichever crate imports the type, which is exactly what an
 //! import needs.
+
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
 altcanton_contract::module!("disclosure");
@@ -24,7 +29,7 @@ altcanton_contract::module!("disclosure");
 /// The owner signs it; the watcher only observes. A consuming exercise on it
 /// informs both, so both see it archived.
 #[derive(Payload)]
-pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: i64 }
+pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Shared {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -36,7 +41,7 @@ impl Template for Shared {
 
 /// The owner alone. Nobody else learns it exists.
 #[derive(Payload)]
-pub struct Private { pub owner: Party, pub amount: i64 }
+pub struct Private { pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Private {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -45,7 +50,7 @@ impl Template for Private {
 /// What `Reveal` leaves behind. Its signatory is the owner, so a choice observer
 /// of the `Reveal` holds it only by divulgence.
 #[derive(Payload)]
-pub struct Revealed { pub owner: Party, pub amount: i64 }
+pub struct Revealed { pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Revealed {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }

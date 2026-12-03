@@ -1,3 +1,7 @@
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 #[allow(warnings)]
 mod bindings;
 use bindings::Guest;
@@ -10,9 +14,10 @@ altcanton_contract::module!("probes");
 // reach the payload conversion that macro generates. `payload_bridge!` is the same
 // conversion, exported for exactly this case.
 altcanton_contract::payload_bridge!();
+altcanton_contract::panic_handler!();
 
 #[derive(Payload)]
-pub struct Ticker { pub owner: Party, pub seq: i64 }
+pub struct Ticker { pub owner: Party, pub seq: Int }
 #[altcanton_contract::template]
 impl Template for Ticker {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -37,7 +42,7 @@ impl Choice for Tick {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
         let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: n })))
+        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(n) })))
     }
 }
 
@@ -67,7 +72,7 @@ impl Choice for Mute {
 /// cannot swallow the host's verdict. Each `which` selects one malformation, and
 /// `tests/hostile_payload.rs` asserts the message names the offending leaf.
 #[derive(Payload)]
-pub struct Malformed { pub which: i64 }
+pub struct Malformed { pub which: Int }
 #[altcanton_contract::choice]
 impl Choice for Malformed {
     type Tpl = Ticker;
@@ -81,7 +86,7 @@ impl Choice for Malformed {
         let num = |p: &str| ac::Leaf { path: p.into(), val: ac::Scalar::Num(1) };
         let owner = ac::Leaf { path: "owner".into(), val: ac::Scalar::Text("alice".into()) };
         let seq = ac::Leaf { path: "seq".into(), val: ac::Scalar::Num(0) };
-        let leaves = match self.which {
+        let leaves = match self.which.get() {
             // The same name twice. `seq` is present, so nothing else is missing.
             0 => vec![owner.clone(), owner, seq],
             1 => vec![owner, seq, num("")],             // no name at all
@@ -101,48 +106,7 @@ impl Choice for Malformed {
 
 
 #[derive(Payload)]
-pub struct Clock;
-#[altcanton_contract::choice]
-impl Choice for Clock {
-    type Tpl = Ticker;
-    type Result = ContractId;
-    const CONSUMING: bool = false;
-    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: n })))
-    }
-}
-#[derive(Payload)]
-pub struct HashOrder;
-#[altcanton_contract::choice]
-impl Choice for HashOrder {
-    type Tpl = Ticker;
-    type Result = ContractId;
-    const CONSUMING: bool = false;
-    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
-        let mut m = std::collections::HashMap::new();
-        for i in 0..16i64 { m.insert(i, ()); }
-        let first = *m.keys().next().unwrap();
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: first })))
-    }
-}
-#[derive(Payload)]
-pub struct Sleep { pub ms: i64 }
-#[altcanton_contract::choice]
-impl Choice for Sleep {
-    type Tpl = Ticker;
-    type Result = ();
-    const CONSUMING: bool = false;
-    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
-        std::thread::sleep(std::time::Duration::from_millis(self.ms as u64));
-        Ok(())
-    }
-}
-#[derive(Payload)]
-pub struct Fanout { pub n: i64 }
+pub struct Fanout { pub n: Int }
 #[altcanton_contract::choice]
 impl Choice for Fanout {
     type Tpl = Ticker;
@@ -150,24 +114,24 @@ impl Choice for Fanout {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for i in 0..self.n { ac::create(l, &Ticker { owner: t.owner.clone(), seq: i }); }
+        for i in 0..self.n.get() { ac::create(l, &Ticker { owner: t.owner.clone(), seq: Int::new(i) }); }
         Ok(())
     }
 }
 /// Burns its whole fuel budget in precond, so every create of a `Burner` costs a full call budget.
 #[derive(Payload)]
-pub struct Burner { pub owner: Party, pub k: i64 }
+pub struct Burner { pub owner: Party, pub k: Int }
 #[altcanton_contract::template]
 impl Template for Burner {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> {
-        let mut x: u64 = self.k as u64;
-        for i in 0..(self.k as u64) { x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        let mut x: u64 = self.k.get() as u64;
+        for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { Err("unlikely".into()) } else { Ok(()) }
     }
 }
 #[derive(Payload)]
-pub struct Burn { pub n: i64, pub k: i64 }
+pub struct Burn { pub n: Int, pub k: Int }
 #[altcanton_contract::choice]
 impl Choice for Burn {
     type Tpl = Ticker;
@@ -175,7 +139,7 @@ impl Choice for Burn {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for _ in 0..self.n { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
+        for _ in 0..self.n.get() { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
         Ok(())
     }
 }
@@ -183,7 +147,7 @@ impl Choice for Burn {
 /// `Ticker`, `depth` times. Each level burns before the level below starts, so a
 /// budget charged only when a store finishes hands every level a fresh call's fuel.
 #[derive(Payload)]
-pub struct Dive { pub depth: i64, pub k: i64 }
+pub struct Dive { pub depth: Int, pub k: Int }
 #[altcanton_contract::choice]
 impl Choice for Dive {
     type Tpl = Ticker;
@@ -191,8 +155,8 @@ impl Choice for Dive {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        let mut x: u64 = self.k as u64;
-        for i in 0..(self.k as u64) { x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        let mut x: u64 = self.k.get() as u64;
+        for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { return Err("unlikely".into()); }
         if self.depth > 0 {
             let next = ac::create(l, &Ticker { owner: t.owner.clone(), seq: self.depth });
@@ -232,12 +196,6 @@ impl Guest for Component {
                 ac::run_choice::<Tick>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Mute") =>
                 ac::run_choice::<Mute>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
-            ("probes", "Ticker", "Clock") =>
-                ac::run_choice::<Clock>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
-            ("probes", "Ticker", "HashOrder") =>
-                ac::run_choice::<HashOrder>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
-            ("probes", "Ticker", "Sleep") =>
-                ac::run_choice::<Sleep>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Fanout") =>
                 ac::run_choice::<Fanout>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Burn") =>
@@ -274,6 +232,9 @@ impl Guest for Component {
             // first. Only a hand-written table separates the two, which is what
             // gives the `Signatories on … failed:` wording its one live path.
             ("probes", "Refuses") => Err("this guest declines to answer".into()),
+            // Panics in a pure export. `tests/panic_message.rs` asserts the host's trap carries
+            // this text, which only `panic_handler!`'s call to `abort` can put there.
+            ("probes", "Panics") => panic!("probe panics on purpose"),
             // Still silent, deliberately. The error channel lets a guest name its
             // own fault, and this rig proves the host defends itself against one
             // that does not.
@@ -294,12 +255,6 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") =>
                 ac::choice_controllers::<Tick>(&ca, &a).map(ac::party_strings),
-            ("probes", "Ticker", "Clock") =>
-                ac::choice_controllers::<Clock>(&ca, &a).map(ac::party_strings),
-            ("probes", "Ticker", "HashOrder") =>
-                ac::choice_controllers::<HashOrder>(&ca, &a).map(ac::party_strings),
-            ("probes", "Ticker", "Sleep") =>
-                ac::choice_controllers::<Sleep>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Fanout") =>
                 ac::choice_controllers::<Fanout>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Burn") =>
@@ -315,13 +270,11 @@ impl Guest for Component {
         }
     }
     fn choice_observers(_code: bindings::CodeRef, _ca: bindings::Payload, _c: String, _a: bindings::Payload) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn module() -> String { crate::__ALTCANTON_MODULE.into() }
     fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
             ("probes", "Ticker", "Mute") => Ok(ac::choice_consuming::<Mute>()),
-            ("probes", "Ticker", "Clock") => Ok(ac::choice_consuming::<Clock>()),
-            ("probes", "Ticker", "HashOrder") => Ok(ac::choice_consuming::<HashOrder>()),
-            ("probes", "Ticker", "Sleep") => Ok(ac::choice_consuming::<Sleep>()),
             ("probes", "Ticker", "Fanout") => Ok(ac::choice_consuming::<Fanout>()),
             ("probes", "Ticker", "Burn") => Ok(ac::choice_consuming::<Burn>()),
             ("probes", "Ticker", "Dive") => Ok(ac::choice_consuming::<Dive>()),
