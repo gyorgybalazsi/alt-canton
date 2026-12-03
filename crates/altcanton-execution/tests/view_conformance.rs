@@ -5,7 +5,7 @@ use altcanton_execution::conformance::{check_view_conformance, ConformanceError}
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Create;
-use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Scalar, Seed};
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Value, Seed};
 use altcanton_validation::decompose::decompose;
 use altcanton_validation::view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind,
     InputContract, View};
@@ -95,7 +95,7 @@ async fn a_tampered_core_fails() {
     let (_tx, views) = transaction_and_views().await;
     let mut inner = views[0].subviews[0].view.clone();
     if let CoreKind::Create(c) = &mut inner.core[1].kind {
-        c.arguments.0.insert("count".into(), Scalar::Int(999));
+        c.arguments.0.insert("count".into(), Value::Int64(999));
     }
     assert!(matches!(check_view_conformance(&interp(), &inner).await,
         Err(ConformanceError::ViewNonconformant { .. })));

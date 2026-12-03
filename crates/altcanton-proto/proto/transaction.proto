@@ -19,22 +19,29 @@ message Create {
   CodeRef code_ref = 2;
   repeated string signatories = 3;
   repeated string observers = 4;
-  repeated FieldEntry arguments = 5;   // the payload's flat field map
+  reserved 5;                          // the flat field map, before nested payload values
   bytes package = 6;                   // the package id: SHA-256 of the component, 32 bytes
+  bytes arguments = 7;                 // the payload's canonical bytes (altcanton-model::value)
 }
 message Exercise {
   string target = 1;
   string choice = 2;
   repeated string actors = 3;
   repeated string choice_observers = 4;
-  repeated FieldEntry argument = 5;
+  reserved 5;                          // the flat field map, before nested payload values
   bool consuming = 6;
   repeated Action consequences = 7;
+  bytes argument = 8;                  // the payload's canonical bytes (altcanton-model::value)
 }
 message Fetch {
   string target = 1;
   repeated string actors = 2;
 }
+// A flat payload, field by field. Only a client's command uses it now
+// (participant.proto's Arguments), because a client in another language can build
+// it without implementing the canonical encoding. A ledger payload travels as
+// canonical bytes instead: a recursive message would hit prost's recursion limit of
+// 100 well before a value's own depth limit of 100.
 message FieldEntry { string key = 1; Value value = 2; }   // key = one field name
 message Value {
   oneof v {

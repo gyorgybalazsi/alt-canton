@@ -7,7 +7,7 @@
 //! statement does, whatever it holds.
 
 use crate::backend;
-use altcanton_model::fieldmap::Scalar;
+use altcanton_model::value::Value as PayloadValue;
 use altcanton_model::FieldMap;
 use altcanton_validation::StoreError;
 use surrealdb::types::{Array, Bytes, Datetime, Number, Object, Value};
@@ -147,24 +147,24 @@ pub fn take(response: &mut surrealdb::IndexedResults, index: usize) -> Result<Va
 /// writer upstream rejects first, and each calls this so the three cannot disagree about
 /// the range.
 pub fn timestamp_is_storable(micros: i64) -> bool {
-    chrono::DateTime::from_timestamp_micros(micros).is_some()
+    altcanton_model::value::timestamp_is_storable(micros)
 }
 
 /// Convert one payload scalar to the value SurrealDB stores. `altcanton-view` writes the
 /// same record shapes, so it calls this rather than keeping a copy.
-pub fn scalar_to_value(s: &Scalar) -> Result<Value, StoreError> {
+pub fn scalar_to_value(s: &PayloadValue) -> Result<Value, StoreError> {
     Ok(match s {
-        Scalar::Int(i) => Value::Number(Number::Int(*i)),
-        Scalar::Bool(b) => Value::Bool(*b),
-        Scalar::Str(s) => Value::String(s.clone()),
-        Scalar::List(items) => {
+        PayloadValue::Int64(i) => Value::Number(Number::Int(*i)),
+        PayloadValue::Bool(b) => Value::Bool(*b),
+        PayloadValue::Text(s) => Value::String(s.clone()),
+        PayloadValue::List(items) => {
             // SurrealDB would store a list inside a list, but the payload has no such
             // value: the wire refuses one (`altcanton-execution::wire`) and the apply
             // pipeline rejects one a peer sends. Refusing it here too keeps the three in
             // step, and reports it rather than storing what no reader expects.
             let vals: Vec<Value> = items.iter()
                 .map(|it| match it {
-                    Scalar::List(_) => Err(backend(
+                    PayloadValue::List(_) => Err(backend(
                         "a nested list is not a payload value")),
                     other => scalar_to_value(other),
                 })
@@ -178,7 +178,7 @@ pub fn scalar_to_value(s: &Scalar) -> Result<Value, StoreError> {
         // datetime. Substituting one would store the Unix epoch for a value the contract
         // id was hashed from, and the store's copy would disagree with its own id in
         // silence. Report it instead.
-        Scalar::Timestamp(t) => {
+        PayloadValue::Timestamp(t) => {
             let dt = chrono::DateTime::from_timestamp_micros(*t).ok_or_else(|| {
                 backend(format!(
                     "timestamp {t} is outside the range a SurrealDB datetime can hold"
@@ -186,6 +186,13 @@ pub fn scalar_to_value(s: &Scalar) -> Result<Value, StoreError> {
             })?;
             Value::Datetime(Datetime::from(dt))
         }
+        // Stage N3 of the nested payload values design stores these, as canonical bytes
+        // beside a projection. Until then the guest's leaves are flat, and a peer's canonical
+        // bytes, which can hold any kind, are stopped first by `altcanton-view`'s
+        // `check_payloads` (`storable_yet`). Reaching here is a bug, and reporting it beats
+        // storing what no reader can read back.
+        other => return Err(backend(format!(
+            "{other:?} is not a payload value this store holds yet"))),
     })
 }
 
@@ -205,17 +212,17 @@ pub fn fieldmap_to_value(fm: &FieldMap) -> Result<Value, StoreError> {
 /// stored value is not one a payload holds. **A value no writer produced is an error, not
 /// an absent leaf**: dropping it would rebuild a payload that disagrees with the contract
 /// id hashed from it.
-pub fn value_to_scalar(field: &str, v: &Value) -> Result<Scalar, StoreError> {
+pub fn value_to_scalar(field: &str, v: &Value) -> Result<PayloadValue, StoreError> {
     Ok(match v {
-        Value::Number(Number::Int(i)) => Scalar::Int(*i),
-        Value::Bool(b) => Scalar::Bool(*b),
-        Value::String(s) => Scalar::Str(s.clone()),
-        Value::Array(a) => Scalar::List(a.iter()
+        Value::Number(Number::Int(i)) => PayloadValue::Int64(*i),
+        Value::Bool(b) => PayloadValue::Bool(*b),
+        Value::String(s) => PayloadValue::Text(s.clone()),
+        Value::Array(a) => PayloadValue::List(a.iter()
             .map(|x| value_to_scalar(field, x))
             .collect::<Result<_, _>>()?),
         Value::Datetime(dt) => {
             let utc: chrono::DateTime<chrono::Utc> = (*dt).into();
-            Scalar::Timestamp(utc.timestamp_micros())
+            PayloadValue::Timestamp(utc.timestamp_micros())
         }
         other => return Err(backend(format!(
             "payload field `{field}` holds {other:?}, which no payload writes"))),

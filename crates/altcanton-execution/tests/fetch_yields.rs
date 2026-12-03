@@ -90,5 +90,5 @@ async fn run_one_thread() {
     let Action::Fetch(f) = &ex.consequences[0] else { panic!("expected a fetch first") };
     assert_eq!(f.target.0, "i1");
     let Action::Create(c) = &ex.consequences[1] else { panic!("expected a create second") };
-    assert_eq!(c.arguments.0["amount"], altcanton_model::Scalar::Int(999));
+    assert_eq!(c.arguments.0["amount"], altcanton_model::Value::Int64(999));
 }
