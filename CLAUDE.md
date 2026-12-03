@@ -62,7 +62,8 @@ from the repository root.
   registry, and refuses a bundle whose pin, workspace manifest, cargo config or lockfile is not
   what `pack` writes from the tool's own checkout. It also refuses a bundle whose
   `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
-  `build.rs` recorded, and any build script or proc macro in the publisher's crates. So a tool
+  `build.rs` recorded, another crate that takes their names, a file outside every member crate,
+  and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
   verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all six components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
