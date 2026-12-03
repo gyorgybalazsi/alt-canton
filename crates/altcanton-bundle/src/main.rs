@@ -1,0 +1,64 @@
+//! The operator's source-bundle tool (the overflow guarantee design, O2).
+//!
+//! ```text
+//! altcanton-bundle pack <package> <out-dir> [--repo <dir>]   writes a bundle, prints its source id
+//! altcanton-bundle source <bundle>                           prints a bundle's source id
+//! altcanton-bundle build <bundle> <out.wasm>                 rebuilds it, prints the package id
+//! altcanton-bundle verify <bundle> <package-hex|component.wasm>
+//! ```
+//!
+//! `verify` rebuilds the bundle and exits non-zero unless the build is that package. It prints the
+//! source id and the package id on success, which is what a vetting records.
+
+use altcanton_bundle as bundle;
+use altcanton_model::PackageId;
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "usage: altcanton-bundle pack <package> <out-dir> [--repo <dir>]\n       \
+    altcanton-bundle source <bundle>\n       \
+    altcanton-bundle build <bundle> <out.wasm>\n       \
+    altcanton-bundle verify <bundle> <package-hex|component.wasm>";
+
+fn package(s: &str) -> Result<PackageId> {
+    if let Some(p) = PackageId::from_hex(s) { return Ok(p); }
+    let bytes = std::fs::read(s).with_context(|| format!("{s} is neither 64 hex digits nor a readable file"))?;
+    Ok(PackageId::of_bytes(&bytes))
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["pack", pkg, out, rest @ ..] => {
+            let repo = match rest {
+                [] => std::env::current_dir()?,
+                ["--repo", dir] => PathBuf::from(dir),
+                _ => bail!(USAGE),
+            };
+            println!("{}", bundle::pack(&repo, pkg, Path::new(out))?.to_hex());
+        }
+        ["source", b] => println!("{}", bundle::source_of(Path::new(b))?.to_hex()),
+        ["build", b, out] => {
+            let scratch = bundle::scratch_dir(&std::env::temp_dir());
+            let bytes = bundle::build(Path::new(b), &scratch);
+            let _ = std::fs::remove_dir_all(&scratch);
+            let bytes = bytes?;
+            std::fs::write(out, &bytes)?;
+            println!("{}", PackageId::of_bytes(&bytes).to_hex());
+        }
+        ["verify", b, p] => {
+            let v = bundle::verify(Path::new(b), &package(p)?, &std::env::temp_dir())?;
+            println!("source {}\npackage {}", v.source.to_hex(), v.built.to_hex());
+        }
+        _ => bail!(USAGE),
+    }
+    Ok(())
+}
