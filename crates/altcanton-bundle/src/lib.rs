@@ -14,6 +14,15 @@
 //! `build-contracts` build of the same source give the same bytes. The `rust-src` sysroot goes to
 //! `/rustc/<commit>`, as in `build-contracts`. The workspace's own crates need no remap, because
 //! cargo hands rustc their paths relative to the workspace root, and a bundle keeps them.
+//!
+//! A bundle comes from whoever publishes the package, so [`build`] trusts no file in it that steers
+//! the build rather than being built. The toolchain pin, the workspace manifest and the source
+//! replacement must be the ones [`pack`] writes from this repository, which this tool carries from
+//! its own build. Every registry package the lockfile pins must be pinned, with its checksum, by
+//! this repository's `Cargo.lock`, and the vendored sources must equal what `cargo vendor` fetches
+//! for that lockfile. Cargo runs with its environment cleared and an empty `CARGO_HOME`, and
+//! refuses to start under a directory that holds a cargo config of its own. What is left for the
+//! publisher to choose is the guest's source and its path crates, which an operator reads.
 
 use altcanton_model::{PackageId, SourceId};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -36,6 +45,21 @@ pub const WIT: &str = "crates/altcanton-execution/wit";
 const MANIFEST: &str = "BUNDLE";
 
 const TARGET: &str = "wasm32-unknown-unknown";
+
+/// This repository's toolchain pin, root manifest and lockfile, as the tool was built from them. A
+/// bundle verifies only with a tool built from the same three, which is what makes the recipe
+/// the tool's rather than the publisher's.
+const PIN: &str = include_str!("../../../rust-toolchain.toml");
+const ROOT_MANIFEST: &str = include_str!("../../../Cargo.toml");
+const ROOT_LOCK: &str = include_str!("../../../Cargo.lock");
+
+/// The source replacement that points cargo at the vendored copies.
+const VENDOR_CONFIG: &str =
+    "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n";
+
+/// The variables a build keeps. Every other one goes, `CARGO_*` and `RUSTFLAGS` among them, and
+/// `CARGO_HOME` points at an empty directory, so no setting outside the recipe reaches cargo.
+const KEPT_ENV: &[&str] = &["PATH", "HOME", "RUSTUP_HOME", "TMPDIR", "LANG", "SYSTEMROOT"];
 
 /// Variables that would change the build behind the recipe's back. `RUSTUP_TOOLCHAIN` goes too,
 /// so rustup reads the bundle's own `rust-toolchain.toml`.
@@ -180,8 +204,7 @@ pub fn pack(repo: &Path, package: &str, out: &Path) -> Result<SourceId> {
     vendor.args(["vendor", "--versioned-dirs", "--locked", "vendor"]);
     run(vendor, "cargo vendor")?;
     std::fs::create_dir_all(out.join(".cargo"))?;
-    std::fs::write(out.join(".cargo/config.toml"),
-        "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n")?;
+    std::fs::write(out.join(".cargo/config.toml"), VENDOR_CONFIG)?;
     std::fs::write(out.join(MANIFEST), format!("recipe = \"{RECIPE}\"\npackage = \"{package}\"\n"))?;
     source_of(out)
 }
@@ -201,7 +224,48 @@ pub fn files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
             out.push((rel, std::fs::read(e.path())?));
         }
     }
+    // Two paths that differ only in case are one file on a case-insensitive file system, so the
+    // bundle would build differently there from what its hash names.
+    let mut folded = BTreeSet::new();
+    for (rel, _) in &out {
+        ensure!(folded.insert(rel.to_lowercase()), "{rel} differs from another path only in case");
+    }
     Ok(out)
+}
+
+/// The members a workspace manifest written by [`workspace_manifest`] lists.
+fn members(manifest: &str) -> Result<BTreeSet<String>> {
+    let start = manifest.find("\nmembers = [\n").ok_or_else(|| anyhow!("the bundle's Cargo.toml lists no members"))?;
+    let body = &manifest[start + "\nmembers = [\n".len()..];
+    let end = body.find("\n]").ok_or_else(|| anyhow!("the bundle's members list is not closed"))?;
+    body[..end].lines().map(|l| l.trim().strip_prefix('"').and_then(|l| l.strip_suffix("\","))
+        .map(String::from).ok_or_else(|| anyhow!("the bundle's members list holds {l}"))).collect()
+}
+
+/// Every registry package a lockfile pins: name, version, source and checksum.
+fn registry_pins(lock: &str) -> BTreeSet<[String; 4]> {
+    lock.split("[[package]]").filter_map(|block| {
+        let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(" = "))
+            .map(|v| v.trim_matches('"').to_string());
+        Some([field("name")?, field("version")?, field("source")?, field("checksum")?])
+    }).collect()
+}
+
+/// Refuses a bundle whose build-steering files are not the ones [`pack`] writes from this
+/// repository, or whose lockfile pins a registry package this repository's does not.
+pub fn check_steering(bundle: &Path) -> Result<()> {
+    let read = |rel: &str| std::fs::read_to_string(bundle.join(rel)).with_context(|| format!("the bundle has no {rel}"));
+    ensure!(read("rust-toolchain.toml")? == PIN, "the bundle's rust-toolchain.toml is not this repository's pin");
+    ensure!(!bundle.join("rust-toolchain").exists(), "the bundle holds a rust-toolchain file, which rustup would read first");
+    let manifest = read("Cargo.toml")?;
+    ensure!(manifest == workspace_manifest(ROOT_MANIFEST, &members(&manifest)?)?,
+        "the bundle's Cargo.toml is not this repository's, cut to its members");
+    ensure!(read(".cargo/config.toml")? == VENDOR_CONFIG, "the bundle's .cargo/config.toml is not the source replacement pack writes");
+    ensure!(!bundle.join(".cargo/config").exists(), "the bundle holds a .cargo/config, which cargo would also read");
+    let foreign: Vec<_> = registry_pins(&read("Cargo.lock")?).difference(&registry_pins(ROOT_LOCK))
+        .map(|[n, v, ..]| format!("{n} {v}")).collect();
+    ensure!(foreign.is_empty(), "the bundle's Cargo.lock pins registry packages this repository's does not, or with other checksums: {foreign:?}");
+    Ok(())
 }
 
 /// The bundle's hash: [`SourceId::of_files`] over every file in it.
@@ -216,8 +280,10 @@ pub fn manifest(dir: &Path) -> Result<(String, String)> {
         field("package").ok_or_else(|| anyhow!("{MANIFEST} names no package"))?))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+/// Copies every file under `from` but those under a top-level directory in `skip`.
+fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
     for (rel, bytes) in files(from)? {
+        if skip.iter().any(|d| rel.starts_with(&format!("{d}/"))) { continue; }
         let p = to.join(&rel);
         std::fs::create_dir_all(p.parent().unwrap_or(to))?;
         std::fs::write(p, bytes)?;
@@ -225,19 +291,50 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rebuilds the bundle in `scratch`, which must not exist, and returns the component's bytes. The
-/// bundle is copied first, so a `target/` or an edit left in it later cannot reach the build.
+/// A command with its environment cleared to [`KEPT_ENV`] and `CARGO_HOME` set to `cargo_home`.
+fn clean(program: &str, dir: &Path, cargo_home: &Path) -> Command {
+    let mut c = Command::new(program);
+    c.current_dir(dir).env_clear().env("CARGO_HOME", cargo_home);
+    for k in KEPT_ENV {
+        if let Some(v) = std::env::var_os(k) { c.env(k, v); }
+    }
+    c
+}
+
+/// Rebuilds the bundle in `scratch`, which must not exist, and returns the component's bytes.
+///
+/// The bundle is checked ([`check_steering`]) and copied without its `vendor/` and `.cargo/`. The
+/// vendored sources are fetched again for its lockfile, from cargo's cache or the registry, and
+/// must equal the bundle's, so its hash still names what was built. The copy, and not the
+/// bundle, is built, into a target directory outside it, so nothing left in the bundle or edited
+/// in it later reaches the build.
 pub fn build(bundle: &Path, scratch: &Path) -> Result<Vec<u8>> {
     let (recipe, package) = manifest(bundle)?;
     ensure!(recipe == RECIPE, "the bundle names recipe {recipe}, and this tool builds {RECIPE}");
+    check_steering(bundle)?;
     ensure!(!scratch.exists(), "{} already exists", scratch.display());
     let src = scratch.join("src");
-    copy_tree(bundle, &src)?;
+    copy_tree(bundle, &src, &["vendor", ".cargo", "target"])?;
     let src = src.canonicalize()?;
+    for dir in src.ancestors().skip(1) {
+        for f in [".cargo/config.toml", ".cargo/config"] {
+            ensure!(!dir.join(f).exists(), "{} would reach the build; choose a scratch directory outside it", dir.join(f).display());
+        }
+    }
+    let mut vendor = cargo(&src);
+    vendor.args(["vendor", "--versioned-dirs", "--locked", "vendor"]);
+    run(vendor, "cargo vendor")?;
+    ensure!(files(&src.join("vendor"))?.into_iter().collect::<BTreeMap<_, _>>()
+        == files(&bundle.join("vendor"))?.into_iter().collect::<BTreeMap<_, _>>(),
+        "the bundle's vendored sources are not what its Cargo.lock pins");
+    std::fs::create_dir_all(src.join(".cargo"))?;
+    std::fs::write(src.join(".cargo/config.toml"), VENDOR_CONFIG)?;
+    let cargo_home = scratch.join("cargo-home");
+    std::fs::create_dir_all(&cargo_home)?;
+    let target = scratch.join("target");
     let rustc = |arg: &str| -> Result<String> {
-        let mut c = Command::new("rustc");
-        c.current_dir(&src).arg(arg);
-        for v in HIDDEN_ENV { c.env_remove(v); }
+        let mut c = clean("rustc", &src, &cargo_home);
+        c.arg(arg);
         Ok(String::from_utf8(run(c, "rustc")?)?)
     };
     let sysroot = rustc("--print=sysroot")?.trim().to_string();
@@ -248,8 +345,8 @@ pub fn build(bundle: &Path, scratch: &Path) -> Result<Vec<u8>> {
     let linker = Path::new(&sysroot).join("lib/rustlib").join(&host).join("bin/wasm-component-ld");
     let rust_src = Path::new(&sysroot).join("lib/rustlib/src/rust");
     let vendor = src.join("vendor");
-    let mut c = cargo(&src);
-    c.env("CARGO_TARGET_DIR", src.join("target"))
+    let mut c = clean("cargo", &src, &cargo_home);
+    c.env("CARGO_TARGET_DIR", &target)
         .args(["build", "--offline", "--locked", "--release", "--target", TARGET, "-p", &package])
         .arg("--config").arg(format!("target.{TARGET}.linker={:?}", linker.display().to_string()))
         .arg("--config").arg(format!("target.{TARGET}.rustflags=[{:?}, {:?}]",
@@ -257,7 +354,7 @@ pub fn build(bundle: &Path, scratch: &Path) -> Result<Vec<u8>> {
             format!("--remap-path-prefix={}=/rustc/{commit}", rust_src.display())))
         .args(["--config", "profile.release.strip=\"symbols\"", "--config", "profile.release.overflow-checks=true"]);
     run(c, "cargo build")?;
-    let wasm = src.join("target").join(TARGET).join("release").join(format!("{}.wasm", package.replace('-', "_")));
+    let wasm = target.join(TARGET).join("release").join(format!("{}.wasm", package.replace('-', "_")));
     std::fs::read(&wasm).with_context(|| format!("the build wrote no {}", wasm.display()))
 }
 
@@ -332,6 +429,54 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc/hostname", dir.join("link")).unwrap();
             assert!(source_of(&dir).unwrap_err().to_string().contains("symlink"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Each file that steers a build must be the one `pack` writes; a publisher who adds a
+    /// profile, a rustflag, another toolchain or a registry pin of their own is refused.
+    #[test]
+    fn a_bundle_steers_its_build_only_with_the_files_pack_writes() {
+        let dir = scratch_dir(&std::env::temp_dir());
+        std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+        let members = ["example-contracts/counter".to_string()].into_iter().collect();
+        let manifest = workspace_manifest(ROOT_MANIFEST, &members).unwrap();
+        let (name, rest) = ROOT_LOCK.split_once("[[package]]\nname = \"anyhow\"").unwrap();
+        let pinned = format!("{name}[[package]]\nname = \"anyhow\"{}", rest.split("\n\n").next().unwrap());
+        let write = |rel: &str, text: &str| std::fs::write(dir.join(rel), text).unwrap();
+        let honest = || {
+            write("rust-toolchain.toml", PIN);
+            write("Cargo.toml", &manifest);
+            write(".cargo/config.toml", VENDOR_CONFIG);
+            write("Cargo.lock", &pinned);
+        };
+        honest();
+        check_steering(&dir).unwrap();
+        let refused = |rel: &str, text: String, why: &str| {
+            honest();
+            write(rel, &text);
+            let err = check_steering(&dir).unwrap_err().to_string();
+            assert!(err.contains(why), "{rel}: {err}");
+        };
+        refused("Cargo.toml", format!("{manifest}\n[profile.release.package.counter-guest]\noverflow-checks = false\n"), "Cargo.toml is not");
+        refused(".cargo/config.toml", format!("{VENDOR_CONFIG}\n[build]\nrustflags = [\"-Coverflow-checks=off\"]\n"), "config.toml is not");
+        refused("rust-toolchain.toml", PIN.replace("1.", "2."), "rust-toolchain.toml is not");
+        refused("Cargo.lock", pinned.replacen("checksum = \"", "checksum = \"0", 1), "other checksums");
+        honest();
+        write("rust-toolchain", "nightly");
+        assert!(check_steering(&dir).unwrap_err().to_string().contains("rust-toolchain file"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_paths_that_differ_only_in_case_are_refused() {
+        let dir = scratch_dir(&std::env::temp_dir());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), b"one").unwrap();
+        std::fs::write(dir.join("A.rs"), b"two").unwrap();
+        // A case-insensitive file system holds one file, and then nothing collides.
+        if std::fs::read(dir.join("a.rs")).unwrap() == b"one" {
+            assert!(source_of(&dir).unwrap_err().to_string().contains("only in case"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

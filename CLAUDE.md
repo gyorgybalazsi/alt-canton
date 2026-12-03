@@ -57,8 +57,11 @@ from the repository root.
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
-  bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it offline and
-  fails unless the bytes match. CI's `fixtures` job packs and verifies all six components. A pack
+  bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
+  unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
+  registry, and refuses a bundle whose pin, workspace manifest, cargo config or lockfile is not
+  what `pack` writes from the tool's own checkout, so a tool verifies only bundles packed at the
+  same `Cargo.lock` and pin. CI's `fixtures` job packs and verifies all six components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
