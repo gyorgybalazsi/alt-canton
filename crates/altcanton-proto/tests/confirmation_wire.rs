@@ -24,6 +24,7 @@ fn the_confirmation_messages_have_seventy_twos_shape() {
         view_hash: vec![5; 32],
         party: "bob".into(),
         approve: false,
+        participant: "p2".into(),
     };
     assert!(!counted.approve);
 }
@@ -326,14 +327,24 @@ fn a_verdict_round_trips_with_its_evidence() {
             CountedResponse {
                 view_hash: Hash([2; 32]),
                 party: PartyId("bob".into()),
+                participant: "p2".into(),
                 approve: false,
             },
             // Both states, deliberately. With one entry the round trip cannot
             // tell a dropped `approve` from a preserved one, because a decode
             // that always reads `false` reproduces a `false` entry exactly.
+            // Piece 6, H10: a second host of the same party, so a decode that
+            // dropped or merged `participant` cannot reproduce both entries.
             CountedResponse {
                 view_hash: Hash([2; 32]),
                 party: PartyId("carol".into()),
+                participant: "p3".into(),
+                approve: true,
+            },
+            CountedResponse {
+                view_hash: Hash([2; 32]),
+                party: PartyId("carol".into()),
+                participant: "p4".into(),
                 approve: true,
             },
         ],
@@ -341,6 +352,19 @@ fn a_verdict_round_trips_with_its_evidence() {
     };
     let back = decode_verdict_bytes(&encode_verdict_bytes(&v)).unwrap();
     assert_eq!(back, v);
+}
+
+/// Piece 6, H10: an empty `participant` is what a dropped field decodes to, and
+/// it is refused rather than read as some host.
+#[test]
+fn a_counted_entry_without_its_host_is_refused() {
+    let v = Verdict { signature: [6; 64], root_hash: Hash([1; 32]), approve: true, reason: None,
+        counted: vec![CountedResponse { view_hash: Hash([2; 32]), party: PartyId("bob".into()),
+            participant: "p2".into(), approve: true }],
+        reject_view_hash: None };
+    let mut wire = encode_verdict(&v);
+    wire.counted[0].participant.clear();
+    assert_eq!(decode_verdict(&wire), Err(CodecError::MissingField("CountedResponse.participant")));
 }
 
 // §7.2's set is closed, and both the mediator's aggregation and §11's warnings
@@ -388,6 +412,7 @@ fn a_verdict_carries_the_view_whose_rejection_settled_it() {
         counted: vec![CountedResponse {
             view_hash: Hash([2; 32]),
             party: PartyId("bob".into()),
+            participant: "p2".into(),
             approve: false,
         }],
         reject_view_hash: Some(Hash([2; 32])),

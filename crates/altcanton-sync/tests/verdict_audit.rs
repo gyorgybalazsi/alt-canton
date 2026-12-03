@@ -12,7 +12,7 @@
 
 use altcanton_model::transaction::Create;
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed, Topology};
-use altcanton_participant::apply::{audit_verdict, Pending};
+use altcanton_participant::apply::{audit_verdict, Pending, VoteRule};
 use altcanton_participant::confirm::views_in_order;
 use altcanton_proto::confirmation::decode_verdict_bytes;
 use altcanton_proto::{Envelope, SequencedMessage};
@@ -124,7 +124,15 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
             confirming_by_view.insert(view_hash(v), confirmers);
         }
     }
+    // Piece 6, H10: each confirming party's rule, read from the mediator's own
+    // topology, so the audit checks the host each counted entry names.
+    let topo = Topology::from_pairs([(p("alice"), "p1".to_string()), (p("bob"), "p2".to_string())]);
+    let rules = confirming_by_view.values().flatten()
+        .map(|q: &PartyId| (q.clone(), VoteRule::of(&topo, q, 0))).collect();
     Pending {
+        node: "p1".into(),
+        rules,
+        overrulable: Vec::new(),
         root_hash: env.root_hash,
         submitters: submitters.to_vec(),
         request_signature: [0; 64],

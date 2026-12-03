@@ -286,10 +286,12 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
         return reject(format!("the request signature does not verify against {sender}'s key \
             at sequence {seq}"));
     }
+    // Piece 6, H5: a local submitter's sender hosts it with `Submission`, which
+    // the fold allows only at threshold 1; an external one's hosts it at all.
     for s in &env.submitters {
-        if topo.hosts(s, seq) != Some(sender) {
-            return reject(format!("submitter {} is not hosted by the sender {sender} at sequence {seq}",
-                s.0));
+        if !topo.may_submit(s, sender, seq) {
+            return reject(format!("submitter {} is not hosted by the sender {sender} with permission \
+                to submit at sequence {seq}", s.0));
         }
     }
     // Piece 5-3 (K4): an external submitter signs too, with its own key. The
@@ -371,6 +373,26 @@ mod tests {
         let r = check_submitters(&e, "p1", &dom(), &topo(), 0).unwrap_err();
         assert_eq!(r.code, ReasonCode::SubmitterAuthentication);
         assert!(r.detail.contains("bob"), "{r}");
+    }
+
+    /// Piece 6, H5: a local submitter's sender hosts it with `Submission`. A
+    /// host that only confirms or observes for alice is refused, and her
+    /// submitting host passes.
+    #[test]
+    fn only_a_submitting_host_submits_for_a_local_party() {
+        use altcanton_model::topology::{Mapping, Permission};
+        let hosting = |perms: [(&str, Permission); 3]| Topology::from_hostings([Mapping::Hosting {
+            party: PartyId("alice".into()), threshold: 1,
+            hosts: perms.iter().map(|(h, p)| (h.to_string(), *p)).collect() }])
+            .with_member_keys(|id| key(id).verifying_key().to_bytes());
+        let t = hosting([("p1", Permission::Submission), ("p2", Permission::Confirmation),
+            ("p3", Permission::Observation)]);
+        check_submitters(&envelope(&["alice"], "p1", &dom()), "p1", &dom(), &t, 0).unwrap();
+        for sender in ["p2", "p3"] {
+            let r = check_submitters(&envelope(&["alice"], sender, &dom()), sender, &dom(), &t, 0)
+                .unwrap_err();
+            assert!(r.detail.contains("permission to submit"), "{sender}: {r}");
+        }
     }
 
     /// Carol's own key, and carol herself: external, `name::fingerprint` under it.

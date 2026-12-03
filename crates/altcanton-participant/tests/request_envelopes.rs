@@ -126,3 +126,21 @@ async fn a_wrong_row_for_another_participant_misroutes_its_view() {
         "the misrouting is the point: no envelope reaches bob's real host"
     );
 }
+
+/// **Piece 6: every host of an informee receives its envelope**, observers
+/// included, so each co-host holds what the party holds.
+#[tokio::test]
+async fn every_host_of_an_informee_receives_an_envelope() {
+    use altcanton_model::topology::{Mapping, Permission};
+    let (views, submitters) = two_party_views();
+    let hosting = |party: &str, hosts: &[(&str, Permission)]| Mapping::Hosting { party: p(party),
+        threshold: 1, hosts: hosts.iter().map(|(h, perm)| (h.to_string(), *perm)).collect() };
+    let topo = altcanton_validation::testing::keyed(Topology::from_hostings([
+        hosting("alice", &[("a1", Permission::Submission), ("a2", Permission::Confirmation)]),
+        hosting("bob", &[("b1", Permission::Confirmation), ("b2", Permission::Observation)]),
+    ]));
+    let (_root, envelopes) = confirmation_request(&views, &submitters, &topo, u64::MAX, "mediator",
+        &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("a1")).unwrap();
+    let recipients: Vec<&str> = envelopes.iter().map(|e| e.recipients[0].as_str()).collect();
+    assert_eq!(recipients, vec!["mediator", "a1", "a2", "b1", "b2"]);
+}

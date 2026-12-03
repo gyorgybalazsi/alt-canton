@@ -58,8 +58,62 @@ pub struct PassedTop {
     pub effects: TopEffects,
 }
 
+/// The parties this participant hosts on the delivering domain, as of the
+/// request's sequence (piece 6). **Two sets, because hosting no longer implies
+/// voting**: `all` holds every party it hosts, observers included, and is what
+/// the gap rule reads (H13); `confirming` holds the parties it hosts with a
+/// confirming permission, and is what it answers for (H2).
+///
+/// `rules` holds, for each confirming party of the request, its threshold and
+/// its confirming hosts at the request's sequence, which the verdict audit
+/// reads (H10). A party it does not name is audited as piece 3 audited every
+/// party: one approve, from any host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hosted {
+    pub all: BTreeSet<PartyId>,
+    pub confirming: BTreeSet<PartyId>,
+    pub rules: BTreeMap<PartyId, VoteRule>,
+}
+
+/// One confirming party's vote, as the topology gave it at the request's
+/// sequence (piece 6, H4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoteRule {
+    pub threshold: u32,
+    /// Every host with a confirming permission.
+    pub confirmers: BTreeSet<String>,
+}
+
+impl VoteRule {
+    /// `party`'s rule in `topo` at `seq`. A party nobody hosts gets threshold
+    /// 1 and no confirmer, so no approve for it can pass the audit.
+    pub fn of(topo: &altcanton_model::Topology, party: &PartyId, seq: u64) -> VoteRule {
+        VoteRule {
+            threshold: topo.threshold_of(party, seq).unwrap_or(1),
+            confirmers: topo.hosts_of(party, seq).into_iter().flatten()
+                .filter(|(_, p)| p.can_confirm()).map(|(h, _)| h.clone()).collect(),
+        }
+    }
+}
+
+/// A host of every party in the set, confirming for each: the shape every
+/// hosting had before piece 6, and what a test that names one set means.
+impl From<&BTreeSet<PartyId>> for Hosted {
+    fn from(s: &BTreeSet<PartyId>) -> Hosted {
+        Hosted { all: s.clone(), confirming: s.clone(), rules: BTreeMap::new() }
+    }
+}
+
+impl From<&Hosted> for Hosted {
+    fn from(h: &Hosted) -> Hosted { h.clone() }
+}
+
 /// What this participant needs at verdict time about one request it answered.
 pub struct Pending {
+    /// This participant, whose own counted entries §11's check 3 looks for.
+    pub node: String,
+    /// Piece 6, H10: each confirming party's rule, from [`Hosted::rules`].
+    pub rules: BTreeMap<PartyId, VoteRule>,
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
     /// Piece 5-2, K14: the submitting participant's request signature, which
@@ -71,6 +125,10 @@ pub struct Pending {
     pub party_signatures: Vec<(PartyId, Signature)>,
     /// The tops that passed every check, reassembled. Written on an approve.
     pub passed: Vec<PassedTop>,
+    /// Piece 6, H9: the tops whose views failed only overrulable checks, with
+    /// the first such failure. Written on an approve too, with a warning: this
+    /// participant was outvoted, and its co-hosts must hold what it holds.
+    pub overrulable: Vec<(PassedTop, ViewRejection)>,
     /// One entry per view this participant's own checks rejected, carrying the
     /// gate it failed. **Not a count**: §11 has the apply path write one
     /// warning per discarded view naming that view's failed gate, and a count
@@ -138,10 +196,11 @@ impl ApplyState {
         env: &ViewEnvelope,
         interp: &Interpreter,
         own: &dyn altcanton_execution::reader::ContractReader,
-        hosted: &BTreeSet<PartyId>,
+        hosted: impl Into<Hosted>,
         store: &(dyn LedgerStore + Sync),
         declared: Option<&[Hash]>,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
+        let hosted: Hosted = hosted.into();
         // §11: two in-flight requests can share a root hash, because §6.6
         // makes it content-addressed. **Rejected before validation, and
         // recorded nowhere.** `self.pending` is keyed by root hash, so an
@@ -157,10 +216,10 @@ impl ApplyState {
                 ReasonCode::DuplicateRequest,
                 format!("root {} is already in flight on this participant", env.root_hash),
             );
-            return Ok(refusal(node, env, hosted, &r));
+            return Ok(refusal(node, env, &hosted.confirming, &r));
         }
 
-        let verdicts = validate_envelope(env, domain, interp, own, hosted, &self.locks, store, declared).await?;
+        let verdicts = validate_envelope(env, domain, interp, own, &hosted.all, &self.locks, store, declared).await?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the
@@ -168,6 +227,7 @@ impl ApplyState {
         // top — the two orders agree by construction, which is why
         // `views_in_order` is public rather than duplicated here.
         let mut passed: Vec<PassedTop> = Vec::new();
+        let mut overrulable: Vec<(PassedTop, ViewRejection)> = Vec::new();
         let mut dropped: Vec<TopEffects> = Vec::new();
         let mut lock_ids: Vec<ContractId> = Vec::new();
         let mut at = 0usize;
@@ -179,12 +239,21 @@ impl ApplyState {
             // A view that cannot reassemble already carries an `Err` outcome —
             // `confirm.rs:94` and `:186` give it `ReasonCode::Reassembly` — so
             // `all_ok` is false before `subtree()` is consulted here.
-            if all_ok && let Ok(sub) = top.view.subtree() {
-                let views = verdicts[at..at + n].iter().map(|v| v.view_hash).collect();
-                passed.push(PassedTop { views, subtree: sub, effects });
-                lock_ids.extend(consumed_and_held(&top.view, store)?);
-            } else {
-                dropped.push(effects);
+            let writable = verdicts[at..at + n].iter().all(|v| !v.blocking);
+            let first_failure = verdicts[at..at + n].iter().find_map(|v| v.outcome.clone().err());
+            match top.view.subtree() {
+                Ok(sub) if all_ok || writable => {
+                    let views = verdicts[at..at + n].iter().map(|v| v.view_hash).collect();
+                    let t = PassedTop { views, subtree: sub, effects };
+                    // H9: an overrulable top may be written, so it locks what
+                    // it consumes exactly as a passed one does.
+                    lock_ids.extend(consumed_and_held(&top.view, store)?);
+                    match first_failure {
+                        None => passed.push(t),
+                        Some(r) => overrulable.push((t, r)),
+                    }
+                }
+                _ => dropped.push(effects),
             }
             at += n;
         }
@@ -199,7 +268,7 @@ impl ApplyState {
             // unwrapped all the same, because this reads attacker-influenced
             // data. **`take` failed, so it recorded nothing** — returning here
             // leaves no half-built pending entry behind.
-            return Ok(refusal(node, env, hosted, &r));
+            return Ok(refusal(node, env, &hosted.confirming, &r));
         }
 
         // One response entry per view this participant confirms, and one
@@ -213,8 +282,8 @@ impl ApplyState {
                 let verdict = &verdicts[at];
                 at += 1;
                 confirming_by_view.insert(verdict.view_hash, confirming(v));
-                if let Err(r) = &verdict.outcome { discarded.push(r.clone()); }
-                let mine = mine(v, hosted);
+                if let Err(r) = &verdict.outcome && verdict.blocking { discarded.push(r.clone()); }
+                let mine = mine(v, &hosted.confirming);
                 // §11: it answers only for views where it hosts a confirming
                 // party. §10 warns on a response from a participant hosting
                 // none of that view's confirming parties, so an entry here
@@ -230,11 +299,14 @@ impl ApplyState {
         }
 
         self.pending.insert((domain.clone(), env.root_hash), Pending {
+            node: node.to_string(),
+            rules: hosted.rules.clone(),
             root_hash: env.root_hash,
             submitters: env.submitters.clone(),
             request_signature: env.request_signature,
             party_signatures: env.party_signatures.clone(),
             passed,
+            overrulable,
             discarded,
             sent: sent.clone(),
             confirming_by_view,
@@ -315,11 +387,14 @@ impl ApplyState {
             return answer(&Err(r));
         }
         self.pending.insert((domain.clone(), root), Pending {
+            node: node.to_string(),
+            rules: BTreeMap::new(),
             root_hash: root,
             submitters: vec![env.submitter.clone()],
             request_signature: env.request_signature,
             party_signatures: env.party_signature.map(|s| (env.submitter.clone(), s)).into_iter().collect(),
             passed: Vec::new(),
+            overrulable: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
             sent: answer(&outcome).map(|r| r.views).unwrap_or_default(),
             confirming_by_view: BTreeMap::from([(vh, reassignment::confirming(&env.view))]),
@@ -341,6 +416,14 @@ impl ApplyState {
 /// Checks 2 and 3 would fail on both counts, and `verdict_evidence` would become
 /// the reason code on ordinary rejections — burying the dropped-response
 /// detector §18.4's fourth item depends on.
+///
+/// **Piece 6 (H10) changes all three for a party with several hosts.** Check
+/// 1 accepts a counted dissent whose party still reached its threshold, an
+/// outvote. Check 2 counts approves from distinct confirming hosts against
+/// each party's threshold, and refuses an entry naming a host that does not
+/// confirm. Check 3 looks for this participant's own answer by its name, and
+/// an absent one is no evidence once its party settled without it. A party
+/// with one host and threshold 1 is audited exactly as before.
 ///
 /// **Check 2 subsumes an omission, and check 3 catches only an alteration.**
 /// Check 2 quantifies over every confirming party of every held view, and check
@@ -382,13 +465,34 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
     if !v.approve {
         return Ok(Vec::new());
     }
+    let evidence = |detail: String| Err(ViewRejection::new(ReasonCode::VerdictEvidence, detail));
+    // The distinct confirming hosts the verdict counts approving `party` on
+    // `view_hash`. A party without a rule counts any host, as piece 3 did.
+    let approvers = |view_hash: &Hash, party: &PartyId| -> BTreeSet<&str> {
+        v.counted.iter()
+            .filter(|c| c.view_hash == *view_hash && &c.party == party && c.approve)
+            .filter(|c| p.rules.get(party).is_none_or(|r| r.confirmers.contains(&c.participant)))
+            .map(|c| c.participant.as_str()).collect()
+    };
+    let reached = |view_hash: &Hash, party: &PartyId| {
+        let t = p.rules.get(party).map_or(1, |r| r.threshold) as usize;
+        approvers(view_hash, party).len() >= t
+    };
+    // Check 1, piece 6 (H10): a counted dissent is legitimate when its party
+    // still reached its threshold, because the mediator keeps the votes that
+    // settled a party and the dissent before them. A dissent this participant
+    // cannot weigh, on a view it does not hold or for a party that view does
+    // not ask to confirm, is evidence as before.
     for c in &v.counted {
-        if !c.approve {
-            return Err(ViewRejection::new(
-                ReasonCode::VerdictEvidence,
-                format!("the verdict approves while its counted entry for view {} rejects",
-                    c.view_hash),
-            ));
+        let held = p.confirming_by_view.get(&c.view_hash).is_some_and(|ps| ps.contains(&c.party));
+        if !c.approve && !(held && reached(&c.view_hash, &c.party)) {
+            return evidence(format!("the verdict approves while its counted entry for view {} \
+                rejects and its party did not reach its threshold", c.view_hash));
+        }
+        // H10: a counted entry names a host with a confirming permission.
+        if let Some(rule) = p.rules.get(&c.party) && !rule.confirmers.contains(&c.participant) {
+            return evidence(format!("the verdict counts an entry for view {} from a host \
+                that does not confirm for its party", c.view_hash));
         }
     }
     let mut omitted = Vec::new();
@@ -400,14 +504,12 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
             omitted.push(*view_hash);
             continue;
         }
+        // Check 2, piece 6 (H10): every confirming party of a held view reached
+        // its threshold in approves from distinct confirming hosts.
         for party in parties {
-            let found = v.counted.iter()
-                .any(|c| c.view_hash == *view_hash && &c.party == party && c.approve);
-            if !found {
-                return Err(ViewRejection::new(
-                    ReasonCode::VerdictEvidence,
-                    format!("the verdict counts no approve for a confirming party of view {view_hash}"),
-                ));
+            if !reached(view_hash, party) {
+                return evidence(format!(
+                    "the verdict counts too few approves for a confirming party of view {view_hash}"));
             }
         }
     }
@@ -422,19 +524,25 @@ pub fn audit_verdict(v: &Verdict, p: &Pending) -> Result<Vec<Hash>, ViewRejectio
     // reason — one misconfigured line must not diverge the ledger — does not
     // reach this shape, so the tolerance stops here. The pilot settled it on
     // 2026-09-09, against a review that proposed skipping here too.
+    //
+    // **Piece 6 (H10, question 9) narrows it to a view the verdict credits at
+    // all, and to an answer that is present.** A party with several hosts can
+    // settle before this one's answer arrives, so its absence is no evidence;
+    // what is present must be this participant's answer unchanged. A sole host
+    // loses nothing: check 2 needs its own approve.
     for entry in &p.sent {
+        if !v.counted.iter().any(|c| c.view_hash == entry.view_hash) {
+            return evidence(format!(
+                "the verdict does not carry this participant's own answer for view {}: it credits \
+                 the view with nothing",
+                entry.view_hash));
+        }
         for party in &entry.parties {
-            match v.counted.iter()
-                .find(|c| c.view_hash == entry.view_hash && &c.party == party)
-            {
-                Some(c) if c.approve == entry.approve => {}
-                _ => {
-                    return Err(ViewRejection::new(
-                        ReasonCode::VerdictEvidence,
-                        format!("the verdict does not carry this participant's own answer for view {}",
-                            entry.view_hash),
-                    ))
-                }
+            let mine = v.counted.iter().find(|c| c.view_hash == entry.view_hash && &c.party == party
+                && c.participant == p.node);
+            if let Some(c) = mine && c.approve != entry.approve {
+                return evidence(format!(
+                    "the verdict alters this participant's own answer for view {}", entry.view_hash));
             }
         }
     }
@@ -453,6 +561,10 @@ pub struct Settled {
     /// One per view this participant's own checks rejected, carrying its gate.
     /// The caller writes one warning each, per §11.
     pub discarded: Vec<ViewRejection>,
+    /// Piece 6, H9: one per top this participant rejected and writes anyway,
+    /// because the verdict approved it. The caller writes one warning each,
+    /// naming the overruled check.
+    pub overruled: Vec<ViewRejection>,
     pub tolerated: Vec<ContractId>,
     /// `Some` when nothing is to be written: a reject verdict, or an audit this
     /// verdict failed.
@@ -528,13 +640,28 @@ impl ApplyState {
         let mut dropped_views = 0usize;
         let mut dropped: Vec<TopEffects> = p.dropped;
         let mut written: Vec<TopEffects> = Vec::new();
+        let mut overruled = Vec::new();
+        let mut discarded = p.discarded;
+        // H9: on an approve, an overrulable top joins the passed ones; on a
+        // reject, it is discarded with the rest, as every rejected view is.
+        let mut passed: Vec<(PassedTop, Option<ViewRejection>)> =
+            p.passed.into_iter().map(|t| (t, None)).collect();
+        for (t, r) in p.overrulable {
+            if rejected.is_some() {
+                discarded.extend(t.views.iter().map(|_| r.clone()));
+                dropped.push(t.effects);
+            } else {
+                passed.push((t, Some(r)));
+            }
+        }
         let subtrees = if rejected.is_some() { Vec::new() } else {
             let mut subtrees = Vec::new();
-            for t in p.passed {
+            for (t, overrule) in passed {
                 if t.views.iter().any(|h| omitted.contains(h)) {
                     dropped_views += t.views.len();
                     dropped.push(t.effects);
                 } else {
+                    overruled.extend(overrule);
                     written.push(t.effects);
                     subtrees.push(t.subtree);
                 }
@@ -561,7 +688,8 @@ impl ApplyState {
             request_signature: p.request_signature,
             party_signatures: p.party_signatures,
             subtrees,
-            discarded: p.discarded,
+            discarded,
+            overruled,
             tolerated,
             rejected,
             omitted,

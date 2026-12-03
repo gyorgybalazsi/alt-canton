@@ -952,6 +952,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
             v.parties.iter().map(move |p| CountedResponse {
                 view_hash: v.view_hash,
                 party: p.clone(),
+                participant: "p1".into(),
                 approve: true,
             })
         })
@@ -1511,7 +1512,8 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
 
     // B's own mediator approves.
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
-        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
     }).collect();
     let honest = Verdict { signature: [6; 64], root_hash: response.root_hash, approve: true, reason: None, counted,
         reject_view_hash: None };
@@ -1761,7 +1763,8 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))]).await.unwrap();
 
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
-        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
     }).collect();
     let mut honest = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: true, reason: None,
         counted, reject_view_hash: None };

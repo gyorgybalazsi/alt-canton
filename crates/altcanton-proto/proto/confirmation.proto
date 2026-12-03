@@ -96,7 +96,10 @@ message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReas
                                optional bytes reject_view_hash = 5;
                                // Piece 5-2, K11: the domain's topology key.
                                bytes signature = 6; }
-message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3; }
+// Piece 6, H10: participant names the host whose vote this is. An empty one
+// is refused, so a dropped field fails to decode.
+message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3;
+                               string participant = 4; }
 // Broadcast beside a settled verdict, so a participant holding a Pending for
 // this root that the verdict was NOT addressed to still releases its locks.
 // Without it a party-map skew wedges that contract on that node for the

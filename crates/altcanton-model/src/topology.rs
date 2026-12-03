@@ -326,6 +326,25 @@ impl Topology {
         t
     }
 
+    /// A topology that holds every hosting in `hostings` from sequence 0, with
+    /// every participant they name admitted as a keyless member: piece 6's
+    /// [`Topology::from_pairs`], for a genesis or a test with multi-host
+    /// parties. **The fold's checks do not run**, as they do not for a pair.
+    pub fn from_hostings(hostings: impl IntoIterator<Item = Mapping>) -> Topology {
+        let mut t = Topology::default();
+        let genesis = |mapping: Mapping| vec![Entry { from: 0,
+            tx: TopologyTransaction { op: Op::Replace, serial: 1, mapping } }];
+        for mapping in hostings {
+            let Mapping::Hosting { party, hosts, .. } = &mapping else { continue };
+            for participant in hosts.keys() {
+                t.history.entry(MappingKey::Member(participant.clone()))
+                    .or_insert_with(|| genesis(Mapping::Member { id: participant.clone(), key: None }));
+            }
+            t.history.insert(MappingKey::Hosting(party.clone()), genesis(mapping));
+        }
+        t
+    }
+
     /// Every member this topology holds, given the key `key_of` names for it,
     /// in every transaction that admitted it. Piece 5-2's tests use it: a
     /// request is signed by its sender's member key, so a topology of keyless
@@ -358,13 +377,11 @@ impl Topology {
 
     /// The participant hosting `party`, as of `seq`, **when it is the party's
     /// only host, submits for it, and the threshold is 1**: the one shape
-    /// every hosting had before piece 6 ([`Mapping::sole_host`]). A sole
-    /// observer or confirmer would otherwise pass check 0 as a submitter, and
-    /// a sole observer settle a confirmation. `None` for any other party, which every caller
-    /// then treats as unhosted: the mediator refuses a view naming it, and no
-    /// envelope is addressed for it. Piece 6-2 moves every caller to
-    /// [`Topology::hosts_of`] and removes this. **No caller caches the answer
-    /// for the process lifetime**: it moves with the sequence.
+    /// every hosting had before piece 6 ([`Mapping::sole_host`]). `None` for
+    /// any other party. Confirmation reads [`Topology::hosts_of`] since piece
+    /// 6-2; reassignment still reads this until 6-3, so a multi-host party
+    /// cannot be reassigned yet. **No caller caches the answer for the process
+    /// lifetime**: it moves with the sequence.
     pub fn hosts(&self, party: &PartyId, seq: u64) -> Option<&str> {
         self.active_at(&MappingKey::Hosting(party.clone()), seq)?.mapping.sole_host()
     }
@@ -410,11 +427,38 @@ impl Topology {
     /// `--parties` is a comma-split string that neither sorts nor
     /// deduplicates, so a list comparison would refuse a correctly configured
     /// node that wrote its parties in another order.
+    ///
+    /// **Every permission counts** (piece 6): an observer receives its parties'
+    /// views, so it subscribes for them and the gap rule reads them (H13).
     pub fn parties_of(&self, participant: &str, seq: u64) -> BTreeSet<PartyId> {
+        self.parties_with(participant, seq, |_| true)
+    }
+
+    /// The parties `participant` hosts with a confirming permission, as of
+    /// `seq`: the ones it answers the mediator for (piece 6, H2).
+    pub fn confirming_parties_of(&self, participant: &str, seq: u64) -> BTreeSet<PartyId> {
+        self.parties_with(participant, seq, Permission::can_confirm)
+    }
+
+    /// Whether `participant` may submit for `party` as of `seq` (piece 6, H5):
+    /// it hosts the party with `Submission`, or with any permission when the
+    /// party is external and signs for itself. **The threshold is not read
+    /// here**: the fold refuses `Submission` above threshold 1, so a party with
+    /// a submitting host has threshold 1.
+    pub fn may_submit(&self, party: &PartyId, participant: &str, seq: u64) -> bool {
+        let Some(permission) = self.hosts_of(party, seq).and_then(|h| h.get(participant)) else {
+            return false;
+        };
+        *permission == Permission::Submission || self.party_key(party, seq).is_some()
+    }
+
+    fn parties_with(&self, participant: &str, seq: u64, keep: impl Fn(Permission) -> bool)
+        -> BTreeSet<PartyId>
+    {
         self.history.keys()
             .filter_map(|k| match self.active_at(k, seq)?.mapping {
-                Mapping::Hosting { ref party, ref hosts, .. } if hosts.contains_key(participant) =>
-                    Some(party.clone()),
+                Mapping::Hosting { ref party, ref hosts, .. }
+                    if hosts.get(participant).is_some_and(|p| keep(*p)) => Some(party.clone()),
                 _ => None,
             })
             .collect()
@@ -1374,6 +1418,21 @@ mod tests {
         t.fold(6, remove(member(2, "p1", k("p1")), 2)).unwrap();
         assert_eq!(t.consent(&multi(3, "alice", 2, &[("p2", C)])),
             Err(TopologyRejection::NoOwner { party: p("alice") }));
+    }
+
+    /// Piece 6: an observer is a host for `parties_of` and not for
+    /// `confirming_parties_of`, and only a submitting host, or any host of an
+    /// external party, may submit.
+    #[test]
+    fn who_hosts_who_confirms_and_who_submits() {
+        let mut t = three();
+        t.fold(4, multi(1, "alice", 1, &[("p1", S), ("p2", C), ("p3", O)])).unwrap();
+        for (host, confirms, submits) in [("p1", true, true), ("p2", true, false), ("p3", false, false)] {
+            assert!(t.parties_of(host, 5).contains(&p("alice")), "{host} hosts");
+            assert_eq!(t.confirming_parties_of(host, 5).contains(&p("alice")), confirms, "{host}");
+            assert_eq!(t.may_submit(&p("alice"), host, 5), submits, "{host}");
+        }
+        assert!(!t.may_submit(&p("alice"), "p9", 5));
     }
 
     /// Removing the mapping: the owner, or a sole host.
