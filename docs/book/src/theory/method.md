@@ -1,6 +1,6 @@
 # Precise models over analogies
 
-This chapter states the method behind the rest of the Theory section. When we explain the Canton ledger, **we prefer a precise mental model to a familiar analogy**. That is why this book speaks of an event graph, of projections and of ledger time, where Canton's documentation and white papers often reach for object-oriented programming, SQL schemas or the UTXO model.
+This chapter states the method behind the rest of the Theory section. When we explain the Canton ledger, **we prefer a precise mental model to a familiar analogy**. That is why this book speaks of an event graph, of projections and of ledger time, where Canton's documentation and white papers often reach for object-oriented programming, SQL schemas, the UTXO model or the consensus mechanisms of public blockchains.
 
 > **The short answer.** An analogy helps a newcomer take the first step, and Canton's material uses analogies for exactly that reason. But an analogy also carries over properties that do not hold, and a reader who reasons from it can reach wrong conclusions. A precise model is one you can reason from: it names the real objects and the real rules, so its answers are the ledger's answers. We use an analogy only to introduce a precise model, and we always say where the analogy stops fitting.
 
@@ -31,6 +31,16 @@ The same two sentences compare templates to "SQL database schemas" and choices t
 The white paper writes that "the ACS is equivalent to bitcoin's UTXO set", and that the model "is similar to the UTXO transaction model used in bitcoin and other public blockchains, with two notable differences". The documentation's [Structure page](https://docs.canton.network/overview/reference/ledger-model/structure) places the ledger model "in the category of (extended) UTxO-style ledgers".
 
 **Where it stops fitting.** The UTXO view captures what goes in and what comes out of a transaction, and it is right that a contract, like an output, is created once and consumed at most once. It leaves out the exercises that connect the inputs to the outputs, and in Canton those carry most of what a transaction means. The Structure page itself lists the hierarchical structure of transactions as one of the two ways Canton extends the UTXO model. [Why we call it an event graph](event-graph.md) takes this up in detail.
+
+### Proof-of-stakeholder
+
+The white paper names Canton's consensus protocol after the consensus mechanisms of public blockchains:
+
+> "Instead, Canton's proof-of-stakeholder consensus protocol is split into two layers of consensus. To achieve consistency along with privacy, the first consensus layer is a two-phase commit protocol that replicates each contract to the contract's stakeholders while concurrently enabling each stakeholder to validate the transaction."
+
+The second layer, it continues, "is a sequencing protocol that receives encrypted transactions and determines a timestamp for each transaction".
+
+**Where it stops fitting.** The name invites a comparison with proof of work and proof of stake. Those mechanisms decide which of many anonymous nodes may extend a single shared chain: a node proves that it spent computation, or that it locked up value it would lose by cheating. Nothing in Canton works that way. A stakeholder is a party with an interest in a contract, not a holder of staked value, and no one proves anything to win the right to order. The participants involved are known by their keys on the topology ledger. The sequencer orders requests, and the stakeholders' participants validate their views and confirm or reject them. A mediator then combines the answers into one verdict. The white paper's own description, a two-phase commit together with a sequencer, is the precise one, and [Life of a transaction](../architecture/transaction-lifecycle.md) follows it step by step. The name is best read as "consensus among the stakeholders", not as a relative of proof of work or proof of stake.
 
 ### Canton's own mental models
 
