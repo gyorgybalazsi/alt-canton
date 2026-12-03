@@ -284,7 +284,11 @@ the ones that change behaviour he would see. The others follow from those.
   - **A permission upgrade:** the owner *and* that host.
   - **A permission downgrade:** the owner *or* that host.
 
-  - **Removing the whole mapping (`Op::Remove`):** the owner alone, as Canton requires.
+  - **Removing the whole mapping (`Op::Remove`):** the owner, or the party's sole host. *Amended
+    2026-12-03 by György, from "the owner alone".* Canton lets a host leave unilaterally even when
+    it is the last one, by leaving a mapping with no participants (finding 9). The fold here refuses
+    an empty host list, so `Remove` is a sole host's only way out, and "the owner alone" would be
+    stricter than Canton and would undo piece 5's K7.
 
   **The owner** is the party's key for an external party (K4). For a local party, it is the member
   key that the party's fingerprint names (K12). The first `Hosting` of a local party must name that
