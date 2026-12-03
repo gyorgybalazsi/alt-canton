@@ -4,6 +4,13 @@
 cannot serve it, and the submitting participant picks one domain, reassigns the inputs that sit
 elsewhere, and orders the transaction there. The client sees one call. This is Canton's router.
 
+**What is atomic, and what is not.** The client submits one command. The router turns it into a
+few reassignments followed by **one atomic transaction on one domain**. The reassignments are not
+part of that transaction: each is a separate, earlier commit with its own confirmation round. If a
+reassignment fails, the router reports an error and never submits the transaction. If the
+transaction is rejected after its inputs moved, the moved contracts stay on the target domain.
+Nothing is atomic across domains; the router only saves the client the separate moves.
+
 **Status:** design, 2026-12-03. Every choice below has a recommended default, G1 to G10. The ones
 that change what György gets are marked **(choice)**.
 
@@ -114,7 +121,8 @@ synchronizers; the router only hides the two-step dance from the client.
   because it names no domain. `Execute` runs the moves, recomputes the nullifiers, and orders.
   Canton runs its reassigner inside the submission too, not at preparation.
 - **G8. No rollback, and the client is told what moved.** A failed half fails the call with
-  `ABORTED`, naming the contract, the half and its reason. Contracts already moved stay moved, and
+  `ABORTED`, naming the contract, the half and its reason, and the transaction is never ordered.
+  A transaction rejected after its moves leaves the moved contracts on the target, as in Canton. Contracts already moved stay moved, and
   a contract whose assignment never succeeded stays in transit, which `Reassign` can finish. A
   resend of the same command id re-routes from where things now stand. The command's dedup entry
   is released, as for any rejection.
