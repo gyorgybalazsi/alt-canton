@@ -54,6 +54,10 @@ pub enum ReasonCode {
     /// submitter, at the request's sequence. It rejects every view, and the
     /// mediator uses it for a tree whose signature fails.
     SubmitterAuthentication,
+    /// Code identity, part 2 (issue #71). A contract the view declares as an input
+    /// differs from this participant's own record of it: its package, code ref,
+    /// arguments, signatories or observers.
+    InputContract,
 }
 
 impl ReasonCode {
@@ -82,12 +86,13 @@ impl ReasonCode {
             ReasonCode::UnassignmentUnknown => "unassignment_unknown",
             ReasonCode::UndeclaredConsumption => "undeclared_consumption",
             ReasonCode::SubmitterAuthentication => "submitter_authentication",
+            ReasonCode::InputContract => "input_contract",
         }
     }
 
     /// Every variant, so a test can quantify over the set without a second list
     /// that drifts from the enum.
-    pub const ALL: [ReasonCode; 22] = [
+    pub const ALL: [ReasonCode; 23] = [
         ReasonCode::ViewHash, ReasonCode::ContractId, ReasonCode::Conformance,
         ReasonCode::Consistency, ReasonCode::RootAuthorization, ReasonCode::Grounding,
         ReasonCode::Informees, ReasonCode::Conflict, ReasonCode::Payload,
@@ -96,6 +101,7 @@ impl ReasonCode {
         ReasonCode::Reassembly, ReasonCode::WrongDomain, ReasonCode::Reassignment,
         ReasonCode::NotReassigning, ReasonCode::UnassignmentUnknown,
         ReasonCode::UndeclaredConsumption, ReasonCode::SubmitterAuthentication,
+        ReasonCode::InputContract,
     ];
 
     /// Whether this code is an abstain: the participant did not judge the view,
@@ -149,7 +155,7 @@ mod tests {
         assert_eq!(spellings.len(), ReasonCode::ALL.len());
     }
 
-    /// The twenty-two rows of §7.2's table, written out. If somebody renames a
+    /// The twenty-three rows of §7.2's table, written out. If somebody renames a
     /// variant's string without editing the design, this is what says so.
     #[test]
     fn the_spellings_are_the_ones_the_design_table_gives() {
@@ -160,7 +166,7 @@ mod tests {
             "malformed_tree", "unanswerable_view", "timeout", "verdict_evidence",
             "duplicate_request", "reassembly", "wrong_domain", "reassignment",
             "not_reassigning", "unassignment_unknown", "undeclared_consumption",
-            "submitter_authentication",
+            "submitter_authentication", "input_contract",
         ]);
     }
 
@@ -168,9 +174,9 @@ mod tests {
     /// skips one. The compiler cannot check an array against an enum, so the
     /// count is the guard.
     #[test]
-    fn the_all_array_holds_twenty_two_distinct_variants() {
+    fn the_all_array_holds_twenty_three_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
-        assert_eq!(distinct.len(), 22);
+        assert_eq!(distinct.len(), 23);
     }
 
     /// Exactly two codes abstain. A third would let a participant that judged a

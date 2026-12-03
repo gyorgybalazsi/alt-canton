@@ -158,6 +158,7 @@ async fn submit(
 ) -> Result<SubmitCommandsResponse, BoxError> {
     let resp = client
         .submit_commands(SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec![act_as.to_string()],
             seed: vec![seed; 32],
@@ -209,11 +210,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // never holds a code ref and an argument set separately, so it cannot pair one
     // template's ref with another's values.
     let create_shared = create_args(
-        &Shared { owner: alice.into(), watcher: bob.into(), amount: 100 },
+        &Shared { owner: alice.into(), watcher: bob.into(), amount: altcanton_contract::Int::new(100) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -227,11 +228,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let shared = active_contract_id(store, Shared::MODULE, Shared::NAME).await?;
 
     let create_private = create_args(
-        &Private { owner: alice.into(), amount: 7 },
+        &Private { owner: alice.into(), amount: altcanton_contract::Int::new(7) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -252,7 +253,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target: private.clone(),
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         },
@@ -275,7 +276,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target,
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         })
@@ -327,11 +328,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // Piece 5-3: carol is external, so her participant cannot submit for her on its own.
     let (carol, carol_key) = carol;
     let create_carols = || create_args(
-        &Private { owner: carol.0.as_str().into(), amount: 3 },
+        &Private { owner: carol.0.as_str().into(), amount: altcanton_contract::Int::new(3) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -339,7 +340,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         .expect_err("a participant cannot submit for an external party");
     println!("carol is external: alice's participant refuses to submit for her alone: {}",
         refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?.message());
-    let request = SubmitCommandsRequest { domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
+    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
         commands: vec![create_carols()] };
     let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, carol_key).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "carol's Private: {}", resp.reason);

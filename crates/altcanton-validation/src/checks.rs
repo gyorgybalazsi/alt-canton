@@ -27,9 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// **A front hit is a submitter's assertion, and nothing here checks it.** The
 /// front answers alone, so a view declaring false signatories for an input
-/// contract shadows the participant's own record of that contract. Issue #71
-/// carries the check that would close it, and §18's third accept now states the
-/// narrower guarantee that follows.
+/// contract would shadow the participant's own record of that contract.
+/// `altcanton_execution::conformance::check_view_inputs` runs before this store
+/// is read and refuses such a view at every participant holding the contract
+/// (issue #71). One that does not hold it still answers from the declared copy.
 pub struct LayeredStore<'a> {
     pub inputs: &'a ContractIndex,
     pub store: &'a dyn LedgerStore,

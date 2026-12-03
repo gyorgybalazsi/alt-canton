@@ -46,7 +46,7 @@ pub fn check_seeds_and_ids(view: &View) -> Result<(), SeedError> {
             }
         }
         if let CoreKind::Create(c) = &action.kind {
-            let derived = derive_contract_id(&action.node_seed, &c.code_ref,
+            let derived = derive_contract_id(&action.node_seed, &c.package, &c.code_ref,
                 &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
             if derived != c.contract_id {
                 return Err(SeedError::ContractId {

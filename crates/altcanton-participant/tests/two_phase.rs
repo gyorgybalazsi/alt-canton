@@ -25,6 +25,7 @@
 //! every view against the real `disclosure` guest, so a hand-built view could
 //! never pass this file.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
@@ -61,7 +62,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, amount: i64) -> InputContract {
-    InputContract {
+    InputContract { package: fixture_package("disclosure"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("disclosure", "Private"),
         signatories: vec![p(owner)],
@@ -83,9 +84,9 @@ fn reveal(target: &str, to: &str) -> Command {
 /// reader sees them.
 fn own_contracts() -> InMemoryContracts {
     let mut own = InMemoryContracts::new();
-    own.insert("a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
+    own.insert(fixture_package("disclosure"), "a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
         &["alice"], &[]);
-    own.insert("b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
+    own.insert(fixture_package("disclosure"), "b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
         &["bob"], &[]);
     own
 }
@@ -248,7 +249,7 @@ async fn a_plain_informee_sends_no_entry_for_that_view() {
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("bob-node", &dom(), &env, &interp(), &hosted(&["bob"]), &sound_store(), None).await
+        .on_envelope("bob-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["bob"]), &sound_store(), None).await
         .unwrap()
         .expect("bob confirms top 1, so there is an answer");
 
@@ -284,7 +285,7 @@ async fn a_confirming_participant_answers_approve_and_reject_per_view() {
     let env = envelope(&views, &["alice", "bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("both-node", &dom(), &env, &interp(), &hosted(&["alice", "bob"]), &sound_store(), None).await
+        .on_envelope("both-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &sound_store(), None).await
         .unwrap()
         .expect("it confirms every view here");
 
@@ -312,7 +313,7 @@ async fn a_confirming_participant_holding_no_valid_view_rejects() {
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("bob-node", &dom(), &env, &interp(), &hosted(&["bob"]), &sound_store(), None).await
+        .on_envelope("bob-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["bob"]), &sound_store(), None).await
         .unwrap()
         .expect("he confirms two views, so he has a vote to cast");
 
@@ -335,7 +336,7 @@ async fn a_participant_that_confirms_nothing_and_holds_no_valid_view_sends_nothi
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("bob-node", &dom(), &env, &interp(), &hosted(&["bob"]), &sound_store(), None).await
+        .on_envelope("bob-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["bob"]), &sound_store(), None).await
         .unwrap();
 
     assert!(answer.is_none(), "he confirms no view here, so he has nothing to reject with");
@@ -350,7 +351,7 @@ async fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict(
 
     let first = envelope(&two_top_views().await, &["alice", "bob"]);
     state
-        .on_envelope("both-node", &dom(), &first, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("both-node", &dom(), &first, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("the first request is answered");
 
@@ -359,7 +360,7 @@ async fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict(
     let second = envelope(&one_top_views("a#0", "bob", 12).await, &["alice", "bob"]);
     assert_ne!(second.root_hash, first.root_hash, "otherwise this is the duplicate path");
     let answer = state
-        .on_envelope("both-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("both-node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("alice confirms it, so there is an answer");
 
@@ -390,14 +391,14 @@ async fn a_contract_locked_only_by_a_rejected_view_is_free_for_a_second_request(
     corrupt(&mut views, 1);
     let first = envelope(&views, &["alice", "bob"]);
     state
-        .on_envelope("both-node", &dom(), &first, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("both-node", &dom(), &first, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("the first request is answered");
 
     let second = envelope(&one_top_views("b#0", "alice", 13).await, &["alice", "bob"]);
     assert_ne!(second.root_hash, first.root_hash);
     let answer = state
-        .on_envelope("both-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("both-node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("bob confirms it");
 
@@ -421,7 +422,7 @@ async fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() {
     let env = envelope(&two_top_views().await, &["alice", "bob"]);
 
     state
-        .on_envelope("both-node", &dom(), &env, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("both-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("the first request is answered");
     let passed_before = state.pending(&dom(), &env.root_hash)
@@ -431,7 +432,7 @@ async fn a_duplicate_root_is_rejected_and_leaves_the_first_request_alone() {
     assert_eq!(passed_before, 2, "both tops passed, so both are held for the verdict");
 
     let answer = state
-        .on_envelope("both-node", &dom(), &env, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("both-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("the duplicate is refused, per view");
     assert!(answer.views.iter().all(|v| !v.approve));
@@ -459,7 +460,7 @@ async fn answered(views: &[View], who: &[&str]) -> (ApplyState, ViewEnvelope) {
     let env = envelope(views, who);
     let mut state = ApplyState::new();
     state
-        .on_envelope("node", &dom(), &env, &interp(), &hosted(who), &sound_store(), None).await
+        .on_envelope("node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(who), &sound_store(), None).await
         .unwrap()
         .expect("every fixture below hosts a confirming party, so there is an answer");
     (state, env)
@@ -713,9 +714,9 @@ async fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
     // `a#0`; the second finds it held.
     let mut answers = Vec::new();
     for state in [&mut first_node, &mut second_node] {
-        let w = state.on_envelope("node", &dom(), &winner, &interp(), &hosts, &store, None).await
+        let w = state.on_envelope("node", &dom(), &winner, &interp(), &InMemoryContracts::new(), &hosts, &store, None).await
             .unwrap().expect("it confirms the first request");
-        let l = state.on_envelope("node", &dom(), &loser, &interp(), &hosts, &store, None).await
+        let l = state.on_envelope("node", &dom(), &loser, &interp(), &InMemoryContracts::new(), &hosts, &store, None).await
             .unwrap().expect("it answers the second too, rejecting");
         assert!(w.views.iter().all(|v| v.approve), "the first request passes: {:?}",
             w.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
@@ -914,7 +915,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
     let mut state = ApplyState::new();
     let env = envelope(&views, &["alice"]);
     let answer = state
-        .on_envelope("skewed-node", &dom(), &env, &interp(), &hosted(&["carol"]), &store, None).await
+        .on_envelope("skewed-node", &dom(), &env, &interp(), &InMemoryContracts::new(), &hosted(&["carol"]), &store, None).await
         .unwrap();
     assert!(answer.is_none(),
         "it confirms no view here, so §11 gives it nothing to say: {answer:?}");
@@ -933,7 +934,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
     // rather than from check 8 reading the registry.
     let mut clean = ApplyState::new();
     let free = clean
-        .on_envelope("clean-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("clean-node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(free.views.iter().all(|v| v.approve),
@@ -941,7 +942,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
         free.views.iter().map(|v| v.reason.as_ref().map(|r| r.code)).collect::<Vec<_>>());
 
     let blocked = state
-        .on_envelope("skewed-node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("skewed-node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(blocked.views.iter().any(|v|
@@ -978,7 +979,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
     let third = envelope(&one_top_views("a#0", "bob", 13).await, &["alice", "bob"]);
     assert_ne!(third.root_hash, second.root_hash);
     let freed = state
-        .on_envelope("skewed-node", &dom(), &third, &interp(), &hosted(&["alice", "bob"]), &store, None).await
+        .on_envelope("skewed-node", &dom(), &third, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None).await
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(freed.views.iter().all(|v| v.approve),
@@ -1061,7 +1062,7 @@ async fn a_top_the_verdict_drops_leaves_its_create_named_as_tolerated() {
 
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("alice-node", &dom(), &env, &token_interp(), &who, &FakeStore::new(), None).await
+        .on_envelope("alice-node", &dom(), &env, &token_interp(), &InMemoryContracts::new(), &who, &FakeStore::new(), None).await
         .unwrap()
         .expect("alice confirms the transfer view");
     assert_eq!(answer.views.len(), 1,
@@ -1107,7 +1108,7 @@ async fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
     let env = envelope_for(&views, &token_submitters(), &who);
     let mut state = ApplyState::new();
     state
-        .on_envelope("alice-node", &dom(), &env, &token_interp(), &who, &FakeStore::new(), None).await
+        .on_envelope("alice-node", &dom(), &env, &token_interp(), &InMemoryContracts::new(), &who, &FakeStore::new(), None).await
         .unwrap()
         .expect("alice confirms the transfer view");
 
@@ -1144,7 +1145,7 @@ async fn a_top_this_node_dropped_leaves_its_create_named_as_tolerated() {
     let env = envelope_for(&views, &token_submitters(), &who);
     let mut state = ApplyState::new();
     state
-        .on_envelope("alice-node", &dom(), &env, &token_interp(), &who, &FakeStore::new(), None).await
+        .on_envelope("alice-node", &dom(), &env, &token_interp(), &InMemoryContracts::new(), &who, &FakeStore::new(), None).await
         .unwrap()
         .expect("alice confirms the transfer view");
     let pending = state.pending(&dom(), &env.root_hash).expect("phase one recorded this root");
@@ -1198,7 +1199,7 @@ async fn a_settlement_notice_from_another_domain_releases_nothing_here() {
 
     let second = envelope(&one_top_views("a#0", "bob", 12).await, &["alice", "bob"]);
     let blocked = state
-        .on_envelope("node", &dom(), &second, &interp(), &hosted(&["alice", "bob"]), &sound_store(), None).await
+        .on_envelope("node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &sound_store(), None).await
         .unwrap()
         .expect("alice confirms it, so there is an answer");
     assert!(blocked.views.iter().any(|v|
@@ -1217,7 +1218,7 @@ async fn a_settlement_notice_from_another_domain_releases_nothing_here() {
 async fn a_root_in_flight_on_one_domain_is_refused_on_another() {
     let (mut state, env) = answered(&two_top_views().await, &["alice", "bob"]).await;
     let answer = state
-        .on_envelope("node", &named("domain-b"), &env, &interp(), &hosted(&["alice", "bob"]),
+        .on_envelope("node", &named("domain-b"), &env, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]),
             &sound_store(), None).await
         .unwrap()
         .expect("the copy is refused, per view");
@@ -1236,7 +1237,7 @@ async fn a_request_naming_a_contract_held_on_another_domain_is_refused() {
     let env = envelope(&two_top_views().await, &["alice", "bob"]);
     let mut state = ApplyState::new();
     let answer = state
-        .on_envelope("node", &named("domain-b"), &env, &interp(), &hosted(&["alice", "bob"]),
+        .on_envelope("node", &named("domain-b"), &env, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]),
             &sound_store(), None).await
         .unwrap()
         .expect("it confirms views, so it answers");

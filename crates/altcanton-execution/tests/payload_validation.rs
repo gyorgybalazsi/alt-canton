@@ -1,9 +1,11 @@
 //! The trust boundary a typed payload creates.
 //!
 //! A guest builds its own leaves now, so the well-formedness `lower` used to guarantee
-//! becomes a check in `wire.rs`. These pin the four name rules and the agreement rule,
+//! becomes a check in `wire.rs`. These pin the name rules (no duplicate, no reserved name, and
+//! `value::validate`'s identifier rule) and the agreement rule,
 //! at the level each one actually decides something.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::host::ledger;
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
@@ -31,13 +33,13 @@ fn a_duplicate_name_is_rejected_and_named() {
 #[test]
 fn an_empty_name_is_rejected() {
     let err = payload_from_wit(payload(vec![leaf("")])).unwrap_err();
-    assert!(err.contains("empty name"), "{err}");
+    assert!(err.contains("`` is not a name"), "{err}");
 }
 
 #[test]
-fn a_dotted_name_is_rejected_because_payloads_are_flat() {
+fn a_dotted_name_is_rejected_because_it_is_no_identifier() {
     let err = payload_from_wit(payload(vec![leaf("a.b")])).unwrap_err();
-    assert!(err.contains("flat"), "{err}");
+    assert!(err.contains("`a.b` is not a name"), "{err}");
 }
 
 /// A leaf named after a structural store property is rejected at the boundary, not
@@ -67,7 +69,7 @@ fn a_leaf_named_domain_is_rejected() {
 }
 
 /// The rule holds for a choice argument too, though the store keeps it as its own
-/// `argument` object and it cannot collide. That layout is one writer's detail rather than
+/// `choice_argument` object and it cannot collide. That layout is one writer's detail rather than
 /// a guarantee, and an author should not have to know which payload makes a name legal.
 #[test]
 fn a_reserved_leaf_name_is_rejected_in_a_choice_payload_too() {
@@ -108,13 +110,32 @@ fn an_unrepresentable_timestamp_leaf_is_rejected() {
     }
 }
 
+/// The same timestamp as an item of a list. `scalar_to_value` converts a list's
+/// items, so it is the same store error, and the boundary rejects it on both paths:
+/// a guest's leaves and a client's field map.
+#[test]
+fn an_unrepresentable_timestamp_inside_a_list_is_rejected() {
+    for t in [i64::MAX, i64::MIN] {
+        let bad = ledger::Leaf { path: "at".into(), val: ledger::Scalar::Items(vec![
+            ledger::ScalarLeaf::Timestamp(0), ledger::ScalarLeaf::Timestamp(t)]) };
+        let err = payload_from_wit(payload(vec![bad])).unwrap_err();
+        assert!(err.contains("at") && err.contains("outside the range"), "{err}");
+
+        use altcanton_model::value::Value;
+        let fm = altcanton_model::FieldMap(std::collections::BTreeMap::from([("at".to_string(),
+            Value::List(vec![Value::Timestamp(0), Value::Timestamp(t)]))]));
+        let err = altcanton_execution::wire::check_field_map(&fm).unwrap_err();
+        assert!(err.contains("outside the range"), "{err}");
+    }
+}
+
 /// The control: a timestamp the store *can* represent passes. Without it a check that
 /// rejected every timestamp would read the same.
 #[test]
 fn a_representable_timestamp_leaf_is_accepted() {
     let ok = ledger::Leaf { path: "at".into(), val: ledger::Scalar::Timestamp(1_700_000_000_000_000) };
     let (_, _, args) = payload_from_wit(payload(vec![ok])).unwrap();
-    assert_eq!(args, fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
+    assert_eq!(args, fm!{"at" => altcanton_model::value::Value::Timestamp(1_700_000_000_000_000)});
 }
 
 /// A client's command carries a field map, not leaves, so it misses the leaf path
@@ -178,7 +199,7 @@ async fn a_command_naming_the_wrong_template_is_rejected() {
     // needs a reader and no component. That ordering is the point: a wrong-target
     // command never reaches contract code.
     let mut reader = InMemoryContracts::new();
-    reader.insert("c0", CodeRef::new("token", "Token"),
+    reader.insert(fixture_package("token"), "c0", CodeRef::new("token", "Token"),
                   fm!{"owner" => "alice"}, &["alice"], &[]);
     let interp = Interpreter::new(vec![]).unwrap().with_reader(Arc::new(reader));
     let err = interp.run_commands(
@@ -201,7 +222,7 @@ async fn a_command_naming_the_wrong_template_is_rejected() {
 #[tokio::test]
 async fn a_command_naming_the_right_template_gets_past_the_check() {
     let mut reader = InMemoryContracts::new();
-    reader.insert("c0", CodeRef::new("token", "Token"),
+    reader.insert(fixture_package("token"), "c0", CodeRef::new("token", "Token"),
                   fm!{"owner" => "alice"}, &["alice"], &[]);
     let interp = Interpreter::new(vec![]).unwrap().with_reader(Arc::new(reader));
     let err = interp.run_commands(
@@ -214,5 +235,6 @@ async fn a_command_naming_the_right_template_gets_past_the_check() {
             arg: fm!{},
         }],
     ).await.unwrap_err();
-    assert!(matches!(err, ExErr::MissingModule(ref m) if m == "token"), "got {err:?}");
+    let want = format!("token (package {})", fixture_package("token"));
+    assert!(matches!(err, ExErr::MissingModule(ref m) if *m == want), "got {err:?}");
 }

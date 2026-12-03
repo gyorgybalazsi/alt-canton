@@ -93,8 +93,10 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
             let party = party_of(name, &keypair);
             let key = SigningKey::from_bytes(keypair.secret_bytes());
             let request = SubmitCommandsRequest {
+                // A new change on every call: this command is one submission, never a resend.
+                command_id: altcanton_participant::dedup::fresh_command_id(),
                 act_as: vec![party.0.clone()],
-                // Random, so two submissions of one command create two contracts.
+                // The participant mixes this with its own entropy.
                 seed: Keypair::new().secret_bytes().to_vec(),
                 commands: vec![command_of(rest)?],
                 domain: None,

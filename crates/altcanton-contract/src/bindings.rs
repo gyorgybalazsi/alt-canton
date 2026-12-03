@@ -17,6 +17,7 @@ pub trait Guest {
     fn choice_observers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
     fn consuming(code: CodeRef, c: String) -> Result<bool, String>;
     fn precond(code: CodeRef, ca: Payload) -> Result<(), String>;
+    fn module() -> String;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {
@@ -38,6 +39,7 @@ pub mod alt { pub mod contract { pub mod ledger {
     pub fn fetch(_cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
     pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Vec<Leaf>, String> { Err("no exercise".into()) }
     pub fn log(_msg: &str) {}
+    pub fn abort(_msg: &str) {}
 }}}
 
 macro_rules! __stub_export { ($($t:tt)*) => {}; }

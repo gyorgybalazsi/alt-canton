@@ -450,9 +450,15 @@ def "main lint" [] {
 # Builds the example-contract WASM components and copies them into the execution crate's test
 # fixtures.
 #
-# The guests are root workspace members, so each build lands in the root `target/`. Rust's
-# `wasm32-wasip3` target links a component directly, so a plain `cargo build` produces each
-# fixture. Count the `Compiling <crate>` lines to see that a build ran.
+# The guests are root workspace members, so each build lands in the root `target/`. A guest is
+# `no_std`, so it is built for `wasm32-unknown-unknown`, the target with no WASI under it. The
+# `wasm32-wasip3` target cannot link one: its startup object needs wasi-libc's symbols (measured
+# 2026-11-30). The toolchain's `wasm-component-ld`, named as the linker, makes the component, so a
+# plain `cargo build` still produces each fixture. Count the `Compiling <crate>` lines to see that
+# a build ran.
+#
+# `overflow-checks` makes an `i64` overflow trap, as Daml's `Int` overflow fails a transaction,
+# where a release build would otherwise wrap silently (#215, D4).
 #
 # The fixtures are built stripped. Rust's mangled symbol names carry a per-crate hash that Cargo
 # derives from, among other inputs, the host in `rustc -vV`. So a Mac and the Linux container
@@ -462,14 +468,46 @@ def "main lint" [] {
 @category build
 def "main build-contracts" [] {
     cd $root
-    ^rustup target add wasm32-wasip3
+    ^rustup target add wasm32-unknown-unknown
     let fixtures = "crates/altcanton-execution/tests/fixtures"
     mkdir $fixtures
+    # The toolchain's own component linker. It links the core module and wraps it as a component
+    # from the type section wit-bindgen embeds, so no separate tool is needed.
+    let host = (^rustc -vV | lines | where ($it | str starts-with "host: ") | first | str replace "host: " "")
+    let linker = ([(^rustc --print sysroot | str trim) lib rustlib $host bin wasm-component-ld] | path join)
+    # A panic location in a dependency, `dlmalloc`'s among them, names its source file under Cargo's
+    # home, which differs from machine to machine. Remapped, every machine writes `/cargo`.
+    let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # With `rust-src` installed, std code inlined into a guest names its source under the local
+    # sysroot, `/root/.rustup/...` on one machine and `/home/runner/.rustup/...` on another. Since
+    # the panic handler formats its message (#226), every guest compiles such code. Remapped to the
+    # `/rustc/<commit>` prefix rustc itself writes without `rust-src`, every machine writes the same.
+    let rust_src = ([(^rustc --print sysroot | str trim) lib rustlib src rust] | path join)
+    let rustc_commit = (^rustc -vV | lines | where ($it | str starts-with "commit-hash: ") | first | str replace "commit-hash: " "")
+    let rustflags = $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo", "--remap-path-prefix=($rust_src)=/rustc/($rustc_commit)"]'
+    # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
+    # remap with them, so the build runs without it.
+    hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     for component in $components {
         let package = ($component.crate | str replace --all "_" "-")
-        ^cargo build --release --target wasm32-wasip3 -p $package --config 'profile.release.strip="symbols"'
-        cp $"target/wasm32-wasip3/release/($component.crate).wasm" $"($fixtures)/($component.fixture).wasm"
+        (^cargo build --release --target wasm32-unknown-unknown -p $package
+            --config $'target.wasm32-unknown-unknown.linker="($linker)"'
+            --config $rustflags
+            --config 'profile.release.strip="symbols"'
+            --config 'profile.release.overflow-checks=true')
+        cp $"target/wasm32-unknown-unknown/release/($component.crate).wasm" $"($fixtures)/($component.fixture).wasm"
     }
+    # `counter` once more with `overflow-checks` off: the build an author who forgot the flag
+    # would ship. `Int` covers that author. A hostile one can still compute after `Int::get`,
+    # which only verified builds (O2) close.
+    # `tests/overflow.rs` runs it and expects `Int`'s own check to trap all the same, which is the
+    # point of `Int` (overflow guarantee design, O1).
+    (^cargo build --release --target wasm32-unknown-unknown -p counter-guest
+        --config $'target.wasm32-unknown-unknown.linker="($linker)"'
+        --config $rustflags
+        --config 'profile.release.strip="symbols"'
+        --config 'profile.release.overflow-checks=false')
+    cp "target/wasm32-unknown-unknown/release/counter_guest.wasm" $"($fixtures)/counter_unchecked.wasm"
 }
 
 # Builds the ordering program and its test probe with Anchor, and copies both `.so` files into the
@@ -496,7 +534,10 @@ def "main build-program" [] {
     cd $root
     do {
         cd solana-programs/ordering
-        let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo))
+        let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
+    # remap with them, so the build runs without it.
+    hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
         $env.PATH = ($env.PATH | prepend [
             (agave-bin)
             ($cargo_home | path join bin)

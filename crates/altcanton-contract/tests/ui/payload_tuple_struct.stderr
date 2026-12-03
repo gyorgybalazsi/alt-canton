@@ -1,5 +1,5 @@
 error: a payload must have named fields: a leaf needs a name, and a tuple field has none
   --> tests/ui/payload_tuple_struct.rs:12:12
    |
-12 | pub struct Bad(i64);
+12 | pub struct Bad(altcanton_contract::Int);
    |            ^^^

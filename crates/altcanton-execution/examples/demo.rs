@@ -122,7 +122,7 @@ async fn main() -> anyhow::Result<()> {
     // Read the new Iou back from the store to show the branch actually took effect.
     let flagged = reader.resolve(&flagged_cid).await.map_err(|e| anyhow!("resolve flagged Iou: {e:?}"))?;
     let amount = match flagged.arguments.0.get("amount") {
-        Some(altcanton_model::Scalar::Int(i)) => Some(*i),
+        Some(altcanton_model::Value::Int64(i)) => Some(*i),
         _ => None,
     };
     println!(
