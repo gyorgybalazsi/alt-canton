@@ -36,7 +36,7 @@ No update reads a file, opens a connection, draws a random number or reads the m
 
 `getTime` does not read a clock. "When you call `getTime`, it is the LT that is returned": the transaction's **ledger time**, which the submitting participant determines and which travels with the transaction, so every participant that validates it sees the same value. Each ledger bounds the difference between ledger time and record time, the time the transaction is persisted, with a **skew** policy, and rejects a transaction outside it.
 
-Daml 3.x adds a second way to reason about time. `isLedgerTimeLT`, `isLedgerTimeLE`, `isLedgerTimeGT`, `isLedgerTimeGE`, `assertWithinDeadline` and `assertDeadlineExceeded` compare ledger time with a bound instead of returning it. The documentation recommends them where a transaction is prepared long before it is submitted, as with external signing, because a `getTime` call limits the gap between preparation and submission to one minute by default.
+Daml 3.x adds a second way to reason about time. `isLedgerTimeLT`, `isLedgerTimeLE`, `isLedgerTimeGT`, `isLedgerTimeGE`, `assertWithinDeadline` and `assertDeadlineExceeded` compare ledger time with a bound instead of returning it. The documentation recommends them where a transaction is prepared long before it is submitted, as with external signing, because a `getTime` call limits the gap between preparation and submission to one minute by default. [How contracts tell the time](ledger-time.md) explains how Canton chooses and checks the ledger time, and how other systems compare.
 
 ### 4. Order is explicit, and the result is a tree
 

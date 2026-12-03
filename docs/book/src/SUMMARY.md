@@ -36,6 +36,7 @@
 - [Why local validation is enough](theory/local-validation.md)
 - [Who stands behind a party id](theory/parties.md)
 - [What Daml's Update monad guarantees](theory/update-monad.md)
+- [How contracts tell the time](theory/ledger-time.md)
 
 # Reference
 
