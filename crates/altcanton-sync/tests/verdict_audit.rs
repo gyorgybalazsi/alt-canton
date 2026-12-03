@@ -139,11 +139,8 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         party_signatures: vec![],
         passed: Vec::new(),
         discarded: Vec::new(),
-        // **Check 3 reads this, and empty makes check 3 vacuous here.** That is
-        // deliberate and bounded: this test is about check 2's quantifier, and
-        // `two_phase.rs`'s `a_verdict_omitting_this_participants_own_answer_is_detected`
-        // already pins check 3 against an altered answer. Do not read an `Ok`
-        // below as evidence about check 3.
+        // Check 3 reads this. The test fills in what p1 sent: since piece 6
+        // an entry in p1's name that p1 never sent is evidence.
         sent: Vec::new(),
         confirming_by_view,
         dropped: Vec::new(),
@@ -186,7 +183,12 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
     let verdict = read_verdict(&mut p1).await;
     assert!(verdict.approve, "{verdict:?}");
 
-    let pending = pending_for(&views, &submitters, &BTreeSet::from([p("alice")]));
+    let mut pending = pending_for(&views, &submitters, &BTreeSet::from([p("alice")]));
+    // What p1 sent, since piece 6's check 3 refuses an entry in p1's name that
+    // p1 never sent.
+    pending.sent = tree.views.iter().filter(|v| v.informees[0].party == p("alice"))
+        .map(|v| ViewResponse { view_hash: v.view_hash, parties: vec![p("alice")], approve: true, reason: None })
+        .collect();
     // The fixture must give check 2 something to quantify over, or an `Ok`
     // below would mean the loop ran zero times.
     assert_eq!(pending.confirming_by_view.len(), 2,
