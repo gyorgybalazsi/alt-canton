@@ -1,6 +1,8 @@
 # Overflow traps whatever the build: checked ledger numbers and verified builds
 
-**Approved by György on 2026-12-02 with every recommendation (O-Q1 to O-Q5).**
+**Approved by György on 2026-12-02 with every recommendation (O-Q1 to O-Q5).** O1 and O-Q4's CI job
+are built: #226 (a panic's message reaches the host), #227 (`Int`) and #228 (the reproducibility job).
+O2's bundle and `vet` wait for code identity part 3 (#232). §8 lists what the O2 build must settle.
 
 2026-12-02. **Context.** #221 made contracts `no_std` and added a load-time admission check:
 `altcanton_execution::admission` refuses any component that imports more than
@@ -9,13 +11,12 @@
 overflow (its design, #215, was closed unmerged; its reasoning stays on that PR). It accepted that an
 author could build without the flag. On 2026-12-02 György rejected that limit ("the design accepted
 this, but it's wrong"). On the decision card he chose **checked types plus
-verified builds**. This document says what each half means. It has open questions (§6), and nothing
-gets built until he answers them.
+verified builds**. This document says what each half means. §6 records his answers.
 
 ## 1. The problem
 
-`just build-contracts` turns on `overflow-checks` in `just build-contracts`. #221 builds it, and
-`tests/overflow.rs` pins it: `Increment` on a `Counter` at `i64::MAX` traps.
+`just build-contracts` builds every guest with `overflow-checks` on, and #221's `tests/overflow.rs`
+pinned it: `Increment` on a `Counter` at `i64::MAX` traps.
 
 That flag binds only whoever runs the build. A component's bytes do not say whether the checks were
 on. Rustc expands `a + b` either to an `i64.add` alone or to an `i64.add` followed by a branch to a
@@ -55,18 +56,29 @@ way from the start: a result whose mantissa leaves Daml's 38 digits traps.
   `i64` keeps silent wrapping one keystroke away, and `Counter` would keep its `t.count + 1` on a raw
   `i64`.
 - **Conversions are explicit and cheap.** They are `Int::new(i64)`, `Int::get(self) -> i64`,
-  `From<i32>` and `TryFrom<Int> for usize`. No `Wrapping`-style or `wrapping_*` methods exist on `Int`.
+  `From<i64>`, `From<i32>`, `From<Int> for i64` and `TryFrom<Int> for usize`. No `Wrapping`-style or
+  `wrapping_*` methods exist on `Int`.
+- **What #227 built besides the operators.** It added `checked_*` forms for a contract that handles
+  overflow itself, `abs`, `pow`, `Sum` and `Product` (by value and by reference), and `i64 op Int`, so
+  `1 + count` stays checked. Each one exists so that an author never needs `.get()` to compute.
+- **How the refusal works.** The derive never names `i64`. `i64` no longer implements the payload
+  traits, so a field of that type fails their bounds, by any spelling or alias. The traits'
+  `on_unimplemented` note names `Int`, and the `payload_i64` compile-fail case pins it.
 - **Division by zero and `MIN / -1` already panic in Rust under any profile.** `Int` keeps that
   behaviour, so every arithmetic failure has one meaning: the transaction is rejected.
-- **What this does not cover.** An author can still convert to `i64`, compute on it, and convert back.
-  Helper code written on raw `i64` follows the build's flags. O2 covers it.
+- **What this does not cover.** Any arithmetic on a primitive integer follows the build's flags. That
+  includes `Int::get` then `i64` arithmetic, the `i64` operand of a mixed form such as
+  `count + a * b`, a `usize` in `len() - 1`, and `Timestamp(pub i64)`'s field, as in `t.0 + delay`.
+  #218's `Date` will be the same. O2 covers every one of them, because O2 binds the build flags
+  themselves. Checked time arithmetic belongs to the ledger-time design (#222), which decides
+  `Timestamp`'s API.
 
-**Change to #218.** In V6's table, the row `()`, `bool`, `i64`, `String` becomes `()`, `bool`, `Int`,
-`String`. `Numeric<S>` is checked as above. N1 to N7 are otherwise unchanged. If #218 merges first,
-this lands as N8. If it lands first, #218 builds on it.
+**Change to #218.** #218 merged first, so this PR amends its V6 table: the row `()`, `bool`, `i64`,
+`String` becomes `()`, `bool`, `Int`, `String`, and a note under the table says `Numeric<S>` traps
+on overflow as above. N1 to N7 are otherwise unchanged.
 
 **Cost.** This touches every guest that holds an integer field: `counter`, `iou`, `market`, `token-lib`
-and `disclosure-lib` today, plus the probes. The guests' integers move to `Int`, and the six fixtures rebuild once.
+and `disclosure-lib` today, plus the probes. The guests' integers move to `Int`, and the fixtures rebuild once.
 
 ## 4. O2. Verified builds at vetting (the build half)
 
@@ -81,12 +93,18 @@ pinned recipe and getting the same hash.**
   Today's guests are path dependencies of the workspace, so the bundle tool writes them as one small
   workspace.
 - **The pinned recipe.** It is what `just build-contracts` does today: the `rust-toolchain.toml`
-  channel, `wasm32-unknown-unknown`, the toolchain's `wasm-component-ld`, `overflow-checks`, strip,
-  the `CARGO_HOME` remap, and `RUSTFLAGS` hidden. A recipe gets a short version string, so a later
+  channel (1.100.0), `wasm32-unknown-unknown`, the toolchain's `wasm-component-ld`, `overflow-checks`,
+  strip, two path remaps, and `RUSTFLAGS` hidden. The remaps are `CARGO_HOME` to `/cargo`, and the
+  `rust-src` sysroot to `/rustc/<commit>`. #228 added the second after its CI job found the sysroot
+  path in every fixture. A recipe gets a short version string, so a later
   toolchain bump names a new recipe and old packages keep the recipe they were built with.
-- **The check.** `altcanton-topology vet <bundle>` rebuilds the bundle in a scratch directory under
-  the bundle's recipe and compares the SHA-256 with the package id. It signs the `VettedPackage`
-  only on a match. On a mismatch it refuses, and prints both hashes and the recipe.
+- **The check.** #232 gives the topology tool a `vet <participant> <module> <hex|file.wasm> [--sign]`
+  command. The synchronizer signs a vetting with its topology key, and the tool adds the participant's
+  co-signature. O2 adds a bundle form, `vet <participant> <bundle>`. It rebuilds the bundle in a
+  scratch directory under the bundle's recipe, checks the rebuilt component's `module()` against the
+  module it vets, and compares the SHA-256 with the package id. It co-signs only on a match. On a
+  mismatch it refuses, and prints both hashes and the recipe. The hex and `.wasm` forms stay, as the
+  bypass §5 accepts.
 - **The bundle's hash goes on the ledger.** `VettedPackage` gains `source: [u8; 32]`, the SHA-256 of
   the bundle. Anyone can see which source a participant checked, and a second participant can
   check the same bundle.
@@ -97,11 +115,11 @@ Vetting is already the operator's decision, signed with the operator's key, and 
 protected are the ones that operator hosts. The node keeps checking the hash (C3) and the vetting
 (C5) as the code-identity design says. See O5 for the alternative.
 
-**What this rests on.** The build must reproduce across hosts. It does for the six fixtures on Linux
-at any path and under any `CARGO_HOME` (measured 2026-12-01 for #221). A Mac rebuild of the
-`no_std` fixtures has not been run yet. The std fixtures did reproduce on a Mac. O2's first PR
-runs it, and adds a CI job that rebuilds every fixture and compares hashes, so a regression in
-reproducibility fails a check rather than a vetting.
+**What this rests on.** The build must reproduce across hosts. #228's CI job rebuilds the seven
+fixtures on every pull request, on GitHub's Ubuntu runner, and fails on any byte difference. Its
+first run after #226 caught the `rust-src` sysroot path, which is how the second remap came about.
+A Mac rebuild of the `no_std` fixtures is still owed: the std fixtures reproduced on a Mac, but the
+remaps and the linker path depend on the host triple, and the CI job cannot see a Mac divergence.
 
 **What it closes besides overflow.** A component built with patched dependencies, a different
 `altcanton-contract`, extra rustc flags, or a hand-edited wasm section now fails vetting, because
@@ -112,15 +130,17 @@ its bytes do not rebuild from the bundle.
 | Attack | O1 alone | O2 alone | Both |
 |---|---|---|---|
 | Ledger integer arithmetic wraps | closed | closed | closed |
-| Helper arithmetic on raw `i64`, built without checks | open | closed | closed |
+| Arithmetic on any primitive integer (`Int::get`, `usize`, `Timestamp.0`), built without checks | open | closed | closed |
 | Any other build flag, patched dependency or edited bytes | open | closed | closed |
 | An honest participant that vets without rebuilding | closed for ledger numbers | open | closed for ledger numbers |
 
 The last row is why O1 still matters with O2. O2 is a procedure an operator can skip, by signing a
-`VettedPackage` with another tool. O1 is in the code a reviewer reads, so it holds for whoever skips
+`VettedPackage` with the hex or `.wasm` form, or with another tool. O1 is in the code a reviewer reads, so it holds for whoever skips
 the procedure.
 
-## 6. Questions for György
+## 6. Questions for György, answered
+
+György answered all five on 2026-12-02: every recommendation, as written below.
 
 - **O-Q1.** `Int` replaces `i64` as the payload integer type, and the derive refuses `i64` fields
   (§3)? *Recommended: yes.* Allowing both keeps the trap one keystroke from silent wrapping.
@@ -136,9 +156,33 @@ the procedure.
 
 ## 7. Order
 
-1. **O1** as one PR, after #221. It adds `Int`, the derive refusal, the guests' move to `Int`, and a
-   test that `Int` traps in a guest built *without* `overflow-checks`. That test is the one that
-   proves the point, and #221's `overflow.rs` keeps its own.
-2. **O2** after the code-identity PRs, because it extends their `VettedPackage`. Its first PR adds
-   the Mac rebuild and the CI reproducibility job, and its second adds the bundle, the recipe and
-   `vet`.
+1. **O1. Built.** #227 added `Int`, the derive refusal and the guests' move to `Int`. It also added
+   `counter_unchecked.wasm`, `counter` built without `overflow-checks`.
+   `an_overflowing_increment_traps_without_overflow_checks` asserts its trap by the message
+   "Int overflow: add of 9223372036854775807 and 1". That message reaches the host since #226.
+2. **O-Q4's CI job. Built** as #228. The Mac rebuild is still owed.
+3. **O2's bundle, recipe and `vet`**, after code identity part 3 (#232), because they extend its
+   `VettedPackage`.
+
+## 8. What the O2 build must settle
+
+An independent review of this design (2026-12-03) found these. They are build questions, not
+changes to what György approved.
+
+- **A vendored rebuild must reproduce the published bytes.** Cargo hands rustc absolute paths for
+  crates outside the workspace, so under `cargo vendor` dlmalloc's panic locations would name the
+  scratch directory, not `/cargo/registry/...`. The bundle also needs `crates/altcanton-execution/wit`,
+  which every guest's `generate!` reads, and the root workspace's `[workspace.package]` and
+  `[workspace.dependencies]`. Its `Cargo.lock` must build under `--locked`, not re-resolve. The answer
+  is to define a package id as the output of building its bundle, on both sides: a fixed in-bundle
+  layout, a remap of the bundle root, and the published fixtures built from bundles.
+- **O-Q5's refusal is a fold rule.** A `VettedPackage` without `source` must be refused by the
+  topology fold, which every member computes alike, not by one node's local check. Otherwise
+  participants disagree about what is vetted. #232's `with_vetting`, `vet_fixtures` and both demos
+  then need a `source`.
+- **How `source` joins #232's mapping.** The mapping is keyed by (participant, package), so a vetting
+  with a new `source` replaces the old one. A `remove` must say whether it carries `source`. The
+  signing tag must cover `source`, with a sabotage row that drops it. On the wire, `source` is a
+  required 32-byte field, so an absent one fails decoding rather than reading as empty.
+- **macOS.** The remaps and the linker path depend on the host triple. The Mac rebuild above
+  settles whether a bundle built on Linux vets on a Mac.
