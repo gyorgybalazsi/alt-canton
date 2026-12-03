@@ -344,7 +344,7 @@ impl Walk {
         }
         self.add_size(1)?;
         // A scalar's bytes are exactly the encoder's, so they come from it.
-        let mut scalar = |w: &mut Walk, n: usize, out: Option<&mut Vec<u8>>| {
+        let scalar = |w: &mut Walk, n: usize, out: Option<&mut Vec<u8>>| {
             w.add_size(n)?;
             if let Some(out) = out { put_value(out, v); }
             Ok::<(), ValueError>(())
