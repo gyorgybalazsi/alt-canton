@@ -421,7 +421,7 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
     }
 }
 
-/// A choice argument is stored as its own `argument` object, so an `offset` inside it
+/// A choice argument is stored as its own `choice_argument` object, so an `offset` inside it
 /// cannot collide with anything. The check still tests the **raw** name, because
 /// `altcanton-execution` does. Testing the prefixed key here would leave the two
 /// paths disagreeing about the same action: rejected when a guest builds it, accepted
@@ -463,6 +463,37 @@ async fn a_payload_field_named_choice_name_applies_and_reads_back() {
 
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"choice_name" => "Transfer", "v" => 1i64});
+}
+
+/// The stored payload fields carry canton-event-graph-syncer's names, `create_arguments`
+/// and `choice_argument`, so one SurrealDB Explorer query reads both sources. Nothing
+/// else reads back the exercise payload this crate writes, so without this a writer that
+/// drifted back to another name would pass every test.
+#[tokio::test]
+async fn payload_fields_are_stored_under_the_syncers_names() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let tx = create_with_payload("c0", "alice", fm!{"v" => 7i64});
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()),
+            choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: fm!{"note" => "hi"},
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+
+    assert_eq!(strings(&store.inner, "SELECT VALUE <string> create_arguments.v FROM created").await,
+               vec!["7".to_string()]);
+    assert_eq!(strings(&store.inner, "SELECT VALUE choice_argument.note FROM exercised").await,
+               vec!["hi".to_string()]);
 }
 
 /// A peer can put any i64 in a timestamp leaf, and chrono cannot represent every one.

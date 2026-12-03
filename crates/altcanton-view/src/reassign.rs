@@ -142,7 +142,7 @@ pub async fn apply_reassignment(
         sc.stmt(format!(
             "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
              template_name: {name}, domain: {d}, offset: {off}, reassignment_counter: {n}, \
-             arguments: {args} }} RETURN NONE; }}"));
+             create_arguments: {args} }} RETURN NONE; }}"));
         // Its parties are wired only when this write created it. A held contract
         // already has its own.
         for (rel, parties) in [("signatory", &c.signatories), ("observer", &c.observers)] {
