@@ -76,6 +76,9 @@ pub trait Ledger {
     fn fetch(&self, cid: &str) -> Result<Payload, String>;                // read a contract
     fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
+    fn time(&self) -> Timestamp;                                          // the ledger time
+    fn time_before(&self, t: Timestamp) -> bool;                          // ledger time < t
+    // Provided: require_before(deadline) and require_not_before(t), each an Err when it fails.
 }
 ```
 
@@ -662,6 +665,28 @@ The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with t
 create/exercise commands, and commits to SurrealDB. See `docs/demo-surrealql.md` for queries to explore
 the resulting graph.
 
+### Time: `Ledger::time` and deadlines
+
+A transaction has one **ledger time**, Canton's: the submitting participant picks it before it
+interprets the commands, binds it into the root hash, and every confirmer re-runs the body at the
+same time, so every body reads the same value. `time()` is Daml's `getTime`; `time_before(t)` is
+Daml 3's `isLedgerTimeLT`, and `require_before` and `require_not_before` are `assertWithinDeadline`
+and `assertDeadlineExceeded`. Prefer `time_before` and the two `require_` forms for a deadline: they
+answer the same today, and a contract written with them keeps working if a later design lets the
+ledger time be chosen inside bounds.
+
+**A deadline is soft by the domain's tolerance.** The ledger time is not the time the transaction
+was ordered (its record time). A confirmer accepts it when it lies within the tolerance of the record
+time, either side, 60 s unless the domain's topology sets another. So a transaction whose body checks
+`require_before(deadline)` can commit up to the tolerance after the deadline by the domain's clock,
+and one checking `require_not_before(t)` up to the tolerance before. Canton behaves the same way.
+A contract that needs a harder edge leaves a margin of the tolerance.
+
+`time()` is an update, as `getTime` is: a signatories, observers, controllers or precondition
+function that calls it traps. `Timestamp` and `Duration` are checked microsecond types: `+` and `-`
+panic past the storable range (about 262,000 years either side of 1970), and the `checked_` forms
+return `None` instead.
+
 ## Testing
 
 Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
@@ -679,6 +704,8 @@ impl Ledger for MockLedger {
         Err("no exercise".into())
     }
     fn log(&self, _: &str) {}
+    fn time(&self) -> Timestamp { Timestamp::from_micros(1_700_000_000_000_000) }
+    fn time_before(&self, t: Timestamp) -> bool { self.time() < t }
 }
 
 #[test]

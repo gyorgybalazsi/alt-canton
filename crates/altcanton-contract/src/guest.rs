@@ -395,6 +395,12 @@ macro_rules! guest {
             fn log(&self, msg: &str) {
                 crate::bindings::alt::contract::ledger::log(msg)
             }
+            fn time(&self) -> $crate::Timestamp {
+                $crate::Timestamp::from_micros(crate::bindings::alt::contract::ledger::ledger_time())
+            }
+            fn time_before(&self, t: $crate::Timestamp) -> bool {
+                crate::bindings::alt::contract::ledger::ledger_time_before(t.micros())
+            }
         }
 
         struct Component;

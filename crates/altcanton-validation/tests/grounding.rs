@@ -92,7 +92,7 @@ fn a_nested_action_authorized_by_its_parents_target_signatory_is_accepted() {
     roots[0].inputs = vec![input("t", "bob")];
     roots[0].informees.push(Informee { party: p("bob"), role: Role::Confirming });
     roots[0].threshold = 2;
-    let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
+    let env = envelope_for(&roots, &[p("alice")], LT, &set(&["alice", "bob"]));
     assert_eq!(check_inclusion(&env), Ok(()));
     assert_eq!(check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
@@ -101,7 +101,7 @@ fn a_nested_action_authorized_by_its_parents_target_signatory_is_accepted() {
 /// and bob is neither `t`'s signatory nor the exercise's actor.
 #[test]
 fn a_nested_create_by_a_non_submitter_is_rejected_when_ungrounded() {
-    let env = envelope_for(&nested(), &[p("alice")], &set(&["alice", "bob"]));
+    let env = envelope_for(&nested(), &[p("alice")], LT, &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
@@ -118,7 +118,7 @@ fn a_nested_create_by_a_non_submitter_is_rejected_when_ungrounded() {
 /// its business.
 #[test]
 fn an_unauthorized_edge_is_rejected_even_for_a_party_this_participant_does_not_host() {
-    let env = envelope_for(&nested(), &[p("alice")], &set(&["alice"]));
+    let env = envelope_for(&nested(), &[p("alice")], LT, &set(&["alice"]));
     let err = check_envelope_grounding(&env, &set(&["alice"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
@@ -131,7 +131,7 @@ fn an_unauthorized_edge_is_rejected_even_for_a_party_this_participant_does_not_h
 /// at any depth.
 #[test]
 fn a_submitters_authority_does_not_reach_a_nested_action() {
-    let env = envelope_for(&nested(), &[p("alice"), p("bob")], &set(&["alice", "bob"]));
+    let env = envelope_for(&nested(), &[p("alice"), p("bob")], LT, &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
@@ -144,7 +144,7 @@ fn a_submitters_authority_does_not_reach_a_nested_action() {
 /// hold it. Canton's `checkAuthorizersAreNotHosted` is the same rule.
 #[test]
 fn a_top_below_the_root_whose_authorizer_is_hosted_here_is_rejected() {
-    let env = envelope_for(&nested(), &[p("alice")], &set(&["bob"]));
+    let env = envelope_for(&nested(), &[p("alice")], LT, &set(&["bob"]));
     assert_eq!(env.tops.len(), 1);
     assert!(!env.tops[0].spine.is_empty(), "the fixture's top must sit below the root");
     let err = check_envelope_grounding(&env, &set(&["bob"]), &FakeStore::new())
@@ -163,7 +163,7 @@ fn a_top_below_the_root_whose_authorizers_are_hosted_elsewhere_is_conceded() {
     let sub = &mut roots[0].subviews[0].view;
     if let CoreKind::Create(c) = &mut sub.core[0].kind { c.observers = vec![p("carol")]; }
     sub.informees.push(Informee { party: p("carol"), role: Role::Plain });
-    let env = envelope_for(&roots, &[p("alice")], &set(&["carol"]));
+    let env = envelope_for(&roots, &[p("alice")], LT, &set(&["carol"]));
     assert_eq!(env.tops.len(), 1);
     assert!(!env.tops[0].spine.is_empty(), "the fixture's top must sit below the root");
     assert_eq!(check_envelope_grounding(&env, &set(&["carol"]), &FakeStore::new())
@@ -197,7 +197,7 @@ fn folded() -> Vec<View> {
 /// `v`'s own core counts."
 #[test]
 fn a_witness_folded_into_the_same_core_grounds_the_action_below_it() {
-    let env = envelope_for(&folded(), &[p("bob")], &set(&["bob", "carol"]));
+    let env = envelope_for(&folded(), &[p("bob")], LT, &set(&["bob", "carol"]));
     assert_eq!(check_envelope_grounding(&env, &set(&["bob", "carol"]), &FakeStore::new()).expect("the fake store never fails"), Ok(()));
 }
 
@@ -208,7 +208,7 @@ fn a_witness_folded_into_the_same_core_grounds_the_action_below_it() {
 fn a_core_whose_ancestor_does_not_confirm_the_party_below_it_is_rejected() {
     let mut roots = folded();
     roots[0].inputs = vec![input("t", "dave")];
-    let env = envelope_for(&roots, &[p("bob")], &set(&["bob", "carol"]));
+    let env = envelope_for(&roots, &[p("bob")], LT, &set(&["bob", "carol"]));
     let err = check_envelope_grounding(&env, &set(&["bob", "carol"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
@@ -242,14 +242,14 @@ fn three_deep(signer: &str) -> Vec<View> {
 
 #[test]
 fn a_grandparents_target_signatory_does_not_authorize_a_grandchild() {
-    let env = envelope_for(&three_deep("dave"), &[p("bob")], &set(&["bob", "carol", "dave"]));
+    let env = envelope_for(&three_deep("dave"), &[p("bob")], LT, &set(&["bob", "carol", "dave"]));
     let err = check_envelope_grounding(&env, &set(&["bob", "carol", "dave"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
     assert_eq!(err.code, ReasonCode::Grounding);
     assert!(err.detail.contains("dave"), "{}", err.detail);
     // The control: the parent's own target signatory authorizes the create.
-    let env = envelope_for(&three_deep("carol"), &[p("bob")], &set(&["bob", "carol", "dave"]));
+    let env = envelope_for(&three_deep("carol"), &[p("bob")], LT, &set(&["bob", "carol", "dave"]));
     assert_eq!(check_envelope_grounding(&env, &set(&["bob", "carol", "dave"]), &FakeStore::new())
         .expect("the fake store never fails"), Ok(()));
 }
@@ -275,7 +275,7 @@ fn a_sibling_branch_does_not_ground_a_party() {
         threshold: 2,
         subviews: vec![],
     });
-    let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
+    let env = envelope_for(&roots, &[p("alice")], LT, &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
@@ -372,7 +372,7 @@ fn a_fetchs_scope_increment_is_empty() {
 fn a_store_failure_while_walking_an_ancestor_is_a_store_error_and_not_a_grounding() {
     let mut roots = folded();
     roots[0].inputs = vec![];
-    let env = envelope_for(&roots, &[p("bob")], &set(&["bob", "carol"]));
+    let env = envelope_for(&roots, &[p("bob")], LT, &set(&["bob", "carol"]));
     let err = check_envelope_grounding(&env, &set(&["bob", "carol"]), &FailingStore)
         .expect_err("a broken store must not be reported as a view rejection");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the back was consulted"));
@@ -391,9 +391,12 @@ fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
     let mut roots = nested();
     // The only core action now hangs from itself, so nothing is topmost.
     roots[0].core[0].parent = Some(Anchor { core_index: 0, position: 0 });
-    let env = envelope_for(&roots, &[p("alice")], &set(&["alice", "bob"]));
+    let env = envelope_for(&roots, &[p("alice")], LT, &set(&["alice", "bob"]));
     let err = check_envelope_grounding(&env, &set(&["alice", "bob"]), &FakeStore::new())
         .expect("the fake store never fails")
         .unwrap_err();
     assert_eq!(err.code, ReasonCode::Reassembly);
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2).
+const LT: i64 = 1_764_000_000_000_000;

@@ -281,7 +281,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS` and `SEED_DS`, are the whole guarantee.
+  so the nineteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS` and `SEED_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
@@ -290,7 +290,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   the party's own key for an external one. `just topology` completes a plain name the same way.
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
-  hash is what makes reading them safe.
+  hash is what makes reading them safe. **It covers the ledger time too** (the ledger time design,
+  L2), under `altcanton-root-v2`. A reassignment carries no ledger time, so its root is its own
+  form under `altcanton-reassign-root-v1`, and an `InformeeTree` with no `ledger_time` is a
+  reassignment's: the mediator recomputes whichever form the tree's presence selects.
 - **Authorization is Canton's one-level rule, since 2026-11-30.** The submitters authorize the root
   actions. An exercise's consequences are authorized by its target's signatories and its actors,
   and by nothing inherited from above. `authorization.rs` (Layer 1) and check 6 (`grounding.rs`)

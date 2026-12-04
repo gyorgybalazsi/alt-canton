@@ -704,6 +704,7 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `wrong_domain` | piece 2a's domain check, beside §9's check 4 | yes |
 | `input_contract` | the input check, before §9's check 3 (issue #71) | yes |
 | `unvetted_package` | the vetting check, before the input check and §9's check 3 | yes |
+| `ledger_time` | the ledger time design's tolerance check (L5), with check 1 | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
@@ -723,6 +724,13 @@ informees. It follows Canton's `ModelConformanceChecker.checkTxPackageVetting` a
 `UnvettedPackages`, and like it runs before conformance, so a package a node never loaded because
 it never vetted it is reported as unvetted, not as missing code. The submitter runs the same check
 before it orders.
+
+**`ledger_time` is the ledger time design's row, added 2026-12-04**
+(`2026-12-02-altcanton-ledger-time-design.md`, L5). A recipient raises it, for every view of the
+request, when the request's ledger time is more than the domain's tolerance (a `DomainParameters`
+topology transaction, 60 s by default) from the record time the request was ordered at. It
+follows Canton's `TimeValidator.checkTimestamps`. The check reads only ordered data, so every
+recipient reaches the same answer.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`

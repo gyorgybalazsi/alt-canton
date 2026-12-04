@@ -1702,7 +1702,7 @@ async fn a_request_failing_check_0_is_refused_before_it_is_interpreted() {
         let mut tx = a_create(&format!("c{n}"));
         tx.seed = Seed([n; 32]);
         let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
-        let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters,
+        let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
             &topo, u64::MAX, "mediator", &dom(), &member_key(signer)).unwrap();
         handle.submit(sender.to_string(), envelopes).await.unwrap();
         roots.push(root);
@@ -1813,7 +1813,7 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     let tx = p2.run_create_command(vec![PartyId("bob".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
         fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
     let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
-    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters,
+    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
         &topo, u64::MAX, "mediator", &dom(), &member_key("p2")).unwrap();
     handle.submit("p2".to_string(), envelopes).await.unwrap();
     let response = tokio::time::timeout(std::time::Duration::from_secs(60),
@@ -1845,4 +1845,50 @@ async fn the_apply_loop_resolves_a_create_through_its_senders_vettings() {
     use altcanton_validation::ReasonCode::RootAuthorization;
     assert_eq!(p1_answers_a_create_vetted_as("counter_unchecked", &["counter", "counter_unchecked"],
         &["counter_unchecked", "counter"], &["counter_unchecked"]).await, Some(RootAuthorization));
+}
+
+/// The ledger time design, T2, through the whole loop. `probes#Ticker.Stamp` creates a
+/// `Ticker` whose `seq` is the ledger time its body reads. p1 prepares at its domain's time,
+/// and its own apply loop re-runs the body at the time the envelope carries, so the request
+/// is applied only if both runs read one time, and the stored `seq` is that time.
+///
+/// **This is what catches a confirmer that re-runs with no ledger time**: the probe traps
+/// there, check 3 rejects the view as `conformance`, and the request comes back rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contract_reads_the_ledger_time_its_submitter_chose() {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
+        Outcome, SubmitCommandsRequest};
+    use altcanton_proto::transaction as tx;
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("probes".to_string(), "../altcanton-execution/tests/fixtures/probes.wasm".into())];
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+    let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
+    let submit = |seed: u8, command: Command| SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
+        act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+
+    let ticker = Command { kind: Some(Kind::Create(CreateCommand {
+        code_ref: Some(tx::CodeRef { module: "probes".into(), name: "Ticker".into() }),
+        arguments: Some(Arguments { fields: vec![field("owner", tx::value::V::Str("alice".into())),
+            field("seq", tx::value::V::Int(0))] }) })) };
+    let resp = client.submit_commands(submit(1, ticker)).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "{resp:?}");
+    let target = active_contract_id(&reader, "probes", "Ticker").await;
+
+    let before = altcanton_chain::wall_clock_micros();
+    let stamp = Command { kind: Some(Kind::Exercise(ExerciseCommand { target, choice: "Stamp".into(),
+        argument: Some(Arguments { fields: vec![field("deadline", tx::value::V::Int(8_210_266_876_799_999_999))] }),
+        code_ref: None })) };
+    let resp = client.submit_commands(submit(2, stamp)).await.unwrap().into_inner();
+    let after = altcanton_chain::wall_clock_micros();
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "{resp:?}");
+
+    let seqs = strings(&reader.inner, "SELECT VALUE <string> create_arguments.seq FROM created \
+        WHERE template_module = 'probes' AND create_arguments.seq != 0").await;
+    assert_eq!(seqs.len(), 1, "{seqs:?}");
+    let read: i64 = seqs[0].parse().unwrap();
+    assert!((before..=after).contains(&read), "the ledger time {read} is the domain's time, \
+        between {before} and {after}");
 }

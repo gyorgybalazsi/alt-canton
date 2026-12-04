@@ -179,6 +179,27 @@ pub trait Orderer {
     ) -> impl Future<Output = Result<u64, OrderError>> + Send {
         self.order(OrderItem::new(sender, envelopes))
     }
+
+    /// The domain's current time in microseconds since the epoch, read fresh at
+    /// submission (the ledger time design, L2). A participant picks a request's
+    /// ledger time from it, so a quiet domain, whose last record time stands
+    /// still, does not hold the ledger time back.
+    ///
+    /// **The default is this machine's clock**, which is what Canton reads on
+    /// every path (`currentLedgerTime`). A gRPC domain's sequencer stamps its own
+    /// machine clock, so the two agree to within the machines' skew. A Solana
+    /// domain overrides it, because the cluster's `Clock` is no machine's.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
+        std::future::ready(Ok(wall_clock_micros()))
+    }
+}
+
+/// This machine's clock in microseconds since the epoch: the default
+/// [`Orderer::domain_time`]. A clock before 1970 reads as 0, and one past
+/// `i64::MAX` µs as `i64::MAX`.
+pub fn wall_clock_micros() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
 impl Orderer for SequencerClient<Channel> {

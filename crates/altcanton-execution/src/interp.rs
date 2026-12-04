@@ -135,6 +135,9 @@ pub struct InterpCtx {
     /// failure reaches the guest as a trap and comes back up as one, so this is what
     /// lets the top level report it as `ExErr::Store` rather than a contract trap.
     pub store_failure: Arc<Mutex<Option<String>>>,
+    /// The transaction's ledger time, in microseconds since the epoch (the ledger time
+    /// design, L2). `None` when the caller gave none, and then a guest that asks traps.
+    pub ledger_time: Option<i64>,
 }
 
 impl InterpCtx {
@@ -150,7 +153,7 @@ impl InterpCtx {
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
         Self { registry, reader, builder, packages: None, depth: Arc::new(AtomicU32::new(0)),
-            budget, store_failure: Arc::default() }
+            budget, store_failure: Arc::default(), ledger_time: None }
     }
 
     /// `r`, or `ExErr::Store` when the store failed anywhere under it.
@@ -409,12 +412,13 @@ pub struct Interpreter {
     reader: Arc<dyn ContractReader>,
     packages: Option<Arc<BTreeMap<String, PackageId>>>,
     core_budget: Arc<Budget>,
+    ledger_time: Option<i64>,
 }
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
         Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, core_budget: Arc::new(Budget::new()) })
+            packages: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
@@ -426,10 +430,20 @@ impl Interpreter {
         self
     }
 
+    /// Every transaction this interpreter runs sees `micros` as its ledger time (the
+    /// ledger time design, L2 and L6): the submitter's choice when it submits, and the
+    /// envelope's when a confirmer re-runs a view. Without it, a guest that asks for the
+    /// time traps.
+    pub fn with_ledger_time(mut self, micros: i64) -> Self {
+        self.ledger_time = Some(micros);
+        self
+    }
+
     fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Arc<Mutex<PartialTx>>) {
         let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)));
         let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
         ctx.packages = self.packages.clone();
+        ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame(); // root frame
         (ctx, builder)
     }
@@ -506,6 +520,7 @@ impl Interpreter {
         let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
             self.core_budget.clone());
         ctx.packages = self.packages.clone();
+        ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame();
         let r = run_one(&ctx, command).await;
         ctx.surface_store_failure(r)?;

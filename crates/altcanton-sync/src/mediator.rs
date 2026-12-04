@@ -11,7 +11,7 @@ use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
     decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
 use altcanton_proto::order::nullifiers_from_wire;
 use altcanton_proto::{Envelope, SequencedMessage};
-use altcanton_validation::hash::{informee_hash, root_hash_from_parts, view_hash_from_parts,
+use altcanton_validation::hash::{informee_hash, reassignment_root_hash_from_parts, root_hash_from_parts, view_hash_from_parts,
     FieldHashes, Hash};
 use altcanton_validation::informee::{InformeeTree, InformeeView};
 use altcanton_validation::reason::{ReasonCode, ViewRejection};
@@ -122,7 +122,14 @@ pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
         return Err(ViewRejection::new(ReasonCode::MalformedTree,
             "the declared root views are not the views nobody claims".to_string()));
     }
-    let computed = root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash);
+    // The ledger time design, L2: a transaction's tree carries its ledger time,
+    // and a reassignment's carries none, so each recomputes in its own form. A
+    // transaction tree that dropped its time computes the reassignment form,
+    // which no view envelope's recipients recompute, and they reject it.
+    let computed = match tree.ledger_time {
+        Some(t) => root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash, t),
+        None => reassignment_root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash),
+    };
     if computed != tree.root_hash {
         return Err(ViewRejection::new(ReasonCode::MalformedTree,
             format!("the tree declares root {} and computes {computed}", tree.root_hash)));

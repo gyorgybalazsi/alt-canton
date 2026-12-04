@@ -80,6 +80,25 @@ fn batch() -> Vec<Envelope> {
     vec![Envelope::to(vec!["p2".into()], b"to p2".to_vec()), Envelope::broadcast(b"to all".to_vec())]
 }
 
+/// The ledger time design, L2: a Solana domain's time is its latest finalized slot's block
+/// time, in microseconds. A block time is whole seconds, so the reading is a multiple of a
+/// million. On the test validator the cluster's clock is this machine's, so it reads within
+/// half the default tolerance of the wall clock, and a later read is never earlier.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn the_domain_time_is_the_latest_finalized_block_time() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    let first = p1.domain_time().await.unwrap();
+    let wall = altcanton_chain::wall_clock_micros();
+    assert_eq!(first % 1_000_000, 0, "a block time is whole seconds: {first}");
+    assert!((first - wall).abs() < 30_000_000, "domain time {first} µs, wall clock {wall} µs");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let second = p1.domain_time().await.unwrap();
+    assert!(second >= first, "{second} after {first}");
+}
+
 #[tokio::test]
 #[ignore = "needs solana-test-validator; the validator group runs it"]
 async fn orders_take_sequences_from_zero_in_the_order_they_finalize() {

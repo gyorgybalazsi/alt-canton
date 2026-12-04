@@ -274,6 +274,7 @@ pub fn encode_view_envelope(e: &ViewEnvelope) -> conf::ViewEnvelope {
         submitters: ps(&e.submitters),
         root_view_hashes: e.root_view_hashes.iter().map(|x| h(*x)).collect(),
         tops: e.tops.iter().map(top_view).collect(),
+        ledger_time: Some(e.ledger_time),
         request_signature: e.request_signature.to_vec(),
         party_signatures: e.party_signatures.iter().map(|(p, s)| encode_party_signature(p, s)).collect(),
     }
@@ -284,6 +285,8 @@ pub fn decode_view_envelope(p: &conf::ViewEnvelope) -> Result<ViewEnvelope, Code
         root_hash: hash_of(&p.root_hash)?,
         submitters: sp(&p.submitters),
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
+        ledger_time: ledger_time_of(p.ledger_time.ok_or(CodecError::MissingField("ViewEnvelope.ledger_time"))?,
+            "ViewEnvelope.ledger_time")?,
         tops: p.tops.iter().map(top_view_of).collect::<Result<_, _>>()?,
         request_signature: sig_of(&p.request_signature, "ViewEnvelope.request_signature")?,
         party_signatures: p.party_signatures.iter().map(decode_party_signature).collect::<Result<_, _>>()?,
@@ -324,11 +327,19 @@ fn informee_view_of(p: &conf::InformeeView) -> Result<InformeeView, CodecError> 
     })
 }
 
+/// A ledger time a store can record, or the codec's refusal (the ledger time
+/// design, L2). The same range bounds a payload's `Timestamp`.
+fn ledger_time_of(micros: i64, field: &'static str) -> Result<i64, CodecError> {
+    if altcanton_model::value::timestamp_is_storable(micros) { Ok(micros) }
+    else { Err(CodecError::UnstorableLedgerTime { field, micros }) }
+}
+
 pub fn encode_informee_tree(t: &InformeeTree) -> conf::InformeeTree {
     conf::InformeeTree {
         root_hash: h(t.root_hash),
         submitters_hash: h(t.submitters_hash),
         root_view_hashes: t.root_view_hashes.iter().map(|x| h(*x)).collect(),
+        ledger_time: t.ledger_time,
         views: t.views.iter().map(informee_view).collect(),
         request_signature: t.request_signature.to_vec(),
     }
@@ -339,6 +350,7 @@ pub fn decode_informee_tree(p: &conf::InformeeTree) -> Result<InformeeTree, Code
         root_hash: hash_of(&p.root_hash)?,
         submitters_hash: hash_of(&p.submitters_hash)?,
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
+        ledger_time: p.ledger_time.map(|t| ledger_time_of(t, "InformeeTree.ledger_time")).transpose()?,
         views: p.views.iter().map(informee_view_of).collect::<Result<_, _>>()?,
         request_signature: sig_of(&p.request_signature, "InformeeTree.request_signature")?,
     })
