@@ -395,9 +395,9 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
                 names(&m))));
         }
         // The body's own context: the target's signatories and this exercise's actors,
-        // and nothing inherited from above (one-level authorization, #214).
-        let mut body_auth = r.signatories.clone();
-        for a in actors.iter() { if !body_auth.contains(a) { body_auth.push(a.clone()); } }
+        // and nothing inherited from above (one-level authorization, #214). The same
+        // function names an exercise's confirmers, which check 6's gap rule relies on.
+        let body_auth = altcanton_validation::projection::exercise_authority(&r.signatories, &actors);
         // Re-entrancy discipline: push a per-body frame, run the guest with NO builder borrow held
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.

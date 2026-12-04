@@ -108,6 +108,25 @@ async fn a_nested_exercise_without_its_controllers_authority_is_rejected() {
     assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
 }
 
+/// Authority goes down one level and no further. Bob submits beside alice, so bob is in the
+/// root context, and bob's counter still cannot be incremented from inside alice's body:
+/// that body's context is its target's signatories and its actors, {alice}, and nothing
+/// from above it. The same line keeps a grandparent's context from reaching a grandchild,
+/// because a nested exercise passes its body's context and never its caller's.
+#[tokio::test]
+async fn a_submitters_authority_does_not_reach_a_nested_action() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "bob", "count" => 0i64}, &["bob"], &[]);
+    let r = interp(own).run_commands(vec![p("alice"), p("bob")], Seed::ZERO, &[Command::Exercise {
+        target: "5#0".into(), code_ref: None, choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} }]).await;
+    let m = reject_text(r);
+    assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
+    assert!(m.contains("bob"), "the message names the missing party: {m}");
+}
+
 fn ious(other_owner: &str, other_observer: Option<&str>) -> InMemoryContracts {
     let mut own = InMemoryContracts::new();
     own.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"),

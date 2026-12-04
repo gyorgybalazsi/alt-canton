@@ -453,12 +453,22 @@ async fn a_non_root_top_view_skips_check_five() {
 /// interpreter refuses the inner exercise as it goes, as Canton's
 /// `ModelConformanceChecker.reInterpret` does through Speedy's
 /// `beginExercises` (design 2026-12-04 A1). Before that design check 6's
-/// internal half answered here with `Grounding`; `altcanton-validation`'s
-/// `tests/grounding.rs` still drives that half directly.
+/// internal half answered here with `Grounding`. That half is gone, so these
+/// two cases are its cases, judged by conformance alone:
+///
+/// - **hosting alice and bob**, the participant of both parties;
+/// - **hosting alice alone**: the edge is wrong for bob, whom this participant
+///   does not host, and it still rejects, because it holds both views.
+///
+/// Conformance never reads the envelope's submitters: a top re-runs under its
+/// own recorded authorizers. So no case here varies them, and the guard that a
+/// submitter's authority stops at the root actions is
+/// `authorization_as_it_goes.rs`'s `a_submitters_authority_does_not_reach_a_nested_action`.
 #[tokio::test]
 async fn an_internally_unauthorized_subtree_fails_conformance() {
     let store = unauthorized_store();
-    for parties in [&["alice", "bob"][..], &["alice"][..]] {
+    let cases: [&[&str]; 2] = [&["alice", "bob"], &["alice"]];
+    for parties in cases {
         let env = envelope_for(&two_views_unauthorized().await, &[p("alice")], &hosted(&["alice"]));
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(parties), &LockRegistry::new(),
             &store, None, None).await.expect("the store is sound");
