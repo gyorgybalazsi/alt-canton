@@ -122,16 +122,20 @@ async fn a_create_runs_the_build_its_submitter_vetted() {
 
 /// Several domains and none named: each domain's vettings are tried, so a module with two
 /// builds loaded is never judged under the configured components, where it has no build.
-/// A create with no inputs then fails for the reason it should, its missing domain, and
-/// names that domain, it prepares under the build that domain's vettings pick.
+/// A create with no inputs goes to the best admissible domain (the router's G4: priorities
+/// tied, the lower id), and prepares under the build that domain's vettings pick; named
+/// another domain, under that one's.
 #[tokio::test]
 async fn an_unnamed_request_on_several_domains_resolves_through_a_domains_vettings() {
     let server = TestServer::start().await;
     let builds = [("counter", "counter"), ("counter", "counter_unchecked")];
     let domains = [DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap()];
     let mut client = p1_on(&server, &domains, &builds, &[("counter", "counter_unchecked")], &[]).await;
-    let refused = client.prepare(counter()).await.unwrap_err();
-    assert!(refused.message().contains("names no domain"), "{}", refused.message());
+    let prepared = client.prepare(counter()).await.unwrap().into_inner();
+    assert_eq!(prepared.domain, "domain-a");
+    let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
+    let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
+    assert_eq!(c.package, fixture_package("counter_unchecked"));
     let mut named = counter();
     named.domain = Some("domain-b".into());
     let prepared = client.prepare(named).await.unwrap().into_inner();

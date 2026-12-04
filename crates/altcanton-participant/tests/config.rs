@@ -396,6 +396,23 @@ fn two_domain_blocks_parse_in_order() {
     assert!(cfg.domains[1].topology_key.is_some());
 }
 
+/// **The router's priority is per domain (G2)**, 0 where a block gives none,
+/// and a value that is not an integer is refused naming the flag.
+#[test]
+fn each_domain_block_carries_its_own_priority() {
+    let cfg = ParticipantConfig::parse(args(&[
+        "--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a", "--topology-key", KEY,
+        "--priority", "-2",
+        "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b", "--topology-key", KEY,
+    ])).unwrap();
+    let got: Vec<i32> = cfg.domains.iter().map(|d| d.priority).collect();
+    assert_eq!(got, vec![-2, 0]);
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x", "--priority", "high"]))
+        .unwrap_err();
+    assert!(e.contains("--priority"), "{e}");
+}
+
 /// A node flag may follow a block: it is still the node's own.
 #[test]
 fn a_node_flag_after_a_block_stays_the_nodes() {

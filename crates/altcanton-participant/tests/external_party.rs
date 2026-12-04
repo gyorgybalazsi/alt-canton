@@ -260,5 +260,5 @@ async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
         wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key()))
         .await.expect("the client hears an outcome").unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Rejected);
-    assert!(r.reason.contains("is not hosted by the sender p1 at sequence 0"), "{}", r.reason);
+    assert!(r.reason.contains("is not hosted by the sender p1 with permission to submit at sequence 0"), "{}", r.reason);
 }

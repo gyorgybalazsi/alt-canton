@@ -425,6 +425,7 @@ async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization
     let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]), &LockRegistry::new(),
         &sound_store(), None, None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization);
+    assert!(out.iter().all(|v| !v.blocking), "check 5 alone does not block (H9)");
 }
 
 /// The other side of check 5's guard. Addressed to bob, the inner view is the
@@ -473,6 +474,9 @@ async fn an_internally_unauthorized_subtree_fails_conformance() {
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(parties), &LockRegistry::new(),
             &store, None, None).await.expect("the store is sound");
         assert_eq!(code_of(&out[0]), ReasonCode::Conformance, "hosting {parties:?}");
+        // Piece 6, H9: a conformance failure blocks, so an outvoted host never
+        // writes a top it could not re-run.
+        assert!(out[0].blocking, "hosting {parties:?}");
     }
 }
 
@@ -761,6 +765,33 @@ async fn a_package_an_informees_host_never_vetted_reports_unvetted_package() {
     assert_eq!(verdicts_under(&t, &interp()).await, vec![Some(ReasonCode::UnvettedPackage); 2]);
 }
 
+/// Piece 6: every host of a multi-host informee receives the view, an observer included,
+/// so each must vet the package. Bob on p2 and p3 with only p2 vetting the counter is
+/// rejected, naming p3; with p3's vetting added, every view passes.
+#[tokio::test]
+async fn every_host_of_a_multi_host_informee_must_vet_the_package() {
+    use altcanton_model::topology::{Mapping, Permission};
+    let bob_on = |hosts: &[(&str, Permission)]| Mapping::Hosting { party: p("bob"), threshold: 1,
+        hosts: hosts.iter().map(|(h, perm)| (h.to_string(), *perm)).collect() };
+    let topology = |p3_vets: bool| {
+        let mut t = altcanton_model::Topology::from_hostings([
+            Mapping::single_host(p("alice"), "p1"),
+            bob_on(&[("p2", Permission::Confirmation), ("p3", Permission::Observation)])]);
+        t = t.with_vetting("p1", "counter", fixture_package("counter"), fixture_source("counter"))
+            .with_vetting("p2", "counter", fixture_package("counter"), fixture_source("counter"));
+        if p3_vets { t = t.with_vetting("p3", "counter", fixture_package("counter"), fixture_source("counter")); }
+        t
+    };
+    let t = topology(false);
+    assert_eq!(verdicts_under(&t, &interp()).await, vec![Some(ReasonCode::UnvettedPackage); 2]);
+    let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
+    let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &sound_store(), None, Some(Ordered { topology: &t, sequence: 3, record_time: LT })).await.unwrap();
+    let detail = &out[0].outcome.as_ref().unwrap_err().detail;
+    assert!(detail.contains("participant p3") && detail.contains("informee bob"), "{detail}");
+    assert_eq!(verdicts_under(&topology(true), &interp()).await, vec![None; 2]);
+}
+
 /// A vetting is judged at the request's sequence. One ordered at 3 takes effect from 4, so
 /// a request at 3 is still rejected, and one at 4 passes.
 #[tokio::test]
@@ -836,6 +867,22 @@ async fn a_ledger_time_beyond_the_tolerance_of_the_record_time_rejects_every_vie
     for rt in [LT - tol - 1, LT + tol + 1] {
         assert_eq!(verdicts_at(&t, rt).await, vec![Some(ReasonCode::LedgerTime); 2], "record time {rt}");
     }
+}
+
+/// Piece 6, H9: a ledger time rejection blocks, so an outvoted host never writes a top
+/// whose later checks never ran. Found by independent review of the T2 merge, which set
+/// the outcome without the blocking flag.
+#[tokio::test]
+async fn a_ledger_time_rejection_blocks() {
+    let t = vetting_topology(&["counter"], &["counter"]);
+    let tol = altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS;
+    let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
+    let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &sound_store(), None,
+        Some(Ordered { topology: &t, sequence: 3, record_time: LT + tol + 1 })).await.unwrap();
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|v| v.blocking && v.outcome.as_ref().err().map(|r| r.code) == Some(ReasonCode::LedgerTime)),
+        "{out:?}");
 }
 
 /// The tolerance is the one the topology sets at the request's sequence, not the default:

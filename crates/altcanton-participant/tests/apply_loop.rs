@@ -960,6 +960,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
             v.parties.iter().map(move |p| CountedResponse {
                 view_hash: v.view_hash,
                 party: p.clone(),
+                participant: "p1".into(),
                 approve: true,
             })
         })
@@ -1525,7 +1526,8 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
 
     // B's own mediator approves.
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
-        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
     }).collect();
     let honest = Verdict { signature: [6; 64], root_hash: response.root_hash, approve: true, reason: None, counted,
         reject_view_hash: None };
@@ -1571,12 +1573,12 @@ async fn a_stream_delivering_another_domains_messages_stops_the_node() {
 }
 
 /// **Two domains end to end, through one worker and one submission service**
-/// (piece 2a, Tasks 3 and 6). Each domain is its own sequencer and mediator,
-/// with its own mediator name. A request routes to its inputs' domain, the
-/// answer names that domain, and a request contradicting it is refused before
-/// anything is ordered.
+/// (piece 2a, Tasks 3 and 6, and the router). Each domain is its own sequencer
+/// and mediator, with its own mediator name. The answer names the domain a
+/// request ordered on, and a request naming a domain its input is not on moves
+/// the input there first.
 #[tokio::test(flavor = "multi_thread")]
-async fn two_domains_route_each_request_to_its_inputs_domain() {
+async fn two_domains_route_each_request_and_move_its_inputs() {
     use altcanton_participant::submission::{SubmissionService, SubmitRoute};
     use altcanton_proto::participant::submission_server::SubmissionServer;
     use altcanton_proto::participant::{Outcome, SubmitCommandsRequest};
@@ -1648,31 +1650,31 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     let resp = client.submit_commands(req(Some("domain-a"), 1, create_counter("alice", 0)))
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-a"));
+    assert_eq!(resp.sequence, 0);
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
-    // With two domains, a create that names none has nothing to route by.
-    let err = client.submit_commands(req(None, 2, create_counter("alice", 0))).await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+    // The router (G3): a request naming B while its input sits on A moves the
+    // input to B first, then orders on B, under B's mediator. 2a refused it.
+    let resp = client.submit_commands(req(Some("domain-b"), 3, exercise_increment(&id)))
+        .await.unwrap().into_inner();
+    assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"), "{}", resp.reason);
+    assert!(resp.sequence > 0, "the assignment was ordered on B before the exercise");
+    let state = altcanton_view::reassignment_state(&reader, &altcanton_model::ContractId(id.clone()))
+        .await.unwrap();
+    assert_eq!((state.domain, state.counter), (Some(named("domain-b")), 1), "the input moved to B");
 
-    // A request naming B while its input sits on A is refused before ordering.
-    let err = client.submit_commands(req(Some("domain-b"), 3, exercise_increment(&id)))
-        .await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-    assert!(err.message().contains("domain-a"), "{err}");
-
-    // With no name, the exercise routes to A, where its input sits, and settles
-    // under A's mediator.
-    let resp = client.submit_commands(req(None, 4, exercise_increment(&id))).await.unwrap().into_inner();
+    // With two domains and no name, a create goes to the best admissible
+    // domain (G4): priorities tie, so the domain id decides. 2a refused it.
+    let resp = client.submit_commands(req(None, 2, create_counter("alice", 0))).await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-a"));
 
     // A create on B is recorded on B.
     let resp = client.submit_commands(req(Some("domain-b"), 5, create_counter("alice", 7)))
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"));
-    assert_eq!(resp.sequence, 0, "B numbers from 0, whatever A has ordered");
     let domains = strings(&reader.inner,
         "SELECT VALUE domain FROM created WHERE array::len(<-consumes) = 0 ORDER BY domain").await;
-    assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string()]);
+    assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string(), "domain-b".to_string()]);
     assert!(!apply.is_finished());
 }
 
@@ -1775,7 +1777,8 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))]).await.unwrap();
 
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
-        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
     }).collect();
     let mut honest = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: true, reason: None,
         counted, reject_view_hash: None };

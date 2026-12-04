@@ -151,6 +151,20 @@ fn create_counter(owner: &PartyId, count: i64) -> Command {
     }
 }
 
+/// `IncrementOther` on `on`: a nested `Increment` of `other`, so the command
+/// reads both contracts.
+fn increment_other(on: &str, other: &str) -> Command {
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: on.into(),
+            choice: "IncrementOther".into(),
+            argument: Some(Arguments { fields: vec![tx::FieldEntry { key: "other".into(),
+                value: Some(tx::Value { v: Some(tx::value::V::Str(other.into())) }) }] }),
+            code_ref: None,
+        })),
+    }
+}
+
 fn increment(target: &str) -> Command {
     Command {
         kind: Some(Kind::Exercise(ExerciseCommand {
@@ -358,7 +372,7 @@ where
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.
-        while topologies.hosts(&d.name, &alice, LATEST).is_none() {
+        while topologies.hosts_of(&d.name, &alice, LATEST).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
@@ -370,30 +384,30 @@ where
     println!("   {}", outcome(&submit(&mut client, &alice, Some("domain-b"), 2, create_counter(&alice, 10)).await?));
 
     let on_a = counter_on(&reader, "domain-a").await?;
-    println!("3. Increment domain-a's counter, naming domain-b. Its input sits on domain-a,");
-    println!("   so the participant refuses it before anything is ordered.");
-    match submit(&mut client, &alice, Some("domain-b"), 3, increment(&on_a)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
-    println!("4. The same increment, naming no domain. It routes to domain-a, where its input sits.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 4, increment(&on_a)).await?));
-    println!("5. A create naming no domain has nothing to route by, and this node orders on two.");
-    match submit(&mut client, &alice, None, 5, create_counter(&alice, 1)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
+    let on_b = counter_on(&reader, "domain-b").await?;
+    println!("3. Increment domain-a's counter, naming no domain. It routes to domain-a, where its input sits.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 3, increment(&on_a)).await?));
 
     let moving = counter_on(&reader, "domain-a").await?;
-    println!("6. Reassign domain-a's counter to domain-b: an unassignment ordered on domain-a,");
+    println!("4. Reassign domain-a's counter to domain-b by hand: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
     let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
         contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
-    println!("7. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
+    println!("5. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
     println!("   so it routes there.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment(&moving)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 5, increment(&moving)).await?));
+
+    println!("6. A create naming no domain. This node orders on two, and both host alice at");
+    println!("   priority 0, so the router picks by domain id: domain-a.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 6, create_counter(&alice, 20)).await?));
+    let fresh = counter_on(&reader, "domain-a").await?;
+    println!("7. One command whose inputs sit on both domains: increment domain-a's new counter,");
+    println!("   which increments domain-b's first counter inside it. The router moves domain-b's");
+    println!("   counter to domain-a first, as its own reassignment, then orders the command on");
+    println!("   domain-a. The move is a separate, earlier commit; only the command is atomic.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment_other(&fresh, &on_b)).await?));
 
     println!("\nEach domain keeps its own watermark:");
     for d in &domains {

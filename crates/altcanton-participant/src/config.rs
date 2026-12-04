@@ -28,7 +28,9 @@
 //! chain domain the domain's own `--keypair` is that key.
 //!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
-//! belong to that domain: `--synchronizer` or the chain flags, `--mediator` and `--topology-key`.
+//! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
+//! `--priority`, the domain's routing priority (an integer, 0 by default, higher wins: the router's
+//! G2, Canton's per-connection `priority`).
 //! Every other flag is the node's own. **A command line with no `--domain` is one domain named
 //! `default`**, so every command line written before 2a behaves as it did.
 
@@ -77,6 +79,9 @@ pub struct DomainConfig {
     /// and every transaction to a timeout, so the default matches
     /// `SyncConfig`'s.
     pub mediator: String,
+    /// The router's priority for this domain (G2): higher wins, and it ranks
+    /// before the number of reassignments. 0 by default, as Canton's is.
+    pub priority: i32,
 }
 
 /// One domain's flags as read, before any check runs.
@@ -86,6 +91,7 @@ struct Block {
     synchronizer: Option<String>,
     topology_key: Option<[u8; 32]>,
     mediator: String,
+    priority: i32,
     chain: ChainOptions,
     /// The first per-domain flag this block read, for the refusal below.
     first_flag: Option<String>,
@@ -98,6 +104,7 @@ impl Block {
             synchronizer: None,
             topology_key: None,
             mediator: "mediator".to_string(),
+            priority: 0,
             chain: ChainOptions::default(),
             first_flag: None,
         }
@@ -114,6 +121,10 @@ impl Block {
                 self.topology_key = Some(key.to_bytes());
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
+            "--priority" => {
+                let raw = it.next().ok_or("--priority needs a value")?;
+                self.priority = raw.parse().map_err(|e| format!("--priority: not an integer: {e}"))?;
+            }
             // The Solana ordering design's nine shared flags. `altcanton-sync` hands its own
             // unrecognised flags to the same parser, so the two binaries cannot drift.
             other => {
@@ -185,6 +196,7 @@ impl Block {
             chain,
             topology_key: self.topology_key,
             mediator,
+            priority: self.priority,
         })
     }
 }

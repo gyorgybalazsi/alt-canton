@@ -48,6 +48,10 @@ demo-network-up ordering="grpc":
 demo-multidomain-up ordering="grpc":
     @{{tasks}} demo-up demo_multidomain {{ordering}}
 
+# One-shot: start SurrealDB, open SurrealDB Explorer on p1's, p2's and p3's stores, then run piece 6's demo, one party on three hosts at 2 of 3 where one host rejects (gRPC only)
+demo-multihost-up:
+    @{{tasks}} demo-up demo_multihost grpc
+
 # Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
 demo-stop:
     @{{tasks}} demo-stop
