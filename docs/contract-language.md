@@ -851,11 +851,6 @@ participant holding one subtree re-derive every id inside it.
 
 ## Current limitations (host/tooling gaps, not language gaps)
 
-- **The ABI does not declare the payload schema.** Payloads cross the WIT boundary as JSON bytes, even
-  though the canonical form and the Layer 3 wire format are both the field map. Deferring this stays cheap,
-  because only a handful of functions read inside a payload. The trigger to act is a **new payload read
-  path**, which would inherit the exact-JSON round-trip obligation. See
-  [the boundary section](#the-boundary-a-typed-abi-carrying-an-opaque-payload).
 - **One package per component** by convention: every template a guest lists declares the same `MODULE`,
   and the host registers one component under that module name. `guest!` rejects a listed template from
   another module, so the convention is enforced inside an invocation. The templates themselves may live

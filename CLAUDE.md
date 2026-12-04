@@ -61,6 +61,13 @@ from the repository root.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
+- Docs: `just docs` builds the mdBook under `docs/book/` into `docs/book/book/`, and
+  `just docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
+  `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
+  `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
+  Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
+  never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
+  mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
@@ -150,7 +157,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   if a committed fixture comes back different or not at all, if a new one appears, if anything
   else in the tree changed, or if a crate in `components` never compiled. `hostile/` is never
   rebuilt, so the job does not check it. The two Solana groups stay
-  manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
+  manual. `.github/workflows/docs.yml` builds the book on a pull request and publishes it from
+  `main`. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
   rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
