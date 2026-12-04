@@ -2,14 +2,10 @@
 resolver = "3"
 members = [
     "crates/*",
-    "example-contracts/counter",
-    "example-contracts/iou",
-    "example-contracts/disclosure-lib",
-    "example-contracts/disclosure",
-    "example-contracts/token-lib",
-    "example-contracts/token",
-    "example-contracts/market",
-    "adversarial-guests/probes",
+    # Every guest, by glob, so a new one joins the workspace without an edit here. Each guest's own
+    # `[package.metadata.altcanton]` says what `scripts/tasks.nu` does with it.
+    "example-contracts/*",
+    "adversarial-guests/*",
 ]
 
 [workspace.package]

@@ -11,3 +11,9 @@ crate-type = ["cdylib"]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 # No default features: the defaults pull in std, and a guest is `no_std`.
 wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
+
+# Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest, and a
+# component whose `just build-contracts` fixture is `iou.wasm`.
+[package.metadata.altcanton]
+guest = true
+fixture = "iou"

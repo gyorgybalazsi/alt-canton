@@ -366,11 +366,15 @@ Each guest also carries one test that pins the code refs the host registers. The
 workspace members, so `cargo test --workspace` runs those tests, and `just test-contracts` runs them
 alone.
 
-A guest is a root workspace member, listed by name in the root `Cargo.toml`. Its own `Cargo.toml`
-has no `[workspace]` table, and the guest has no lockfile. The manifest has
-`crate-type = ["cdylib"]`, an `altcanton-contract` path dependency, `wit-bindgen-rt`, and a
-`[package.metadata.component]` block pointing at the shared WIT. A new guest also needs an entry in
-`guests` in `scripts/tasks.nu`, and a component guest needs a row in `components` there.
+A guest is a root workspace member: the root `Cargo.toml` globs `example-contracts/*` and
+`adversarial-guests/*`. Its own `Cargo.toml` has no `[workspace]` table, and the guest has no
+lockfile. The manifest has `crate-type = ["cdylib"]` for a component, an `altcanton-contract` path
+dependency, `wit-bindgen`, and a `[package.metadata.altcanton]` table: `guest = true`, which
+`just test-contracts` reads, and for a component `fixture = "<name>"`, which
+`just build-contracts` reads. `just lint`, `just test-contracts` and `just build-contracts` fail on
+a crate in either folder without `guest = true`, a cdylib guest without `fixture`, or two
+components sharing a fixture name, so a new guest needs no edit outside its own crate. Put it
+directly in one of the two folders: the glob does not reach a crate nested deeper.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
 

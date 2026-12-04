@@ -155,7 +155,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   it downloads, on every pull request and every push to `main`. A second job, `fixtures`,
   deletes the top-level guest fixtures, runs `just build-contracts` from a clean target, and fails
   if a committed fixture comes back different or not at all, if a new one appears, if anything
-  else in the tree changed, or if a crate in `components` never compiled. `hostile/` is never
+  else in the tree changed, or if a component guest never compiled. `hostile/` is never
   rebuilt, so the job does not check it. The two Solana groups stay
   manual. `.github/workflows/docs.yml` builds the book on a pull request and publishes it from
   `main`. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
@@ -208,11 +208,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `crate::bindings` to `$crate::bindings`, which breaks every guest.
 - **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
   Only `just build-contracts` catches drift from wit-bindgen's real output.
-- **The guest crates are root workspace members, listed by name**, so rust-analyzer's references
-  reach every guest. A new guest needs a `members` entry in the root `Cargo.toml` and an entry in `guests` in
-  `scripts/tasks.nu`, which `lint` and `test-contracts` read. A component guest also needs a row
-  in `components`, which `build-contracts` reads. Without
-  the `members` entry, cargo refuses to build the guest.
+- **The guest crates are root workspace members, by glob** (`example-contracts/*`,
+  `adversarial-guests/*`), so rust-analyzer's references reach every guest. **A guest registers
+  itself** in its own `Cargo.toml`: `[package.metadata.altcanton]` with `guest = true`, which
+  `test-contracts` reads through `cargo metadata`, and for a component `fixture = "<name>"`, which
+  `build-contracts` and CI's `fixtures` job read. `lint`, `test-contracts` and `build-contracts`
+  all fail on a crate in either folder without `guest = true`, a cdylib guest without `fixture`,
+  or two components sharing a fixture name. The glob reaches one level down only.
 - **`findReferences` misses calls that `guest!` and `#[derive(Payload)]` make.** The global
   `CLAUDE.md` gives the rule. Here, the anchored patterns are
   `rg -n '^altcanton_contract::guest!' --glob '*.rs'` and `rg -n 'derive\(.*Payload' --glob '*.rs'`.
