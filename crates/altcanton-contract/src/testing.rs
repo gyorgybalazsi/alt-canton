@@ -19,6 +19,13 @@
 //! choice body the target's signatories and the choice's controllers, nothing inherited from above.
 //! A command that fails leaves the mock as it was, as a rejected transaction leaves the ledger.
 //!
+//! **Which failures a body can catch follows the interpreter** (`altcanton-execution`'s `host.rs`).
+//! A failed create, and an authorization failure anywhere (a controller, a fetch with no
+//! stakeholder, an archive), reject the whole command even when a body catches the `Err` and carries
+//! on. Any other failed `fetch` or `exercise` reaches the body as an `Err` it may handle, and a nested
+//! exercise that fails leaves nothing behind: its consumption and its consequences are undone, as the
+//! interpreter discards the failed sub-tree.
+//!
 //! **The mock is a convenience, not the authority.** It checks no package vetting, no privacy and
 //! no limits. The execution crate's fixture tests run the same contracts through the real
 //! interpreter, and `mock_parity.rs` there runs one scenario both ways and compares the outcome.
@@ -58,6 +65,9 @@ struct State {
 /// ```
 pub struct MockLedger {
     state: RefCell<State>,
+    /// The first failure of the running command that no body may catch. It lives outside
+    /// `State`, so undoing a failed nested exercise does not forget it.
+    fatal: RefCell<Option<String>>,
 }
 
 impl Default for MockLedger {
@@ -74,6 +84,7 @@ impl MockLedger {
                 time: Timestamp::from_micros(0),
                 log: Vec::new(),
             }),
+            fatal: RefCell::new(None),
         }
     }
 
@@ -129,11 +140,19 @@ impl MockLedger {
     fn command<R>(&self, submitters: &[Party], run: impl FnOnce(&dyn Ledger) -> Update<R>) -> Update<R> {
         let before = self.state.borrow().clone();
         self.state.borrow_mut().authorizers = vec![submitters.iter().cloned().collect()];
-        let out = run(self);
+        *self.fatal.borrow_mut() = None;
+        let mut out = run(self);
+        if let Some(e) = self.fatal.borrow_mut().take() { out = Err(e); }
         let mut st = self.state.borrow_mut();
         if out.is_err() { *st = before; }
         st.authorizers.clear();
         out
+    }
+
+    /// Records `e` as a failure no body may catch, and returns it.
+    fn fatal<R>(&self, e: String) -> Update<R> {
+        self.fatal.borrow_mut().get_or_insert_with(|| e.clone());
+        Err(e)
     }
 
     fn authorizers(&self) -> Update<BTreeSet<Party>> {
@@ -155,7 +174,12 @@ impl MockLedger {
         Ok((i, c))
     }
 
+    /// Every failure here is fatal: the interpreter traps on a rejected create.
     pub(crate) fn create_typed<T: Template>(&self, tpl: &T) -> Update<ContractId> {
+        self.create_checked(tpl).or_else(|e| self.fatal(e))
+    }
+
+    fn create_checked<T: Template>(&self, tpl: &T) -> Update<ContractId> {
         let auth = self.authorizers()?;
         tpl.precond()?;
         let signatories = tpl.signatories();
@@ -178,7 +202,7 @@ impl MockLedger {
         let (_, c) = self.target::<T>(cid)?;
         let stakeholder = c.signatories.iter().chain(&c.observers).any(|p| auth.contains(p));
         if !stakeholder {
-            return Err(format!("fetch {}: no authorizer is a stakeholder of it", cid.0));
+            return self.fatal(format!("fetch {}: no authorizer is a stakeholder of it", cid.0));
         }
         T::from_fields(c.fields)
     }
@@ -193,17 +217,21 @@ impl MockLedger {
             return Err(format!("exercise {name} on {}: no controllers", cid.0));
         }
         if let Some(p) = controllers.iter().find(|p| !auth.contains(*p)) {
-            return Err(format!("exercise {name} on {}: controller {} not authorized", cid.0, p.0));
+            return self.fatal(format!("exercise {name} on {}: controller {} not authorized", cid.0, p.0));
         }
         let mut body: BTreeSet<Party> = c.signatories.iter().cloned().collect();
         body.extend(controllers);
+        // A failed body leaves nothing: the interpreter pops the sub-tree before it records the
+        // exercise, so neither the consumption nor the consequences survive a caught failure.
+        let before = self.state.borrow().clone();
         {
             let mut st = self.state.borrow_mut();
             if C::CONSUMING { st.contracts[i].active = false; }
             st.authorizers.push(body);
         }
         let out = arg.exercise(self, tpl);
-        self.state.borrow_mut().authorizers.pop();
+        let mut st = self.state.borrow_mut();
+        if out.is_err() { *st = before; } else { st.authorizers.pop(); }
         out
     }
 
@@ -211,7 +239,7 @@ impl MockLedger {
         let auth = self.authorizers()?;
         let (i, c) = self.target::<T>(cid)?;
         if let Some(p) = c.signatories.iter().find(|p| !auth.contains(*p)) {
-            return Err(format!("archive {}: signatory {} not authorized", cid.0, p.0));
+            return self.fatal(format!("archive {}: signatory {} not authorized", cid.0, p.0));
         }
         self.state.borrow_mut().contracts[i].active = false;
         Ok(())

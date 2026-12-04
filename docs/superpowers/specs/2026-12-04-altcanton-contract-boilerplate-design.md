@@ -183,6 +183,13 @@ convenience, not the authority: the execution crate's fixture tests and conforma
 proof, and one test there runs a scenario both ways and compares the trees, so the mock cannot
 drift from the interpreter unnoticed.
 
+**As built in S2, the mock holds no tree, and parity compares outcomes.** A test asserts on what
+committed: the contracts created and archived, or the refusal and its cause. `mock_parity.rs`
+compares exactly that, against the interpreter's tree read the same way, so a tree the mock does not
+build would add nothing a test could read. The mock also follows the interpreter on which failures a
+body may catch: a failed create and every authorization failure fail the command, and a nested
+exercise that fails is undone. The independent review found both gaps in a first version.
+
 ## Staging
 
 1. **S1 = B6.** Now, on a local branch. No guest's source or bytes change.

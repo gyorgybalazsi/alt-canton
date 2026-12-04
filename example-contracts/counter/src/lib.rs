@@ -125,6 +125,40 @@ mod tests {
         }
     }
 
+    /// Exercises `CreateThenFail` on `other` and answers whether it failed, carrying on either way.
+    #[derive(Payload)]
+    struct TryNested { other: ContractId }
+    #[choice(nonconsuming, controller(owner))]
+    impl Choice for TryNested {
+        fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
+            Ok(l.exercise(&self.other, CreateThenFail).is_err())
+        }
+    }
+
+    /// A nested exercise that fails, and that the body catches, leaves nothing behind, as the
+    /// interpreter discards the failed sub-tree: the consuming exercise did not consume, and its
+    /// create did not happen.
+    #[test]
+    fn a_caught_nested_failure_leaves_no_effect() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let a2 = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(5) }).unwrap();
+        assert!(l.exercise_as(&[alice()], &a, TryNested { other: a2.clone() }).unwrap());
+        assert!(l.is_active(&a2));
+        assert_eq!(l.active::<Counter>().len(), 2);
+    }
+
+    /// An authorization failure cannot be caught: the interpreter traps on it, so the whole
+    /// command fails even though `TryNested` would carry on.
+    #[test]
+    fn a_caught_authorization_failure_still_fails_the_command() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let b = l.create_as(&[bob()], &Counter { owner: bob(), count: Int::new(0) }).unwrap();
+        let err = l.exercise_as(&[alice()], &a, TryNested { other: b }).unwrap_err();
+        assert!(err.contains("controller bob not authorized"), "{err}");
+    }
+
     /// A rejected transaction leaves the ledger as it was: the consumed input is active again and
     /// the create inside the body never happened.
     #[test]

@@ -650,6 +650,15 @@ mod tests {
         assert!(out.contains("may not be generic"), "{out}");
     }
 
+    /// The second `.` of a range is not a field access, so the field after it is still rewritten.
+    #[test]
+    fn a_field_after_a_range_is_rewritten() {
+        let fields = vec!["lo".to_string(), "hi".to_string(), "n".to_string()];
+        let out = author::rewrite_fields(quote! { (lo..hi).contains(&n) && x.hi > 0 },
+            &fields, &quote!(self)).to_string();
+        assert_eq!(out, quote! { (self.lo..self.hi).contains(&self.n) && x.hi > 0 }.to_string());
+    }
+
     #[test]
     fn an_argument_on_an_impl_is_rejected() {
         let out = expand(

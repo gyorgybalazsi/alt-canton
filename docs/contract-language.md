@@ -47,7 +47,11 @@ pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: Int }
 ```
 
 The attribute derives `Payload` and writes the whole `impl Template`. Inside it a bare field name
-reads that field, so `ensure(count >= 0, "…")` means `self.count >= 0`.
+reads that field, so `ensure(count >= 0, "…")` means `self.count >= 0`. **The rewrite is by name,
+not by scope**: it knows no closure parameter or `let` binding, so a closure such as
+`|n| n > 0` whose parameter shares a field's name, and a field named inside a format string
+(`"{count}"`), do not compile. Both fail loudly; write `self.count` or move the rule into
+`ensure(Self::method)`. Each argument is given once, except `ensure`, which may repeat.
 
 - `signatory(..)` is **required** and names at least one field. A template without one is a
   compile error, because a contract nobody signs cannot be created.
@@ -807,10 +811,17 @@ choice's template and every controller authorized, and a consuming choice archiv
 runs; a fetch needs an authorizer who is a stakeholder; an archive needs the signatories. The
 authorizers are Canton's one level: the submitters at the root, and inside a body the target's
 signatories and the choice's controllers. A command that fails leaves the mock as it was.
+**Which failures a body may catch follows the interpreter**: a failed create, and any
+authorization failure, fail the whole command even when a body catches the `Err`; any other failed
+`fetch` or `exercise` reaches the body as an `Err`, and a nested exercise that fails leaves no
+effect behind, neither its consumption nor its creates.
 `get`, `is_active`, `active`, `logs` and `set_time` read and set the rest.
 
 **The mock is a convenience, not the authority.** It checks no package vetting, no privacy and no
-limits. `crates/altcanton-execution/tests/mock_parity.rs` runs `token-lib`'s scenarios through
+limits, and it never encodes a payload, so the value rules (size, depth, storable timestamps,
+reserved names) are not applied. It refuses a contract consumed earlier in the same command at
+once, where the interpreter leaves that to Layer 1's consistency check, so the outcome agrees and
+the message differs. `crates/altcanton-execution/tests/mock_parity.rs` runs `token-lib`'s scenarios through
 the mock and through the real interpreter and requires the same outcome from both. Run a guest's
 tests with `cargo test -p <guest>`, or all of them with `just test-contracts`.
 

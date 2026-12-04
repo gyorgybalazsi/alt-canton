@@ -1,0 +1,17 @@
+error: a choice is `consuming` or `nonconsuming`, once; keep one of the two
+  --> tests/ui/author_consuming_and_nonconsuming.rs:13:21
+   |
+13 | #[choice(consuming, nonconsuming, controller(owner))]
+   |                     ^^^^^^^^^^^^
+
+error[E0046]: not all trait items implemented, missing: `Tpl`, `Result`, `NAME`, `CONSUMING`, `controllers`
+  --> tests/ui/author_consuming_and_nonconsuming.rs:14:1
+   |
+14 | impl Choice for Poke {
+   | ^^^^^^^^^^^^^^^^^^^^ missing `Tpl`, `Result`, `NAME`, `CONSUMING`, `controllers` in implementation
+   |
+   = help: implement the missing item: `type Tpl = /* Type */;`
+   = help: implement the missing item: `type Result = /* Type */;`
+   = help: implement the missing item: `const NAME: &'static str = "";`
+   = help: implement the missing item: `const CONSUMING: bool = false;`
+   = help: implement the missing item: `fn controllers(&self, _: &<Self as altcanton_contract::Choice>::Tpl) -> Vec<PartyId> { todo!() }`

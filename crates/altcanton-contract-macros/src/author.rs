@@ -43,8 +43,10 @@ fn items(body: &TokenStream) -> syn::Result<Vec<Expr>> {
     Ok(parser.parse2(body.clone())?.into_iter().collect())
 }
 
-/// Rewrites every bare `field` in `tokens` to `<base>.field`. A name after a `.` or a `::`, or
-/// before a `!` or a `::`, is not a field and stays as written. So `count >= 0` becomes
+/// Rewrites every bare `field` in `tokens` to `<base>.field`. A name after a `.` (not a range's
+/// `..`) or a `::`, or before a `!` or a `::`, is not a field and stays as written. It works by
+/// name, not by scope, so a closure parameter or binding that shares a field's name is rewritten
+/// too and fails to compile; that limit is documented for authors. So `count >= 0` becomes
 /// `self.count >= 0` and `owner != watcher` becomes `self.owner != self.watcher`, while
 /// `x.owner`, `owner::f`, `Int::new(1)` and `format!` keep their meaning.
 pub fn rewrite_fields(tokens: TokenStream, fields: &[String], base: &TokenStream) -> TokenStream {
@@ -53,7 +55,10 @@ pub fn rewrite_fields(tokens: TokenStream, fields: &[String], base: &TokenStream
     for (i, tt) in trees.iter().enumerate() {
         match tt {
             TokenTree::Ident(id) if fields.iter().any(|f| id == f) => {
-                let after_dot = i > 0 && matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == '.');
+                // A field access's single `.`, not the second `.` of a range's `..`.
+                let after_dot = i > 0 && matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == '.')
+                    && !(i > 1 && matches!(&trees[i - 2],
+                        TokenTree::Punct(p) if p.as_char() == '.' && p.spacing() == Spacing::Joint));
                 let after_path = i > 1
                     && matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == ':')
                     && matches!(&trees[i - 2], TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
@@ -132,14 +137,35 @@ fn result_of(ty: &Type) -> Option<Type> {
     ok.then(|| t.clone())
 }
 
+/// Refuses a second occurrence of one argument. Keeping only the last `signatory(..)` or
+/// `controller(..)` would drop parties from an authorization rule without a word.
+fn once(seen: &mut Vec<String>, key: &str, span: proc_macro2::Span, written: &str) -> syn::Result<()> {
+    if seen.iter().any(|k| k == key) {
+        let parties = if key == "agreement" { "" } else { ", listing every party in one argument" };
+        return Err(Error::new(span, format!("`{written}` is given twice; write it once{parties}")));
+    }
+    seen.push(key.to_string());
+    Ok(())
+}
+
 /// B1: the choice items the author left out, from the signature and the arguments.
 pub fn choice_items(attr: TokenStream, item: &ItemImpl) -> syn::Result<Vec<ImplItem>> {
     let mut out: Vec<ImplItem> = Vec::new();
     let mut consuming: Option<(bool, proc_macro2::Span)> = None;
     let mut controller = None;
     let mut observer = None;
+    let mut seen = Vec::new();
     for a in parse_args(attr)? {
-        match (a.name.to_string().as_str(), &a.body) {
+        let name = a.name.to_string();
+        if name == "consuming" || name == "nonconsuming" {
+            if consuming.is_some() {
+                return Err(Error::new(a.name.span(),
+                    "a choice is `consuming` or `nonconsuming`, once; keep one of the two"));
+            }
+        } else if name == "controller" || name == "observer" {
+            once(&mut seen, &name, a.name.span(), &name)?;
+        }
+        match (name.as_str(), &a.body) {
             ("consuming", None) => consuming = Some((true, a.name.span())),
             ("nonconsuming", None) => consuming = Some((false, a.name.span())),
             ("controller", Some(b)) => controller = Some((b.clone(), a.name.span())),
@@ -214,7 +240,10 @@ pub fn template_struct(attr: TokenStream, s: ItemStruct) -> syn::Result<TokenStr
             "a template may not be generic: its name is a wire identity"));
     }
     for a in &s.attrs {
-        if a.path().is_ident("derive") && a.meta.to_token_stream_string().contains("Payload") {
+        if !a.path().is_ident("derive") { continue; }
+        let paths = a.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)?;
+        if paths.iter().any(|p| p.segments.last().is_some_and(|l| l.ident == "Payload")) {
             return Err(Error::new(a.span(),
                 "`#[template(..)]` derives `Payload` itself; remove this derive"));
         }
@@ -230,8 +259,13 @@ pub fn template_struct(attr: TokenStream, s: ItemStruct) -> syn::Result<TokenStr
     let mut observer = None;
     let mut ensures = Vec::new();
     let mut agreement = None;
+    let mut seen = Vec::new();
     for a in parse_args(attr.clone())? {
-        match (a.name.to_string().as_str(), a.body) {
+        let name = a.name.to_string();
+        if name != "ensure" && matches!(name.as_str(), "signatory" | "observer" | "agreement") {
+            once(&mut seen, &name, a.name.span(), &name)?;
+        }
+        match (name.as_str(), a.body) {
             ("signatory", Some(b)) => signatory = Some((b, a.name.span())),
             ("observer", Some(b)) => observer = Some(b),
             ("ensure", Some(b)) => ensures.push(b),
@@ -331,9 +365,4 @@ fn split_first_comma(ts: TokenStream) -> syn::Result<(TokenStream, Option<TokenS
         Ok((quote!(#cond), if rest.is_empty() { None } else { Some(rest) }))
     };
     parser.parse2(ts)
-}
-
-trait MetaString { fn to_token_stream_string(&self) -> String; }
-impl MetaString for syn::Meta {
-    fn to_token_stream_string(&self) -> String { quote!(#self).to_string() }
 }
