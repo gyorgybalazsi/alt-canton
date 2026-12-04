@@ -703,6 +703,7 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `reassembly` | a view whose core does not reassemble into a subtree | yes |
 | `wrong_domain` | piece 2a's domain check, beside §9's check 4 | yes |
 | `input_contract` | the input check, before §9's check 3 (issue #71) | yes |
+| `unvetted_package` | the vetting check, before the input check and §9's check 3 | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
@@ -714,6 +715,14 @@ contract a view declares as an input differs from its own store's record of that
 package, code ref, arguments or party sets. It closes the first of issue #71's two ways for every
 recipient that holds the contract; one that does not concedes, as it does under check 4. The check
 runs before check 3, because check 3 re-interprets on the declared copies.
+
+**`unvetted_package` is code identity's second row, added 2026-12-02** (part 3, C5). A recipient
+raises it when a package a view's subtree runs, a create's own or an input contract's recorded
+one, is not vetted, at the request's sequence, by a participant hosting one of the view's
+informees. It follows Canton's `ModelConformanceChecker.checkTxPackageVetting` and its
+`UnvettedPackages`, and like it runs before conformance, so a package a node never loaded because
+it never vetted it is reported as unvetted, not as missing code. The submitter runs the same check
+before it orders.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
