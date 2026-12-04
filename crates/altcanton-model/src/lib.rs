@@ -11,5 +11,5 @@ pub use ids::{CodeRef, ContractId, Offset, PackageId, PartyId, Salt, Seed, Sourc
 pub use fieldmap::FieldMap;
 pub use value::{Numeric, Value, ValueError};
 pub use nonempty::{EmptySet, NonEmpty};
-pub use topology::{Mapping, MappingKey, Op, Topology, TopologyRejection, TopologyTransaction};
+pub use topology::{Mapping, MappingKey, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
 pub use domain::{DomainId, DomainIdError};

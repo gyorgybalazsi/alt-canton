@@ -160,11 +160,20 @@ pub fn check_tree(tree: &InformeeTree, topo: &Topology, seq: u64)
         //
         // This is the one place check 4 reads something other than the tree,
         // and topology is not view content: §4's fourth rule still holds.
+        //
+        // **Piece 6, H8: a party answers through its confirming hosts**, and
+        // settles at its threshold. A party with fewer confirming hosts than
+        // its threshold, which a host's unilateral removal can leave behind,
+        // or with none, is one no set of responses can settle, so it is
+        // refused here for the same reason as an unhosted one.
         for party in confirming {
-            if topo.hosts(party, seq).is_none() {
+            let confirmers = topo.hosts_of(party, seq).map_or(0, |h| h.values()
+                .filter(|p| p.can_confirm()).count());
+            let threshold = topo.threshold_of(party, seq).unwrap_or(1) as usize;
+            if confirmers == 0 || confirmers < threshold {
                 return Err(ViewRejection::new(ReasonCode::UnanswerableView, format!(
-                    "view {i} names a confirming party that no participant hosts at \
-                     sequence {seq}")));
+                    "view {i} names a confirming party with fewer confirming hosts than its \
+                     threshold at sequence {seq}")));
             }
         }
     }
@@ -213,10 +222,12 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
     let mut unplaced_views: BTreeSet<Hash> = BTreeSet::new();
     for v in &tree.views {
         for inf in &v.informees {
-            match topo.hosts(&inf.party, seq) {
-                Some(host) => {
-                    parties.entry(host.to_string()).or_default().insert(inf.party.clone());
-                }
+            // Piece 6: every host, observers included, as `envelope_for`'s
+            // callers address them.
+            match topo.hosts_of(&inf.party, seq) {
+                Some(hosts) => for host in hosts.keys() {
+                    parties.entry(host.clone()).or_default().insert(inf.party.clone());
+                },
                 None => {
                     unplaced += 1;
                     unplaced_views.insert(v.view_hash);
@@ -316,8 +327,9 @@ pub enum Ignored {
     WrongRoot { sender: String, root_hash: Hash },
     UnknownView { sender: String, view_hash: Hash },
     /// At least one of an entry's parties was not counted: one this view gives
-    /// no confirming role, or one topology says this sender does not host. The
-    /// entry's other parties may still have counted.
+    /// no confirming role, or one topology says this sender does not host with
+    /// a confirming permission. The entry's other parties may still have
+    /// counted.
     NotHosted { sender: String, view_hash: Hash },
     Duplicate { sender: String, view_hash: Hash, party: PartyId },
     /// Piece 5-2: the response's signature does not verify against its
@@ -344,18 +356,63 @@ pub struct Aggregator {
     /// through, and a party that already answered still legitimately owns its
     /// view, which `awaited` (below) no longer does once it counts them.
     confirming: BTreeMap<Hash, BTreeSet<PartyId>>,
-    /// Per view, the confirming parties not yet counted. Shrinks as responses
-    /// are counted; empty across every view is what settles an approval.
+    /// Per view, the confirming parties not yet settled as approving. Shrinks
+    /// as parties reach their thresholds; empty across every view is what
+    /// settles an approval.
     awaited: BTreeMap<Hash, BTreeSet<PartyId>>,
+    /// Piece 6, H4: one voting state per (view, confirming party), with the
+    /// party's threshold and confirming hosts fixed at the request's sequence.
+    votes: BTreeMap<(Hash, PartyId), Vote>,
     /// Per participant, every view hash that participant received. **Not the
     /// views it is an informee of:** `collect_tops`
     /// (`altcanton-validation/src/spine.rs`) addresses a maximal view with its
     /// whole subtree, so a recipient holds subviews it is no informee of, and
     /// §11's audit check 2 quantifies over all of them. Fixed at `start`.
     recipients: BTreeMap<String, BTreeSet<Hash>>,
-    answered: BTreeSet<(Hash, PartyId)>,
+    /// Every (view, party, host) whose vote arrived. A host's first vote
+    /// stands; a second is a duplicate.
+    answered: BTreeSet<(Hash, PartyId, String)>,
     counted: Vec<CountedResponse>,
     verdict: Option<Verdict>,
+}
+
+/// Piece 6, H4: one confirming party's vote on one view, Canton's
+/// `ConsortiumVotingState` (`ConfirmationResponseProcessor`, read 2026-11-30 at
+/// c548c9ba). It approves at `threshold` approvals, and rejects at `threshold`
+/// rejections or once `threshold` approvals are unreachable. An abstain counts
+/// only towards unreachable.
+#[derive(Clone, Debug, Default)]
+pub struct Vote {
+    pub threshold: usize,
+    /// The hosts that may vote: a confirming permission at the request's
+    /// sequence.
+    pub confirmers: BTreeSet<String>,
+    pub approvals: usize,
+    pub rejections: usize,
+    pub abstains: usize,
+    /// `Some` once the party has settled; later votes change nothing.
+    pub settled: Option<bool>,
+}
+
+impl Vote {
+    /// Count one host's vote and answer whether it settled the party.
+    pub fn count(&mut self, approve: bool, abstain: bool) -> Option<bool> {
+        if self.settled.is_some() { return None; }
+        match (approve, abstain) {
+            (true, _) => self.approvals += 1,
+            (false, true) => self.abstains += 1,
+            (false, false) => self.rejections += 1,
+        }
+        let n = self.confirmers.len();
+        if self.approvals >= self.threshold {
+            self.settled = Some(true);
+        } else if self.rejections >= self.threshold
+            || self.rejections + self.abstains + self.threshold > n
+        {
+            self.settled = Some(false);
+        }
+        self.settled
+    }
 }
 
 impl Aggregator {
@@ -387,6 +444,16 @@ impl Aggregator {
             confirming.insert(v.view_hash, parties);
         }
         let awaited = confirming.clone();
+        let mut votes = BTreeMap::new();
+        for (view_hash, parties) in &confirming {
+            for party in parties {
+                let confirmers = topo.hosts_of(party, seq).into_iter().flatten()
+                    .filter(|(_, p)| p.can_confirm()).map(|(h, _)| h.clone()).collect();
+                let threshold = topo.threshold_of(party, seq).unwrap_or(1) as usize;
+                votes.insert((*view_hash, party.clone()),
+                    Vote { threshold, confirmers, ..Vote::default() });
+            }
+        }
         let recipients = recipient_views(tree, topo, seq, &node);
         Aggregator {
             node,
@@ -397,6 +464,7 @@ impl Aggregator {
             deadline_at: now.saturating_add(backstop),
             confirming,
             awaited,
+            votes,
             recipients,
             answered: BTreeSet::new(),
             counted: Vec::new(),
@@ -444,12 +512,13 @@ impl Aggregator {
                 continue;
             };
             // `eligible` is the parties this view gives a confirming role.
-            // `mine` narrows those to the ones topology says this sender hosts,
-            // which is the set it legitimately answers for.
+            // `mine` narrows those to the ones this sender confirms for, at the
+            // request's sequence, which is the set it legitimately answers for.
             let eligible: Vec<&PartyId> =
                 entry.parties.iter().filter(|p| confirming.contains(p)).collect();
             let mine: Vec<PartyId> = eligible.iter()
-                .filter(|p| topo.hosts(p, self.seq) == Some(r.sender.as_str()))
+                .filter(|p| self.votes.get(&(entry.view_hash, (**p).clone()))
+                    .is_some_and(|v| v.confirmers.contains(&r.sender)))
                 .map(|p| (*p).clone()).collect();
             // A sender naming a confirming party it does not host is a fault
             // worth reporting **even when the rest of the entry counts**. A
@@ -469,7 +538,7 @@ impl Aggregator {
             if mine.is_empty() { continue; }
             let mut fresh = Vec::new();
             for p in mine {
-                if !self.answered.insert((entry.view_hash, p.clone())) {
+                if !self.answered.insert((entry.view_hash, p.clone(), r.sender.clone())) {
                     let i = Ignored::Duplicate {
                         sender: r.sender.clone(), view_hash: entry.view_hash, party: p };
                     self.warn(&i);
@@ -479,37 +548,43 @@ impl Aggregator {
                 fresh.push(p);
             }
             if fresh.is_empty() { continue; }
-            for p in &fresh {
-                self.counted.push(CountedResponse {
-                    view_hash: entry.view_hash, party: p.clone(), approve: entry.approve });
+            let abstain = entry.reason.as_ref().is_some_and(|reason| reason.code.is_abstain());
+            if !entry.approve && abstain && let Some(reason) = &entry.reason {
+                // Piece 2c's abstain, logged as what it is, so an operator does
+                // not read "could not judge" as "judged invalid". It counts
+                // only towards unreachable (H4).
+                tracing::info!(node = %self.node, sender = %r.sender,
+                    view_hash = %entry.view_hash, code = reason.code.as_str(),
+                    "abstained");
             }
-            if !entry.approve {
-                // Piece 2c's abstain settles exactly as a reject does: every
-                // threshold here is unanimous, so a confirming party that does
-                // not approve leaves its view unreachable. It is logged as what
-                // it is, so an operator does not read "could not judge" as
-                // "judged invalid". The code travels in the verdict either way.
-                if let Some(reason) = &entry.reason && reason.code.is_abstain() {
-                    tracing::info!(node = %self.node, sender = %r.sender,
-                        view_hash = %entry.view_hash, code = reason.code.as_str(),
-                        "abstained; the view cannot reach its threshold");
+            let mut rejected = false;
+            for p in &fresh {
+                let vote = self.votes.get_mut(&(entry.view_hash, p.clone()))
+                    .expect("`mine` keeps only parties with a vote");
+                // **A vote for a party already settled is not counted** (H4):
+                // the verdict names the votes that settled each party and the
+                // dissent before them, and nothing after.
+                if vote.settled.is_some() { continue; }
+                self.counted.push(CountedResponse { view_hash: entry.view_hash, party: p.clone(),
+                    participant: r.sender.clone(), approve: entry.approve });
+                match vote.count(entry.approve, abstain) {
+                    Some(true) => {
+                        if let Some(set) = self.awaited.get_mut(&entry.view_hash) { set.remove(p); }
+                    }
+                    Some(false) => rejected = true,
+                    None => {}
                 }
-                // One rejection settles the verdict. The mediator stops waiting,
-                // which releases every participant's locks sooner. The
-                // rejecting entry is already in `self.counted` (pushed above,
-                // before this check), but any entry after it in this same
-                // batch is not: the aggregation never used it, and `counted`
-                // names what was used. A batch of [reject v1, approve v0] is
-                // therefore counted as v1 alone. §11's verdict audit — that a
-                // participant's own answers are among the counted ones and
-                // unchanged — must expect a participant's later entries in a
-                // rejected batch to be legitimately absent, not treat their
-                // absence as a dropped or altered response.
+            }
+            if rejected {
+                // A party that can no longer approve settles the verdict. The
+                // mediator stops waiting, which releases every participant's
+                // locks sooner. Any entry after this one in the same batch is
+                // not counted: the aggregation never used it, and `counted`
+                // names what was used. §11's audit therefore expects a
+                // participant's later entries in a rejected batch to be
+                // legitimately absent.
                 self.settle(false, entry.reason.clone(), Some(entry.view_hash));
                 return ignored;
-            }
-            if let Some(set) = self.awaited.get_mut(&entry.view_hash) {
-                for p in &fresh { set.remove(p); }
             }
         }
         // An empty map satisfies `all` vacuously, so an aggregator that never

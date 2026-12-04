@@ -151,15 +151,17 @@ async fn a_repeated_prepare_of_a_stale_request_prepares_it_again() {
 }
 
 /// Several domains and none named: one whose time cannot be read is skipped like one whose
-/// interpretation fails, so the request is judged on the others. Here that judgement is the
-/// usual refusal of a create that names no domain, rather than the dead clock's.
+/// interpretation fails, so the request is judged on the
+/// other. The router drops the dead clock's domain, although it ranks first by id, so a
+/// create that names no domain prepares on `domain-b` (found by the router's independent
+/// review: before, `domain-a`'s clock refused it).
 #[tokio::test]
 async fn an_unreadable_domain_time_does_not_refuse_a_request_another_domain_judges() {
     let server = TestServer::start().await;
     let (mut client, _, _) = p1_on(&server, vec![(DomainId::new("domain-a").unwrap(), vec![]),
         (DomainId::new("domain-b").unwrap(), vec![BASE])]).await;
-    let refused = client.prepare(counter()).await.unwrap_err();
-    assert!(refused.message().contains("names no domain"), "{refused:?}");
+    let prepared = client.prepare(counter()).await.expect("domain-b carries it").into_inner();
+    assert_eq!(prepared.domain, "domain-b");
 }
 
 /// alice's counter, created at `created_at` and applied to p1's store on the default

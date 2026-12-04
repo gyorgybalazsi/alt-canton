@@ -144,7 +144,10 @@ fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
         (p("alice"), "participant-a".to_string()),
         (p("bob"), "participant-a".to_string()),
     ]);
-    let mut a = agg(&t);
+    // Started under the same map: piece 6 fixes each party's confirming hosts
+    // at the request's sequence, when the aggregation starts.
+    let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t,
+        &one_host, 10, 5, 1_000, 500);
     let batch = ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: root,
         views: vec![

@@ -10,6 +10,7 @@ rust-version.workspace = true
 testing = ["altcanton-chain/testing"]
 
 [dependencies]
+altcanton-bundle = { path = "../altcanton-bundle" }
 altcanton-chain = { path = "../altcanton-chain" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-proto = { path = "../altcanton-proto" }

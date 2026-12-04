@@ -40,7 +40,31 @@ pub struct Ordered<'a> {
 #[derive(Clone, PartialEq, Debug)]
 pub struct ViewVerdict {
     pub view_hash: Hash,
+    /// The first check this view failed, which is what the response reports.
     pub outcome: Result<(), ViewRejection>,
+    /// Piece 6, H9: whether any check outside [`overrulable`] failed for this
+    /// view. A view that failed only overrulable checks is written anyway on an
+    /// approving verdict, so the blocking checks after the first failure still
+    /// run and set this.
+    pub blocking: bool,
+}
+
+/// Piece 6, H9: the checks an approving verdict overrules, so an outvoted host
+/// writes what its co-hosts approved. Check 5 (root authorization) and check 6
+/// (grounding, the gap rule included) judge the transaction's authority, and
+/// honest hosts holding the same contracts can disagree on neither without one
+/// of them being wrong about the ledger's rules rather than its state. Every
+/// other check blocks: a store that cannot record what an approve says, such
+/// as an archival of an archived contract, must not try.
+pub fn overrulable(r: &ViewRejection) -> bool {
+    matches!(r.code, ReasonCode::RootAuthorization | ReasonCode::Grounding)
+}
+
+/// Record `r` against one view: it becomes the view's outcome if none failed
+/// before, and it marks the view blocking if it is not overrulable.
+fn fail(v: &mut ViewVerdict, r: &ViewRejection) {
+    if !overrulable(r) { v.blocking = true; }
+    if v.outcome.is_ok() { v.outcome = Err(r.clone()); }
 }
 
 /// `domain` is the domain that delivered `env`. Piece 2a's domain check reads
@@ -77,9 +101,8 @@ pub async fn validate_envelope(
         for top in &env.tops {
             push_view_verdicts(&top.view, &mut out);
         }
-        for verdict in &mut out {
-            verdict.outcome = Err(ViewRejection::new(ReasonCode::ViewHash, format!("{e:?}")));
-        }
+        let r = ViewRejection::new(ReasonCode::ViewHash, format!("{e:?}"));
+        for verdict in &mut out { fail(verdict, &r); }
         return Ok(out);
     }
 
@@ -94,9 +117,9 @@ pub async fn validate_envelope(
         for top in &env.tops {
             push_view_verdicts(&top.view, &mut out);
         }
-        for verdict in &mut out {
-            verdict.outcome = Err(r.clone());
-        }
+        // Piece 6, H9: a ledger time rejection blocks, as every check but 5
+        // and 6 does, so an outvoted host never writes a top it did not check.
+        for verdict in &mut out { fail(verdict, &r); }
         return Ok(out);
     }
 
@@ -123,8 +146,11 @@ pub async fn validate_envelope(
             domain, interp, own, store, ordered.map(|o| (o.topology, o.sequence))).await?;
         push_view_verdicts(&top.view, &mut out);
         if let Err(r) = subtree_outcome {
-            for verdict in &mut out[first..] { verdict.outcome = Err(r.clone()); }
-            continue;
+            for verdict in &mut out[first..] { fail(verdict, &r); }
+            // Piece 6, H9: a top that failed only check 5 still runs the
+            // blocking checks below, so an approving verdict knows whether it
+            // may write it. Every other whole-subtree failure blocks at once.
+            if !overrulable(&r) { continue; }
         }
         // Check 7 is the one that does not recurse, so the walk runs it per view.
         for (v, verdict) in views_in_order(&top.view).into_iter().zip(out[first..].iter_mut()) {
@@ -135,21 +161,18 @@ pub async fn validate_envelope(
             let subtree = match v.subtree() {
                 Ok(sub) => sub,
                 Err(e) => {
-                    verdict.outcome = Err(ViewRejection::new(
-                        ReasonCode::Reassembly, format!("{e:?}")));
+                    fail(verdict, &ViewRejection::new(ReasonCode::Reassembly, format!("{e:?}")));
                     continue;
                 }
             };
             if let Err(r) = check_view_informees(v, &subtree, store)? {
-                verdict.outcome = Err(r);
+                fail(verdict, &r);
             }
         }
         // Check 8 reads the whole subtree through `collect_consumed`, so it runs
         // once per top and folds into that top's views.
         if let Err(r) = check_view_conflict(&top.view, locks, env.root_hash, store)? {
-            for verdict in &mut out[first..] {
-                if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
-            }
+            for verdict in &mut out[first..] { fail(verdict, &r); }
         }
         // Piece 4, N7: every consume of a contract this participant holds was
         // declared to the ordering authority. Per top, as check 8 is, and for the
@@ -157,9 +180,7 @@ pub async fn validate_envelope(
         if let Some(declared) = declared
             && let Err(r) = check_view_coverage(&top.view, store, domain, declared)?
         {
-            for verdict in &mut out[first..] {
-                if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
-            }
+            for verdict in &mut out[first..] { fail(verdict, &r); }
         }
         // Check 6, last, and only for a top every earlier check passed.
         //
@@ -183,11 +204,13 @@ pub async fn validate_envelope(
             // `passing` holds, and it is here for the day #90 narrows the gate:
             // a per-view gate lets check 6 run beside a check-7 rejection, and
             // without the guard grounding would overwrite it.
-            for verdict in &mut out[first..] {
-                if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
-            }
+            for verdict in &mut out[first..] { fail(verdict, &r); }
         }
-        if out[first..].iter().all(|v| v.outcome.is_ok())
+        // Every top this participant may write: one that passed, and, under
+        // H9, one whose failures an approving verdict overrules. Both are what
+        // the envelope-wide check below compares, because both may reach the
+        // store together.
+        if out[first..].iter().all(|v| !v.blocking)
             && let Ok(subtree) = top.view.subtree()
         {
             passed_subtrees.push(subtree);
@@ -211,9 +234,7 @@ pub async fn validate_envelope(
     // the honest shape: the fault belongs to no single top. Only tops that
     // passed contribute, because a top already rejected has its answer.
     if let Err(r) = check_envelope_consistency(&passed_subtrees, store)? {
-        for verdict in &mut out {
-            if verdict.outcome.is_ok() { verdict.outcome = Err(r.clone()); }
-        }
+        for verdict in &mut out { fail(verdict, &r); }
     }
     Ok(out)
 }
@@ -307,6 +328,6 @@ pub fn views_in_order(v: &View) -> Vec<&View> {
 
 fn push_view_verdicts(v: &View, out: &mut Vec<ViewVerdict>) {
     for v in views_in_order(v) {
-        out.push(ViewVerdict { view_hash: view_hash(v), outcome: Ok(()) });
+        out.push(ViewVerdict { view_hash: view_hash(v), outcome: Ok(()), blocking: false });
     }
 }

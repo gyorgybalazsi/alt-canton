@@ -50,9 +50,14 @@ from the repository root.
   `just demo-stop`: Ctrl-C reaches neither SurrealDB's container nor the Solana validator.
 - Piece 2a demo: `just demo-multidomain-up`, one participant against two gRPC synchronizers
   on alice's database, or `just demo-multidomain-up solana` against two counters on one
-  validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
-  then exercised where it arrived. It opens an explorer on alice's database. Stop it with
-  `just demo-stop`.
+  validator. Its steps 4 and 5 are piece 2c's: a contract reassigned from one domain to the other
+  by hand, then exercised where it arrived. Its step 7 is the router's: one command whose inputs
+  sit on both domains, which moves one input before ordering on the other domain. It opens an
+  explorer on alice's database. Stop it with `just demo-stop`.
+- Piece 6 demo: `just demo-multihost-up`, gRPC only. One external party on three participants
+  (`p1`, `p2`, `p3`, each with its own database) at 2 of 3. `p3` loads no guest component, so it
+  rejects dave's view and is outvoted: the contract commits on `p1` and `p2`, and `p3` logs a
+  `discarded a view` warning. It opens an explorer on each of the three databases.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
@@ -282,7 +287,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   like `5#0`. A test that interprets a view a confirmer checks runs the interpreter
   `with_ledger_time` the envelope's, or check 2 refuses every create as stamped at the wrong time.
 - **A domain's topology says which build a new create runs** (code identity part 3). A
-  `VettedPackage { participant, module, package }` topology mapping, co-signed by the participant,
+  `VettedPackage { participant, module, package, source }` topology mapping, co-signed by the participant,
   says it runs that build; it may vet several builds of one module, and loads each with its own
   `--component module=path`. A new create runs the build its submitting participant vetted most
   recently for the module, and a recipient resolves the same way through the **sender's**
@@ -291,7 +296,16 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   must run only packages each informee's host vetted, or it is rejected as `unvetted_package`,
   and the submitter checks the same before ordering. A test that submits through a participant
   starts from `altcanton_execution::testing::vet_fixtures(topology)`, which vets every fixture for
-  every member; `just topology <url> add vet <participant> <module> <hex|file.wasm>` orders one.
+  every member; `just topology <url> add vet <participant> <module> <bundle-dir>` orders one.
+- **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
+  design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
+  participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
+  all-zero source (`MissingSource`, O-Q5), and a removal must name the active vetting's source.
+  `vet <participant> <module> <bundle-dir> [<package>]` rebuilds the bundle through
+  `altcanton_bundle::vetting`, loads the result as the module, so admission and `module()` are
+  checked, refuses a rebuild to any package but the one named, and orders nothing on a failure. `vet <participant> <module> <hex|file.wasm> <source-hex>` is the bypass the design
+  accepts. Tests and demos vet the fixtures with `altcanton_execution::testing::fixture_source`, a
+  stand-in that names no real bundle.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
@@ -450,8 +464,15 @@ mind.
 
 **A participant reads one stream per domain, configured by `--domain` blocks.** A command line
 with no `--domain` is the one domain `default`. Every `SequencedMessage` carries the domain that
-ordered it, and a stream delivering another domain's stamp stops the node. A request routes to the
-domain its inputs sit on.
+ordered it, and a stream delivering another domain's stamp stops the node.
+
+**The router picks a request's domain, as Canton's does** (`altcanton-participant::router`, the
+router design of 2026-12-03). After interpretation it ranks the domains that host every
+submitter on this node and every informee somewhere, by `--priority` first, then by the
+reassignments each needs, then by id, and reassigns the inputs that sit elsewhere before ordering.
+**Those reassignments are separate, earlier commits**, not part of the transaction, and nothing
+rolls them back. A named domain pulls every input to it. An external submitter is never the party
+that moves a contract (G6).
 
 **A participant's store is per domain inside.** Each ordering authority numbers
 from 0, so the watermark is `counter:['applied_seq', domain]`, a transaction's

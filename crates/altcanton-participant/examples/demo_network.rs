@@ -719,11 +719,14 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         .collect();
     // Code identity C5: each participant vets the component it runs, named by the hash of the
     // file it loads. A participant creates only under a build it vetted, and every recipient
-    // checks that each informee's host vetted every package a view runs.
+    // checks that each informee's host vetted every package a view runs. The demo vets the
+    // committed fixtures without rebuilding them, so each names a stand-in source;
+    // `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
     for id in &members {
         for (module, path) in components {
             let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
-            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package },
+            let source = altcanton_execution::testing::fixture_source(module);
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package, source },
                 keys[id].as_ref()));
         }
     }
@@ -732,7 +735,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         for named in map.parties_of(id, 0) {
             let party = PartyId::with_fingerprint(&named.0, &keys[id].pubkey().to_bytes());
             parties.insert(named.0, party.clone());
-            mappings.push((Mapping::Hosting { party, participant: id.clone() }, keys[id].as_ref()));
+            mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
         }
     }
     for (mapping, consent) in &mappings {
@@ -744,7 +747,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     parties.insert("carol".to_string(), carol_id.clone());
     for (mapping, consent) in [
         (Mapping::PartyKey { party: carol_id.clone(), key: carol.pubkey().to_bytes() }, vec![carol]),
-        (Mapping::Hosting { party: carol_id, participant: "alice-node".into() },
+        (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
         let (seq, serial) = order_remote(url, Op::Replace, &mapping, &consent).await?;
@@ -752,7 +755,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     }
     for node in nodes {
         for party in parties.values() {
-            while node.hosts(&domain, party, LATEST).is_none() {
+            while node.hosts_of(&domain, party, LATEST).is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }

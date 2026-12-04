@@ -48,6 +48,10 @@ demo-network-up ordering="grpc":
 demo-multidomain-up ordering="grpc":
     @{{tasks}} demo-up demo_multidomain {{ordering}}
 
+# One-shot: start SurrealDB, open SurrealDB Explorer on p1's, p2's and p3's stores, then run piece 6's demo, one party on three hosts at 2 of 3 where one host rejects (gRPC only)
+demo-multihost-up:
+    @{{tasks}} demo-up demo_multihost grpc
+
 # Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
 demo-stop:
     @{{tasks}} demo-stop
@@ -67,7 +71,7 @@ explorer-stop:
 # These two hand every argument over unchanged, through `sh` rather than a `nu -c` line, which would
 # parse the arguments again: a value with a space would split, and `007` would arrive as 7.
 
-# Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>`, `... party-key <party> <key>` or `... vet <participant> <module> <package-hex|component.wasm>`, each with a `--sign <keypair>` per consenting key
+# Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <host>[,<host>]... [--threshold <n>]`, `... party-key <party> <key>` or `... vet <participant> <module> <bundle-dir> [<package>]` or `... vet <participant> <module> <package-hex|component.wasm> <source-hex>`, each with a `--sign <keypair>` per consenting key
 [positional-arguments]
 topology *args:
     #!/bin/sh

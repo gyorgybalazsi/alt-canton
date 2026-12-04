@@ -43,7 +43,7 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifyin
 fn topology() -> Topology {
     let mut t = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-        Mapping::Hosting { party: carol(), participant: NODE.into() }]
+        Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
     }
@@ -260,5 +260,5 @@ async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
         wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key()))
         .await.expect("the client hears an outcome").unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Rejected);
-    assert!(r.reason.contains("is not hosted by the sender p1 at sequence 0"), "{}", r.reason);
+    assert!(r.reason.contains("is not hosted by the sender p1 with permission to submit at sequence 0"), "{}", r.reason);
 }

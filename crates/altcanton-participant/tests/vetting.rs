@@ -6,7 +6,7 @@
 //! nothing. Needs the `surreal` program, for the store the submission service reads. Run with
 //! `-- --test-threads=1`, as the rest of this crate.
 
-use altcanton_execution::testing::{fixture_package, fixture_path};
+use altcanton_execution::testing::{fixture_package, fixture_path, fixture_source};
 use altcanton_model::{DomainId, Topology};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
 use altcanton_participant::topology::Topologies;
@@ -39,7 +39,7 @@ async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &
 {
     let mut t = keyed(Topology::parse("alice=p1,bob=p2").unwrap());
     for (node, vets) in [("p1", p1_vets), ("p2", p2_vets)] {
-        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build)); }
+        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build), fixture_source(build)); }
     }
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
@@ -122,16 +122,20 @@ async fn a_create_runs_the_build_its_submitter_vetted() {
 
 /// Several domains and none named: each domain's vettings are tried, so a module with two
 /// builds loaded is never judged under the configured components, where it has no build.
-/// A create with no inputs then fails for the reason it should, its missing domain, and
-/// names that domain, it prepares under the build that domain's vettings pick.
+/// A create with no inputs goes to the best admissible domain (the router's G4: priorities
+/// tied, the lower id), and prepares under the build that domain's vettings pick; named
+/// another domain, under that one's.
 #[tokio::test]
 async fn an_unnamed_request_on_several_domains_resolves_through_a_domains_vettings() {
     let server = TestServer::start().await;
     let builds = [("counter", "counter"), ("counter", "counter_unchecked")];
     let domains = [DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap()];
     let mut client = p1_on(&server, &domains, &builds, &[("counter", "counter_unchecked")], &[]).await;
-    let refused = client.prepare(counter()).await.unwrap_err();
-    assert!(refused.message().contains("names no domain"), "{}", refused.message());
+    let prepared = client.prepare(counter()).await.unwrap().into_inner();
+    assert_eq!(prepared.domain, "domain-a");
+    let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
+    let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
+    assert_eq!(c.package, fixture_package("counter_unchecked"));
     let mut named = counter();
     named.domain = Some("domain-b".into());
     let prepared = client.prepare(named).await.unwrap().into_inner();
