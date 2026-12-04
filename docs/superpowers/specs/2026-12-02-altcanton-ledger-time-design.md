@@ -405,3 +405,43 @@ Canton claims it checked hold. It found these, and the sections above carry the 
 The domain a request routes to is known only after interpretation, which the amendment did not
 handle; L2 now interprets with a provisional time and re-runs when the routed domain's time is far
 from it.
+
+## 11. Building T3, 2026-12-04
+
+T3 built L3, L4, L5's input check and L2's input floor. Where the build had to choose, it chose
+this, and each point is open to the pilot:
+
+- **The salt is written as the seed was: 32 bytes, no length prefix.** L4 said "length-prefixed
+  like the seed it replaces", but `derive_contract_id` never prefixed the seed. Both are fixed
+  width, so the next field's prefix still starts at a fixed offset. `CID_DS` is
+  `altcanton-cid-v3`, and `derive_contract_id_byte_format_is_pinned` rebuilds the preimage byte by
+  byte.
+- **The salt and the creation time travel on every create, and check 2 compares them.** A view's
+  create carries both on the wire (`transaction.Create` fields 8 and 9), so a recipient stores
+  them as it stores the rest of the create. Check 2 refuses a salt that does not derive from the
+  create's node seed, a creation time other than the envelope's ledger time, and an id that does
+  not derive from both. The view hash covers both fields too, which a sabotage run showed is
+  redundant with check 2; it is kept so the hash covers everything a view says.
+- **The input check reads every declared copy, duplicates included,** in the view and every
+  subview, and refuses a copy whose id does not derive as `contract_id` before it reads that
+  copy's time. A reassignment's carried contract gets the same id check, at every recipient, and a
+  holder's comparison with its own copy covers the salt and the creation time.
+- **Issue #71's comparison stays, and is now implied for an honest store.** An authentic declared
+  copy and a correctly stored one derive the same id, so they cannot differ. It still catches a
+  store record that disagrees with an authentic copy. Removing it would save one store read per
+  input; that is the pilot's call.
+- **A request whose input is ahead of the domain waits until the domain's time is within half
+  the tolerance of the ledger time**, the margin L2 already grants a provisional time, rather
+  than until the ledger time itself as Canton's `submitTransactionWithDelay` does. A wait longer
+  than the whole tolerance is refused as `unavailable`, so a client retries later rather than
+  holding a call open for minutes, and the whole wait is bounded so a domain whose time stops
+  refuses the request.
+- **A run without a ledger time stamps its creates at 0.** Only Layer 2's own tests run that way;
+  both participant paths set the time, and check 2 refuses a create stamped with any other time
+  than the envelope's.
+- **A `created` record stores `salt` (bytes), `created_at_micros` (the integer every read takes)
+  and `created_at`**, a datetime in canton-event-graph-syncer's shape for the explorer. None of
+  the three names joins `RESERVED_CREATED`: a payload is stored as its own `create_arguments`
+  object since the nested payload values design, so a payload field of those names collides with
+  nothing, and refusing `created_at` would refuse a likely field name.
+

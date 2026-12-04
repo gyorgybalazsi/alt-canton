@@ -274,6 +274,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   the package. At load the registry calls each component's `module()` export and refuses one
   configured under another module's name. A test that seeds a contract by hand names its build
   with `altcanton_execution::testing::fixture_package(module)`.
+- **A contract id is authenticated, so a test cannot make one up** (the ledger time design, L3
+  and L4, stage T3). An id commits to the contract's salt, creation time, package, code ref,
+  arguments and parties, and every recipient recomputes each input's id and refuses a mismatch as
+  `contract_id`. A test that declares an input by hand builds it with
+  `altcanton_validation::testing::authentic`, and names it by the id that returns, not by a string
+  like `5#0`. A test that interprets a view a confirmer checks runs the interpreter
+  `with_ledger_time` the envelope's, or check 2 refuses every create as stamped at the wrong time.
 - **A domain's topology says which build a new create runs** (code identity part 3). A
   `VettedPackage { participant, module, package }` topology mapping, co-signed by the participant,
   says it runs that build; it may vet several builds of one module, and loads each with its own
@@ -298,7 +305,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the nineteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS` and `SOURCE_DS`, are the whole guarantee.
+  so the nineteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS`, `SALT_DS` and `SOURCE_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests

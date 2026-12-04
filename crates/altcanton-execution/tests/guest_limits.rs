@@ -119,7 +119,7 @@ async fn a_shallow_dive_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cores_of_one_envelope_share_one_budget() {
     use altcanton_validation::view::InputContract;
-    let inputs = [InputContract { package: fixture_package("probes"),
+    let inputs = [InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("probes"),
         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("probes", "Ticker"),
         signatories: vec![PartyId("alice".into())], observers: vec![],
         arguments: fm!{"owner" => "alice", "seq" => 0i64},

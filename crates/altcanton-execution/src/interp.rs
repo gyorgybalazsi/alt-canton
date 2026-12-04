@@ -514,7 +514,8 @@ impl Interpreter {
     }
 
     fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Arc<Mutex<PartialTx>>) {
-        let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)));
+        let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)
+            .at(self.ledger_time.unwrap_or(0))));
         let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
         ctx.packages = self.packages.clone();
         ctx.ledger_time = self.ledger_time;
@@ -591,7 +592,8 @@ impl Interpreter {
     pub async fn run_core(&self, node_seed: altcanton_model::Seed, command: &Command,
         authorizers: &[PartyId], inputs: &[InputContract]) -> Result<Action, ExErr>
     {
-        let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)));
+        let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)
+            .at(self.ledger_time.unwrap_or(0))));
         let reader: Arc<dyn ContractReader> = Arc::new(Layered {
             front: Arc::new(InMemoryContracts::from_inputs(inputs)),
             back: self.reader.clone(),

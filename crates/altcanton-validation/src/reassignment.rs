@@ -236,7 +236,8 @@ fn reject(detail: impl Into<String>) -> ViewRejection {
 /// never held the contract.
 fn same_contract(a: &InputContract, b: &InputContract) -> bool {
     let set = |v: &[PartyId]| v.iter().cloned().collect::<BTreeSet<_>>();
-    a.contract_id == b.contract_id && a.package == b.package && a.code_ref == b.code_ref
+    a.contract_id == b.contract_id && a.salt == b.salt && a.created_at == b.created_at
+        && a.package == b.package && a.code_ref == b.code_ref
         && a.arguments == b.arguments
         && set(&a.signatories) == set(&b.signatories) && set(&a.observers) == set(&b.observers)
 }
@@ -296,6 +297,13 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
     }
     if v.counter == 0 {
         return Err(reject("a reassignment counter starts at 1"));
+    }
+    // The carried contract is authentic (the ledger time design, L4): its id derives
+    // from its own salt, creation time and fields. An assignment's recipient that never
+    // held it stores this copy, so nothing else vouches for it there.
+    if v.contract.derived_id() != *cid {
+        return Err(ViewRejection::new(ReasonCode::ContractId,
+            "the carried contract's id does not derive from its salt, creation time and fields"));
     }
     // The delivering domain is the one this half is ordered on. This is the
     // replay guard R2 leaves in place.

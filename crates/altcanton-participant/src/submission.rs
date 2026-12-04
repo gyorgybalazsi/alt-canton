@@ -624,6 +624,30 @@ pub fn provisional_time_stands(provisional: i64, domain_time: i64, tolerance: i6
     provisional >= domain_time.saturating_sub(half) && provisional <= domain_time.saturating_add(half)
 }
 
+/// The time a settling interpretation runs at next, or `None` when `ledger_time` stands
+/// (the ledger time design, L2). The target is the later of the domain's time and
+/// `input_floor`, the latest creation time among the inputs the last interpretation read.
+/// A time stands when no input was created after it and it is within half the tolerance
+/// of the target, so a request whose inputs are ahead of the domain runs at their time
+/// and waits for the domain ([`wait_needed`]).
+pub fn settle_ledger_time(ledger_time: i64, domain_time: i64, input_floor: Option<i64>,
+    tolerance: i64) -> Option<i64>
+{
+    let floor = input_floor.unwrap_or(i64::MIN);
+    let target = domain_time.max(floor);
+    (ledger_time < floor || !provisional_time_stands(ledger_time, target, tolerance)).then_some(target)
+}
+
+/// How long, in microseconds of domain time, a request at `ledger_time` waits before it is
+/// ordered: until the domain's time is within half the tolerance of it, the margin
+/// [`provisional_time_stands`] keeps, so the record time it gets is within L5's tolerance.
+/// Zero when it need not wait. Canton's `submitTransactionWithDelay` waits until the
+/// ledger time itself (`CommandSubmissionServiceImpl`, read 2026-12-04 at `3694e3f`); a
+/// half tolerance is the margin L2 already grants a provisional time either way.
+pub fn wait_needed(ledger_time: i64, domain_time: i64, tolerance: i64) -> i64 {
+    ledger_time.saturating_sub(tolerance / 2).saturating_sub(domain_time).max(0)
+}
+
 /// How many prepared requests a node keeps for `Execute`. A full table refuses
 /// the next `Prepare` rather than evict a request a wallet is still signing.
 pub const PREPARED_CAPACITY: usize = 1024;
@@ -732,15 +756,22 @@ where
                 }
             }
         };
-        // The ledger time design, L2: the routed domain's time settles the provisional one.
-        // It stands within half the tolerance; otherwise the request runs again at the
-        // domain's time, because the time may change what the contracts do and, from T3,
-        // every contract id.
+        // The ledger time design, L2: the routed domain's time and the inputs' creation
+        // times settle the provisional one. It stands when no input was created after it and
+        // it is within half the tolerance of the later of the two; otherwise the request runs
+        // again at that later time, because the time may change what the contracts do and it
+        // enters every contract id (L3, L4).
         let mut attempts = 1;
-        loop {
+        let tolerance = self.topologies.snapshot(&domain).ledger_time_tolerance(LATEST);
+        let (index, now) = loop {
             let now = self.domain_time(&domain).await?;
-            let tolerance = self.topologies.snapshot(&domain).ledger_time_tolerance(LATEST);
-            if provisional_time_stands(ledger_time, now, tolerance) { break; }
+            // §8's third step: the index this decomposition needs, whose inputs carry
+            // their creation times.
+            let index = crate::request::contract_index(&self.store, &txn)
+                .await
+                .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+            let floor = index.latest_creation();
+            let Some(next) = settle_ledger_time(ledger_time, now, floor, tolerance) else { break (index, now) };
             if attempts >= LEDGER_TIME_ATTEMPTS {
                 return Err(Status::unavailable(format!(
                     "domain {domain}'s time stayed more than half the tolerance from the ledger time \
@@ -748,8 +779,9 @@ where
             }
             attempts += 1;
             tracing::info!(node = %self.id, %domain, provisional = ledger_time, domain_time = now,
-                "the routed domain's time is far from the provisional ledger time; interpreting again");
-            ledger_time = now;
+                input_floor = ?floor, next,
+                "the provisional ledger time does not stand; interpreting again");
+            ledger_time = next;
             let (again, routed) = self.interpret(&submitters, seed, &commands, vetted(&domain),
                 named.as_ref(), ledger_time).await?;
             if routed != domain {
@@ -758,12 +790,11 @@ where
                      name the domain")));
             }
             txn = again;
-        }
+        };
         hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
-        // §8's third step: build the index this decomposition needs.
-        let index = crate::request::contract_index(&self.store, &txn)
-            .await
-            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        // L2: a ledger time ahead of the domain, because an input was created ahead of it,
+        // waits for the domain rather than failing L5's tolerance at every confirmer.
+        self.wait_for_domain(&domain, ledger_time, now, tolerance).await?;
         let views = altcanton_validation::decompose(&txn, &index)
             .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
         // Code identity C5: the check every recipient runs, here before ordering, as
@@ -787,6 +818,38 @@ where
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters, ledger_time).root_hash;
         Ok(Prepared { change, request: None, domain, root_hash, ledger_time, views, submitters: txn.submitters,
             nullifiers })
+    }
+
+    /// Waits until `domain`'s time no longer needs [`wait_needed`] for `ledger_time`. A wait
+    /// longer than the tolerance is refused, as `unavailable`: the input's domain runs that
+    /// far ahead of this one, and a client that retries later finds the gap smaller. The
+    /// whole wait is bounded by what it needs plus the tolerance, so a domain whose time
+    /// stops moving refuses the request rather than holding it for ever.
+    async fn wait_for_domain(&self, domain: &DomainId, ledger_time: i64, now: i64, tolerance: i64)
+        -> Result<(), Status>
+    {
+        let need = wait_needed(ledger_time, now, tolerance);
+        if need == 0 { return Ok(()); }
+        if need > tolerance {
+            return Err(Status::unavailable(format!(
+                "an input was created at {ledger_time} µs, {need} µs past what domain {domain}'s time \
+                 of {now} µs allows, more than its tolerance; submit the request again later")));
+        }
+        tracing::info!(node = %self.id, %domain, ledger_time, domain_time = now, wait_micros = need,
+            "an input was created ahead of the domain's time; delaying the submission");
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_micros(need.saturating_add(tolerance) as u64);
+        let mut need = need;
+        while need > 0 {
+            if std::time::Instant::now() >= deadline {
+                return Err(Status::unavailable(format!(
+                    "domain {domain}'s time did not reach the ledger time {ledger_time} µs in time; \
+                     submit the request again")));
+            }
+            tokio::time::sleep(std::time::Duration::from_micros(need.min(1_000_000) as u64)).await;
+            need = wait_needed(ledger_time, self.domain_time(domain).await?, tolerance);
+        }
+        Ok(())
     }
 
     /// `domain`'s current time, read fresh from its orderer (the ledger time
@@ -1240,6 +1303,43 @@ mod tests {
         }
         assert!(provisional_time_stands(i64::MAX, i64::MAX, tol));
         assert!(provisional_time_stands(i64::MIN, i64::MIN, tol));
+    }
+
+    /// L2 with the inputs: a time earlier than an input's creation never stands, and the
+    /// target is the later of the domain's time and the inputs' latest creation.
+    #[test]
+    fn a_ledger_time_settles_on_the_later_of_the_domain_and_its_inputs() {
+        let (now, tol) = (1_000_000_000, 60_000_000);
+        // No inputs, or inputs well in the past: T2's rule alone.
+        assert_eq!(settle_ledger_time(now, now, None, tol), None);
+        assert_eq!(settle_ledger_time(now, now, Some(now - 90_000_000), tol), None);
+        assert_eq!(settle_ledger_time(now - 30_000_001, now, None, tol), Some(now));
+        // An input created a microsecond after the time: it runs again at the domain's
+        // time, the later of the two. One created at the time itself stands.
+        assert_eq!(settle_ledger_time(now, now, Some(now), tol), None);
+        assert_eq!(settle_ledger_time(now - 1, now, Some(now), tol), Some(now));
+        // An input ahead of the domain: the time moves to it, and there it stands.
+        let ahead = now + 40_000_000;
+        assert_eq!(settle_ledger_time(now, now, Some(ahead), tol), Some(ahead));
+        assert_eq!(settle_ledger_time(ahead, now, Some(ahead), tol), None);
+        assert_eq!(settle_ledger_time(ahead + 30_000_001, now, Some(ahead), tol), Some(ahead));
+        assert_eq!(settle_ledger_time(i64::MAX, i64::MAX, Some(i64::MAX), tol), None);
+    }
+
+    /// The wait leaves the domain's time half the tolerance short of the ledger time, the
+    /// margin a provisional time is granted, and is zero for a time already within it.
+    #[test]
+    fn a_ledger_time_ahead_of_the_domain_waits_until_it_is_within_half_the_tolerance() {
+        let (now, tol) = (1_000_000_000, 60_000_000);
+        assert_eq!(wait_needed(now, now, tol), 0);
+        assert_eq!(wait_needed(now + 30_000_000, now, tol), 0);
+        assert_eq!(wait_needed(now + 30_000_001, now, tol), 1);
+        assert_eq!(wait_needed(now + 40_000_000, now, tol), 10_000_000);
+        assert_eq!(wait_needed(i64::MIN, i64::MAX, tol), 0);
+        assert_eq!(wait_needed(i64::MAX, i64::MIN, tol), i64::MAX);
+        // Whatever it waits for, the time that results stands.
+        let lt = now + 40_000_000;
+        assert!(provisional_time_stands(lt, now + wait_needed(lt, now, tol), tol));
     }
 
     /// Only a rejection frees a change. `Skipped` is a request the network

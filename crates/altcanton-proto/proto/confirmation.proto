@@ -90,7 +90,9 @@ message InputContract { string contract_id = 1; altcanton.transaction.CodeRef co
                         repeated string signatories = 3; repeated string observers = 4;
                         reserved 5;
                         bytes package = 6;
-                        bytes arguments = 7; }   // canonical bytes, as transaction.Create
+                        bytes arguments = 7;     // canonical bytes, as transaction.Create
+                        bytes salt = 8;          // 32 bytes, as transaction.Create (L4)
+                        int64 created_at = 9; }  // µs since the epoch, as transaction.Create (L3)
 
 // A response batches every view a participant answers at once. The sender is not
 // a field: the sequencer's SequencedMessage carries it, and a second copy inside

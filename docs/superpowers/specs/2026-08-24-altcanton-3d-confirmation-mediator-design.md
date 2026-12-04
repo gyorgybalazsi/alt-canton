@@ -713,6 +713,7 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `input_contract` | the input check, before §9's check 3 (issue #71) | yes |
 | `unvetted_package` | the vetting check, before the input check and §9's check 3 | yes |
 | `ledger_time` | the ledger time design's tolerance check (L5), with check 1 | yes |
+| `input_from_the_future` | the ledger time design's input check (L5), after §9's check 2 | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
@@ -739,6 +740,16 @@ request, when the request's ledger time is more than the domain's tolerance (a `
 topology transaction, 60 s by default) from the record time the request was ordered at. It
 follows Canton's `TimeValidator.checkTimestamps`. The check reads only ordered data, so every
 recipient reaches the same answer.
+
+**`input_from_the_future` is the ledger time design's second row, added 2026-12-04** (L5, stage
+T3). A recipient raises it when an input contract a view or any of its subviews declares was
+created after the request's ledger time. It follows Canton's
+`ContractConsistencyChecker.assertInputContractsInPast` and its `ReferenceToFutureContractError`.
+It runs right after check 2, beside the input id check L4 adds there: every declared copy's id
+must derive from its own salt, creation time and fields, or the view is refused as `contract_id`,
+and only an authentic copy's creation time is compared. Since that id check, issue #71's
+`input_contract` comparison can fire only where a participant's own record disagrees with an
+authentic copy, because both derive the same id.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`

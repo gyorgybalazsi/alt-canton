@@ -28,7 +28,7 @@ fn seed(b: u8) -> Seed { Seed([b; 32]) }
 fn set(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
 
 fn input(id: &str, sig: &str) -> InputContract {
-    InputContract { package: altcanton_model::PackageId([7; 32]),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![p(sig)], observers: vec![], arguments: fm!{"n" => 1i64},
     }
@@ -43,7 +43,7 @@ fn ex_kind(target: &str, actor: &str) -> CoreKind {
 }
 
 fn create_kind(id: &str, sig: &str) -> CoreKind {
-    CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+    CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p(sig)), observers: vec![], arguments: fm!{"n" => 1i64},
     })
@@ -118,7 +118,7 @@ fn required_authorizers_are_the_actors_and_not_the_target_signatories() {
 /// from its own signatories — the only field it has to ask from.
 #[test]
 fn required_authorizers_of_a_create_are_its_signatories() {
-    let create = Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+    let create = Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} });
     assert_eq!(required_authorizers(&create), vec![p("alice")]);

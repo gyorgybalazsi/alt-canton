@@ -18,7 +18,7 @@ use altcanton_execution::reader::ContractReader;
 use altcanton_model::topology::Topology;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
-use altcanton_validation::{check_envelope_consistency, check_inclusion, check_ledger_time, check_seeds_and_ids,
+use altcanton_validation::{check_envelope_consistency, check_inclusion, check_input_contracts, check_ledger_time, check_seeds_and_ids,
     check_top_grounding, check_view_conflict, check_view_consistency, check_view_coverage,
     check_view_domain,
     check_view_informees,
@@ -240,10 +240,15 @@ async fn whole_subtree_checks(
         Ok(s) => s,
         Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Reassembly, format!("{e:?}")))),
     };
-    // 2. Contract ids and node seeds.
-    if let Err(e) = check_seeds_and_ids(v) {
+    // 2. Contract ids and node seeds. Every create was made at the envelope's ledger
+    // time, which the root hash covers (the ledger time design, L3).
+    if let Err(e) = check_seeds_and_ids(v, env.ledger_time) {
         return Ok(Err(ViewRejection::new(ReasonCode::ContractId, format!("{e:?}"))));
     }
+    // L4 and L5: every input's id derives from its own salt, creation time and fields,
+    // and no input was created after the ledger time. Before issue #71's comparison and
+    // conformance, which both read the declared copies.
+    if let Err(r) = check_input_contracts(v, env.ledger_time) { return Ok(Err(r)); }
     // Code identity C5. Every view of the subtree, each against its own informees' hosts,
     // as Canton's `checkTxPackageVetting` judges each party's part. Before conformance, as
     // Canton runs it, so a package this node never loaded because it never vetted it is
