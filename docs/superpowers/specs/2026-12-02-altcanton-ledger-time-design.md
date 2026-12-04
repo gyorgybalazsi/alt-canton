@@ -430,9 +430,10 @@ this, and each point is open to the pilot:
   copy and a correctly stored one derive the same id, so they cannot differ. It still catches a
   store record that disagrees with an authentic copy, in every field the id commits to: the
   independent review found it compared five of the seven, so it now compares the salt and the
-  creation time too. A held record with a wrong `created_at_micros` would otherwise pass it and
-  feed the submitter's floor. Removing the comparison would save one store read per input; that
-  is the pilot's call.
+  creation time too. Those two arms guard only against a store record that disagrees with its own
+  id, since a declared copy that differs from an honest record already fails as `contract_id`;
+  the second review said so, and the submitter's floor reads its own store, not this check.
+  Removing the comparison would save one store read per input; that is the pilot's call.
 - **A request whose input is ahead of the domain waits until the domain's time is within half
   the tolerance of the ledger time**, the margin L2 already grants a provisional time, rather
   than until the ledger time itself as Canton's `submitTransactionWithDelay` does. A wait longer
@@ -444,6 +445,15 @@ this, and each point is open to the pilot:
   minute, and that is a named accept. The bound also assumes a read of the domain's time
   returns; the gRPC orderer reads the local clock, and the Solana one makes two RPC calls with
   no timeout of their own.
+- **The second independent review, after main's router was merged in**, found the merge sound
+  and four low points. A settling re-interpretation forgot which domains' times could not be
+  read, so a floor that moved the time could route the request to an unreachable domain and
+  refuse it; the settle loop now routes around them too. Three named accepts: the router's
+  refusals of an external party, of an input that moved since routing, and a failed nullifier
+  read come after the wait, because they run when the request is ordered; the wait does not
+  check that a domain clock jumping during one sleep overshot the window, which only a jump
+  larger than the tolerance within a second could do; and no test combines the floor with a
+  router move, a two-domain path that is correct on reading.
 - **A run without a ledger time stamps its creates at 0.** Only Layer 2's own tests run that way;
   both participant paths set the time, and check 2 refuses a create stamped with any other time
   than the envelope's.
