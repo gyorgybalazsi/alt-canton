@@ -1,6 +1,6 @@
 # Architecture overview
 
-alt-canton was built in three layers, each keeping the rules of the one below: a core ledger with a graph store, a WASM boundary for contracts, and a network of separate processes over gRPC. Numbered pieces then added several domains, reassignment, a topology ledger, order-time conflicts, signatures, and Solana ordering. No process holds the whole ledger.
+alt-canton was built in three layers, each keeping the rules of the one below: a core ledger with a graph store, a WASM boundary for contracts, and a network of separate processes over gRPC. Numbered pieces then added several domains, reassignment, a topology ledger, order-time conflicts, signatures, Solana ordering, and parties hosted by several participants. Later work added a router that moves a transaction's inputs between domains, package vetting through the topology, and a ledger time for contracts. No process holds the whole ledger.
 
 ## The three layers
 
@@ -18,12 +18,13 @@ Every binary is its own OS process. The transport is plaintext gRPC on localhost
 
 | Binary | Role |
 |---|---|
-| `altcanton-participant` | A participant. It owns one SurrealDB database, serves the `Submission` service with `--listen`, and applies one stream per domain |
+| `altcanton-participant` | A participant. It owns one SurrealDB database, serves the `Submission` service with `--listen`, routes each transaction to one domain, and applies one stream per domain |
 | `altcanton-sync` | The synchronizer for one domain: sequencer and mediator in one process, plus the `TopologyAdmin` service. Under Solana ordering it runs the relay instead of the sequencer |
-| `altcanton-topology` | An admin client that orders one topology transaction through a synchronizer |
+| `altcanton-topology` | An admin client that orders one topology transaction through a synchronizer, rebuilding a source bundle before it orders a vetting |
 | `altcanton-wallet` | An external party's wallet: it checks what `Prepare` returns, signs the root hash with the party's key, and calls `Execute` |
+| `altcanton-bundle` | An operator's tool, not a node: it packs a guest's source into a bundle and rebuilds it to a package id |
 
-**The synchronizer is two services in one binary.** The sequencer assigns sequences and fans out envelopes. The mediator subscribes to it like any member, under its configured name, and orders its verdicts back through it.
+**The synchronizer is two services in one binary.** The sequencer assigns sequences, stamps each with a record time from its clock, and fans out envelopes. The mediator subscribes to it like any member, under its configured name, and orders its verdicts back through it.
 
 ```text
  client (gRPC)                                              external party
@@ -51,7 +52,7 @@ Every binary is its own OS process. The transport is plaintext gRPC on localhost
 Three things travel through the sequencer, and nothing else connects participants:
 
 1. a **confirmation request**: one batch holding an informee tree for the mediator and a view envelope for each recipient;
-2. **confirmation responses**, from each participant hosting a confirming party;
+2. **confirmation responses**, from each participant hosting a confirming party with permission to confirm; the mediator settles a party once its threshold of hosts agree;
 3. **verdicts and settlement notices**, which the mediator orders like any other submit.
 
 **Every subscriber receives every sequence**, with only its own envelopes, possibly none. That keeps each participant's gap check meaningful, at the cost that every subscriber learns how many transactions the network carries.

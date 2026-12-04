@@ -77,7 +77,7 @@ The result is about honest parties, and Canton says so plainly. Honest means tha
 
 - **Signatories who cheat together can break their own contract.** If every signatory of a contract colludes to spend it twice, nobody honest checks that contract's history, and the Virtual Global Ledger holds both spends. Canton's documentation puts it bluntly: "this is their decision". It harms no honest party's own contracts.
 - **What no honest party sees is not checked.** An action that no honest party is an informee of may be invalid. That is acceptable, because such an action changes nothing an honest party relies on.
-- **A party trusts the participant that hosts it.** The participant does the checking on the party's behalf. Parties hosted on several participants with a confirmation threshold, which remove that single point of trust, are being built in piece 6. [Who stands behind a party id](parties.md) describes the roles behind a party.
+- **A party trusts the participant that hosts it.** The participant does the checking on the party's behalf. Parties hosted on several participants with a confirmation threshold, which remove that single point of trust, were built in piece 6: such a party then trusts that fewer than its threshold of hosts are dishonest. [Who stands behind a party id](parties.md) describes the roles behind a party.
 
 So the precise claim is: **the ledger is valid for the honest parties, and each of them sees its own projection of it.**
 
@@ -94,4 +94,4 @@ Canton's documentation makes this argument over a **causality graph**, whose nod
 
 ## Where alt-canton does the checking
 
-Each participant receives only the views its hosted parties are informees of, and checks each one before it confirms. It re-runs the view's actions to check conformance, checks each action's authorization, and checks that every input contract is active in its own store. The mediator collects the confirmations and commits the transaction only when every required party has approved. [The transaction lifecycle](../architecture/transaction-lifecycle.md) walks through those checks in order, and [The ledger model](../concepts/ledger-model.md) covers the informee rules they rely on.
+Each participant receives only the views its hosted parties are informees of, and checks each one before it confirms. It re-runs the view's actions to check conformance, checks each action's authorization, and checks that every input contract is active in its own store. The mediator collects the confirmations and commits the transaction only when every required party has approved, each through its threshold of hosts. [The transaction lifecycle](../architecture/transaction-lifecycle.md) walks through those checks in order, and [The ledger model](../concepts/ledger-model.md) covers the informee rules they rely on.

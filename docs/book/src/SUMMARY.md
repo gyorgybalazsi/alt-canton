@@ -28,6 +28,7 @@
 - [The topology ledger](pieces/topology.md)
 - [Order-time conflicts](pieces/order-time-conflicts.md)
 - [Party keys and signing](pieces/party-keys.md)
+- [Multi-host parties](pieces/multi-host-parties.md)
 - [Ordering on Solana](pieces/solana-ordering.md)
 
 # Theory

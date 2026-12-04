@@ -12,14 +12,16 @@ Canton blinds a view by encrypting it for its informees. alt-canton blinds it by
 | send a view that is not really part of the transaction | the spine is an inclusion proof from the view to the root hash |
 | graft a subview onto a different parent | each view hash covers its subview hashes and their count |
 | move bytes from one field to another | each field has its own domain separator, and every field is length-prefixed |
-| give two recipients different submitter lists | the root hash covers the submitters |
+| give two recipients different submitter lists, or different ledger times | the root hash covers the submitters and the ledger time |
 | hand over a contract id the recipient cannot check | ids derive from node seeds the view carries |
 
 ## The canonical bytes
 
 Every hash goes through one byte convention, in `altcanton-model`'s `canon` module. Two implementations that disagreed would compute different view hashes, and every participant would reject every view, so there is exactly one copy. Variable-length values are length-prefixed with a big-endian `u32`; integers are big-endian; sets (party lists, inputs, informees) are sorted first; positional lists keep their order; and every list writes its count.
 
-Every hash is `SHA-256(DS ‖ body)`, where `DS` names what is hashed, such as `altcanton-root-v1`. A separator carries no length prefix, so it names one domain only while no separator is a prefix of another. The bodies are attacker-influenced and the separators are not, so a unit test checks that rule over every separator, and a new one has to pass it.
+A payload has a canonical form of its own, in `altcanton-model`'s `value` module, because payloads can nest. The host does not know a payload's type, so the encoding is self-describing: every value starts with a tag for its kind, a record or map writes its entries sorted by key, and a payload is a record's entries without the tag. The flat kinds kept the tags they had before nesting, so a flat payload's bytes, and every id over them, did not change. Canton's own value hash is type-directed instead, which a host without types cannot do.
+
+Every hash is `SHA-256(DS ‖ body)`, where `DS` names what is hashed, such as `altcanton-root-v2`. A separator carries no length prefix, so it names one domain only while no separator is a prefix of another. The bodies are attacker-influenced and the separators are not, so a unit test checks that rule over every separator, and a new one has to pass it.
 
 ## Node seeds and contract ids
 
@@ -39,8 +41,11 @@ view_hash = H(DS_view ‖ H(core) ‖ H(inputs) ‖ H(informees ‖ threshold) �
 ## The root hash
 
 ```text
-root_hash = H(DS_root ‖ H(DS_submitters ‖ sorted submitters) ‖ n ‖ root_view_hash_1 ‖ … ‖ root_view_hash_n)
+root_hash = H(DS_root ‖ H(DS_submitters ‖ sorted submitters) ‖ n ‖ root_view_hash_1 ‖ … ‖ root_view_hash_n
+                      ‖ ledger_time)
 ```
+
+The ledger time is a fixed eight-byte big-endian count of microseconds, with no length prefix. Covering it is what makes every recipient re-run the contracts at the one time the submitter chose ([How contracts tell the time](../theory/ledger-time.md)). A reassignment runs no contract and has no ledger time, so its root hash has the same body without the time, under a separator of its own, `altcanton-reassign-root-v1`.
 
 The root hash is the transaction's identity: pending state, locks, responses and verdicts are keyed by it, and the participant records it on its `transaction` record. It covers the submitters, which travel once on the envelope rather than in each view, so the authorization checks that ask "is this party a submitter?" read a list they can trust. Since [party keys](../pieces/party-keys.md), the submitting participant signs the domain and the root hash, and that one signature authenticates the whole request.
 
@@ -54,10 +59,10 @@ for each ancestor, nearest first:
     require here ∈ step.subview_hashes
     here := view_hash_from_parts(step.fields, step.subview_hashes)
 require here ∈ envelope.root_view_hashes
-require root_hash(root_view_hashes, submitters) = envelope.root_hash
+require root_hash(root_view_hashes, submitters, ledger_time) = envelope.root_hash
 ```
 
-A recipient learns how many subviews each ancestor has, and nothing of their content or parties; an ancestor's informees reach it only as a hash. Canton pays the same structural price. Because nothing reads a party out of a hash, grounding (check 6) grounds a party only against ancestor views the recipient holds in full.
+A recipient learns how many subviews each ancestor has, and nothing of their content or parties; an ancestor's informees reach it only as a hash. Canton pays the same structural price. Because nothing reads a party out of a hash, the one edge a recipient cannot see, from a top view to its parent, is judged by Canton's gap rule (check 6), which reads no ancestor at all.
 
 ## The wire
 
@@ -65,13 +70,13 @@ A recipient learns how many subviews each ancestor has, and nothing of their con
 
 | Message | Goes to | Carries |
 |---|---|---|
-| `InformeeTree` | the mediator | root hash, submitters hash, and per view its hash, three opaque field hashes, informees, threshold and subview hashes |
-| `ViewEnvelope` | one participant | root hash, submitters, root view hashes, and each maximal view with its spine and signatures |
+| `InformeeTree` | the mediator | root hash, submitters hash, the ledger time (absent for a reassignment), and per view its hash, three opaque field hashes, informees, threshold and subview hashes |
+| `ViewEnvelope` | one participant | root hash, submitters, ledger time, root view hashes, and each maximal view with its spine and signatures |
 | `ConfirmationResponse` | the mediator | an approve or reject per view, signed |
-| `Verdict` | each participant that took part | the outcome, and the counted responses for that participant's views |
+| `Verdict` | each participant that took part | the outcome, and the counted responses for that participant's views, each naming the host that sent it |
 | `SettlementNotice` | everyone | the root hash, the outcome and a reason code |
 
-**Decoding is the untrusted path.** Every message off the stream came from another process, and proto3 can neither require a field nor fix a length, so the codec does: a hash or seed must be exactly 32 bytes and a signature 64, so a dropped hash fails rather than reading as zero; a required field must be set; a reason code must be in the closed set, and its free text is never parsed. A `repeated bytes` field is not self-defending, since a dropped one decodes as an empty list, so only a test with a non-empty fixture catches it.
+**Decoding is the untrusted path.** Every message off the stream came from another process, and proto3 can neither require a field nor fix a length, so the codec does: a hash or seed must be exactly 32 bytes and a signature 64, so a dropped hash fails rather than reading as zero; a required field must be set; a payload travels as its canonical bytes and is decoded strictly, under limits on depth, size and node count; a reason code must be in the closed set, and its free text is never parsed. A `repeated bytes` field is not self-defending, since a dropped one decodes as an empty list, so only a test with a non-empty fixture catches it.
 
 ## Further reading
 

@@ -39,6 +39,8 @@ The second came from the data itself. A Canton ledger is an event graph: transac
 
 The approach brings hard problems of its own. The largest is equivalence: once contracts can be written in several languages, how does anyone know that two implementations of the same contract logic behave the same? Daml sidesteps the question by having one language, and one compiler whose deterministic output lets anyone check a package id against its sources. The white paper does not raise it. It gives a Wasm package the hash of its module's bytes as its id, as Daml does, but a hash names one build of one implementation. It says nothing about whether a Rust template and an AssemblyScript template do the same thing, and its proposed interface description would make their signatures match, not their behaviour.
 
+alt-canton now gives its own builds the check Daml's compiler gives: a package id is the SHA-256 of a component's bytes, a source bundle rebuilds to exactly those bytes, and every vetting of a package names its source bundle. That ties a build to its source. It still says nothing about whether two implementations behave the same.
+
 We have not solved that problem, or others such as upgrading a contract's code, either. We leave them for further work.
 
 ## Future use cases: AI decisions and ontologies

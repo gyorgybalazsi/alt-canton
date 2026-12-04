@@ -14,11 +14,12 @@ Everything below is implemented and runs in the demos.
 | [Graph store](concepts/graph-store.md) | Keeps each participant's part of the ledger in SurrealDB as an explicit event graph |
 | [Smart contracts](concepts/contracts.md) | Contracts written in Rust, compiled to WebAssembly components and run in a sandboxed Wasmtime host |
 | [Participants and synchronizers](architecture/overview.md) | Separate processes over gRPC: participants submit and validate, a synchronizer orders messages, and a mediator turns confirmations into one verdict |
-| [Several synchronizers](pieces/several-synchronizers.md) | One participant connected to several domains at once |
+| [Several synchronizers](pieces/several-synchronizers.md) | One participant connected to several domains at once, with a router that moves a transaction's inputs to the domain it picks |
 | [Reassignment](pieces/reassignment.md) | Moving a contract from one domain to another |
-| [Topology ledger](pieces/topology.md) | Membership, party hosting and party keys, changed only by signed transactions each domain orders |
+| [Topology ledger](pieces/topology.md) | Membership, party hosting, party keys and the contract builds each participant runs, changed only by signed transactions each domain orders |
 | [Order-time conflicts](pieces/order-time-conflicts.md) | A double spend refused by the ordering layer, before anyone validates it |
 | [Party keys](pieces/party-keys.md) | Signed requests, responses and verdicts, and external parties that sign for themselves with their own wallet |
+| [Multi-host parties](pieces/multi-host-parties.md) | A party hosted by several participants, confirming when a threshold of them agree |
 | [Solana ordering](pieces/solana-ordering.md) | A domain whose message order lives on a Solana chain that every node reads for itself |
 
 ## How to read it

@@ -30,7 +30,7 @@ The gRPC sequencer and the Solana program apply the same rules in the same order
 nullifier = H("altcanton-nullifier-v1" ‖ domain ‖ contract id ‖ reassignment counter)
 ```
 
-The domain keeps a contract's moves unlinkable across domains' lock sets, and the counter makes a contract that comes back to a domain publish a fresh value. Both halves of a [reassignment](reassignment.md) take locks too.
+The domain keeps a contract's moves unlinkable across domains' lock sets, and the counter makes a contract that comes back to a domain publish a fresh value. Both halves of a [reassignment](reassignment.md) take locks too. When the [router](several-synchronizers.md) moves a transaction's inputs first, it computes the nullifiers after the moves, since a move changes both the domain and the counter.
 
 **Why the verdict carries the release:** an approving verdict can be ordered only while its request still holds every lock, so no second request on the same contract can have been ordered in between. If a lock was taken over, the release is stale, and the mediator resends the verdict without it, as a `timeout` reject.
 

@@ -14,18 +14,19 @@ Every record's id is its **natural key**, so a lookup by key reads one record an
 
 | Table | Record id | Fields |
 |---|---|---|
-| `created` | the contract id | `contract_id`, `package` (the hex package id of the code that created it), `template_module`, `template_name`, `domain`, `offset`, and the payload as one object, `arguments` |
-| `exercised` | `[domain, offset, index]` | `choice_name`, `domain`, `offset`, and the choice argument as one object, `argument` |
+| `created` | the contract id | `contract_id`, `package` (the hex package id of the code that created it), `template_module`, `template_name`, `domain`, `offset`, and the payload twice: as one object, `create_arguments`, and as canonical bytes, `create_arguments_canon` |
+| `exercised` | `[domain, offset, index]` | `choice_name`, `domain`, `offset`, and the choice argument as `choice_argument` and `choice_argument_canon` |
 | `fetched` | `[domain, offset, index]` | `domain`, `offset` |
 | `transaction` | `[domain, offset]` | `domain`, `offset`, and either `seed` or, at a participant, `root_hash` with its signatures |
 | `party` | the party id | `party_id` |
 | `reassignment` | `[domain, offset]` | `kind` (unassign or assign), `source`, `target`, `counter`, ... |
-| `topology_transaction` | `[domain, offset, position]` | `op`, `mapping`, its signatures, ... |
+| `topology_transaction` | `[domain, offset, position]` | `op`, `serial`, `mapping` (its kind), the mapping's own fields (a hosting's `threshold`, `hosts` and `permissions`, a vetting's `module`, `package` and `source`, ...), and its signatures |
 | `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data |
 | `dedup` | `[command id, sorted parties]` | a participant's command deduplication record: `state` (pending, unknown or accepted), and for an accepted one a link to its `transaction`. A plain document, not part of the graph |
 
 - **`contract_id` is 64 hex characters**, content-addressed. Query by template, not by id: `WHERE template_module = 'counter' AND template_name = 'Counter'`.
-- **A payload leaf is a typed field** of `arguments`: a bool, an int, a string, a **datetime** for a `Timestamp`, or an array. An `Option` that is `None` writes no field; an empty `Vec` writes an empty array.
+- **The payload object is a projection for queries**, written as [canton-event-graph-syncer](https://github.com/gyorgybalazsi/canton-event-graph-syncer) writes a Daml value, so one query reads both sources. A leaf is a typed field: a bool, an int, a decimal, a string (for text, a party or a contract id), a **datetime** for a timestamp or a date, or an array for a list, and a nested record becomes a nested object. A guest's `Option` that is `None` writes no field; an empty `Vec` writes an empty array. Query `create_arguments.amount`, for example.
+- **The `_canon` bytes are the truth.** The projection loses detail, so nothing reads it back: every read decodes the canonical bytes strictly, so a payload returns exactly what was hashed. A value nested past 64 levels projects as a marker string, because SurrealDB does not answer a write nested about 97 levels deep.
 - **There is no `consuming` field.** An exercise is consuming exactly when it has a `consumes` edge.
 
 ## Edges
@@ -95,7 +96,7 @@ Run these in a participant's database from `just demo-network-up` (see [Watching
 
 ```sql
 -- Active contracts, with their payload
-SELECT domain, template_module, template_name, arguments FROM created
+SELECT domain, template_module, template_name, create_arguments FROM created
 WHERE array::len(<-consumes) = 0 AND reassigned_to IS NONE ORDER BY offset;
 
 -- What each consuming exercise archived, and what it created in its place
@@ -117,5 +118,5 @@ WHERE out.party_id = $party;
 
 - [`schema.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/schema.rs), [`script.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/script.rs), [`commit.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/commit.rs)
 - [`pipeline.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/pipeline.rs), a participant's write path, and [`reassign.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-view/src/reassign.rs)
-- [Layer 1 design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md) and [3b design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-14-altcanton-layer3-3b-per-participant-views-design.md)
+- [Layer 1 design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md), [3b design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-14-altcanton-layer3-3b-per-participant-views-design.md) and the [nested payload values design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-12-01-altcanton-nested-payload-values-design.md)
 - Issue [#210](https://github.com/gyorgybalazsi/alt-canton/issues/210): embedding SurrealDB in the participant process

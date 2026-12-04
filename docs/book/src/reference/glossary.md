@@ -6,7 +6,9 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Action.** One node of a transaction tree: a create, an exercise (consuming or non-consuming) or a fetch. See [The Canton ledger model](../concepts/ledger-model.md).
 
-**Choice.** An operation a template defines on its contracts, run by the parties listed as its controllers. Exercising a consuming choice archives the contract.
+**Agreement text.** An optional text a template states, after Daml's `agreement` clause, saying in words what the signatories agree to. The host evaluates it on every create, so a failing one rejects the create, but records nothing; any holder of the contract can recompute it. See [Smart contracts in WASM](../concepts/contracts.md).
+
+**Choice.** An operation a template defines on its contracts, run by the parties listed as its controllers. Exercising a consuming choice archives the contract. Every template has an implicit consuming choice, `Archive`, controlled by its signatories.
 
 **Command id, change.** A client names each request with a command id. A change is a command id together with the set of parties the request acts as. The submitting participant refuses a change that is already in flight, or that was accepted within the deduplication window, seven days by default, so a resent command cannot commit twice.
 
@@ -26,6 +28,8 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Informee.** A party entitled to learn about an action. The rules per action kind are in [The Canton ledger model](../concepts/ledger-model.md#informees-witnesses-and-divulgence).
 
+**Ledger time.** The time a transaction's contracts read. The submitting participant picks it before it interprets the commands and binds it into the root hash. Every confirmer re-runs the contracts at the same time, and checks that it lies within the domain's tolerance of the record time, 60 s by default. See [How contracts tell the time](../theory/ledger-time.md).
+
 **Mediator.** The part of a synchronizer that collects confirmations for a request, decides the verdict, and sends each participant the verdict for the views it took part in.
 
 **Member.** A participant or synchronizer known to a domain's topology, with its signing key.
@@ -38,7 +42,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Orderer.** The interface that assigns sequence numbers to batches of envelopes. The in-process sequencer and the Solana submitter both implement it.
 
-**Package id.** The SHA-256 of a contract component's bytes. Every contract records the package id of the code that created it, and the id is part of the contract id, so a contract names exactly one build of its code.
+**Package id.** The SHA-256 of a contract component's bytes. Every contract records the package id of the code that created it, and the id is part of the contract id, so a contract names exactly one build of its code. An existing contract always runs that build; a new create runs the build its submitting participant vetted.
 
 **Participant.** A node that hosts parties, runs their contracts, validates what they see, and keeps their projection of the ledger in its own SurrealDB database.
 
@@ -47,6 +51,8 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 **Projection.** The part of a transaction a party (or a set of parties) is entitled to see. A participant stores the projection for the parties it hosts; no node holds the whole ledger.
 
 **Reassignment.** Moving a contract from one domain to another, in two steps: an unassignment on the source domain and an assignment on the target. See [Reassignment](../pieces/reassignment.md).
+
+**Record time.** The time the ordering layer stamps on a message when it orders it, so every participant sees the same one. A confirmer checks a transaction's ledger time against it.
 
 **Relay.** In Solana ordering, the service that holds batch payloads and delivers them to members. The chain fixes the order; the relay cannot change it or forge a payload.
 
@@ -58,15 +64,19 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Signatory, observer, controller.** A contract's signatories must authorize its creation and archival; its observers see it; a choice's controllers may exercise it. Signatories and observers together are the stakeholders.
 
+**Source bundle.** Everything needed to rebuild one contract component: its source, its lockfile, its vendored dependencies and the toolchain pin, named by a hash of their contents (its source id). Rebuilding a bundle reproduces the component's bytes, and so its package id. Every vetting names the bundle its package was rebuilt from.
+
 **Spine.** The chain of hashes that connects a view to the root hash, so a participant can prove its view belongs to the request without seeing the others.
 
 **Synchronizer.** The process that orders and delivers messages for one domain. It runs the sequencer, the mediator and the topology admin service.
 
 **Template.** The type of a contract: its fields, its signatories and observers, and its choices. In alt-canton a template is Rust code compiled into a WASM component.
 
-**Topology ledger.** A domain's ordered history of `Member`, `Hosting` and `PartyKey` transactions, which every node folds into the state it reads: who exists, who hosts whom, and which key signs for whom. See [The topology ledger](../pieces/topology.md).
+**Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, and the domain's ledger time tolerance. See [The topology ledger](../pieces/topology.md).
 
 **Verdict.** The mediator's decision on a request: accept or reject. A participant commits a view only on an accepting verdict.
+
+**Vetting.** A participant's statement on a domain's topology ledger, co-signed by that participant, that it runs one package of a module. A participant may vet several builds of one module. A view that runs a package some informee's host has not vetted is rejected. Canton calls the same mapping vetted packages.
 
 **View.** The part of a request one set of informees receives: a subtree of actions with its inputs. Views nest, forming a view tree.
 

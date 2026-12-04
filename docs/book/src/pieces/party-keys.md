@@ -29,9 +29,9 @@ Every signature covers a hash that binds the **domain**, so a signature made for
 | Confirmation response | the responding participant | domain, sender and every field |
 | Verdict, settlement notice | the topology key | domain and every field |
 
-The root hash commits to every view and the submitter list, so one signature covers the whole transaction.
+The root hash commits to every view, the submitter list and the transaction's [ledger time](../theory/ledger-time.md), so one signature covers the whole transaction.
 
-- **Every recipient** runs **check 0** before its view checks: the request signature verifies against the sender's member key, the sender hosts every submitter, and every external submitter signed. A failure rejects every view under `submitter_authentication`.
+- **Every recipient** runs **check 0** before its view checks: the request signature verifies against the sender's member key, the sender hosts every submitter (a local one with `submit` permission, an external one with any), and every external submitter signed. A failure rejects every view under `submitter_authentication`.
 - **The mediator** verifies the request, and each response against its sender's key; a bad response is ignored, so a forged answer cannot count.
 - **Every participant** verifies a verdict against the topology key before applying it.
 
@@ -49,7 +49,7 @@ An external party's key never reaches a participant. It submits in two steps:
  Execute(signature) ---------> attach it, sign as participant, order ---> check 0 everywhere
 ```
 
-The wallet recomputes the root hash from the views it was shown and refuses to sign if it differs. Reassigning an external party's contract works the same way. `altcanton-wallet` is the wallet, and `just party` wraps it:
+The wallet recomputes the root hash from the views and the ledger time it was shown, and refuses to sign if it differs. Reassigning an external party's contract works the same way. `altcanton-wallet` is the wallet, and `just party` wraps it:
 
 ```sh
 just party keygen carol.json
@@ -61,11 +61,11 @@ The network demo's carol is an external party.
 
 ## Compared with Canton
 
-Read against Canton's source on 2026-10-02. As in Canton, a participant signs the root hash of a local submission, a confirming participant signs its responses, the mediator signs its result, hosting needs consent from both sides, external parties submit through prepare and execute, and revoking a key does not undo what it validated. **Differences:** Canton's external party signs a transaction hash with metadata, here the root hash; Canton's mediator is a group with a threshold, here one topology key signs; with no namespaces, re-keying a party needs both the topology key and the party's current key; and a party here has one key and one host.
+Read against Canton's source on 2026-10-02. As in Canton, a participant signs the root hash of a local submission, a confirming participant signs its responses, the mediator signs its result, hosting needs consent from both sides, external parties submit through prepare and execute, and revoking a key does not undo what it validated. **Differences:** Canton's external party signs a transaction hash with metadata, here the root hash; Canton's mediator is a group with a threshold, here one topology key signs; with no namespaces, re-keying a party needs both the topology key and the party's current key; and a party here has one key.
 
 ## Limits
 
-- **An external party's host still confirms for it.** With one host per party, a dishonest host can approve or reject on the party's behalf. Accepted on 2026-10-02, for a later multi-host piece.
+- **An external party's hosts still confirm for it.** With one host, a dishonest host can approve or reject on the party's behalf. Accepted on 2026-10-02 and closed by [multi-host parties](multi-host-parties.md): hosted on several participants at a threshold, the party needs that many of them to agree.
 - A lost party key is unrecoverable.
 - A leaked topology key can still admit new members and sign verdicts.
 - The wallet recomputes the root hash but does not re-run the commands.

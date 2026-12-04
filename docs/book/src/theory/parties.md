@@ -57,7 +57,7 @@ Parties come in two shapes, and the difference is where the signing key sits.
 | Can the host submit alone? | yes | never |
 | In email | like DKIM: the server signs | like PGP: Alice's own key signs |
 
-**A local party** trusts its host completely. Alice's app signs her in to her participant, which signs and submits for her in one step. In Canton, the app holds user rights that let it act as `alice`. alt-canton has no users yet: any client that reaches a participant's submission service may act as any local party that participant hosts, which is one reason the transport is local only.
+**A local party** trusts its host completely. Alice's app signs her in to her participant, which signs and submits for her in one step. In Canton, the app holds user rights that let it act as `alice`. alt-canton has no users yet: any client that reaches a participant's submission service may act as any local party that participant hosts with submission permission, which is one reason the transport is local only.
 
 **An external party** keeps its key in its own agent. The host prepares the transaction and returns its root hash, the wallet checks the transaction and signs the hash, and the host executes it, then confirms and stores. The host can still refuse to submit, but it can never submit in the party's name on its own. In alt-canton the wallet is `altcanton-wallet`, and every participant checks the party's signature before it judges any view.
 
@@ -69,7 +69,7 @@ A principal can be several organizations. Canton then uses a **decentralized par
 
 Canton Network runs on such a party, the DSO, owned by the super validators. Every super validator node hosts it, and a DSO transaction needs confirmations from two thirds of those hosts, so with seven hosts, five. The DSO signs the network's core rules, while each member votes and collects rewards as its own party. So the DSO has two thresholds: hosts confirming each transaction, and members voting on each change.
 
-**alt-canton is adding this in piece 6.** Until then each party has exactly one host, so a party trusts that one participant to check on its behalf, as [Why local validation is enough](local-validation.md) notes. Piece 6 hosts a party on several participants with a confirmation threshold, as Canton does.
+**alt-canton built the hosting half of this in piece 6** ([multi-host parties](../pieces/multi-host-parties.md)). A party's hosting on the topology ledger names every host, each with a permission to submit, confirm or only observe, and a confirmation threshold. Every host receives the party's views, and the mediator settles the party's vote at its threshold of confirming hosts, as Canton does. A party hosted at a threshold above one therefore no longer rests on one participant's checks: it trusts that fewer than its threshold of hosts are dishonest ([Why local validation is enough](local-validation.md)). The shared namespace is not built: a party id still names one key, so the owner of a local party is one host. A party that must not trust any one host should be external, with its key outside every participant.
 
 ## Four roles, three shapes
 
@@ -79,6 +79,6 @@ Canton Network runs on such a party, the DSO, owned by the super validators. Eve
 | **Agent** | an app that signs it in | a wallet that holds the keys | each member's own app |
 | **Host** | one node, holds the keys | one node, never submits alone | many nodes, one threshold |
 | **Identifier** | in the host's namespace | in its own namespace | a shared namespace, plus each member's own id |
-| **In alt-canton** | built | built | being built in piece 6 |
+| **In alt-canton** | built | built | several hosts and a threshold built in piece 6; no shared namespace |
 
 One name on the ledger, and many ways to stand behind it.

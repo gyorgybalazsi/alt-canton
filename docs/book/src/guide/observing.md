@@ -18,7 +18,8 @@ The synchronizer and every participant write one JSON object per line to **stder
 | `verdict` | mediator, participant | A transaction was approved or rejected |
 | `applied` | participant | Its views were committed to the store |
 | `refused a request`, `discarded a view` | participant | A check failed; the event names it |
-| `folded a topology transaction` | synchronizer, participant | A member, hosting or party key changed |
+| `outvoted; writing a view this node rejected` | participant | The verdict approved a view this node rejected only on authorization grounds, so it writes it as its co-hosts do ([Multi-host parties](../pieces/multi-host-parties.md)) |
+| `folded a topology transaction` | synchronizer, participant | A member, hosting, party key, vetting or domain parameter changed |
 
 Every event carries a **`node` field**, so filter on it rather than on span context. A submission's `submit` span carries `node`, `act_as` and `seq`, which pairs it with its `verdict` and `applied` lines.
 
@@ -39,6 +40,7 @@ There is no global ledger database. Each participant stores only what its own pa
 | `ledger` | the ledger and contracts demos (Layers 1 and 2) | `ledger` / `password` |
 | `alice` | alice's participant | `alice` / `password` |
 | `bob` | bob's participant (network demo) | `bob` / `password` |
+| `p1`, `p2`, `p3` | the three hosts of the multi-host demo | `p1` / `password`, and so on |
 
 Open a SurrealQL shell on one with:
 
@@ -62,9 +64,9 @@ The second query lists divulged events: actions this participant witnessed on co
 
 [SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its **Canton view** reads the records and edges alt-canton writes. It draws one column per transaction with the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and parties in a column of their own. It can filter by party, template, offset range and text, and follow new transactions as they arrive.
 
-The demos open it for you. `just demo-network-up` opens two windows before the scenario starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side they show two projections of one ledger: bob's graph has no `Private` contract, and his `Reveal` exercise points at nothing. `just demo-multidomain-up` opens alice's.
+The demos open it for you. `just demo-network-up` opens two windows before the scenario starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side they show two projections of one ledger: bob's graph has no `Private` contract, and his `Reveal` exercise points at nothing. `just demo-multidomain-up` opens alice's, and `just demo-multihost-up` opens one each on `p1`, `p2` and `p3`.
 
-`just explorer <database>` opens one by hand (`alice`, `bob`, or `ledger` for the ledger and contracts demos), and `just explorer-stop` closes them all. `DEMO_EXPLORER=0` keeps the demos from opening any. The first run installs the explorer's pinned release with `cargo install` into `.demo/`, which takes a few minutes. Each window's settings are written to `.demo/explorer/<database>/config.toml`, signing in as that database's own user, and `EXPLORER_PATH=<clone>` installs from a local clone instead.
+`just explorer <database>` opens one by hand (`alice`, `bob`, `p1`, `p2`, `p3`, or `ledger` for the ledger and contracts demos), and `just explorer-stop` closes them all. `DEMO_EXPLORER=0` keeps the demos from opening any. The first run installs the explorer's pinned release with `cargo install` into `.demo/`, which takes a few minutes. Each window's settings are written to `.demo/explorer/<database>/config.toml`, signing in as that database's own user, and `EXPLORER_PATH=<clone>` installs from a local clone instead.
 
 [Surrealist](https://surrealdb.com/surrealist), SurrealDB's own browser, connects the same way and gives tables and a query editor.
 

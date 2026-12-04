@@ -37,13 +37,23 @@ A client calls `SubmitCommands` on its participant, naming the parties it acts a
 a 32-byte seed, and one or more create, exercise or fetch commands. This is the submission service that 3c added
 ([3c][3c]).
 
-The participant checks first that it hosts every acting party, and that the command is not a
-duplicate (see [command deduplication](#command-deduplication) below), then interprets the commands
-against its own store. Contracts are WASM components, so interpretation
-runs the guest code under Wasmtime and records every action the guest performs, including nested
-exercises, as a Layer 1 transaction tree. The participant derives the transaction seed, which every
-contract id derives from, by hashing 32 bytes of fresh randomness from the operating system with its
-own id and the client's seed. A client that reuses a seed still gets new contract ids, and nobody
+The participant checks first that it hosts every acting party, a local party with submission
+permission, and that the command is not a duplicate (see [command deduplication](#command-deduplication)
+below), then interprets the commands against its own store. Contracts are WASM components, so
+interpretation runs the guest code under Wasmtime and records every action the guest performs,
+including nested exercises, as a Layer 1 transaction tree. It checks authorization as it goes, so a
+choice body never runs on authority it was not given. A new contract runs the build of its module
+that this participant vetted most recently on the domain's topology; an existing one runs the build
+that created it.
+
+The participant also picks the transaction's **ledger time**, the only time a contract can read.
+It is the domain's current time: the wall clock on a gRPC domain, as in Canton, and the latest
+finalized block's time on a Solana domain. If routing (step 3) lands on a domain whose time has
+moved more than half the tolerance away, the participant interprets again at that domain's time, up
+to three times ([How contracts tell the time](../theory/ledger-time.md)).
+
+The participant derives the transaction seed, which every contract id derives from, by hashing
+32 bytes of fresh randomness from the operating system with its own id and the client's seed. A client that reuses a seed still gets new contract ids, and nobody
 can guess a seed to test candidate contents against a contract id. Canton's participant draws its
 submission seed the same way.
 
@@ -63,14 +73,27 @@ confirmation ([3d §6][3d]).
 - **Confirming parties are the parties with authority.** A create is confirmed by its signatories,
   an exercise or fetch by the target's signatories together with the actors. Every other informee
   of a view is a plain informee, which receives and checks the view but never votes (§6.2).
-- **The threshold is all of them.** Every confirming party must approve. Canton supports weights
-  and lower thresholds; we do not.
+- **Every confirming party must approve.** A view's threshold is the number of its confirming
+  parties; Canton's decomposition sets the same unanimous threshold. A party hosted on several
+  participants approves through its own **host threshold** from the topology: approve when that
+  many of its confirming hosts approve, as in Canton ([multi-host parties](../pieces/multi-host-parties.md)).
 - **A view carries what a stranger needs to check it**: one node seed per core action, its input
   contracts (so a non-stakeholder actor can re-run the choice), its informees with their roles, its
   threshold, its subviews, and explicit anchors saying where each piece hangs (§6.3).
 
-To decompose, the participant reads each input contract from its own store. It also computes one
-**nullifier** per contract the transaction consumes, which the ordering layer uses to refuse a double spend.
+To decompose, the participant reads each input contract from its own store.
+
+**Then it routes**, as Canton's synchronizer router does. A domain is admissible when it hosts
+every submitter on this node and every informee somewhere, and every recipient there has vetted the
+code the views run. A domain the client names is used, or the command is refused if it is not
+admissible. Otherwise, when every input sits on one domain that can serve every informee, that
+domain is used; failing that, the router ranks the admissible domains by a configured priority,
+then by the fewest batches of reassignments it needs (Canton's count), then by the fewest
+contracts moved, then by domain id. Every input not on the chosen domain is
+reassigned there first, each in its own earlier commit, so a failed move fails the call before the
+transaction is ordered ([several synchronizers](../pieces/several-synchronizers.md)). `Prepare`
+routes, and `Execute` runs the moves. After the moves the participant computes one **nullifier** per contract the transaction consumes, which the
+ordering layer uses to refuse a double spend.
 
 ## Step 4: the confirmation request
 
@@ -84,16 +107,19 @@ The request is one batch of **addressed envelopes**:
 Each top view carries a **spine**, which proves where it sits in the tree without revealing the
 ancestors' content ([Hashes, views and the wire](hashing.md)).
 
-The submitter resolves every informee, plain as well as confirming, to its hosting participant
-using the topology. **An informee it cannot place rejects the command locally**, before anything
+The submitter resolves every informee, plain as well as confirming, to every participant that hosts
+it, using the topology. **An informee it cannot place rejects the command locally**, before anything
 is ordered, because otherwise a plain informee would silently receive nothing while the transaction
-committed (§8 step 4). The submitting participant signs the root hash with its member key, and
-every envelope and the informee tree carry that signature ([party keys][p5]).
+committed (§8 step 4). The root hash covers the ledger time, which every envelope and the informee
+tree carry. The submitting participant signs the root hash with its member key, and every envelope and
+the informee tree carry that signature ([party keys][p5]).
 
 ## Steps 5 and 6: ordering and delivery
 
-The participant submits the batch to its domain's ordering authority. **The whole batch gets one
-sequence**, so no two recipients can see its parts in different orders (§7.1).
+The participant submits the batch to the routed domain's ordering authority. **The whole batch gets
+one sequence**, so no two recipients can see its parts in different orders (§7.1). It also gets a
+**record time**, which never goes backwards: the gRPC sequencer stamps its own clock, and the Solana
+ordering program the cluster's `Clock`.
 
 Before assigning a sequence, the ordering authority checks the declared nullifiers. If any
 contract is already being consumed by a request in flight, the order is refused whole and no
@@ -106,7 +132,14 @@ addressed to it. The mediator receives the informee tree.
 
 A recipient first runs **check 0**, added with party keys: the request signature must verify against the
 sender's member key, and the sender must host every submitter, both as of the request's own
-sequence. After it, the submitter list on the envelope is the sender's own authenticated claim.
+sequence. A local submitter's host must hold submission permission; an external submitter may be
+sent by any of its hosts, since its own signature authorizes it. After it, the submitter list on
+the envelope is the sender's own authenticated claim.
+
+Next comes the **ledger time check**, after Canton's: the request's ledger time must lie within the
+domain's tolerance of its record time, either side. The tolerance is a parameter on the domain's
+topology ledger, 60 seconds by default as in Canton. A request that fails it fails every view, with
+`ledger_time`.
 
 It then runs [3d §9][3d]'s eight checks on every view it received. **A recipient always sees a
 whole subtree, never a fragment**, so it can always compare a core against everything that core
@@ -116,16 +149,20 @@ produced.
 |---|---|---|---|
 | 1 | **Hash** | Recompute each view hash from content, then walk the spine to the envelope's root hash. This is an inclusion proof: the view really belongs to this transaction, at this place. | `view_hash` |
 | 2 | **Contract ids and node seeds** | Every create's id re-derives from its node seed, and every node seed re-derives from its parent's wherever the parent is held. Only the topmost seed of a received subtree is taken as given, bound by its view hash. | `contract_id` |
-| 3 | **Conformance** | Re-interpret the core in WASM and compare with the subtree. The claimed consequences really are what the contract code produces. | `conformance` |
+| 3 | **Conformance** | Re-interpret the core in WASM, at the envelope's ledger time and with the top's required authorizers as its authority, and compare with the subtree. The claimed consequences really are what the contract code produces, and every edge inside is authorized. | `conformance` |
 | 4 | **Consistency** | Against the participant's own store: inputs are active, nothing is consumed twice. | `consistency` |
 | 5 | **Root authorization** | At a root view, every required authorizer is a submitter. The base case of authorization. | `root_authorization` |
-| 6 | **Grounding** | Every parent-child step in the received subtree is authorized by the parent's target signatories and actors. For a top view below the root, whose parent this participant was not sent, none of its action's required authorizers is hosted here. | `grounding` |
+| 6 | **Grounding** | Canton's gap rule. For a top view below the root, whose parent this participant was not sent, none of its action's required authorizers is hosted here. | `grounding` |
 | 7 | **Informees** | Recompute the view's informees and roles from its core and inputs, and compare with what it declares. | `informees` |
 | 8 | **Conflict** | Reject a view consuming a contract already locked for another request in flight. | `conflict` |
 
-Three more checks sit beside these. **The ninth runs check 4 over every top view together**,
-because two tops of one transaction could each consume the same contract and each pass check 4
-alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
+More checks sit beside these. Before conformance, the **vetting check** rejects a view whose
+subtree runs a package, a create's or an input's, that some host of one of its informees has not
+vetted (`unvetted_package`), as Canton's `checkTxPackageVetting` does; and the **input check**
+compares every input contract the view declares with this participant's own record of it, package,
+code ref, arguments and parties (`input_contract`). **Check 4 runs again over every top view
+together**, because two tops of one transaction could each consume the same contract and each pass
+check 4 alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
 domain from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)
 rejects a consume of a held contract that the request did not declare as a nullifier.
 
@@ -133,13 +170,15 @@ rejects a consume of a held contract that the request did not declare as a nulli
 
 **Authorization goes down one level**, as in Canton: a consequence is authorized by its parent's
 target signatories and actors alone, so every step can be checked where both its ends are visible.
-A recipient holds each view it received together with everything below it, so it checks every step
-inside. The one step it cannot see is a top view's link to its parent. Had this participant hosted
+A recipient holds each view it received together with everything below it, and conformance re-runs
+it with an interpreter that checks each step as it goes, so it checks every step inside. The one
+step it cannot see is a top view's link to its parent. Had this participant hosted
 one of that action's required authorizers, the party would have confirmed the parent and the
 participant would have been sent it, so receiving the view without its parent shows the party is
 hosted elsewhere, where its own participant judges it. That is Canton's
-`checkAuthorizersAreNotHosted` rule. Check 7 runs before check 6, because grounding reads the
-informees check 7 recomputes.
+`checkAuthorizersAreNotHosted` rule, and since 2026-12-04 it is all check 6 holds, as it is all
+Canton's `AuthorizationValidator` holds. Check 6 runs last, and only for a top that passed every
+other check.
 Check 4 is decisive only at a contract's signatories, who both confirm and hold it (§18.1).
 
 **A store failure is not a rejection.** If the participant's own database fails during validation,
@@ -171,10 +210,11 @@ command id and are not deduplicated.
 
 ## Step 8: confirmation responses
 
-A participant that hosts a confirming party of any view it received sends **one batched response**
-to the mediator through the sequencer, with an entry per view it confirms, approving or rejecting
-with a reason code. The response is signed with the participant's member key. A participant that
-hosts no confirming party sends nothing; it still validates, and it will filter what it writes.
+A participant that hosts a confirming party of any view it received, with a permission to confirm,
+sends **one batched response** to the mediator through the sequencer, with an entry per view it
+confirms, approving or rejecting with a reason code. Every such host of a party answers for it. The
+response is signed with the participant's member key. A participant that hosts no confirming party
+that way sends nothing; it still validates, and it will filter what it writes.
 
 ## Steps 9 and 10: the mediator's verdict
 
@@ -188,15 +228,18 @@ The mediator learns the transaction from the informee tree, and checks it before
 3. **The tree's shape**: not empty, no repeated view hash, every parent commits to its children,
    and the declared root hash is the one the hashes compute.
 4. **Answerability**: every view has a confirming party, its threshold equals the number of
-   confirming parties, and the topology resolves every confirming party to a host as of the
-   request's own sequence.
+   confirming parties, and every confirming party has at least its host threshold of confirming
+   hosts as of the request's own sequence.
 
 Topology is always read **at the request's sequence, never later**, so a submitter cannot move the
 expected set of voters by waiting.
 
-It then aggregates. A view approves when every confirming party has approved, counting a vote only
-from the participant the topology says hosts that party. The transaction approves when every view
-approves. **One rejection settles a reject at once**, which releases everybody's locks sooner. A
+It then aggregates, keeping one vote per view and confirming party, with the party's threshold and
+confirming hosts fixed at the request's sequence. It counts a vote only from one of those hosts, and
+a host's first vote stands. A party approves a view when its threshold of hosts approve, and rejects
+when its threshold reject or approval becomes unreachable, as in Canton. A view approves when every
+confirming party has approved, and the transaction when every view approves. **A party that can no
+longer approve settles a reject at once**, which releases everybody's locks sooner. A
 deadline, configured on the synchronizer as a sequence offset with a wall-clock backstop, turns
 silence into a `timeout` reject. The mediator remembers the verdict of every recent root, so a
 replayed tree cannot draw a second, contradictory verdict.
@@ -216,20 +259,23 @@ lets any other node holding a pending request for that root release its locks.
 ## Step 11: audit and apply
 
 Each recipient **audits the verdict** against what it knows before acting on it (§11). On an
-approve: no counted entry rejects; every confirming party of every view it holds and the verdict
-mentions appears, approving; and its own answers are present and unaltered. If the narrowed
-verdict does not mention a held view at all, the top view containing it is not written, and the participant warns that its party
-map and the synchronizer's disagree. On a reject only the first check applies, because
-the mediator stops reading at the first rejection. The own-answer check is what detects a response
-the mediator dropped or altered. A verdict that fails the audit is treated as a reject
-(`verdict_evidence`).
+approve: a counted rejection stands only for a party that still reached its threshold; every
+confirming party of every view it holds and the verdict mentions reached its threshold in approvals
+from distinct confirming hosts; and every counted entry in its own name is its own answer,
+unaltered. If the narrowed verdict does not mention a held view at all, the top view containing it
+is not written, and the participant warns that its party map and the synchronizer's disagree. A
+reject is not audited, because it writes nothing. The own-answer check is what detects a response
+the mediator altered, or dropped for a party this participant settles alone. A verdict that fails the audit is treated as a reject (`verdict_evidence`).
 
 **On approve**, the participant writes the views that passed its own checks and discards the rest,
-with a warning per discarded view. A discarded view takes its subviews with it, a conservative
-approximation of Canton's valid-subtransaction rule that never keeps anything this participant
-rejected. If a kept view consumes a contract a discarded view created, the participant names that
-contract in a warning of its own ([tolerated inputs][ti]). The write is one SurrealDB script that
-records the root hash and the signatures as evidence on the `transaction` record and advances the
+with a warning per discarded view. A host its co-hosts outvoted also writes a top it rejected only
+at check 5 or 6, with an `outvoted` warning naming the check, so the hosts of one party hold the
+same contracts; a view that failed any other check is never written. A discarded view takes its
+subviews with it, a conservative approximation of Canton's valid-subtransaction rule that never
+keeps anything this participant rejected on a check that blocks. If a kept view consumes a contract
+a discarded view created, the participant names that contract in a warning of its own
+([tolerated inputs][ti]). The write is one SurrealDB script that records the root hash and the
+signatures as evidence on the `transaction` record and advances the
 domain's watermark. **On reject**, it writes nothing. Either way it releases its locks.
 
 A participant that received nothing in a sequence still advances its watermark, so a gap always
@@ -251,6 +297,9 @@ reason ([3d §7.3][3d]).
 - [Tolerated inputs after the verdict][ti]
 - [Piece 4: conflict detection at order time][p4]
 - [Piece 5: keys and signatures for parties][p5]
+- [Multi-host parties design][mh]
+- [Synchronizer router design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-12-03-altcanton-synchronizer-router-design.md)
+- [Ledger time design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-12-02-altcanton-ledger-time-design.md)
 - Source: [`confirm.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/confirm.rs) (the recipient's checks), [`mediator.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-sync/src/mediator.rs), [`apply.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/apply.rs) (pending state and the verdict audit), [`submission.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/submission.rs)
 - [Hashes, views and the wire](hashing.md)
 
@@ -260,3 +309,4 @@ reason ([3d §7.3][3d]).
 [ti]: https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-10-altcanton-tolerated-inputs-after-verdict-design.md
 [p4]: https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-4-order-time-conflicts-design.md
 [p5]: https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-5-party-keys-design.md
+[mh]: https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-11-30-altcanton-multi-host-parties-design.md

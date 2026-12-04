@@ -78,11 +78,13 @@ Change a field, and every client that builds it stops compiling. The contract co
   - The conformance check: a validator re-runs a view and compares the result with what was submitted.
 - **Layer 3, a distributed ledger.** Participants and a synchronizer run as separate processes over gRPC.
   - **Canton's confirmation protocol.** A transaction is split into views. Each participant receives only the views its parties may see. A mediator collects the confirmations and returns a verdict.
-  - **Several synchronizers (domains).** A participant can connect to more than one, and contracts can be **reassigned** between them.
-  - **A topology ledger per domain.** It records members, hosting relations and party keys.
+  - **Several synchronizers (domains).** A participant can connect to more than one, and contracts can be **reassigned** between them. A **router** picks the domain for each transaction, as Canton's does, and moves its inputs there first.
+  - **A topology ledger per domain.** It records members, hosting relations, party keys, package vettings and domain parameters.
+  - **Multi-host parties.** A party can be hosted on several participants, each with a permission, and confirms through a threshold of them.
   - **Party keys and external parties.** An external party signs its own transactions with a wallet.
   - **Order-time conflict detection.**
   - **Command deduplication.** A resent command cannot commit twice.
+  - **Ledger time.** Each transaction carries a ledger time that contracts can read and the confirmers check against the record time.
 - **Pluggable ordering.** The synchronizer's sequencer can be the built-in gRPC service or an Anchor program on Solana.
 
 ## Repository map
@@ -96,6 +98,8 @@ Change a field, and every client that builds it stops compiling. The contract co
 | `crates/altcanton-store`, `altcanton-view` | The SurrealDB store and a participant's apply pipeline |
 | `crates/altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes |
 | `crates/altcanton-chain`, `solana-programs/` | The ordering interface and its Solana implementation |
+| `crates/altcanton-bundle` | A package's source bundle and the pinned recipe that rebuilds it |
+| `crates/altcanton-proto`, `altcanton-ledger`, `altcanton-testkit` | The protobuf wire, Layer 1's commit, test generators |
 | `example-contracts/` | Example packages: `iou`, `counter`, `token`, `market`, `disclosure` |
 | `docs/superpowers/specs/` | The design documents, one for each piece of work |
 
@@ -107,11 +111,12 @@ You need the Rust toolchain that `rust-toolchain.toml` pins, which rustup instal
 just demo-ledger-up       # Layer 1: commit a few transactions to the `ledger` database
 just demo-contracts-up    # Layer 2: run commands through the WASM contracts
 just demo-network-up      # Layer 3: alice's and bob's participants and a synchronizer
-just demo-multidomain-up  # one participant, two synchronizers, a reassignment between them
+just demo-multidomain-up  # one participant, two synchronizers, reassignments between them
+just demo-multihost-up    # one party on three participants, confirming at 2 of 3
 just demo-stop            # stop a demo and everything it started
 ```
 
-Each `-up` task starts a fresh SurrealDB container first: `ws://localhost:8000`, namespace `altcanton`, databases `ledger`, `alice` and `bob`. Each demo prints its queries when it finishes. To browse a database, open a SurrealQL shell:
+Each `-up` task starts a fresh SurrealDB container first: `ws://localhost:8000`, namespace `altcanton`, databases `ledger`, `alice`, `bob`, `p1`, `p2` and `p3`. Each demo prints its queries when it finishes. To browse a database, open a SurrealQL shell:
 
 ```sh
 docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 \
@@ -122,11 +127,11 @@ docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 
 
 [SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its Canton view reads the tables and edges listed above: one column per transaction, the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and a filter for each party's projection.
 
-`just demo-network-up` opens two explorer windows before the demo starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side, they show what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger. `just demo-multidomain-up` opens alice's. `just explorer <database>` opens one by hand (`alice`, `bob`, or `ledger` for the Layer 1 and 2 demos), and `DEMO_EXPLORER=0` keeps the demos from opening any.
+`just demo-network-up` opens two explorer windows before the demo starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side, they show what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger. `just demo-multidomain-up` opens alice's, and `just demo-multihost-up` opens `p1`'s, `p2`'s and `p3`'s. `just explorer <database>` opens one by hand (`alice`, `bob`, `p1`, `p2`, `p3`, or `ledger` for the Layer 1 and 2 demos), and `DEMO_EXPLORER=0` keeps the demos from opening any.
 
 The first run installs the explorer's pinned release with `cargo install` into `.demo/`, which takes a few minutes. Each window's settings are written to `.demo/explorer/<database>/config.toml`, signing in as that database's own user, and `EXPLORER_PATH=<clone>` installs from a local clone instead.
 
-`just demo-stop` stops the demo, the explorer windows and SurrealDB. Ctrl-C alone stops only the demo, since SurrealDB runs in a detached container. Add `solana` to the network or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2. `just demo-stop` stops that too.
+`just demo-stop` stops the demo, the explorer windows and SurrealDB. Ctrl-C alone stops only the demo, since SurrealDB runs in a detached container. Add `solana` to the network or multi-domain task to order through a local `solana-test-validator`, which needs Agave 4.2.2; the multi-host demo runs on gRPC only. `just demo-stop` stops that too.
 
 ## Tests
 
@@ -138,7 +143,7 @@ cargo test -p altcanton-view  -- --test-threads=3
 cargo test -p altcanton-ledger
 ```
 
-The store tests start an in-memory `surreal` server of their own, so they need the [SurrealDB 4](https://github.com/surrealdb/surrealdb/releases) `surreal` program on `PATH` (or `SURREAL_BIN`), but no Docker. GitHub Actions runs these five groups on every pull request. Two more groups need a Solana validator. [`CLAUDE.md`](CLAUDE.md) lists them, together with the rules this codebase is built under.
+The store tests start an in-memory `surreal` server of their own, so they need the [SurrealDB 4](https://github.com/surrealdb/surrealdb/releases) `surreal` program on `PATH` (or `SURREAL_BIN`), but no Docker. GitHub Actions runs these five groups on every pull request that changes code, and checks that the guest fixtures rebuild to the committed bytes. Two more groups need a Solana validator. [`CLAUDE.md`](CLAUDE.md) lists them, together with the rules this codebase is built under.
 
 ## Licence
 
