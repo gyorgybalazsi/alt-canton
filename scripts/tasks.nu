@@ -90,7 +90,10 @@ def check-guests [] {
         ^cargo metadata --no-deps --format-version 1 --manifest-path ($root | path join Cargo.toml)
         | from json
         | get packages
-        | where {|p| ($p.manifest_path | str contains "/example-contracts/") or ($p.manifest_path | str contains "/adversarial-guests/") }
+        | where {|p|
+            let rel = ($p.manifest_path | path relative-to $root)
+            ($rel | str starts-with "example-contracts/") or ($rel | str starts-with "adversarial-guests/")
+        }
         | where {|p| ($p.metadata?.altcanton?.guest? | default false) != true }
         | get name
     )
@@ -454,6 +457,7 @@ def --wrapped "main party" [...args] {
 @category build
 def "main test-contracts" [] {
     cd $root
+    check-guests
     ^cargo test ...(guest-flags)
 }
 

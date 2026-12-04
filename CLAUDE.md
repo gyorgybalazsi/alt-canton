@@ -213,7 +213,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   itself** in its own `Cargo.toml`: `[package.metadata.altcanton]` with `guest = true`, which
   `lint` and `test-contracts` read through `cargo metadata`, and for a component
   `fixture = "<name>"`, which `build-contracts` and CI's `fixtures` job read. A crate in either
-  folder without `guest = true` fails `just lint` and `just build-contracts`.
+  folder without `guest = true` fails `just lint`, `just test-contracts` and `just build-contracts`.
 - **`findReferences` misses calls that `guest!` and `#[derive(Payload)]` make.** The global
   `CLAUDE.md` gives the rule. Here, the anchored patterns are
   `rg -n '^altcanton_contract::guest!' --glob '*.rs'` and `rg -n 'derive\(.*Payload' --glob '*.rs'`.
