@@ -453,3 +453,33 @@ this, and each point is open to the pilot:
   object since the nested payload values design, so a payload field of those names collides with
   nothing, and refusing `created_at` would refuse a likely field name.
 
+
+## 12. Building T4, 2026-12-04
+
+T4 is built in two parts. **T4a** is the orderers' refusal and what the submitter does with it.
+**T4b** settles an unknown outcome once the domain's record time passes `max_record_time`.
+
+- **Both orderers refuse an order past its `max_record_time`, before any lock or sequence.** The
+  gRPC sequencer stamps the record time it would give, refuses with `OrderedTooLate` when that
+  passes the maximum, and leaves its sequence and its clamp where they were. A stamp at the
+  maximum itself is in time, as the Solana program's `record_time <= max_record_time` is. Over
+  gRPC the refusal travels as `DEADLINE_EXCEEDED` with the maximum's 8 bytes as details, and the
+  client reads it back into the same variant, as piece 4's refusals do. On Solana the submitter
+  maps the program's error 6018 to the same variant.
+- **A request's `max_record_time` is its ledger time plus the tolerance the submitter read at
+  `Prepare`.** A confirmer reads the tolerance at the request's sequence, so a tolerance changed
+  in between makes the two differ; the confirmers' check stays the rule, and this one only saves
+  work. Reassignments and the mediator's orders carry none: a reassignment has no ledger time.
+- **A refusal is `ABORTED`, and the change is free before the client hears of it.** Canton
+  answers the same case with `NOT_SEQUENCED_TIMEOUT`, category `ContentionOnSharedResources`,
+  which is `ABORTED` (`TransactionProcessor.scala`, `TimeoutError`, at 3694e3f, read 2026-12-04).
+  A guard dropped after a refusal used to free the change on a spawned task, so a retry straight
+  after the refusal was refused as in flight; `Pending::refused` now frees it first.
+- **T4b needs the record time a participant has applied up to, which no store records yet.** An
+  unknown outcome may be settled only when this node has applied a message stamped after the
+  request's `max_record_time` and never saw the request sequenced: a request that was sequenced
+  is settled by its verdict, which may come later than the maximum. Canton's
+  `InFlightSubmissionTracker` settles on the same condition. That means the watermark carries the
+  record time, written by every applying path in the same transaction, and the dedup record
+  carries `max_record_time` and the sequence the apply path saw. Until T4b, such a change stays
+  refused for the deduplication window, as before T4.

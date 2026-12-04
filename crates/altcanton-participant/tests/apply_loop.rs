@@ -153,7 +153,7 @@ async fn a_store_failure_stops_the_loop() {
         sender: "s".into(),
         envelopes: vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
         nullifiers: vec![],
-        release: None,
+        release: None, max_record_time: None
     }).await.unwrap();
 
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), loop_handle)
@@ -573,7 +573,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
 
     let held = altcanton_validation::nullifier(&dom(), &altcanton_model::ContractId(id.clone()), 0);
     handle.order(altcanton_chain::OrderItem { sender: "rival".into(), envelopes: vec![],
-        nullifiers: vec![held], release: None }).await.unwrap();
+        nullifiers: vec![held], release: None, max_record_time: None }).await.unwrap();
 
     let err = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {

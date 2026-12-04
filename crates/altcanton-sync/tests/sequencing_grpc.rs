@@ -50,7 +50,7 @@ async fn two_subscribers_observe_identical_order_over_grpc() {
     for i in 0..6u8 {
         let resp = cs
             .submit(SubmitRequest { sender: "S".into(), envelopes: vec![Envelope::broadcast(vec![i])],
-                nullifiers: vec![], release: None })
+                nullifiers: vec![], release: None, max_record_time: None })
             .await
             .unwrap()
             .into_inner();
@@ -130,7 +130,7 @@ fn a_stopped_sequencer_answers_submit_with_unavailable() {
             sender: "p1".into(),
             envelopes: vec![Envelope::broadcast(vec![1])],
             nullifiers: vec![],
-            release: None,
+            release: None, max_record_time: None
         })))
         .expect_err("a stopped sequencer assigns nothing");
 
@@ -147,7 +147,7 @@ async fn the_lock_set_refuses_over_grpc_and_the_refusal_keeps_its_variant() {
     let addr = start_server().await;
     let pc = participant::connect(addr.clone()).await.unwrap();
     let take = |n: u8| OrderItem { sender: "P".into(), envelopes: vec![], nullifiers: vec![Hash([n; 32])],
-        release: None };
+        release: None, max_record_time: None };
 
     assert_eq!(Orderer::order(&pc, take(7)).await.unwrap(), 0);
     match Orderer::order(&pc, take(7)).await {
@@ -159,14 +159,36 @@ async fn the_lock_set_refuses_over_grpc_and_the_refusal_keeps_its_variant() {
     assert!(matches!(Orderer::order(&pc, dup).await,
         Err(OrderError::DuplicateNullifier { nullifier }) if nullifier == Hash([8; 32])));
     let not_mediator = OrderItem { sender: "P".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(Release { holder: 0, nullifiers: vec![] }) };
+        release: Some(Release { holder: 0, nullifiers: vec![] }), max_record_time: None };
     assert!(matches!(Orderer::order(&pc, not_mediator).await,
         Err(OrderError::NotTheMediator { sender }) if sender == "P"));
     let stale = OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(Release { holder: 5, nullifiers: vec![] }) };
+        release: Some(Release { holder: 5, nullifiers: vec![] }), max_record_time: None };
     assert!(matches!(Orderer::order(&pc, stale).await, Err(OrderError::StaleRelease { release: 5 })));
     // Four refusals, and not one of them took a sequence.
     assert_eq!(Orderer::submit(&pc, "P".into(), vec![]).await.unwrap(), 1);
+}
+
+/// The ledger time design, L8, over the wire. An item whose `max_record_time` has passed is
+/// refused as `OrderedTooLate`, naming its maximum, takes no sequence, and takes no lock: a
+/// later item consuming the same contract is ordered. One whose maximum is still ahead is
+/// ordered as any other.
+#[tokio::test]
+async fn an_item_past_its_max_record_time_is_refused_over_grpc_and_takes_nothing() {
+    use altcanton_chain::{OrderError, OrderItem, Orderer};
+    use altcanton_validation::Hash;
+    let addr = start_server().await;
+    let pc = participant::connect(addr.clone()).await.unwrap();
+    let now = altcanton_chain::wall_clock_micros();
+    let take = |max: i64| OrderItem { sender: "P".into(), envelopes: vec![], nullifiers: vec![Hash([7; 32])],
+        release: None, max_record_time: Some(max) };
+    let past = now - 1_000_000;
+    match Orderer::order(&pc, take(past)).await {
+        Err(OrderError::OrderedTooLate { max_record_time }) => assert_eq!(max_record_time, past),
+        other => panic!("expected a late refusal, got {other:?}"),
+    }
+    assert_eq!(Orderer::order(&pc, take(now + 3_600_000_000)).await.unwrap(), 0,
+        "the refused item took neither a sequence nor the lock");
 }
 
 /// Piece 4, N6: a subscriber reads the item's nullifiers and release whatever its
@@ -182,9 +204,9 @@ async fn every_subscriber_receives_the_items_nullifiers_and_release() {
     let pc = participant::connect(addr.clone()).await.unwrap();
     let three = vec![Hash([1; 32]), Hash([2; 32]), Hash([3; 32])];
     Orderer::order(&pc, OrderItem { sender: "P".into(), envelopes: vec![Envelope::to(vec!["B".into()], vec![1])],
-        nullifiers: three.clone(), release: None }).await.unwrap();
+        nullifiers: three.clone(), release: None, max_record_time: None }).await.unwrap();
     Orderer::order(&pc, OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(Release { holder: 0, nullifiers: vec![] }) }).await.unwrap();
+        release: Some(Release { holder: 0, nullifiers: vec![] }), max_record_time: None }).await.unwrap();
     let first = a.message().await.unwrap().unwrap();
     assert!(first.envelopes.is_empty(), "the envelope was addressed to B");
     assert_eq!(nullifiers_from_wire(&first.nullifiers).unwrap(), three);

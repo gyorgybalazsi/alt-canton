@@ -184,6 +184,23 @@ impl Pending<'_> {
         self.ordering = false;
     }
 
+    /// The orderer refused the request outright, and the change is freed now, before the
+    /// client hears of the refusal, so a retry straight after it is not refused as in
+    /// flight. Dropping the guard afterwards does nothing more.
+    pub async fn refused(&mut self) {
+        self.ordering = false;
+        if self.done { return; }
+        self.done = true;
+        if self.recorded
+            && let Err(e) = table::record_rejected(&self.dedup.store, &self.change.command_id,
+                &self.change.parties()).await
+        {
+            tracing::warn!(command_id = %self.change.command_id, error = %e,
+                "could not free a refused command");
+        }
+        self.dedup.release(&self.change);
+    }
+
     /// The request was accepted, its transaction applied at `offset`. The apply
     /// path has already recorded that; this covers a node that applied nothing.
     pub async fn accepted(mut self, offset: u64) {

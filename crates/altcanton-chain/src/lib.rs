@@ -123,6 +123,11 @@ pub enum OrderError {
     /// anything, so nothing was ordered. gRPC has no cap.
     #[error("{count} nullifiers do not fit one chain order, which holds at most {max}")]
     TooManyNullifiers { count: usize, max: usize },
+    /// The ledger time design, L8. The record time this order would get passes its
+    /// `max_record_time`, so every confirmer would reject it as `ledger_time`. Nothing was
+    /// ordered, and the same request never will be.
+    #[error("the order would be stamped after its max_record_time of {max_record_time} µs")]
+    OrderedTooLate { max_record_time: i64 },
 }
 
 /// One item an ordering authority assigns a sequence to: a batch, and piece 4's two
@@ -138,6 +143,11 @@ pub struct OrderItem {
     pub envelopes: Vec<Envelope>,
     pub nullifiers: Vec<Hash>,
     pub release: Option<Release>,
+    /// The ledger time design, L8: the latest record time this order may get. A request
+    /// sets its ledger time plus the tolerance, past which every confirmer rejects it; the
+    /// mediator's orders carry no ledger time and set none. The authority refuses a later
+    /// order as [`OrderError::OrderedTooLate`] before it takes a sequence or a lock.
+    pub max_record_time: Option<i64>,
 }
 
 /// The request an order releases (N8): its sequence, and the nullifiers it declared.
@@ -156,7 +166,7 @@ pub struct Release {
 impl OrderItem {
     /// A batch that takes and releases nothing, which is every order before piece 4.
     pub fn new(sender: String, envelopes: Vec<Envelope>) -> OrderItem {
-        OrderItem { sender, envelopes, nullifiers: Vec::new(), release: None }
+        OrderItem { sender, envelopes, nullifiers: Vec::new(), release: None, max_record_time: None }
     }
 }
 
@@ -219,10 +229,10 @@ impl Orderer for SequencerClient<Channel> {
             // **The path form, not `client.submit(...)`.** With this trait in scope, method syntax
             // on an owned client finds `Orderer::submit(&self)` at the `&` autoref step, before the
             // generated `submit(&mut self)` at the `&mut` step, and the call no longer compiles.
-            let OrderItem { sender, envelopes, nullifiers, release } = item;
+            let OrderItem { sender, envelopes, nullifiers, release, max_record_time } = item;
             let response = SequencerClient::submit(&mut client, SubmitRequest { sender: sender.clone(),
                 envelopes, nullifiers: nullifiers_to_wire(&nullifiers),
-                release: release.map(|r| r.holder) })
+                release: release.map(|r| r.holder), max_record_time })
                 .await
                 .map_err(|status| refusal_of(status, &sender))?;
             Ok(response.into_inner().sequence)
@@ -244,6 +254,8 @@ pub fn status_of_refusal(error: &OrderError) -> Option<tonic::Status> {
         OrderError::StaleRelease { release } => Status::with_details(Code::FailedPrecondition,
             error.to_string(), Bytes::copy_from_slice(&release.to_be_bytes())),
         OrderError::NotTheMediator { .. } => Status::new(Code::PermissionDenied, error.to_string()),
+        OrderError::OrderedTooLate { max_record_time } => Status::with_details(Code::DeadlineExceeded,
+            error.to_string(), Bytes::copy_from_slice(&max_record_time.to_be_bytes())),
         _ => return None,
     })
 }
@@ -260,6 +272,8 @@ fn refusal_of(status: tonic::Status, sender: &str) -> OrderError {
         (Code::FailedPrecondition, 8) =>
             OrderError::StaleRelease { release: u64::from_be_bytes(details.try_into().expect("8")) },
         (Code::PermissionDenied, _) => OrderError::NotTheMediator { sender: sender.to_string() },
+        (Code::DeadlineExceeded, 8) =>
+            OrderError::OrderedTooLate { max_record_time: i64::from_be_bytes(details.try_into().expect("8")) },
         _ => OrderError::Rpc(status),
     }
 }

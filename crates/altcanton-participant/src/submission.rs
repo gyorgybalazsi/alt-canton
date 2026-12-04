@@ -436,7 +436,7 @@ where
         let mut rx = self.outcomes.resubscribe();
         // Piece 4, N13: the half's one nullifier, on the domain it orders on.
         let item = OrderItem { sender: self.id.clone(), envelopes,
-            nullifiers: vec![altcanton_validation::reassignment_nullifier(&env.view)], release: None };
+            nullifiers: vec![altcanton_validation::reassignment_nullifier(&env.view)], release: None, max_record_time: None };
         let sequence = route.orderer.order(item).await.map_err(order_status)?;
         tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash,
             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
@@ -757,6 +757,10 @@ struct Prepared {
     /// The ledger time design, L2: the time this request was interpreted at,
     /// which its root hash covers.
     ledger_time: i64,
+    /// The ledger time design, L8: the ledger time plus the domain's tolerance, the
+    /// latest record time at which no confirmer rejects the request as `ledger_time`.
+    /// The orderer refuses to order it later.
+    max_record_time: i64,
     views: Vec<altcanton_validation::View>,
     submitters: Vec<PartyId>,
     /// The inputs the transaction consumes. Their nullifiers are read when the
@@ -1028,7 +1032,8 @@ where
         self.wait_for_domain(&domain, ledger_time, now, tolerance).await?;
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters, ledger_time).root_hash;
         let consumed = crate::request::consumed_inputs(&txn);
-        Ok(Prepared { change, request: None, domain: rank.target, root_hash, ledger_time, views,
+        let max_record_time = ledger_time.saturating_add(tolerance);
+        Ok(Prepared { change, request: None, domain: rank.target, root_hash, ledger_time, max_record_time, views,
             submitters: txn.submitters, consumed, inputs, moves: rank.moves })
     }
 
@@ -1118,12 +1123,13 @@ where
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let mut rx = self.outcomes.resubscribe();
-        let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers, release: None };
+        let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers, release: None,
+            max_record_time: Some(p.max_record_time) };
         pending.ordering();
         let sequence = match route.orderer.order(item).await {
             Ok(sequence) => sequence,
             Err(e) => {
-                if !may_have_landed(&e) { pending.not_ordered(); }
+                if !may_have_landed(&e) { pending.refused().await; }
                 return Err(order_status(e));
             }
         };
@@ -1507,9 +1513,17 @@ fn may_have_landed(e: &OrderError) -> bool {
 /// message starts with §7.2's `conflict` code** (N4): the request lost a race to
 /// another in flight, and nothing was ordered, so the client may retry once that
 /// one settles. Every other failure keeps `UNAVAILABLE`.
+///
+/// **A request ordered too late is `ABORTED` too** (the ledger time design, L8): its
+/// `max_record_time` passed before the orderer reached it, so it never will be ordered,
+/// and the client may submit the change again, which picks a new ledger time. Canton
+/// answers the same case with `NOT_SEQUENCED_TIMEOUT`, category
+/// `ContentionOnSharedResources`, whose gRPC code is `ABORTED` (`TransactionProcessor.scala`,
+/// `TimeoutError`, at 3694e3f, read 2026-12-04).
 fn order_status(e: OrderError) -> Status {
     match e {
         OrderError::Conflict { .. } => Status::aborted(format!("{}: {e}", ReasonCode::Conflict)),
+        OrderError::OrderedTooLate { .. } => Status::aborted(format!("not sequenced in time: {e}")),
         e => Status::unavailable(e.to_string()),
     }
 }

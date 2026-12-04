@@ -55,11 +55,11 @@ fn config(offset: u64, backstop_ms: u64) -> MediatorConfig {
 fn request(t: &InformeeTree) -> OrderItem {
     OrderItem { sender: "p1".into(),
         envelopes: vec![Envelope::to(vec!["mediator".into()], encode_informee_tree_bytes(t))],
-        nullifiers: vec![X], release: None }
+        nullifiers: vec![X], release: None, max_record_time: None }
 }
 
 fn take_x() -> OrderItem {
-    OrderItem { sender: "p2".into(), envelopes: vec![], nullifiers: vec![X], release: None }
+    OrderItem { sender: "p2".into(), envelopes: vec![], nullifiers: vec![X], release: None, max_record_time: None }
 }
 
 async fn approve(handle: &SequencerHandle, t: &InformeeTree) {
@@ -195,7 +195,7 @@ async fn every_release_the_mediator_orders_names_the_requests_nullifiers() {
     approve(&handle, &t).await;
     next_from_mediator(&mut alice).await;
     let orphan = handle.order(OrderItem { sender: "p2".into(), envelopes: vec![], nullifiers: vec![Y, X],
-        release: None }).await.unwrap();
+        release: None, max_record_time: None }).await.unwrap();
     next_from_mediator(&mut alice).await;
 
     let releases: Vec<Release> = recording.items.lock().unwrap().iter()
