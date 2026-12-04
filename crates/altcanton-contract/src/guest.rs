@@ -238,6 +238,12 @@ macro_rules! payload_bridge {
 #[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! guest {
+    // B5 of the contract boilerplate design: a component names its module here, in place of a
+    // separate `module!`. A crate that writes both declares the constant twice, and rustc says so.
+    (module: $m:literal, $($rest:tt)*) => {
+        $crate::module!($m);
+        $crate::guest! { $($rest)* }
+    };
     (templates: [] $(, choices: [$($ignored:ty),* $(,)?])? $(,)?) => {
         compile_error!("guest! needs at least one template; list every template this package defines");
     };
@@ -396,16 +402,16 @@ macro_rules! guest {
 
         struct HostLedger;
         impl $crate::Ledger for HostLedger {
-            fn create(&self, args: &$crate::Payload) -> $crate::__private::String {
+            fn create_payload(&self, args: &$crate::Payload) -> $crate::__private::String {
                 crate::bindings::alt::contract::ledger::create(
                     &__altcanton_bridge::payload_out(args),
                 )
             }
-            fn fetch(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
+            fn fetch_payload(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
                 crate::bindings::alt::contract::ledger::fetch(cid)
                     .and_then(__altcanton_bridge::payload_in)
             }
-            fn exercise(&self, cid: &str, choice: &str, arg: &$crate::Payload)
+            fn exercise_payload(&self, cid: &str, choice: &str, arg: &$crate::Payload)
                 -> ::core::result::Result<$crate::Value, $crate::__private::String>
             {
                 crate::bindings::alt::contract::ledger::exercise(

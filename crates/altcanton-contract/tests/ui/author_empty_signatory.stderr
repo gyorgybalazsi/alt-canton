@@ -1,0 +1,5 @@
+error: `signatory(..)` names at least one field
+ --> tests/ui/author_empty_signatory.rs:8:12
+  |
+8 | #[template(signatory())]
+  |            ^^^^^^^^^

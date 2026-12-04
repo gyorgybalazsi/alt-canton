@@ -1,0 +1,14 @@
+error: on an impl block `#[template]` takes no arguments; put `signatory(..)` and the others on the struct instead, without the impl
+  --> tests/ui/author_args_on_impl.rs:10:12
+   |
+10 | #[template(signatory(owner))]
+   |            ^^^^^^^^^
+
+error[E0046]: not all trait items implemented, missing: `MODULE`, `NAME`
+  --> tests/ui/author_args_on_impl.rs:11:1
+   |
+11 | impl Template for Old {
+   | ^^^^^^^^^^^^^^^^^^^^^ missing `MODULE`, `NAME` in implementation
+   |
+   = help: implement the missing item: `const MODULE: &'static str = "";`
+   = help: implement the missing item: `const NAME: &'static str = "";`

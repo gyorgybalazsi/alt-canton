@@ -1,0 +1,339 @@
+//! The shorter forms of `#[template]` and `#[choice]` (the contract boilerplate design, B1, B4).
+//!
+//! `#[choice]` fills in what the `exercise` signature already says, defaults to consuming, and
+//! takes the party lists as arguments. `#[template(..)]` on a struct derives the payload
+//! conversion and writes the whole `impl Template` from its arguments.
+
+use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
+use quote::{quote, quote_spanned};
+use syn::parse::{ParseStream, Parser};
+use syn::{Error, Expr, ImplItem, ItemImpl, ItemStruct, Type, parse_quote, spanned::Spanned};
+
+/// One argument: a bare flag such as `nonconsuming`, or a name with its parenthesized body.
+pub struct Arg {
+    pub name: Ident,
+    pub body: Option<TokenStream>,
+}
+
+/// Parses `a, b(..), c(..)` into its arguments.
+pub fn parse_args(attr: TokenStream) -> syn::Result<Vec<Arg>> {
+    let parser = |input: ParseStream| {
+        let mut out = Vec::new();
+        while !input.is_empty() {
+            let name: Ident = input.parse()?;
+            let body = if input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in input);
+                Some(content.parse::<TokenStream>()?)
+            } else {
+                None
+            };
+            out.push(Arg { name, body });
+            if input.is_empty() { break; }
+            input.parse::<syn::Token![,]>()?;
+        }
+        Ok(out)
+    };
+    parser.parse2(attr)
+}
+
+/// The comma-separated items of an argument's body.
+fn items(body: &TokenStream) -> syn::Result<Vec<Expr>> {
+    let parser = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+    Ok(parser.parse2(body.clone())?.into_iter().collect())
+}
+
+/// Rewrites every bare `field` in `tokens` to `<base>.field`. A name after a `.` or a `::`, or
+/// before a `!` or a `::`, is not a field and stays as written. So `count >= 0` becomes
+/// `self.count >= 0` and `owner != watcher` becomes `self.owner != self.watcher`, while
+/// `x.owner`, `owner::f`, `Int::new(1)` and `format!` keep their meaning.
+pub fn rewrite_fields(tokens: TokenStream, fields: &[String], base: &TokenStream) -> TokenStream {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = TokenStream::new();
+    for (i, tt) in trees.iter().enumerate() {
+        match tt {
+            TokenTree::Ident(id) if fields.iter().any(|f| id == f) => {
+                let after_dot = i > 0 && matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == '.');
+                let after_path = i > 1
+                    && matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == ':')
+                    && matches!(&trees[i - 2], TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+                // A macro's `!` comes before its group; `!=` is a comparison and keeps the field.
+                let before_macro = matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+                    && matches!(trees.get(i + 2), Some(TokenTree::Group(_)));
+                let before_path = matches!(trees.get(i + 1),
+                    Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+                let before_bang_or_path = before_macro || before_path;
+                if after_dot || after_path || before_bang_or_path {
+                    out.extend([tt.clone()]);
+                } else {
+                    out.extend(base.clone());
+                    out.extend(quote_spanned!(id.span()=> . #id));
+                }
+            }
+            TokenTree::Group(g) => {
+                let mut ng = Group::new(g.delimiter(), rewrite_fields(g.stream(), fields, base));
+                ng.set_span(g.span());
+                out.extend([TokenTree::Group(ng)]);
+            }
+            other => out.extend([other.clone()]),
+        }
+    }
+    out
+}
+
+/// A party list's body: each item a bare field name of `base`, or `self.field` when `allow_self`.
+fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &str)
+    -> syn::Result<TokenStream>
+{
+    let mut pushes = Vec::new();
+    for e in items(body)? {
+        let access = match &e {
+            Expr::Path(p) if p.qself.is_none() && p.path.get_ident().is_some() => {
+                let id = p.path.get_ident().unwrap();
+                quote!(#base.#id)
+            }
+            Expr::Field(f) if allow_self && matches!(&*f.base, Expr::Path(p) if p.path.is_ident("self")) => {
+                quote!(#e)
+            }
+            _ => return Err(Error::new(e.span(), format!(
+                "a {what} is a field name{}",
+                if allow_self { " of the template, or `self.field` of the choice argument" } else { "" },
+            ))),
+        };
+        pushes.push(quote_spanned!(e.span()=>
+            ::altcanton_contract::Parties::extend_into(&#access, &mut __parties);));
+    }
+    Ok(quote! {
+        let mut __parties = ::altcanton_contract::__private::Vec::new();
+        #(#pushes)*
+        __parties
+    })
+}
+
+fn has_fn(item: &ItemImpl, name: &str) -> bool {
+    item.items.iter().any(|it| matches!(it, ImplItem::Fn(f) if f.sig.ident == name))
+}
+fn has_type(item: &ItemImpl, name: &str) -> bool {
+    item.items.iter().any(|it| matches!(it, ImplItem::Type(t) if t.ident == name))
+}
+fn has_const(item: &ItemImpl, name: &str) -> bool {
+    item.items.iter().any(|it| matches!(it, ImplItem::Const(c) if c.ident == name))
+}
+
+/// `R` in a return type written `Update<R>` or `Result<R, E>`.
+fn result_of(ty: &Type) -> Option<Type> {
+    let Type::Path(p) = ty else { return None };
+    let last = p.path.segments.last()?;
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else { return None };
+    let first = args.args.first()?;
+    let syn::GenericArgument::Type(t) = first else { return None };
+    let ok = (last.ident == "Update" && args.args.len() == 1)
+        || (last.ident == "Result" && args.args.len() == 2);
+    ok.then(|| t.clone())
+}
+
+/// B1: the choice items the author left out, from the signature and the arguments.
+pub fn choice_items(attr: TokenStream, item: &ItemImpl) -> syn::Result<Vec<ImplItem>> {
+    let mut out: Vec<ImplItem> = Vec::new();
+    let mut consuming: Option<(bool, proc_macro2::Span)> = None;
+    let mut controller = None;
+    let mut observer = None;
+    for a in parse_args(attr)? {
+        match (a.name.to_string().as_str(), &a.body) {
+            ("consuming", None) => consuming = Some((true, a.name.span())),
+            ("nonconsuming", None) => consuming = Some((false, a.name.span())),
+            ("controller", Some(b)) => controller = Some((b.clone(), a.name.span())),
+            ("observer", Some(b)) => observer = Some((b.clone(), a.name.span())),
+            _ => return Err(Error::new(a.name.span(),
+                "`#[choice]` takes `consuming`, `nonconsuming`, `controller(..)` and `observer(..)`")),
+        }
+    }
+
+    let exercise = item.items.iter().find_map(|it| match it {
+        ImplItem::Fn(f) if f.sig.ident == "exercise" => Some(f),
+        _ => None,
+    });
+
+    if !has_type(item, "Tpl") {
+        let Some(f) = exercise else {
+            return Err(Error::new(item.self_ty.span(), "a choice needs `fn exercise(self, l: &dyn Ledger, t: YourTemplate)`"));
+        };
+        let Some(syn::FnArg::Typed(pt)) = f.sig.inputs.iter().nth(2) else {
+            return Err(Error::new(f.sig.span(),
+                "`#[choice]` reads the template from `exercise`'s third parameter; write `type Tpl` or give it one"));
+        };
+        let ty = &pt.ty;
+        out.push(parse_quote!(type Tpl = #ty;));
+    }
+    if !has_type(item, "Result") {
+        let Some(f) = exercise else { return Ok(out) };
+        let syn::ReturnType::Type(_, ret) = &f.sig.output else {
+            return Err(Error::new(f.sig.span(), "`exercise` returns `Update<R>`"));
+        };
+        let Some(r) = result_of(ret) else {
+            return Err(Error::new(ret.span(),
+                "`#[choice]` reads the result from a return type written `Update<R>` or `Result<R, String>`; write `type Result = R;` for any other spelling"));
+        };
+        out.push(parse_quote!(type Result = #r;));
+    }
+    match (has_const(item, "CONSUMING"), consuming) {
+        (true, Some((_, span))) => return Err(Error::new(span,
+            "this choice writes `const CONSUMING` too; keep one of the two")),
+        (true, None) => {}
+        (false, c) => {
+            let v = c.map(|(v, _)| v).unwrap_or(true);
+            out.push(parse_quote!(const CONSUMING: bool = #v;));
+        }
+    }
+    let tpl = quote!(__tpl);
+    if let Some((body, span)) = controller {
+        if has_fn(item, "controllers") {
+            return Err(Error::new(span, "this choice writes `fn controllers` too; keep one of the two"));
+        }
+        let list = party_list(&body, &tpl, true, "controller")?;
+        out.push(parse_quote! {
+            fn controllers(&self, __tpl: &Self::Tpl) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Party> { #list }
+        });
+    }
+    if let Some((body, span)) = observer {
+        if has_fn(item, "choice_observers") {
+            return Err(Error::new(span, "this choice writes `fn choice_observers` too; keep one of the two"));
+        }
+        let list = party_list(&body, &tpl, true, "choice observer")?;
+        out.push(parse_quote! {
+            fn choice_observers(&self, __tpl: &Self::Tpl) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Party> { #list }
+        });
+    }
+    Ok(out)
+}
+
+/// B4: `#[template(..)]` on a struct.
+pub fn template_struct(attr: TokenStream, s: ItemStruct) -> syn::Result<TokenStream> {
+    if !s.generics.params.is_empty() {
+        return Err(Error::new(s.generics.span(),
+            "a template may not be generic: its name is a wire identity"));
+    }
+    for a in &s.attrs {
+        if a.path().is_ident("derive") && a.meta.to_token_stream_string().contains("Payload") {
+            return Err(Error::new(a.span(),
+                "`#[template(..)]` derives `Payload` itself; remove this derive"));
+        }
+    }
+    let syn::Fields::Named(named) = &s.fields else {
+        return Err(Error::new(s.ident.span(), "a template is a struct with named fields"));
+    };
+    let fields: Vec<String> = named.named.iter()
+        .map(|f| f.ident.as_ref().expect("named").to_string()).collect();
+    let this = quote!(self);
+
+    let mut signatory = None;
+    let mut observer = None;
+    let mut ensures = Vec::new();
+    let mut agreement = None;
+    for a in parse_args(attr.clone())? {
+        match (a.name.to_string().as_str(), a.body) {
+            ("signatory", Some(b)) => signatory = Some((b, a.name.span())),
+            ("observer", Some(b)) => observer = Some(b),
+            ("ensure", Some(b)) => ensures.push(b),
+            ("agreement", Some(b)) => agreement = Some(b),
+            _ => return Err(Error::new(a.name.span(),
+                "`#[template(..)]` takes `signatory(..)`, `observer(..)`, `ensure(..)` and `agreement(..)`")),
+        }
+    }
+    let Some((sig, sig_span)) = signatory else {
+        return Err(Error::new(attr.span(),
+            "a template needs `signatory(..)` naming at least one field: a contract with no signatory cannot be created"));
+    };
+    if items(&sig)?.is_empty() {
+        return Err(Error::new(sig_span, "`signatory(..)` names at least one field"));
+    }
+    let sig_list = party_list(&sig, &this, false, "signatory")?;
+    let obs_fn = match observer {
+        Some(b) => {
+            let list = party_list(&b, &this, false, "observer")?;
+            quote!(fn observers(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Party> { #list })
+        }
+        None => quote!(),
+    };
+
+    let mut checks = Vec::new();
+    for body in ensures {
+        let parts = split_first_comma(body.clone())?;
+        let cond = parts.0;
+        let parsed: Expr = syn::parse2(cond.clone())?;
+        let is_method = matches!(&parsed, Expr::Path(p)
+            if p.qself.is_none() && p.path.segments.len() >= 2 && p.path.segments[0].ident == "Self");
+        if is_method {
+            if parts.1.is_some() {
+                return Err(Error::new(cond.span(), "`ensure(Self::method)` takes no message: the method returns its own"));
+            }
+            checks.push(quote_spanned!(cond.span()=> #parsed(self)?;));
+        } else {
+            let rewritten = rewrite_fields(cond.clone(), &fields, &this);
+            let check = match parts.1 {
+                Some(msg) => {
+                    let msg = rewrite_fields(msg, &fields, &this);
+                    quote_spanned!(cond.span()=> ::altcanton_contract::ensure!(#rewritten, #msg);)
+                }
+                None => {
+                    let text = cond.to_string();
+                    quote_spanned!(cond.span()=> ::altcanton_contract::ensure!(#rewritten,
+                        "precondition failed: {}", #text);)
+                }
+            };
+            checks.push(check);
+        }
+    }
+    let precond_fn = if checks.is_empty() { quote!() } else {
+        quote! {
+            fn precond(&self) -> ::core::result::Result<(), ::altcanton_contract::__private::String> {
+                #(#checks)*
+                ::core::result::Result::Ok(())
+            }
+        }
+    };
+    let agreement_fn = match agreement {
+        Some(b) => {
+            let b = rewrite_fields(b, &fields, &this);
+            quote! {
+                fn agreement(&self) -> ::core::option::Option<::altcanton_contract::__private::String> {
+                    ::core::option::Option::Some(::altcanton_contract::__private::ToString::to_string(&(#b)))
+                }
+            }
+        }
+        None => quote!(),
+    };
+
+    let name = &s.ident;
+    let name_str = name.to_string();
+    Ok(quote! {
+        #[derive(::altcanton_contract::Payload)]
+        #s
+        impl ::altcanton_contract::Template for #name {
+            const MODULE: &'static str = crate::__ALTCANTON_MODULE;
+            const NAME: &'static str = #name_str;
+            fn signatories(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Party> { #sig_list }
+            #obs_fn
+            #precond_fn
+            #agreement_fn
+        }
+    })
+}
+
+/// Splits `cond, message..` after the condition, which syn parses as one expression, so a comma
+/// inside it (a generic, a call) stays in the condition.
+fn split_first_comma(ts: TokenStream) -> syn::Result<(TokenStream, Option<TokenStream>)> {
+    let parser = |input: ParseStream| {
+        let cond: Expr = input.parse()?;
+        if input.is_empty() { return Ok((quote!(#cond), None)); }
+        input.parse::<syn::Token![,]>()?;
+        let rest: TokenStream = input.parse()?;
+        Ok((quote!(#cond), if rest.is_empty() { None } else { Some(rest) }))
+    };
+    parser.parse2(ts)
+}
+
+trait MetaString { fn to_token_stream_string(&self) -> String; }
+impl MetaString for syn::Meta {
+    fn to_token_stream_string(&self) -> String { quote!(#self).to_string() }
+}

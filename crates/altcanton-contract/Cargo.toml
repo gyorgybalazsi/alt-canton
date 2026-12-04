@@ -4,6 +4,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# `testing::MockLedger`, for an author's native unit tests (the contract boilerplate design, B8).
+# A guest names it under `[dev-dependencies]` only, so no component carries it.
+testing = []
+
 [dependencies]
 altcanton-contract-macros = { path = "../altcanton-contract-macros" }
 

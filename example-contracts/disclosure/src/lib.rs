@@ -14,11 +14,11 @@ mod bindings;
 // and this crate defines nothing of its own.
 use disclosure_lib::{Private, Reveal, Revealed, Shared};
 
-// Guard 1 reads this. A component crate declares the package it serves even when every template it
-// lists is defined elsewhere, so the dispatch table cannot silently belong to another package.
-altcanton_contract::module!("disclosure");
-
+// Guard 1 reads `module:`. A component crate declares the package it serves even when every
+// template it lists is defined elsewhere, so the dispatch table cannot silently belong to another
+// package.
 altcanton_contract::guest! {
+    module:    "disclosure",
     templates: [Shared, Private, Revealed],
     choices:   [Reveal],
 }

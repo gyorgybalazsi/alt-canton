@@ -17,8 +17,6 @@
 
 use altcanton_contract::prelude::*;
 
-use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
-
 altcanton_contract::module!("token");
 
 /// The issuer signs a token; the owner merely holds it.
@@ -32,26 +30,15 @@ altcanton_contract::module!("token");
 /// issuer is in scope because it signs the token being consumed. Daml reaches the same place through
 /// propose-and-accept when the holder must sign; this is the simpler half of that story, and it is
 /// the one a cross-package example needs.
-#[derive(Payload)]
+///
+/// Only this package defines the `ensure` rule. A test in `altcanton-execution` mints a zero amount
+/// from `market` and expects this message back, which proves the host routed the precondition here
+/// rather than to the package that ran the choice body.
+#[template(signatory(issuer), observer(owner), ensure(amount > 0, "amount must be positive"))]
 pub struct Token {
     pub issuer: Party,
     pub owner: Party,
     pub amount: Int,
-}
-#[altcanton_contract::template]
-impl Template for Token {
-    fn signatories(&self) -> Vec<Party> {
-        vec![self.issuer.clone()]
-    }
-    fn observers(&self) -> Vec<Party> {
-        vec![self.owner.clone()]
-    }
-    /// Only this package defines this rule. A test in `altcanton-execution` mints a zero amount from
-    /// `market` and expects this message back, which proves the host routed the precondition here
-    /// rather than to the package that ran the choice body.
-    fn precond(&self) -> Result<(), String> {
-        if self.amount <= 0 { Err("amount must be positive".into()) } else { Ok(()) }
-    }
 }
 
 /// Consuming, so exercising it archives the token and creates its successor. `market`'s `Resell`
@@ -60,23 +47,18 @@ impl Template for Token {
 pub struct Transfer {
     pub to: Party,
 }
-#[altcanton_contract::choice]
+#[choice(controller(owner))]
 impl Choice for Transfer {
-    type Tpl = Token;
-    type Result = ContractId;
-    const CONSUMING: bool = true;
-    fn controllers(&self, t: &Token) -> Vec<Party> {
-        vec![t.owner.clone()]
-    }
-    fn exercise(self, l: &dyn Ledger, t: Token) -> Result<ContractId, String> {
+    fn exercise(self, l: &dyn Ledger, t: Token) -> Update<ContractId> {
         // The issuer carries over. Only the holder changes, and the holder is an observer.
-        Ok(ContractId(ac::create(l, &Token { issuer: t.issuer, owner: self.to, amount: t.amount })))
+        l.create(&Token { issuer: t.issuer, owner: self.to, amount: t.amount })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use altcanton_contract::testing::MockLedger;
 
     /// The protocol identity this package answers for, written down as a fact. The module comes
     /// from this crate's `module!`, not from whichever crate lists the type.
@@ -84,5 +66,30 @@ mod tests {
     fn code_refs_are_the_ones_the_host_registers() {
         assert_eq!((Token::MODULE, Token::NAME), ("token", "Token"));
         assert_eq!(<Transfer as Choice>::NAME, "Transfer");
+    }
+
+    fn p(s: &str) -> Party { s.into() }
+
+    /// The issuer signs, so a create the holder alone submits is refused, and a transfer the
+    /// holder submits succeeds: the issuer's authority comes from the token being consumed.
+    #[test]
+    fn the_holder_transfers_but_cannot_issue() {
+        let l = MockLedger::new();
+        let held = Token { issuer: p("acme"), owner: p("alice"), amount: Int::new(5) };
+        assert!(l.create_as(&[p("alice")], &held).unwrap_err().contains("signatory acme not authorized"));
+
+        let t = l.create_as(&[p("acme")], &held).unwrap();
+        assert!(l.exercise_as(&[p("bob")], &t, Transfer { to: p("bob") }).is_err());
+        let moved = l.exercise_as(&[p("alice")], &t, Transfer { to: p("bob") }).unwrap();
+        assert!(!l.is_active(&t));
+        let got = l.get::<Token>(&moved).unwrap();
+        assert_eq!((got.issuer, got.owner, got.amount), (p("acme"), p("bob"), Int::new(5)));
+    }
+
+    #[test]
+    fn a_token_of_zero_is_refused() {
+        let l = MockLedger::new();
+        let zero = Token { issuer: p("acme"), owner: p("alice"), amount: Int::new(0) };
+        assert_eq!(l.create_as(&[p("acme")], &zero).unwrap_err(), "amount must be positive");
     }
 }

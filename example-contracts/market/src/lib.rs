@@ -21,65 +21,44 @@ use altcanton_contract::prelude::*;
 #[allow(warnings)]
 mod bindings;
 
-use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 use token_lib::{Token, Transfer};
 
-altcanton_contract::module!("market");
-
-#[derive(Payload)]
+#[template(signatory(seller))]
 pub struct Listing {
     pub seller: Party,
 }
-#[altcanton_contract::template]
-impl Template for Listing {
-    fn signatories(&self) -> Vec<Party> {
-        vec![self.seller.clone()]
-    }
-}
 
-/// The create direction. `ac::create` passes `Token::MODULE`, which is `"token"` because
-/// `token-lib` declared it, so the host routes the precondition and signatory calls to the `token`
-/// component rather than to this one.
+/// The create direction. `l.create` passes `Token::MODULE`, which is `"token"` because `token-lib`
+/// declared it, so the host routes the precondition and signatory calls to the `token` component
+/// rather than to this one.
 #[derive(Payload)]
 pub struct Mint {
     pub amount: Int,
 }
-#[altcanton_contract::choice]
+#[choice(nonconsuming, controller(seller))]
 impl Choice for Mint {
-    type Tpl = Listing;
-    type Result = ContractId;
-    const CONSUMING: bool = false;
-    fn controllers(&self, t: &Listing) -> Vec<Party> {
-        vec![t.seller.clone()]
-    }
-    fn exercise(self, l: &dyn Ledger, t: Listing) -> Result<ContractId, String> {
+    fn exercise(self, l: &dyn Ledger, t: Listing) -> Update<ContractId> {
         // The seller issues to itself, so the create needs only the seller's authority.
-        Ok(ContractId(ac::create(l,
-            &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })))
+        l.create(&Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
     }
 }
 
-/// The exercise direction. `ac::exercise` passes `Transfer::NAME`, and the host routes by the
+/// The exercise direction. `l.exercise` passes `Transfer::NAME`, and the host routes by the
 /// target contract's own code ref, so `Transfer`'s body runs inside the `token` component.
 #[derive(Payload)]
 pub struct Resell {
     pub token: ContractId,
     pub to: Party,
 }
-#[altcanton_contract::choice]
+#[choice(nonconsuming, controller(seller))]
 impl Choice for Resell {
-    type Tpl = Listing;
-    type Result = ContractId;
-    const CONSUMING: bool = false;
-    fn controllers(&self, t: &Listing) -> Vec<Party> {
-        vec![t.seller.clone()]
-    }
-    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Result<ContractId, String> {
-        ac::exercise::<Transfer>(l, &self.token.0, &Transfer { to: self.to })
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<ContractId> {
+        l.exercise(&self.token, Transfer { to: self.to })
     }
 }
 
 altcanton_contract::guest! {
+    module:    "market",
     templates: [Listing],
     choices:   [Mint, Resell],
 }
@@ -87,6 +66,7 @@ altcanton_contract::guest! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use altcanton_contract::testing::MockLedger;
 
     /// The protocol identity this package answers for, written down as a fact.
     #[test]
@@ -96,8 +76,31 @@ mod tests {
         assert_eq!(<Resell as Choice>::NAME, "Resell");
 
         // The fact the whole pattern rests on: an imported type keeps its defining package's
-        // module, so `ac::create` sends the host to `token` and not to `market`.
+        // module, so `l.create` sends the host to `token` and not to `market`.
         assert_eq!((Token::MODULE, Token::NAME), ("token", "Token"));
         assert_eq!(<Transfer as Choice>::NAME, "Transfer");
+    }
+
+    fn p(s: &str) -> Party { s.into() }
+
+    /// Both directions across the package boundary, natively: `Mint` creates a `token` contract
+    /// and `Resell` exercises a `token` choice, which runs `token-lib`'s body. The zero mint
+    /// reaches `token`'s precondition and comes back with its message.
+    #[test]
+    fn mint_and_resell_cross_into_the_token_package() {
+        let l = MockLedger::new();
+        let seller = p("sam");
+        let listing = l.create_as(&[seller.clone()], &Listing { seller: seller.clone() }).unwrap();
+        let t = l.exercise_as(&[seller.clone()], &listing, Mint { amount: Int::new(3) }).unwrap();
+        assert_eq!(l.get::<Token>(&t).unwrap().owner, seller);
+
+        let sold = l.exercise_as(&[seller.clone()], &listing, Resell { token: t.clone(), to: p("bob") }).unwrap();
+        assert!(!l.is_active(&t));
+        assert_eq!(l.get::<Token>(&sold).unwrap().owner, p("bob"));
+        assert!(l.is_active(&listing), "both choices are nonconsuming");
+
+        assert_eq!(l.exercise_as(&[seller.clone()], &listing, Mint { amount: Int::new(0) }).unwrap_err(),
+            "amount must be positive");
+        assert!(l.exercise_as(&[p("bob")], &listing, Mint { amount: Int::new(1) }).is_err());
     }
 }

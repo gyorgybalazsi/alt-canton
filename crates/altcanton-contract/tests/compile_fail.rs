@@ -34,6 +34,14 @@
 //! payload types and enums as fields are legal since the nested payload values design (N5), so
 //! the cases that pinned flatness became round trips in `derive_roundtrip.rs`.
 //!
+//! `author*` covers what the author surface (the contract boilerplate design, B1 to B5) refuses:
+//! a template with no signatory or an empty `signatory()`, a second `derive(Payload)` beside the
+//! struct form, arguments on an impl-form `#[template]`, a choice that states `CONSUMING` or its
+//! controllers twice, a misspelt flag, and a return type `#[choice]` cannot read a result from.
+//! **The impl-form cases carry a second error on purpose**, rustc's E0046 naming the items the
+//! attribute did not add. The attribute re-emits the impl after its own error, so code elsewhere
+//! still finds the trait implemented; the first error is the guard, the second is its consequence.
+//!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:
 //! an expected-output file nobody read asserts whatever bug produced it. `rust-toolchain.toml` pins

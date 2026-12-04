@@ -23,6 +23,12 @@ pub mod prelude {
     pub use alloc::vec::Vec;
     pub use alloc::{format, vec};
     pub use crate::Int;
+    // The contract-author surface itself, so a guest needs one `use` line (the contract
+    // boilerplate design, B3).
+    pub use crate::{
+        choice, ensure, template, Choice, ContractId, Ledger, Party, PartyId, Payload, Template,
+        Timestamp, Update,
+    };
 }
 
 /// The paths `guest!` and `#[derive(Payload)]` expand to. Not for authors.
@@ -92,11 +98,42 @@ extern crate self as altcanton_contract;
 /// `PartyId` can return it from `signatories()` without unwrapping it.
 pub type Party = PartyId;
 
+/// What a choice body returns: its result, or the reason the transaction is rejected. The
+/// rejection is a message, which the host reports as the transaction's rejection.
+pub type Update<T> = Result<T, String>;
+
+/// Rejects the transaction unless `cond` holds, Daml's `assertMsg`. The message is a `format!`
+/// string with its arguments, or, when left out, the condition's own source text.
+///
+/// ```ignore
+/// ensure!(self.amount > 0, "amount must be positive, got {}", self.amount);
+/// ```
+#[macro_export]
+macro_rules! ensure {
+    ($cond:expr $(,)?) => {
+        if !($cond) {
+            return ::core::result::Result::Err($crate::__private::format!(
+                "precondition failed: {}", ::core::stringify!($cond)));
+        }
+    };
+    ($cond:expr, $($msg:tt)+) => {
+        if !($cond) {
+            return ::core::result::Result::Err($crate::__private::format!($($msg)+));
+        }
+    };
+}
+
+/// The ledger a choice body runs against. A body takes it as `l: &dyn Ledger` and calls the
+/// typed methods on it: [`create`](#method.create), [`fetch`](#method.fetch),
+/// [`exercise`](#method.exercise) and [`archive`](#method.archive), beside the time calls here.
+///
+/// The trait's own `*_payload` methods are what a host implements: `guest!`'s, the probe guest's
+/// and a test's mock. An author does not call them.
 pub trait Ledger {
-    fn create(&self, args: &Payload) -> String;
-    fn fetch(&self, cid: &str) -> Result<Payload, String>;
+    fn create_payload(&self, args: &Payload) -> String;
+    fn fetch_payload(&self, cid: &str) -> Result<Payload, String>;
     /// Exercises `choice` on `cid` and answers the choice's result, one value.
-    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Value, String>;
+    fn exercise_payload(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Value, String>;
     fn log(&self, msg: &str);
     /// The transaction's ledger time (the ledger time design, L6): the time its submitter chose
     /// before running it, the same at every confirmer. Daml's `getTime`. Fails in a party-set or
@@ -118,7 +155,86 @@ pub trait Ledger {
         if self.time_before(t) { Err(alloc::format!("it is not yet {} µs", t.micros())) }
         else { Ok(()) }
     }
+    /// The test ledger behind this handle, if it is one. The typed calls below need the
+    /// template and choice types to run a nested exercise natively, and only a generic method
+    /// has them, so they ask the handle rather than going through the payload methods.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    fn __mock(&self) -> Option<&testing::MockLedger> { None }
 }
+
+impl dyn Ledger + '_ {
+    /// Creates a contract and answers its id. The host checks the precondition and the
+    /// signatories' authority, and rejects the transaction on either.
+    pub fn create<T: Template>(&self, tpl: &T) -> Update<ContractId> {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.create_typed(tpl); }
+        Ok(ContractId(self.create_payload(&payload_of(tpl))))
+    }
+
+    /// Reads a contract and decodes it as `T`.
+    ///
+    /// **The identity check here has two real sources**, unlike the one
+    /// `PayloadRecord::from_fields` deliberately omits. The caller names `T`; the host answers
+    /// with the contract it resolved for `cid`, which names itself. `from_fields` has only the
+    /// fields it was handed, so a check there could compare a value with itself; this one cannot.
+    ///
+    /// Without it a fetch across templates succeeds whenever the field names happen to line up.
+    /// Measured on this repo's own contracts: `fetch::<Iou>` against a `token#Token` returned an
+    /// `Iou` carrying the Token's `amount`, because `Token` has both `owner` and `amount`.
+    pub fn fetch<T: Template>(&self, cid: &ContractId) -> Update<T> {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.fetch_typed(cid); }
+        let p = self.fetch_payload(&cid.0)?;
+        if p.module != T::MODULE || p.name != T::NAME {
+            return Err(format!(
+                "contract {} is a {}#{}, but it was fetched as a {}#{}",
+                cid.0, p.module, p.name, T::MODULE, T::NAME,
+            ));
+        }
+        T::from_fields(p.fields)
+    }
+
+    /// Exercises the choice `arg` on `cid` and answers the choice's result.
+    pub fn exercise<C: Choice>(&self, cid: &ContractId, arg: C) -> Update<C::Result> {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.exercise_typed(cid, arg); }
+        let v = self.exercise_payload(&cid.0, <C as Choice>::NAME, &choice_payload(&arg))?;
+        <C::Result as FromValue>::from_value(v)
+    }
+
+    /// Archives `cid`, which must be a `T`, through its implicit [`ARCHIVE`] choice. The body
+    /// runs with this choice's authority, so the archive succeeds when every signatory of `T`
+    /// is among the body's signatories and controllers.
+    pub fn archive<T: Template>(&self, cid: &ContractId) -> Update<()> {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.archive_typed::<T>(cid); }
+        self.exercise_payload(&cid.0, ARCHIVE, &archive_payload::<T>())?;
+        Ok(())
+    }
+}
+
+/// Collects the parties a field holds, for the party lists `#[template(signatory(..))]` and
+/// `#[choice(controller(..))]` generate. A `Party` gives itself, and a `Vec`, an `Option` or a
+/// `BTreeSet` of parties gives each it holds.
+pub trait Parties {
+    fn extend_into(&self, out: &mut Vec<Party>);
+}
+impl Parties for PartyId {
+    fn extend_into(&self, out: &mut Vec<Party>) { out.push(self.clone()); }
+}
+impl Parties for Vec<PartyId> {
+    fn extend_into(&self, out: &mut Vec<Party>) { out.extend(self.iter().cloned()); }
+}
+impl Parties for Option<PartyId> {
+    fn extend_into(&self, out: &mut Vec<Party>) { out.extend(self.iter().cloned()); }
+}
+impl Parties for BTreeSet<PartyId> {
+    fn extend_into(&self, out: &mut Vec<Party>) { out.extend(self.iter().cloned()); }
+}
+
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub trait Template: PayloadRecord {
     /// The package that defines this template.
@@ -171,32 +287,6 @@ pub fn choice_payload<C: Choice>(arg: &C) -> Payload {
 /// helpers below return `Vec<PartyId>`, so one of the two has to give.
 pub fn party_strings(parties: Vec<Party>) -> Vec<String> {
     parties.into_iter().map(|p| p.0).collect()
-}
-
-pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(&payload_of(tpl)) }
-/// Reads a contract and decodes it as `T`.
-///
-/// **The identity check here has two real sources**, unlike the one
-/// `PayloadRecord::from_fields` deliberately omits. The caller names `T`; the host answers with
-/// the contract it resolved for `cid`, which names itself. `from_fields` has only the fields it
-/// was handed, so a check there could compare a value with itself; this one cannot.
-///
-/// Without it a fetch across templates succeeds whenever the field names happen to line up.
-/// Measured on this repo's own contracts: `fetch::<Iou>` against a `token#Token` returned an
-/// `Iou` carrying the Token's `amount`, because `Token` has both `owner` and `amount`.
-pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> {
-    let p = l.fetch(cid)?;
-    if p.module != T::MODULE || p.name != T::NAME {
-        return Err(format!(
-            "contract {cid} is a {}#{}, but it was fetched as a {}#{}",
-            p.module, p.name, T::MODULE, T::NAME,
-        ));
-    }
-    T::from_fields(p.fields)
-}
-pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String> {
-    let v = l.exercise(cid, <C as Choice>::NAME, &choice_payload(arg))?;
-    <C::Result as FromValue>::from_value(v)
 }
 
 /// The parts a client's `Command::Create` is built from, taken from the template type and
@@ -253,14 +343,6 @@ pub fn exercise_args<C: Choice, R>(
 /// name is a compile error.
 pub const ARCHIVE: &str = "Archive";
 
-/// Archives `cid`, which must be a `T`, through its implicit [`ARCHIVE`] choice. The body runs
-/// with this choice's authority, so the archive succeeds when every signatory of `T` is among
-/// the body's signatories and controllers.
-pub fn archive<T: Template>(l: &dyn Ledger, cid: &str) -> Result<(), String> {
-    l.exercise(cid, ARCHIVE, &archive_payload::<T>())?;
-    Ok(())
-}
-
 /// The parts of a client's `Command::Exercise` of `T`'s implicit [`ARCHIVE`] choice, as
 /// [`exercise_args`] gives them for a declared choice.
 pub fn archive_args<T: Template, R>(
@@ -269,7 +351,7 @@ pub fn archive_args<T: Template, R>(
     make(T::MODULE, T::NAME, ARCHIVE, BTreeMap::new())
 }
 
-fn archive_payload<T: Template>() -> Payload {
+pub(crate) fn archive_payload<T: Template>() -> Payload {
     Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: Some(ARCHIVE.into()), fields: BTreeMap::new() }
 }
 
@@ -352,7 +434,7 @@ mod tests {
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
         fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId, String> {
             let next = Sample { owner: t.owner, count: t.count + 1 };
-            Ok(ContractId(create(l, &next)))
+            l.create(&next)
         }
     }
 
@@ -364,7 +446,7 @@ mod tests {
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
         fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId, String> {
             let next = Sample { owner: self.to, count: t.count };
-            Ok(ContractId(create(l, &next)))
+            l.create(&next)
         }
     }
 
@@ -387,13 +469,13 @@ mod tests {
 
     #[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>>, exercised: RefCell<Vec<(String, String, Payload)>> }
     impl Ledger for MockLedger {
-        fn create(&self, args: &Payload) -> String {
+        fn create_payload(&self, args: &Payload) -> String {
             let mut c = self.created.borrow_mut();
             c.push(args.clone());
             format!("local:{}", c.len() - 1)
         }
-        fn fetch(&self, _cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
-        fn exercise(&self, cid: &str, ch: &str, a: &Payload) -> Result<Value, String> {
+        fn fetch_payload(&self, _cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
+        fn exercise_payload(&self, cid: &str, ch: &str, a: &Payload) -> Result<Value, String> {
             self.exercised.borrow_mut().push((cid.into(), ch.into(), a.clone()));
             Ok(Value::Unit)
         }
@@ -411,7 +493,7 @@ mod tests {
     #[test]
     fn archive_exercises_the_implicit_choice_with_an_empty_argument() {
         let l = MockLedger::default();
-        archive::<Sample>(&l, "c7").unwrap();
+        (&l as &dyn Ledger).archive::<Sample>(&ContractId("c7".into())).unwrap();
         let ex = l.exercised.borrow();
         assert_eq!(ex.len(), 1);
         let (cid, ch, a) = &ex[0];
