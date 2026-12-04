@@ -273,7 +273,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   configured under another module's name. A test that seeds a contract by hand names its build
   with `altcanton_execution::testing::fixture_package(module)`.
 - **A domain's topology says which build a new create runs** (code identity part 3). A
-  `VettedPackage { participant, module, package }` topology mapping, co-signed by the participant,
+  `VettedPackage { participant, module, package, source }` topology mapping, co-signed by the participant,
   says it runs that build; it may vet several builds of one module, and loads each with its own
   `--component module=path`. A new create runs the build its submitting participant vetted most
   recently for the module, and a recipient resolves the same way through the **sender's**
@@ -287,9 +287,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
   all-zero source (`MissingSource`, O-Q5), and a removal must name the active vetting's source.
-  `vet <participant> <module> <bundle-dir>` rebuilds the bundle through `altcanton_bundle::vetting`,
-  loads the result as the module, so admission and `module()` are checked, and orders nothing
-  on a failure. `vet <participant> <module> <hex|file.wasm> <source-hex>` is the bypass the design
+  `vet <participant> <module> <bundle-dir> [<package>]` rebuilds the bundle through
+  `altcanton_bundle::vetting`, loads the result as the module, so admission and `module()` are
+  checked, refuses a rebuild to any package but the one named, and orders nothing on a failure. `vet <participant> <module> <hex|file.wasm> <source-hex>` is the bypass the design
   accepts. Tests and demos vet the fixtures with `altcanton_execution::testing::fixture_source`, a
   stand-in that names no real bundle.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.

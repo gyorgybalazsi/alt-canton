@@ -5,7 +5,7 @@
 //! altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <participant> [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...
-//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...
 //! ```
 //!
@@ -15,7 +15,8 @@
 //! **The overflow guarantee design's O2: a vetting names the source it was rebuilt from.** Given a
 //! source bundle (`altcanton-bundle pack`), `vet` rebuilds it under the pinned recipe, checks the
 //! rebuilt component's admission and its `module()` against the module, and vets the package it
-//! rebuilt to, with the bundle's source id. It orders nothing when the rebuild fails. The second
+//! rebuilt to, with the bundle's source id. Given the package the operator expects as well, it
+//! refuses a rebuild to any other. It orders nothing when the rebuild fails. The second
 //! form, a package as 64 hex digits or a component file plus a source id, rebuilds nothing: it is
 //! the bypass the design accepts, for an operator who checked the source some other way.
 //!
@@ -43,7 +44,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <participant> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...";
 
 fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
@@ -58,8 +59,16 @@ fn package(s: &str) -> Result<PackageId, String> {
     Ok(PackageId::of_bytes(&bytes))
 }
 
-/// The url, the op, the mapping and every `--sign` path, in the order given.
-fn parse(args: &[String]) -> Result<(String, Op, Mapping, Vec<PathBuf>), String> {
+/// What the command orders: a mapping as given, or a vetting whose package is rebuilt from a
+/// bundle first, compared with `expect` when the operator names the package they expect.
+#[derive(Debug, PartialEq)]
+enum Target {
+    Ready(Mapping),
+    Bundle { participant: String, module: String, dir: PathBuf, expect: Option<PackageId> },
+}
+
+/// The url, the op, the target and every `--sign` path, in the order given.
+fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> {
     let mut positional = Vec::new();
     let mut signers = Vec::new();
     let mut args = args.iter();
@@ -85,23 +94,34 @@ fn parse(args: &[String]) -> Result<(String, Op, Mapping, Vec<PathBuf>), String>
         ["hosting", party, participant] =>
             Mapping::Hosting { party: PartyId(party.to_string()), participant: participant.to_string() },
         ["party-key", party, k] => Mapping::PartyKey { party: PartyId(party.to_string()), key: key(k, "party key")? },
-        ["vet", participant, module, dir] => {
-            if !std::path::Path::new(dir).is_dir() {
-                return Err(format!("vet: {dir} is no bundle directory; a package or component file needs its source id\n{USAGE}"));
-            }
-            let v = altcanton_bundle::vetting(std::path::Path::new(dir), module, &std::env::temp_dir())
-                .map_err(|e| format!("vet: {e:#}"))?;
-            eprintln!("rebuilt {dir} (source {}) to package {}, serving module {module}",
-                v.source.to_hex(), v.package.to_hex());
-            Mapping::VettedPackage { participant: participant.to_string(), module: module.to_string(),
-                package: v.package, source: v.source }
-        }
+        ["vet", participant, module, dir] if std::path::Path::new(dir).is_dir() =>
+            return Ok((url, op, Target::Bundle { participant: participant.to_string(), module: module.to_string(),
+                dir: PathBuf::from(dir), expect: None }, signers)),
+        ["vet", participant, module, dir, p] if std::path::Path::new(dir).is_dir() =>
+            return Ok((url, op, Target::Bundle { participant: participant.to_string(), module: module.to_string(),
+                dir: PathBuf::from(dir), expect: Some(package(p)?) }, signers)),
+        ["vet", _, _, dir] =>
+            return Err(format!("vet: {dir} is no bundle directory; a package or component file needs its source id\n{USAGE}")),
         ["vet", participant, module, p, s] => Mapping::VettedPackage { participant: participant.to_string(),
             module: module.to_string(), package: package(p)?,
             source: SourceId::from_hex(s).ok_or_else(|| format!("source: {s} is not 64 hex digits"))? },
         _ => return Err(USAGE.into()),
     };
-    Ok((url, op, mapping, signers))
+    Ok((url, op, Target::Ready(mapping), signers))
+}
+
+/// O2: rebuild a bundle under the pinned recipe, check it serves `module`, and refuse a package
+/// other than the one expected. Nothing is ordered when this fails.
+fn resolve(target: Target) -> Result<Mapping, String> {
+    let (participant, module, dir, expect) = match target {
+        Target::Ready(mapping) => return Ok(mapping),
+        Target::Bundle { participant, module, dir, expect } => (participant, module, dir, expect),
+    };
+    let v = altcanton_bundle::vetting(&dir, &module, &std::env::temp_dir()).map_err(|e| format!("vet: {e:#}"))?;
+    expected(&dir, &v, expect)?;
+    eprintln!("rebuilt {} (source {}) to package {}, serving module {module}",
+        dir.display(), v.source.to_hex(), v.package.to_hex());
+    Ok(Mapping::VettedPackage { participant, module, package: v.package, source: v.source })
 }
 
 /// K12: a plain party name, completed with the fingerprint of the key that creates the party.
@@ -118,13 +138,26 @@ fn complete(mapping: Mapping, first_signer: Option<[u8; 32]>) -> Mapping {
     }
 }
 
+/// A rebuild to a package other than the one the operator expects is refused, naming both hashes
+/// and the recipe (O2's "on a mismatch it refuses").
+fn expected(dir: &std::path::Path, v: &altcanton_bundle::Vetting, expect: Option<PackageId>) -> Result<(), String> {
+    match expect {
+        Some(expect) if expect != v.package => Err(format!(
+            "vet: {} (source {}) rebuilds to package {}, not the expected {}, under recipe {}",
+            dir.display(), v.source.to_hex(), v.package.to_hex(), expect.to_hex(), altcanton_bundle::RECIPE)),
+        _ => Ok(()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (url, op, mapping, paths) = parse(&args)?;
+    let (url, op, target, paths) = parse(&args)?;
+    // The keypair files are read before a bundle rebuilds, so a wrong path fails in a moment.
     let signers = paths.iter()
         .map(|p| solana_keypair::read_keypair_file(p).map_err(|e| format!("--sign {}: {e}", p.display())))
         .collect::<Result<Vec<Keypair>, String>>()?;
+    let mapping = resolve(target)?;
     let signers: Vec<&Keypair> = signers.iter().collect();
     let mapping = complete(mapping, signers.first().map(|k| k.pubkey().to_bytes()));
     let (sequence, serial) = altcanton_sync::topology::order_remote(&url, op, &mapping, &signers).await?;
@@ -145,7 +178,7 @@ mod tests {
         let (url, op, mapping, signers) =
             parse(&args(&format!("http://x --sign a.json add party-key bob {k} --sign b.json"))).unwrap();
         assert_eq!((url.as_str(), op), ("http://x", Op::Replace));
-        assert_eq!(mapping, Mapping::PartyKey { party: PartyId("bob".into()), key: [7; 32] });
+        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId("bob".into()), key: [7; 32] }));
         assert_eq!(signers, vec![PathBuf::from("a.json"), PathBuf::from("b.json")]);
     }
 
@@ -174,29 +207,48 @@ mod tests {
         let src = SourceId([0xcd; 32]).to_hex();
         let (_, op, mapping, _) = parse(&args(&format!("http://x remove vet p1 token {hex} {src}"))).unwrap();
         assert_eq!(op, Op::Remove);
-        assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) });
+        assert_eq!(mapping, Target::Ready(Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
+            package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) }));
         let file = std::env::temp_dir().join(format!("altcanton-vet-{}.wasm", std::process::id()));
         std::fs::write(&file, b"component bytes").unwrap();
         let (_, _, mapping, _) = parse(&args(&format!("http://x add vet p1 token {} {src}", file.display()))).unwrap();
         let without = parse(&args(&format!("http://x add vet p1 token {}", file.display()))).unwrap_err();
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId::of_bytes(b"component bytes"), source: SourceId([0xcd; 32]) });
+        assert_eq!(mapping, Target::Ready(Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
+            package: PackageId::of_bytes(b"component bytes"), source: SourceId([0xcd; 32]) }));
         assert!(without.contains("needs its source id"), "{without}");
         assert!(parse(&args(&format!("http://x add vet p1 token /no/such/file.wasm {src}"))).unwrap_err().contains("neither"));
         assert!(parse(&args(&format!("http://x add vet p1 token {hex} xyz"))).unwrap_err().contains("source: xyz"));
     }
 
     /// The bundle form rebuilds and checks the module before anything is ordered: a bundle
-    /// directory that is no bundle fails in `parse`.
+    /// directory that is no bundle fails in `resolve`, which `main` runs after reading the keypairs.
     #[test]
     fn a_bundle_that_does_not_rebuild_orders_nothing() {
         let dir = std::env::temp_dir().join(format!("altcanton-vet-dir-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let err = parse(&args(&format!("http://x add vet p1 token {}", dir.display()))).unwrap_err();
+        let hex = PackageId([0xab; 32]).to_hex();
+        let (_, _, target, _) = parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap();
+        let err = resolve(target).unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.starts_with("vet: ") && err.contains("BUNDLE"), "{err}");
+    }
+
+    /// A directory takes the bundle form, with or without the package the operator expects.
+    #[test]
+    fn a_bundle_directory_names_the_package_it_is_expected_to_rebuild_to() {
+        let dir = std::env::temp_dir();
+        let hex = PackageId([0xab; 32]).to_hex();
+        let bundle = |expect| Target::Bundle { participant: "p1".into(), module: "token".into(), dir: dir.clone(), expect };
+        assert_eq!(parse(&args(&format!("http://x add vet p1 token {}", dir.display()))).unwrap().2, bundle(None));
+        assert_eq!(parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap().2,
+            bundle(Some(PackageId([0xab; 32]))));
+        let built = altcanton_bundle::Vetting { package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) };
+        assert_eq!(expected(&dir, &built, None), Ok(()));
+        assert_eq!(expected(&dir, &built, Some(PackageId([0xab; 32]))), Ok(()));
+        let err = expected(&dir, &built, Some(PackageId([0xac; 32]))).unwrap_err();
+        assert!(err.contains(&PackageId([0xab; 32]).to_hex()) && err.contains(&PackageId([0xac; 32]).to_hex())
+            && err.contains(altcanton_bundle::RECIPE), "{err}");
     }
 
     #[test]

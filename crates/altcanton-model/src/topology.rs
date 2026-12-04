@@ -272,7 +272,9 @@ impl Topology {
     /// from `source`, from sequence 0, as genesis holds it. Tests and fixtures use
     /// it: a participant runs a new create only under a package its topology says
     /// it vetted.
+    /// A genesis skips the fold, so this asserts the fold's O-Q5 rule itself: `source` is no zero hash.
     pub fn with_vetting(mut self, participant: &str, module: &str, package: PackageId, source: SourceId) -> Topology {
+        assert!(source != SourceId([0; 32]), "package {package} is vetted with no source bundle");
         self.insert_genesis(Mapping::VettedPackage { participant: participant.to_string(),
             module: module.to_string(), package, source });
         self
