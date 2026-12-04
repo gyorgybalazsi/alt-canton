@@ -164,10 +164,14 @@ pub struct Pending<'a> {
 
 impl Pending<'_> {
     /// Writes the change `pending` in the store, just before its request is
-    /// ordered, under the root hash the apply path will find it by.
-    pub async fn record(&mut self, domain: &DomainId, root_hash: &Hash) -> Result<(), Status> {
+    /// ordered, under the root hash the apply path will find it by. With the
+    /// request's `max_record_time`, a record no answer ever reaches is settled
+    /// once the domain passes it unsequenced (the ledger time design, T4b).
+    pub async fn record(&mut self, domain: &DomainId, root_hash: &Hash, max_record_time: Option<i64>)
+        -> Result<(), Status>
+    {
         table::record_pending(&self.dedup.store, &self.change.command_id, &self.change.parties(),
-            domain.as_str(), &root_hash.0, now_micros()).await.map_err(unavailable)?;
+            domain.as_str(), &root_hash.0, max_record_time, now_micros()).await.map_err(unavailable)?;
         self.recorded = true;
         Ok(())
     }

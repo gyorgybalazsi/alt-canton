@@ -11,6 +11,9 @@
 //! | `sequence` | for `unknown`, the request's sequence; for `accepted`, the offset its transaction was applied at |
 //! | `transaction` | for `accepted`, a link to the `transaction` record that committed it |
 //! | `at` | microseconds since the Unix epoch, on this node's clock: when the record was written, and for `accepted`, when the acceptance was |
+//! | `max_record_time` | the request's `max_record_time` (the ledger time design, L8): no orderer stamps it later |
+//! | `seen` | the sequence this node's apply loop saw its own request at, whatever became of it |
+//! | `watermark` | the domain's watermark when `pending` was written: the next sequence this node expected, or none on a domain it had applied nothing on |
 //!
 //! **The acceptance is written with the transaction.** `write_projection` marks the
 //! record whose `domain` and `root_hash` match `accepted` in the same script that
@@ -21,6 +24,30 @@
 //! node that wrote it stopped, or its client hung up, after the request may have
 //! been ordered. It stays refused until the window passes, unless the apply path
 //! later marks it accepted.
+//!
+//! **Unless the domain shows it never was** (the ledger time design, T4b). Once this
+//! node has applied a sequence on the record's domain stamped after the request's
+//! `max_record_time`, every request stamped in time precedes it, because a domain's
+//! record times never decrease, and the apply loop marks its own request `seen` before
+//! the watermark passes it. A `pending` or `unknown` record that no sequence was ever
+//! seen for, nor any came back to the submitter, then names a request no orderer
+//! will ever sequence, and [`lookup`] lets the change through.
+//!
+//! **Only if the watermark has moved past where it stood when the record was written.**
+//! The watermark's gap check makes every sequence after the first one this node applied
+//! on a domain pass through the apply loop, so a request ordered after the record was
+//! written was seen, unless the store had applied nothing on the domain yet: a fresh
+//! store may start part-way through, and a node that stopped before its first apply could
+//! then resume past its own request unseen. A record written then never settles (found
+//! by independent review). Requiring the watermark to have moved also keeps a
+//! renumbered sequencer, whose sequences the watermark reads as already applied, from
+//! settling anything on a record time the watermark kept from before. Canton does the same:
+//! `InFlightSubmissionTracker` schedules `pullTimelyRejectEvent` for the record time of
+//! a submission's sequencing timeout, and `observeSequencedRootHash` takes the
+//! submission out of the unsequenced map, by root hash as here, once its request is
+//! seen sequenced (participant `protocol/submission/InFlightSubmissionTracker.scala`,
+//! at 3694e3f, read 2026-12-04). A record written before T4b has no
+//! `max_record_time`, and stays refused.
 
 use altcanton_store::script::{self, bytes, int, string, strings, Row, Script};
 use altcanton_store::SurrealStore;
@@ -60,8 +87,11 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
 {
     let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
+    let w = s.let_var(format!("type::record('counter', ['applied_seq', {r}.domain])"));
     let i = s.stmt(format!(
-        "RETURN {{ state: {r}.state, domain: {r}.domain, sequence: {r}.sequence, at: {r}.at }}"));
+        "RETURN {{ state: {r}.state, domain: {r}.domain, sequence: {r}.sequence, at: {r}.at, \
+         max_record_time: {r}.max_record_time, seen: {r}.seen, watermark: {r}.watermark, \
+         applied_record_time: {w}.record_time, applied: {w}.value }}"));
     let mut resp = store.run(s).await?;
     let v = script::take(&mut resp, i)?;
     let row = Row::of(&v)?;
@@ -69,7 +99,15 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
         return Ok(None);
     }
     let sequence = row.opt_i64("sequence")?.map(|n| n as u64);
-    match row.opt_str("state")?.as_deref() {
+    let state = row.opt_str("state")?;
+    if matches!(state.as_deref(), Some("pending" | "unknown")) && sequence.is_none()
+        && row.opt_i64("seen")?.is_none()
+        && passed(row.opt_i64("max_record_time")?, row.opt_i64("applied_record_time")?)
+        && moved(row.opt_i64("watermark")?, row.opt_i64("applied")?)
+    {
+        return Ok(None);
+    }
+    match state.as_deref() {
         None => Ok(None),
         Some("pending") => Ok(Some(Recorded::Pending)),
         Some("unknown") => Ok(Some(Recorded::Unknown { sequence })),
@@ -83,6 +121,18 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
     }
 }
 
+/// Whether this node has applied a sequence stamped after `max_record_time`: never for a
+/// record without one, or a domain whose watermark carries no record time.
+fn passed(max_record_time: Option<i64>, applied_record_time: Option<i64>) -> bool {
+    matches!((max_record_time, applied_record_time), (Some(max), Some(applied)) if applied > max)
+}
+
+/// Whether the watermark has moved past where it stood when the record was written: never
+/// for a record written before this node applied anything on the domain.
+fn moved(at_write: Option<i64>, now: Option<i64>) -> bool {
+    matches!((at_write, now), (Some(then), Some(now)) if now > then)
+}
+
 /// Deletes every record written at or before `cutoff`: housekeeping only, since
 /// [`lookup`] already ignores them. A failure here refuses nothing.
 pub async fn prune(store: &SurrealStore, cutoff: i64) -> Result<(), StoreError> {
@@ -93,18 +143,22 @@ pub async fn prune(store: &SurrealStore, cutoff: i64) -> Result<(), StoreError> 
 }
 
 /// Writes the change `pending` on `domain` under `root_hash`, just before the
-/// request is ordered. It replaces whatever record the change had, which
-/// [`lookup`] has just found absent.
+/// request is ordered, with the request's `max_record_time` if it carries one. It
+/// replaces whatever record the change had, which [`lookup`] has just found absent
+/// or settled.
+#[allow(clippy::too_many_arguments)]
 pub async fn record_pending(store: &SurrealStore, command_id: &str, act_as: &[String],
-    domain: &str, root_hash: &[u8; 32], at: i64) -> Result<(), StoreError>
+    domain: &str, root_hash: &[u8; 32], max_record_time: Option<i64>, at: i64) -> Result<(), StoreError>
 {
     let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
     let d = s.bind(string(domain));
     let h = s.bind(bytes(root_hash.to_vec()));
+    let m = s.bind(max_record_time.map(int).unwrap_or(surrealdb::types::Value::None));
     let at = s.bind(int(at));
     s.stmt(format!(
-        "UPSERT {r} CONTENT {{ state: 'pending', domain: {d}, root_hash: {h}, at: {at} }} RETURN NONE"));
+        "UPSERT {r} CONTENT {{ state: 'pending', domain: {d}, root_hash: {h}, max_record_time: {m}, \
+         watermark: type::record('counter', ['applied_seq', {d}]).value, at: {at} }} RETURN NONE"));
     store.run(s).await.map(|_| ())
 }
 
@@ -143,6 +197,23 @@ pub async fn record_rejected(store: &SurrealStore, command_id: &str, act_as: &[S
     let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
     s.stmt(format!("DELETE {r} WHERE state = 'pending' RETURN NONE"));
+    store.run(s).await.map(|_| ())
+}
+
+/// This node's apply loop saw its own request, under `root_hash` on `domain`, sequenced
+/// at `sequence`. It runs before the watermark passes that sequence, so a record the
+/// request wrote can never be settled as unsequenced (see the module docs). A record
+/// already answered is left alone.
+pub async fn record_seen(store: &SurrealStore, domain: &str, root_hash: &[u8; 32], sequence: u64)
+    -> Result<(), StoreError>
+{
+    let mut s = Script::new();
+    let d = s.bind(string(domain));
+    let h = s.bind(bytes(root_hash.to_vec()));
+    let n = s.bind(int(sequence as i64));
+    s.stmt(format!(
+        "UPDATE dedup SET seen = {n} WHERE domain = {d} AND root_hash = {h} \
+         AND state IN ['pending', 'unknown'] RETURN NONE"));
     store.run(s).await.map(|_| ())
 }
 

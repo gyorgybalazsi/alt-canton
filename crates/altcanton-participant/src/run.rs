@@ -73,10 +73,10 @@ pub async fn subscribe(
 /// as a hole and `apply_sequenced` stops the node for a delivery that was never
 /// missed. Three arms reach here: an empty delivery, a delivery this node cannot
 /// read, and an undecodable payload.
-async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, cursor: Option<&str>)
-    -> Result<(), String>
+async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, cursor: Option<&str>,
+    record_time: i64) -> Result<(), String>
 {
-    match record_skipped(store, domain, seq, cursor).await {
+    match record_skipped(store, domain, seq, cursor, Some(record_time)).await {
         Ok(()) => Ok(()),
         Err(e) => {
             tracing::error!(node = %id, %domain, seq, error = ?e, "store error");
@@ -323,7 +323,7 @@ where
                     }
                     // Folded in memory, so this node's chain reader can attribute the next order.
                     topologies.mark_seen(domain, msg.sequence);
-                    apply_topology(&store, domain, msg.sequence, &accepted, cursor).await
+                    apply_topology(&store, domain, msg.sequence, &accepted, cursor, Some(msg.record_time)).await
                         .map_err(|e| {
                             tracing::error!(node = %id, %domain, seq = msg.sequence, error = ?e, "store error");
                             format!("[{id}] store error on domain {domain} at seq {}: {e:?}", msg.sequence)
@@ -343,7 +343,7 @@ where
                 // can never recover, which an empty delivery is not.
                 if msg.envelopes.is_empty() {
                     tracing::debug!(node = %id, %domain, seq = msg.sequence, "nothing addressed here");
-                    skip(&store, &id, domain, msg.sequence, cursor).await?;
+                    skip(&store, &id, domain, msg.sequence, cursor, msg.record_time).await?;
                     continue;
                 }
                 // **The sender is the discriminator, and decoding order is
@@ -369,6 +369,9 @@ where
                 // irrelevant, because `on_verdict` has already taken that root
                 // by the time the notice runs.
                 let mut notices: Vec<SettlementNotice> = Vec::new();
+                // The root this node last marked its own request seen under, so the
+                // envelopes of one request write the mark once.
+                let mut seen_root = None;
                 // Piece 4, N7: the nullifiers this item declared. Both orderings
                 // enforce them since 4-3. A list that does not decode declares nothing,
                 // so every held consume in the item is then rejected, which is the safe side.
@@ -474,7 +477,7 @@ where
                                             .as_ref().expect("guarded");
                                         let outcome = altcanton_view::apply_reassignment(
                                             &store, domain, msg.sequence, *request_seq,
-                                            settled.root_hash, env, cursor,
+                                            settled.root_hash, env, cursor, Some(msg.record_time),
                                         )
                                         .await
                                         .map_err(|e| {
@@ -512,6 +515,7 @@ where
                                             // warning above.
                                             settled.discarded.len() + settled.dropped_views,
                                             cursor,
+                                            Some(msg.record_time),
                                         )
                                         .await
                                         .map_err(|e| {
@@ -587,6 +591,20 @@ where
                             continue;
                         }
                     };
+                    // The ledger time design, T4b: this node's own request was
+                    // sequenced, whatever becomes of it, so its deduplication record
+                    // can never be settled as one no orderer sequenced. Written before
+                    // anything below can refuse it, and before the watermark passes
+                    // this sequence. Every request reaches its sender, which hosts
+                    // every submitter, and a submitter is an informee of its root.
+                    if msg.sender == id && seen_root != Some(decoded.root_hash) {
+                        altcanton_view::dedup::record_seen(&store.inner, domain.as_str(),
+                            &decoded.root_hash.0, msg.sequence).await.map_err(|e| {
+                                tracing::error!(node = %id, seq = msg.sequence, error = ?e, "store error");
+                                format!("[{id}] store error at seq {}: {e:?}", msg.sequence)
+                            })?;
+                        seen_root = Some(decoded.root_hash);
+                    }
                     // Piece 5-2, check 0 (K10): the request's signature against
                     // its sender's member key, and the sender hosting every
                     // submitter, at the request's own sequence. A failure refuses
@@ -702,7 +720,7 @@ where
                 // node. A verdict moves it through `apply_views` instead, and
                 // `record_skipped` answers `AlreadyPassed` for that sequence,
                 // so this line is idempotent behind it.
-                skip(&store, &id, domain, msg.sequence, cursor).await?;
+                skip(&store, &id, domain, msg.sequence, cursor, msg.record_time).await?;
             }
             // Annotated: every `?` above yields `String`, and nothing else now
             // pins the worker's error type. The broadcast arm that used to

@@ -1273,7 +1273,7 @@ where
         self.time_stands_for_moves(&p).await.map_err(again)?;
         self.run_moves(&p.moves, &p.domain).await.map_err(again)?;
         self.ready_to_order(&p).await.map_err(again)?;
-        if let Err(e) = pending.record(&p.domain, &p.root_hash).await {
+        if let Err(e) = pending.record(&p.domain, &p.root_hash, Some(p.max_record_time)).await {
             // Nothing was ordered, so the client may execute again.
             self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
             return Err(e);
@@ -1436,7 +1436,7 @@ where
             // frees the change for a resend.
             self.run_moves(&prepared.moves, &prepared.domain).await?;
             self.ready_to_order(&prepared).await?;
-            pending.record(&prepared.domain, &prepared.root_hash).await?;
+            pending.record(&prepared.domain, &prepared.root_hash, Some(prepared.max_record_time)).await?;
             let response = self.order_prepared(prepared, &[], &sequenced_at, &mut pending).await?;
             settle(pending, &response).await;
             Ok(Response::new(response))
