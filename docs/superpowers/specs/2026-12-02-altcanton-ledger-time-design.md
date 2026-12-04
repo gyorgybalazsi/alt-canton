@@ -532,7 +532,11 @@ T4b, as built:
 - **Named accepts.** No Solana-group test checks that the reader delivers this node's own
   order to it so that it is marked `seen`; the mark is the apply loop's, which both orderings
   share. `record_seen` scans `dedup` by domain and root hash with no index, as the acceptance
-  `write_projection` writes already does. A request whose own envelope this node cannot decode is never marked
+  `write_projection` writes already does. No test pins the record time the apply loop passes
+  to a verdict's write: one dropped there leaves the watermark's time behind until the next
+  sequence, which settles later, never sooner. `lookup` checks the record's state, though a
+  record with no sequence is never `accepted`, so the check is redundant (its sabotage row
+  stays green). A request whose own envelope this node cannot decode is never marked
   seen; this node then cannot confirm it either, and a submitter it hosts is a confirming
   party, so the request commits only if another host confirms for that party. A record from
   before T4b has no maximum and stays refused for the window.
