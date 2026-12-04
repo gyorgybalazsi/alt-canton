@@ -383,12 +383,18 @@ fn enum_impl(input: &syn::DeriveInput, data: &syn::DataEnum) -> Result<TokenStre
             syn::Fields::Named(f) => {
                 let ids: Vec<&syn::Ident> = f.named.iter().map(|f| f.ident.as_ref().expect("named")).collect();
                 let names = ids.iter().map(|i| wire_name(i)).collect::<Result<Vec<_>, _>>()?;
-                let access: Vec<TokenStream> = ids.iter().map(|i| quote! { #i }).collect();
+                let fields: Vec<TokenStream> = ids.iter().map(|i| quote! { #i }).collect();
+                // Bound to generated names, not the fields' own: a field named `m` would
+                // otherwise be shadowed by the map `write_record` builds.
+                let binds: Vec<syn::Ident> = (0..ids.len())
+                    .map(|i| syn::Ident::new(&format!("__altcanton_f{i}"), proc_macro2::Span::call_site()))
+                    .collect();
+                let access: Vec<TokenStream> = binds.iter().map(|b| quote! { #b }).collect();
                 let tys: Vec<&syn::Type> = f.named.iter().map(|f| &f.ty).collect();
                 let write = write_record(&names, &access, &tys);
-                let read = read_record(quote! { Self::#vid }, &access, &names, &tys);
+                let read = read_record(quote! { Self::#vid }, &fields, &names, &tys);
                 (
-                    quote! { Self::#vid { #(#ids),* } },
+                    quote! { Self::#vid { #(#ids: #binds),* } },
                     quote! { ::altcanton_contract::Value::Record(#write) },
                     quote! {{
                         let mut m = ::altcanton_contract::payload::record_fields(x).map_err(#ctx)?;

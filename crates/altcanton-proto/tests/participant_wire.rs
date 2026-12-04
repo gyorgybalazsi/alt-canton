@@ -100,7 +100,7 @@ fn a_nested_value_of_every_kind_crosses_a_client_command() {
         "o" => Value::Optional(Some(Box::new(Value::Optional(None)))),
         "o2" => Value::Optional(Some(Box::new(Value::Int64(0)))),
         "tm" => Value::TextMap([("k".to_string(), Value::Unit)].into()),
-        "gm" => Value::gen_map(vec![(Value::Int64(2), Value::Unit), (Value::Int64(1), Value::Bool(true))]).unwrap(),
+        "gm" => Value::gen_map(vec![(Value::Int64(2), Value::Bool(false)), (Value::Int64(1), Value::Bool(true))]).unwrap(),
         "r" => rec(&[("inner", Value::Enum("Red".into()))]),
         "v" => Value::Variant("K".into(), Box::new(Value::Int64(3))),
     };

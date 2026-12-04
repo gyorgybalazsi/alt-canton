@@ -13,7 +13,7 @@
 //! check runs. The value it returns has **not** been through [`crate::value::validate`]: the
 //! caller runs that, because a payload's root is a field map and a choice result's is a value.
 
-use crate::value::{Numeric, Value, ValueError, MAX_DEPTH, MAX_NODES};
+use crate::value::{Numeric, Value, ValueError, MAX_CANONICAL_BYTES, MAX_DEPTH, MAX_NODES};
 use std::collections::BTreeMap;
 
 /// One arena node. A compound node's `u32`s are indices into the same arena.
@@ -76,6 +76,25 @@ impl From<ValueError> for ArenaError {
     fn from(e: ValueError) -> Self { ArenaError::Value(e) }
 }
 
+/// A node's own share of the canonical encoding, without its tag or its children's: what
+/// `value::validate` adds for it.
+fn own_size(n: &Node) -> usize {
+    match n {
+        Node::Unit => 0,
+        Node::Bool(_) => 1,
+        Node::Int64(_) | Node::Timestamp(_) => 8,
+        Node::Date(_) => 4,
+        Node::Numeric { .. } => 17,
+        Node::Text(s) | Node::Party(s) | Node::ContractId(s) | Node::Enum(s) => 4 + s.len(),
+        Node::List(_) | Node::GenMap(_) => 4,
+        Node::Optional(_) => 1,
+        Node::TextMap(es) | Node::Record(es) => {
+            4usize.saturating_add(es.iter().fold(0usize, |a, (k, _)| a.saturating_add(4 + k.len())))
+        }
+        Node::Variant(c, _) => 4 + c.len(),
+    }
+}
+
 fn children(n: &Node) -> Vec<u32> {
     match n {
         Node::List(cs) => cs.clone(),
@@ -103,7 +122,16 @@ pub fn from_arena(nodes: Vec<Node>) -> Result<Value, ArenaError> {
     // than the limit. A parent's depth is known before its children's, because it comes first.
     let mut named = vec![false; nodes.len()];
     let mut depth = vec![0usize; nodes.len()];
+    // The canonical size, counted as `value::validate` counts it, less the root's tag, which a
+    // payload's root record does not write. Counted here, a value over the 1 MiB rule is
+    // refused before anything is built: building a gen map encodes its keys, so an oversized
+    // text under many gen maps would cost its size at every level first.
+    let mut size = 0usize;
     for (i, n) in nodes.iter().enumerate() {
+        size = size.saturating_add(usize::from(i > 0) + own_size(n));
+        if size > MAX_CANONICAL_BYTES {
+            return Err(ValueError::TooLarge.into());
+        }
         let parent = i as u32;
         for c in children(n) {
             if c <= parent {
@@ -151,7 +179,7 @@ pub fn from_arena(nodes: Vec<Node>) -> Result<Value, ArenaError> {
                 let entries = es.into_iter()
                     .map(|(k, v)| (take(&mut built, k), take(&mut built, v)))
                     .collect();
-                Value::gen_map(entries)?
+                Value::gen_map_of_canonical(entries)?
             }
         };
         built[i] = Some(v);
@@ -249,7 +277,7 @@ mod tests {
     #[test]
     fn every_kind_crosses_an_arena_and_back_unchanged() {
         let v = rec(&[
-            ("u", Value::Unit), ("b", Value::Bool(true)), ("i", Value::Int64(-7)),
+            ("u", Value::Unit), ("b", Value::Bool(true)), ("f", Value::Bool(false)), ("i", Value::Int64(-7)),
             ("n", Value::Numeric(Numeric::new(-12345, 2).unwrap())),
             ("t", Value::Text("x".into())), ("ts", Value::Timestamp(1_700_000_000_000_000)),
             ("d", Value::Date(19_000)), ("p", Value::Party("alice".into())),
@@ -336,6 +364,64 @@ mod tests {
     #[test]
     fn a_very_deep_arena_is_refused_without_building_it() {
         assert_eq!(from_arena(chain(90_000)), Err(ArenaError::Value(ValueError::TooDeep)));
+    }
+
+    /// `levels` gen maps, each the one key of the one before, around a text of `len` bytes,
+    /// each map's value a unit. The shape the review of N4+N5 built: before the size was
+    /// counted in the forward pass, a 10 MB text under 99 maps took 15.7 s to build.
+    fn gen_map_chain(levels: u32, len: usize) -> Vec<Node> {
+        let mut nodes: Vec<Node> = (0..levels).map(|i| Node::GenMap(vec![(i + 1, levels + 1 + i)])).collect();
+        nodes.push(Node::Text("x".repeat(len)));
+        nodes.extend((0..levels).map(|_| Node::Unit));
+        nodes
+    }
+
+    #[test]
+    fn an_oversized_value_is_refused_before_it_is_built() {
+        let t = std::time::Instant::now();
+        assert_eq!(from_arena(gen_map_chain(99, 2 << 20)), Err(ArenaError::Value(ValueError::TooLarge)));
+        // Counting is linear in the arena; building it took seconds.
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+    }
+
+    /// The forward count is a lower bound on `validate`'s, never above it: a value at the limit
+    /// passes the count, and `validate_value` decides it.
+    #[test]
+    fn the_forward_count_never_refuses_what_validate_accepts() {
+        // A text's node writes a tag, a length and the bytes; the root record its count, and
+        // the key's length and name. `validate_value` also counts the root's tag.
+        let fill = MAX_CANONICAL_BYTES - 1 - 4 - (4 + 1) - (1 + 4);
+        let arena = vec![Node::Record(vec![("a".into(), 1)]), Node::Text("x".repeat(fill))];
+        let v = from_arena(arena.clone()).expect("at the limit");
+        assert_eq!(crate::value::validate_value(&v), Ok(()));
+        let mut over = arena;
+        over[1] = Node::Text("x".repeat(fill + 1));
+        let v = from_arena(over).expect("the forward count leaves the root's tag to validate");
+        assert_eq!(crate::value::validate_value(&v), Err(ValueError::TooLarge));
+    }
+
+    /// Gen maps nested as keys come out canonical, exactly as `Value::gen_map` builds them, so
+    /// the arena's faster key encoding changes no hash.
+    #[test]
+    fn nested_gen_map_keys_are_built_as_gen_map_builds_them() {
+        // An outer map with two keys, each a gen map whose own keys arrive out of order.
+        let arena = vec![
+            Node::GenMap(vec![(1, 2), (7, 8)]),
+            Node::GenMap(vec![(3, 4), (5, 6)]),
+            Node::Unit,
+            Node::Int64(9), Node::Bool(false), Node::Int64(1), Node::Bool(true),
+            Node::GenMap(vec![(9, 10)]),
+            Node::Unit,
+            Node::Text("k".into()), Node::Unit,
+        ];
+        let inner = |es| Value::gen_map(es).unwrap();
+        let want = Value::gen_map(vec![
+            (inner(vec![(Value::Int64(9), Value::Bool(false)), (Value::Int64(1), Value::Bool(true))]), Value::Unit),
+            (inner(vec![(Value::Text("k".into()), Value::Unit)]), Value::Unit),
+        ]).unwrap();
+        let got = from_arena(arena).unwrap();
+        assert_eq!(got, want);
+        assert_eq!(crate::value::encode(&got), crate::value::encode(&want));
     }
 
     #[test]

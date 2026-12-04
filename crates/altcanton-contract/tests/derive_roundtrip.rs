@@ -243,3 +243,22 @@ fn a_payload_holds_the_records_fields() {
     };
     assert_eq!(p.get("a"), Some(&Value::Int64(3)));
 }
+
+/// Fields named after the generated code's own locals. A struct variant once bound its fields
+/// by their names, so a field `m` was shadowed by the map the write builds, and this failed to
+/// compile (the review of N4+N5).
+#[derive(Payload, Debug, PartialEq)]
+enum Shadows {
+    V { m: Int, out: Int, x: Int, v: Int },
+}
+
+#[derive(Payload, Debug, PartialEq)]
+struct ShadowsToo { m: Int, out: Int, x: Int, v: Int }
+
+#[test]
+fn fields_named_like_the_generated_locals_round_trip() {
+    let e = Shadows::V { m: Int::new(1), out: Int::new(2), x: Int::new(3), v: Int::new(4) };
+    assert_eq!(Shadows::from_value(e.to_value()).unwrap(), e);
+    let s = ShadowsToo { m: Int::new(1), out: Int::new(2), x: Int::new(3), v: Int::new(4) };
+    assert_eq!(ShadowsToo::from_value(s.to_value()).unwrap(), s);
+}

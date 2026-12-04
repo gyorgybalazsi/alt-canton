@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn every_kind_crosses_out_and_back_unchanged() {
         let fm = FieldMap([
-            ("u", Value::Unit), ("b", Value::Bool(true)), ("n", Value::Int64(-7)),
+            ("u", Value::Unit), ("b", Value::Bool(true)), ("f", Value::Bool(false)), ("n", Value::Int64(-7)),
             ("d", Value::Numeric(altcanton_model::Numeric::new(-(10i128.pow(37)) - 3, 5).unwrap())),
             ("t", Value::Text("x".into())), ("ts", Value::Timestamp(1_700_000_000_000_000)),
             ("dt", Value::Date(-30)), ("p", Value::Party("alice".into())),

@@ -121,8 +121,25 @@ impl Value {
     /// A gen map from entries in any order: sorted by the keys' canonical encoding, and
     /// refused when two keys are equal.
     pub fn gen_map(entries: Vec<(Value, Value)>) -> Result<Value, ValueError> {
+        Self::gen_map_by(entries, encode)
+    }
+
+    /// [`Value::gen_map`] for keys whose own gen maps are already canonical, as every gen map
+    /// [`crate::arena`] builds is. Each key is encoded in one pass, without sorting its nested
+    /// gen maps again, so a chain of gen maps nested as keys costs its size once per level
+    /// rather than once per level per level (the review of N4+N5 measured 15.7 s on a 10 MB
+    /// text under 99 such maps).
+    pub(crate) fn gen_map_of_canonical(entries: Vec<(Value, Value)>) -> Result<Value, ValueError> {
+        Self::gen_map_by(entries, |k| {
+            let mut out = Vec::new();
+            put_value_as_held(&mut out, k);
+            out
+        })
+    }
+
+    fn gen_map_by(entries: Vec<(Value, Value)>, key: impl Fn(&Value) -> Vec<u8>) -> Result<Value, ValueError> {
         let mut keyed: Vec<(Vec<u8>, (Value, Value))> = entries.into_iter()
-            .map(|e| (encode(&e.0), e))
+            .map(|e| (key(&e.0), e))
             .collect();
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
         if keyed.windows(2).any(|w| w[0].0 == w[1].0) {
@@ -241,6 +258,17 @@ pub fn encode(v: &Value) -> Vec<u8> {
 /// holds them in another order, so the bytes are canonical for any value. [`validate`]
 /// still refuses that value, and a duplicate key, which no sort can repair.
 pub fn put_value(out: &mut Vec<u8>, v: &Value) {
+    put_value_with(out, v, true)
+}
+
+/// [`put_value`] writing every gen map's entries in the order the value holds them. It equals
+/// `put_value` exactly when every gen map in `v` is already canonical.
+fn put_value_as_held(out: &mut Vec<u8>, v: &Value) {
+    put_value_with(out, v, false)
+}
+
+fn put_value_with(out: &mut Vec<u8>, v: &Value, sort: bool) {
+    let put_value = |out: &mut Vec<u8>, v: &Value| put_value_with(out, v, sort);
     match v {
         Value::Int64(i) => { out.push(tag::INT64); out.extend_from_slice(&i.to_be_bytes()); }
         Value::Bool(b) => { out.push(tag::BOOL); out.push(*b as u8); }
@@ -262,7 +290,15 @@ pub fn put_value(out: &mut Vec<u8>, v: &Value) {
         Value::ContractId(c) => { out.push(tag::CONTRACT_ID); put_bytes(out, c.as_bytes()); }
         Value::Optional(None) => { out.push(tag::OPTIONAL); out.push(0); }
         Value::Optional(Some(x)) => { out.push(tag::OPTIONAL); out.push(1); put_value(out, x); }
-        Value::TextMap(m) => { out.push(tag::TEXT_MAP); put_entries(out, m); }
+        Value::TextMap(m) => { out.push(tag::TEXT_MAP); put_entries_with(out, m, sort); }
+        Value::GenMap(entries) if !sort => {
+            out.push(tag::GEN_MAP);
+            put_u32(out, entries.len() as u32);
+            for (k, x) in entries {
+                put_value(out, k);
+                put_value(out, x);
+            }
+        }
         Value::GenMap(entries) => {
             out.push(tag::GEN_MAP);
             let mut keyed: Vec<(Vec<u8>, &Value)> = entries.iter()
@@ -275,7 +311,7 @@ pub fn put_value(out: &mut Vec<u8>, v: &Value) {
                 put_value(out, x);
             }
         }
-        Value::Record(fields) => { out.push(tag::RECORD); put_entries(out, fields); }
+        Value::Record(fields) => { out.push(tag::RECORD); put_entries_with(out, fields, sort); }
         Value::Variant(c, x) => { out.push(tag::VARIANT); put_bytes(out, c.as_bytes()); put_value(out, x); }
         Value::Enum(c) => { out.push(tag::ENUM); put_bytes(out, c.as_bytes()); }
     }
@@ -285,10 +321,14 @@ pub fn put_value(out: &mut Vec<u8>, v: &Value) {
 /// byte order. A record's body and a text map's are both this, and so is a top-level
 /// payload, which is a record's body without its tag.
 pub fn put_entries(out: &mut Vec<u8>, m: &BTreeMap<String, Value>) {
+    put_entries_with(out, m, true)
+}
+
+fn put_entries_with(out: &mut Vec<u8>, m: &BTreeMap<String, Value>, sort: bool) {
     put_u32(out, m.len() as u32);
     for (k, x) in m {
         put_bytes(out, k.as_bytes());
-        put_value(out, x);
+        put_value_with(out, x, sort);
     }
 }
 

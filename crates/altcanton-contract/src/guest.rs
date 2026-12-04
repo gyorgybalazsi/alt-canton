@@ -767,7 +767,7 @@ mod tests {
     fn the_bridge_round_trips_every_value_kind() {
         let fields = BTreeMap::from([
             ("u".to_string(), Value::Unit),
-            ("b".to_string(), Value::Bool(true)),
+            ("b".to_string(), Value::Bool(true)), ("f".to_string(), Value::Bool(false)),
             ("n".to_string(), Value::Int64(-7)),
             ("d".to_string(), Value::Numeric { mantissa: -(10i128.pow(37)) - 5, scale: 3 }),
             ("t".to_string(), Value::Text("x".into())),
