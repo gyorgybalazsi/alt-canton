@@ -73,6 +73,20 @@ impl Topologies {
         self.read().get(domain).map(|t| t.parties_of(participant, seq)).unwrap_or_default()
     }
 
+    /// The parties `participant` hosts on `domain` with a confirming
+    /// permission, as of `seq`: the ones it answers for (piece 6).
+    pub fn confirming_parties_of(&self, domain: &DomainId, participant: &str, seq: u64)
+        -> BTreeSet<PartyId>
+    {
+        self.read().get(domain).map(|t| t.confirming_parties_of(participant, seq)).unwrap_or_default()
+    }
+
+    /// Whether `participant` may submit for `party` on `domain`, as of `seq`
+    /// (piece 6, H5).
+    pub fn may_submit(&self, domain: &DomainId, party: &PartyId, participant: &str, seq: u64) -> bool {
+        self.read().get(domain).is_some_and(|t| t.may_submit(party, participant, seq))
+    }
+
     /// The parties `participant` hosts on any domain, now.
     pub fn hosted_anywhere(&self, participant: &str) -> BTreeSet<PartyId> {
         self.read().values().flat_map(|t| t.parties_of(participant, LATEST)).collect()

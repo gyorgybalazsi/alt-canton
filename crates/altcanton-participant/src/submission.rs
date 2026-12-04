@@ -314,9 +314,10 @@ pub fn hosted_on(id: &str, domain: &DomainId, topologies: &Topologies, act_as: &
     -> Result<(), Status>
 {
     for p in act_as {
-        if topologies.hosts(domain, p, LATEST).as_deref() != Some(id) {
+        if !topologies.may_submit(domain, p, id, LATEST) {
             return Err(Status::invalid_argument(format!(
-                "this participant does not host party {} on domain {domain}", p.0)));
+                "this participant does not host party {} on domain {domain} with permission to submit",
+                p.0)));
         }
     }
     Ok(())

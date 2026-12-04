@@ -254,12 +254,16 @@ pub fn confirmation_request_signed(
     // A `BTreeMap` of `BTreeSet`s, so the envelope order is the participants'
     // own order and a test can name it.
     let mut by_participant: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    // Piece 6: **every host of a party**, observers included, receives its
+    // views, so every co-host holds what the party holds.
     for v in all_views(views) {
         for inf in &v.informees {
-            let host = topo
-                .hosts(&inf.party, seq)
+            let hosts = topo
+                .hosts_of(&inf.party, seq)
                 .ok_or_else(|| RequestError::Unplaceable(inf.party.clone()))?;
-            by_participant.entry(host.to_string()).or_default().insert(inf.party.clone());
+            for host in hosts.keys() {
+                by_participant.entry(host.clone()).or_default().insert(inf.party.clone());
+            }
         }
     }
 

@@ -433,13 +433,17 @@ pub fn decode_confirmation_response_bytes(
 }
 
 fn counted_response(c: &CountedResponse) -> conf::CountedResponse {
-    conf::CountedResponse { view_hash: h(c.view_hash), party: c.party.0.clone(), approve: c.approve }
+    conf::CountedResponse { view_hash: h(c.view_hash), party: c.party.0.clone(), approve: c.approve,
+        participant: c.participant.clone() }
 }
 
 fn counted_response_of(p: &conf::CountedResponse) -> Result<CountedResponse, CodecError> {
     Ok(CountedResponse {
         view_hash: hash_of(&p.view_hash)?,
         party: PartyId(p.party.clone()),
+        participant: if p.participant.is_empty() {
+            return Err(CodecError::MissingField("CountedResponse.participant"));
+        } else { p.participant.clone() },
         approve: p.approve,
     })
 }
