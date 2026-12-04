@@ -517,7 +517,7 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     }
 }
 
-/// The same timestamp as an item of a list. `value_to_surreal` converts a list's items, so
+/// The same timestamp as an item of a list. the projection converts a list's items, so
 /// before this was checked a peer could halt the node by wrapping the value in a list.
 #[tokio::test]
 async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {

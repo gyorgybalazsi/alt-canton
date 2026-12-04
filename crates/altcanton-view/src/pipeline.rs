@@ -509,8 +509,8 @@ async fn write_projection(
                 let package = sc.bind(string(c.package.to_hex()));
                 let module = sc.bind(string(c.code_ref.module.clone()));
                 let name = sc.bind(string(c.code_ref.name.clone()));
-                let args = sc.bind(payload(&c.arguments)?);
                 let canon = sc.bind(fieldmap_canon(&c.arguments)?);
+                let args = sc.bind(payload(&c.arguments)?);
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
@@ -522,8 +522,8 @@ async fn write_projection(
             }
             Action::Exercise(e) => {
                 let ch = sc.bind(string(e.choice.clone()));
-                let arg = sc.bind(payload(&e.argument)?);
                 let canon = sc.bind(fieldmap_canon(&e.argument)?);
+                let arg = sc.bind(payload(&e.argument)?);
                 let v = sc.let_var(format!("type::record('exercised', [{d}, {off}, {i}])"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ choice_name: {ch}, domain: {d}, offset: {off}, \

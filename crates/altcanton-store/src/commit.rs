@@ -4,7 +4,7 @@ use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, Offset, PartyId};
 use altcanton_validation::StoreError;
 
-pub use crate::script::{timestamp_is_storable, value_to_surreal};
+pub use crate::script::timestamp_is_storable;
 
 /// Names no payload field may take: the structural properties a `Created` node
 /// carried under Neo4j, where the payload's leaves were properties beside them.
@@ -154,8 +154,10 @@ fn write_action(
             let package = s.bind(string(c.package.to_hex()));
             let module = s.bind(string(c.code_ref.module.clone()));
             let name = s.bind(string(c.code_ref.name.clone()));
-            let args = s.bind(fieldmap_to_value(&c.arguments)?);
+            // The bytes first: `fieldmap_canon` validates, and the projection should never
+            // walk a value `validate` refuses, such as an optional nested past its depth limit.
             let canon = s.bind(fieldmap_canon(&c.arguments)?);
+            let args = s.bind(fieldmap_to_value(&c.arguments)?);
             let n = s.let_var(format!("type::record('created', {cid})"));
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
@@ -168,8 +170,8 @@ fn write_action(
         }
         Action::Exercise(ex) => {
             let choice = s.bind(string(ex.choice.clone()));
-            let arg = s.bind(fieldmap_to_value(&ex.argument)?);
             let canon = s.bind(fieldmap_canon(&ex.argument)?);
+            let arg = s.bind(fieldmap_to_value(&ex.argument)?);
             let n = s.let_var(format!("type::record('exercised', [{dom}, {off}, {i}])"));
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ choice_name: {choice}, domain: {dom}, offset: {off}, \

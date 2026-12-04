@@ -143,27 +143,11 @@ pub fn take(response: &mut surrealdb::IndexedResults, index: usize) -> Result<Va
 ///
 /// chrono spans about plus or minus 262,000 years, and an i64 of microseconds spans
 /// about 292,000, so the extremes have no datetime: SurrealDB's datetime is chrono's.
-/// [`value_to_surreal`] fails on one of them, and a store error stops the node. Every
+/// The projection fails on one of them, and a store error stops the node. Every
 /// writer upstream rejects first, through `altcanton_model::value::validate` or the strict
 /// decoder, and both call the model's copy of this, so they cannot disagree about the range.
 pub fn timestamp_is_storable(micros: i64) -> bool {
     altcanton_model::value::timestamp_is_storable(micros)
-}
-
-/// One payload value as the natural SurrealDB value a query reads: the **projection**.
-///
-/// It is canton-event-graph-syncer's `daml_to_value` (`syncer/src/daml_value.rs`, read at
-/// f9fc322 on 2026-12-02), row for row, so one SurrealQL query or explorer view reads both
-/// sources. It loses detail (a party and text are both strings, `Some(None)` and `None` both
-/// `null`), which is why it is never read back: the canonical bytes beside it are the truth.
-/// [`fieldmap_to_value`] projects a whole payload through the same function, and both
-/// writers, this crate's `commit` and `altcanton-view`, call that rather than keeping a copy.
-///
-/// **Fallible on purpose.** A timestamp or date chrono cannot represent has no datetime.
-/// Substituting one would store a value that disagrees with the bytes in silence. Every
-/// writer upstream refuses one first, so reaching the error is a bug, reported.
-pub fn value_to_surreal(v: &PayloadValue) -> Result<Value, StoreError> {
-    project(v, PROJECTION_LEVELS)
 }
 
 /// How many levels of SurrealDB objects and arrays a payload's projection may nest, the
@@ -181,7 +165,20 @@ pub const PROJECTION_LEVELS: usize = 64;
 /// value itself is in the canonical bytes beside it, which every read decodes.
 pub const PROJECTED_TOO_DEEP: &str = "<nested deeper than the projection holds: read the _canon bytes>";
 
-/// `v` projected with `room` levels of objects and arrays left to nest in.
+/// One payload value as the natural SurrealDB value a query reads: the **projection**.
+///
+/// It is canton-event-graph-syncer's `daml_to_value` (`syncer/src/daml_value.rs`, read at
+/// f9fc322 on 2026-12-02), row for row, so one SurrealQL query or explorer view reads both
+/// sources. It loses detail (a party and text are both strings, `Some(None)` and `None` both
+/// `null`), which is why it is never read back: the canonical bytes beside it are the truth.
+/// Both writers, this crate's `commit` and `altcanton-view`, reach it through
+/// [`fieldmap_to_value`] rather than keeping a copy.
+///
+/// **Fallible on purpose.** A timestamp or date chrono cannot represent has no datetime.
+/// Substituting one would store a value that disagrees with the bytes in silence. Every
+/// writer upstream refuses one first, so reaching the error is a bug, reported.
+///
+/// `room` is how many levels of objects and arrays `v` may still nest in.
 fn project(v: &PayloadValue, room: usize) -> Result<Value, StoreError> {
     let levels = match v {
         PayloadValue::Record(_) | PayloadValue::TextMap(_) | PayloadValue::List(_)
