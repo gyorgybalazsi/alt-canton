@@ -84,6 +84,11 @@ pub struct Request<'a> {
     pub prescribed: Option<&'a DomainId>,
     /// Every domain this node orders on, with its priority (G2).
     pub priorities: &'a BTreeMap<DomainId, i32>,
+    /// Domains where the transaction cannot run, and why: today, code some
+    /// recipient there has not vetted (code identity C5). Canton's
+    /// `UsableSynchronizers` filter, which drops such a domain from the
+    /// candidates and refuses it when it is the only one.
+    pub unusable: &'a BTreeMap<DomainId, String>,
 }
 
 /// Every party a view of the transaction informs, subviews included.
@@ -104,17 +109,22 @@ pub fn informees_of(views: &[View]) -> BTreeSet<PartyId> {
 /// The latest sequence, as `crate::topology::LATEST` reads it.
 const LATEST: u64 = crate::topology::LATEST;
 
-/// Why `domain` is not admissible for `req`, or `None` when it is.
+/// Why `domain` cannot take `req`, or `None` when it can.
 /// `AdmissibleSynchronizersComputation.forParties`: **every submitter is hosted
 /// on this node, and every informee somewhere.** Hosted here means this node may
 /// submit for it (piece 6, H5), the rule `hosted_on` applied before the router.
-fn inadmissible(req: &Request, domain: &DomainId, map: &Topology) -> Option<String> {
+/// A hosting failure is the client's error; then Canton's `UsableSynchronizers`
+/// filter, whose failure is the ledger's state.
+fn inadmissible(req: &Request, domain: &DomainId, map: &Topology) -> Option<Status> {
     if let Some(s) = req.submitters.iter().find(|s| !map.may_submit(s, req.node, LATEST)) {
-        return Some(format!("this participant does not host party {} on domain {domain} with \
-            permission to submit", s.0));
+        return Some(Status::invalid_argument(format!("this participant does not host party {} on domain \
+            {domain} with permission to submit", s.0)));
     }
-    req.informees.iter().find(|i| !places(map, i)).map(|i| format!(
-        "domain {domain}'s topology places no participant for informee {}", i.0))
+    if let Some(i) = req.informees.iter().find(|i| !places(map, i)) {
+        return Some(Status::invalid_argument(format!(
+            "domain {domain}'s topology places no participant for informee {}", i.0)));
+    }
+    req.unusable.get(domain).map(|why| Status::failed_precondition(format!("domain {domain}: {why}")))
 }
 
 fn places(map: &Topology, party: &PartyId) -> bool {
@@ -140,12 +150,11 @@ pub fn route(req: &Request, maps: &BTreeMap<DomainId, Topology>) -> Result<Rank,
     if let Some(p) = req.prescribed && !req.priorities.contains_key(p) {
         return Err(Status::invalid_argument(format!("this participant does not order on domain {p}")));
     }
-    let reasons: BTreeMap<&DomainId, Option<String>> = req.priorities.keys()
+    let reasons: BTreeMap<&DomainId, Option<Status>> = req.priorities.keys()
         .map(|d| (d, inadmissible(req, d, map(d)))).collect();
     let admissible: Vec<&DomainId> = reasons.iter()
         .filter_map(|(d, why)| why.is_none().then_some(*d)).collect();
-    let refuse = |d: &DomainId| Status::invalid_argument(
-        reasons[d].clone().expect("refused only when inadmissible"));
+    let refuse = |d: &DomainId| reasons[d].clone().expect("refused only when inadmissible");
 
     // `isMultiSynchronizerTx`: inputs on two domains, a prescribed domain the
     // inputs are not on, or one input domain that cannot place every informee.
@@ -192,10 +201,20 @@ pub fn route(req: &Request, maps: &BTreeMap<DomainId, Topology>) -> Result<Rank,
         "no domain can take every input of this transaction: {}", failed.join("; "))))
 }
 
-fn none_admissible(reasons: &BTreeMap<&DomainId, Option<String>>) -> Status {
-    let why: Vec<String> = reasons.values().flatten().cloned().collect();
-    Status::invalid_argument(format!("no domain this participant orders on can take this transaction: {}",
-        why.join("; ")))
+/// No domain can take the transaction. With one domain the refusal is that
+/// domain's own, code and all, as it was before the router.
+fn none_admissible(reasons: &BTreeMap<&DomainId, Option<Status>>) -> Status {
+    let why: Vec<&Status> = reasons.values().flatten().collect();
+    if let [one] = why.as_slice() {
+        return (*one).clone();
+    }
+    let code = if why.iter().all(|s| s.code() == tonic::Code::InvalidArgument) {
+        tonic::Code::InvalidArgument
+    } else {
+        tonic::Code::FailedPrecondition
+    };
+    Status::new(code, format!("no domain this participant orders on can take this transaction: {}",
+        why.iter().map(|s| s.message()).collect::<Vec<_>>().join("; ")))
 }
 
 /// `SynchronizerRankComputation.compute`: the moves `target` needs, each with
@@ -279,19 +298,21 @@ mod tests {
         inputs: Vec<Input>,
         prescribed: Option<DomainId>,
         priorities: BTreeMap<DomainId, i32>,
+        unusable: BTreeMap<DomainId, String>,
     }
 
     impl Case {
         fn new(submitters: &[&str], informees: &[&str], inputs: Vec<Input>) -> Case {
             Case { submitters: submitters.iter().map(|s| p(s)).collect(),
                 informees: informees.iter().map(|s| p(s)).collect(), inputs, prescribed: None,
-                priorities: prios(&[("a", 0), ("b", 0)]) }
+                priorities: prios(&[("a", 0), ("b", 0)]), unusable: BTreeMap::new() }
         }
         fn named(mut self, n: &str) -> Case { self.prescribed = Some(d(n)); self }
         fn priorities(mut self, ps: &[(&str, i32)]) -> Case { self.priorities = prios(ps); self }
         fn route(&self, m: &BTreeMap<DomainId, Topology>) -> Result<Rank, Status> {
             route(&Request { node: "n1", submitters: &self.submitters, informees: &self.informees,
-                inputs: &self.inputs, prescribed: self.prescribed.as_ref(), priorities: &self.priorities }, m)
+                inputs: &self.inputs, prescribed: self.prescribed.as_ref(), priorities: &self.priorities,
+                unusable: &self.unusable }, m)
         }
     }
 
@@ -438,7 +459,8 @@ mod tests {
         let m = BTreeMap::from([(d("a"), a), (d("b"), hosted())]);
         let c = Case { submitters: vec![alice.clone()], informees: [alice.clone()].into(),
             inputs: vec![Input { contract_id: cid("c1"), domain: d("a"), signatories: vec![alice.clone()],
-                observers: vec![] }], prescribed: Some(d("b")), priorities: prios(&[("a", 0), ("b", 0)]) };
+                observers: vec![] }], prescribed: Some(d("b")), priorities: prios(&[("a", 0), ("b", 0)]),
+            unusable: BTreeMap::new() };
         let e = c.route(&m).unwrap_err();
         assert!(e.message().contains("external on a"), "{}", e.message());
     }
@@ -451,6 +473,23 @@ mod tests {
         let e = c.route(&maps(&BOTH)).unwrap_err();
         assert_eq!(e.code(), tonic::Code::FailedPrecondition);
         assert!(e.message().contains("domain c"), "{}", e.message());
+    }
+
+    /// **A domain where some recipient has not vetted the code drops out of a
+    /// multi-domain choice** (Canton's `UsableSynchronizers`): with inputs on
+    /// both, the one on `a` moves to `b`. A single-domain transaction on it is
+    /// refused as the ledger's state, not moved: Canton's `forSingleSynchronizer`
+    /// refuses too (its TODO #10088 would retry as multi-synchronizer).
+    #[test]
+    fn a_domain_that_has_not_vetted_the_code_drops_out() {
+        let mut c = Case::new(&["alice"], &["alice"],
+            vec![input("c1", "a", &["alice"], &[]), input("c2", "b", &["alice"], &[])]);
+        c.unusable = BTreeMap::from([(d("a"), "not every recipient will run this code".to_string())]);
+        let r = c.route(&maps(&BOTH)).unwrap();
+        assert_eq!((&r.target, r.moves.len()), (&d("b"), 1), "a cannot run it, so a's input moves");
+        let e = Case { inputs: vec![input("c1", "a", &["alice"], &[])], ..c }.route(&maps(&BOTH)).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::FailedPrecondition);
+        assert!(e.message().contains("not every recipient will run this code"), "{}", e.message());
     }
 
     /// A contract read twice by the transaction moves once.

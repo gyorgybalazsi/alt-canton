@@ -168,9 +168,10 @@ pub struct ComponentRegistry {
     linker: Linker<HostState>,
     /// Every loaded component, by its package id: the SHA-256 of its bytes (design C1, C3).
     components: HashMap<PackageId, Component>,
-    /// The package a module's new contracts are created under: the one component
-    /// configured for it. An existing contract runs the package it records instead.
-    modules: HashMap<String, PackageId>,
+    /// The builds configured for each module, in configuration order. A participant
+    /// loads several when it vets several (design C4(b)): existing contracts keep running
+    /// the build that created them while new ones get the newer.
+    modules: HashMap<String, Vec<PackageId>>,
 }
 
 impl ComponentRegistry {
@@ -213,14 +214,9 @@ impl ComponentRegistry {
         // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
         let mut components = HashMap::new();
-        let mut modules: HashMap<String, PackageId> = HashMap::new();
+        let mut modules: HashMap<String, Vec<PackageId>> = HashMap::new();
         let mut paths = Vec::new();
         for (id, path) in components_in {
-            // Two components configured for one module would leave it ambiguous which one a
-            // new contract runs. A deployment fault, so it fails at startup.
-            if modules.contains_key(&id) {
-                return Err(anyhow!("module {id} is registered twice; each module needs one component"));
-            }
             // The bytes are read once: admission checks them, their hash names the
             // package, and the same bytes are compiled, so neither the check nor the id
             // can describe a file that changed in between.
@@ -229,11 +225,11 @@ impl ComponentRegistry {
             crate::admission::admit(&bytes)
                 .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
             let package = PackageId::of_bytes(&bytes);
-            if let Some(other) = modules.iter().find(|(_, p)| **p == package).map(|(m, _)| m.clone()) {
+            if let Some(other) = modules.iter().find(|(_, ps)| ps.contains(&package)).map(|(m, _)| m.clone()) {
                 return Err(anyhow!("module {id} ({}) is the same component as module {other}", path.display()));
             }
             components.insert(package, Component::new(&engine, &bytes)?);
-            modules.insert(id.clone(), package);
+            modules.entry(id.clone()).or_default().push(package);
             paths.push((id, path, package));
         }
         let registry = std::sync::Arc::new(Self { engine, linker, components, modules });
@@ -255,8 +251,20 @@ impl ComponentRegistry {
     /// The component a package names, if this registry loaded it.
     pub fn component(&self, package: &PackageId) -> Option<&Component> { self.components.get(package) }
 
-    /// The package a module's new contracts are created under.
-    pub fn package_of(&self, module: &str) -> Option<PackageId> { self.modules.get(module).copied() }
+    /// The package a module's new contracts are created under when no vetting decides:
+    /// its one configured build. `None` for a module with none, or with several, because
+    /// then only the topology's vettings say which one is new (design C4(b)).
+    pub fn package_of(&self, module: &str) -> Option<PackageId> {
+        match self.modules.get(module).map(Vec::as_slice) {
+            Some([one]) => Some(*one),
+            _ => None,
+        }
+    }
+
+    /// Every build configured for `module`, in configuration order.
+    pub fn packages_of(&self, module: &str) -> &[PackageId] {
+        self.modules.get(module).map(Vec::as_slice).unwrap_or(&[])
+    }
 }
 
 /// Why no store could start.

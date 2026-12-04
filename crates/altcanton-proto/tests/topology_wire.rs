@@ -13,7 +13,7 @@
 //! change the map.
 
 use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
-use altcanton_model::PartyId;
+use altcanton_model::{PackageId, PartyId};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
     decode_settlement_notice_bytes, decode_verdict_bytes, decode_view_envelope_bytes,
@@ -56,6 +56,16 @@ fn party_key() -> SignedTopologyTransaction {
     }
 }
 
+fn vetted_package() -> SignedTopologyTransaction {
+    SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 6,
+            mapping: Mapping::VettedPackage { participant: "p3".into(), module: "token".into(),
+                package: PackageId([29; 32]) } },
+        signature: [30; 64],
+        co_signatures: vec![([31; 32], [32; 64]), ([33; 32], [34; 64])],
+    }
+}
+
 #[test]
 fn every_mapping_and_op_round_trips() {
     let keyless = SignedTopologyTransaction {
@@ -64,7 +74,7 @@ fn every_mapping_and_op_round_trips() {
         signature: [1; 64],
         co_signatures: vec![([25; 32], [26; 64]), ([27; 32], [28; 64])],
     };
-    for s in [member(), hosting(), party_key(), keyless] {
+    for s in [member(), hosting(), party_key(), vetted_package(), keyless] {
         assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
     }
 }
@@ -147,6 +157,20 @@ fn a_host_named_twice_is_refused() {
         Err(CodecError::DuplicateHost("p2".into())));
 }
 
+/// Code identity C5: a vetting's package is a hash, and only 32 bytes decode.
+#[test]
+fn a_vetting_whose_package_is_not_32_bytes_is_refused() {
+    for len in [0, 31, 33] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&vetted_package()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::VettedPackage(v)) = wire.mapping.as_mut() {
+            v.package = vec![29; len];
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::BadLength { field: "VettedPackage.package", len }));
+    }
+}
+
 #[test]
 fn a_missing_mapping_is_refused() {
     let mut wire = topo::TopologyTransaction::decode(
@@ -171,7 +195,7 @@ fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
     for other in [&view, &verdict, &notice] {
         assert!(decode_topology_transaction_bytes(other).is_err());
     }
-    for t in [member(), hosting(), party_key()] {
+    for t in [member(), hosting(), party_key(), vetted_package()] {
         let b = encode_topology_transaction_bytes(&t);
         assert!(decode_view_envelope_bytes(&b).is_err());
         assert!(decode_verdict_bytes(&b).is_err());

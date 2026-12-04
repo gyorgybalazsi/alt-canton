@@ -18,7 +18,7 @@
 //! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
 //! and at least one `--component`.
 //! `--component <package>=<path>` adds a package and its wasm component (3c).
-//! Repeatable, and required with `--store-uri`: from 3d a recipient
+//! Repeatable, for one module too, once per build the node vets, and required with `--store-uri`: from 3d a recipient
 //! re-interprets every view it receives, so a store-backed node with no
 //! component would reject every transaction it received.
 //! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
@@ -233,11 +233,11 @@ impl ParticipantConfig {
                     let (pkg, path) = raw
                         .split_once('=')
                         .ok_or("--component needs <package>=<path>")?;
-                    // `ComponentRegistry::new` rejects a duplicate module id as well, but
-                    // only once the participant is already starting up. Failing here names
-                    // the flag rather than the module.
-                    if components.iter().any(|(p, _)| p == pkg) {
-                        return Err(format!("--component names package {pkg} twice"));
+                    // One module may name several builds, because a node runs every build it
+                    // vets (code identity C4(b)): old contracts keep theirs while new ones get
+                    // the newer. The same file twice is a typo, and failing here names the flag.
+                    if components.iter().any(|(p, f)| p == pkg && f.as_os_str() == path) {
+                        return Err(format!("--component names {pkg}={path} twice"));
                     }
                     components.push((pkg.to_string(), std::path::PathBuf::from(path)));
                 }

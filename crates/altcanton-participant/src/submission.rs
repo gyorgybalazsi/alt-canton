@@ -291,6 +291,22 @@ pub fn hosted_on(id: &str, domain: &DomainId, topologies: &Topologies, act_as: &
     Ok(())
 }
 
+/// Whether every recipient on a domain whose topology is `topology` will run
+/// the code `views` name (code identity C5), as of this node's applied head.
+fn runs_everywhere(views: &[altcanton_validation::View], topology: &altcanton_model::Topology)
+    -> Result<(), String>
+{
+    for top in views {
+        for v in crate::confirm::views_in_order(top) {
+            let sub = v.subtree()
+                .map_err(|e| format!("a view this node decomposed does not reassemble: {e:?}"))?;
+            altcanton_validation::check_view_vetting(v, &sub, topology, LATEST)
+                .map_err(|r| format!("not every recipient will run this code: {}", r.detail))?;
+        }
+    }
+    Ok(())
+}
+
 pub struct SubmissionService<O> {
     id: String,
     /// Every domain's topology, which the apply loop folds and this reads.
@@ -681,6 +697,13 @@ struct Prepared {
     moves: Vec<crate::router::Move>,
 }
 
+/// One interpretation, decomposed and routed.
+struct Routed {
+    txn: altcanton_model::transaction::Transaction,
+    views: Vec<altcanton_validation::View>,
+    rank: crate::router::Rank,
+}
+
 /// How many prepared requests a node keeps for `Execute`. A full table refuses
 /// the next `Prepare` rather than evict a request a wallet is still signing.
 pub const PREPARED_CAPACITY: usize = 1024;
@@ -689,29 +712,31 @@ impl<O> SubmissionService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
-    /// §8's first four steps: interpret, index, route, decompose. Nothing is
-    /// ordered, and the root hash is the one the request will carry.
-    async fn prepare(&self, change: crate::dedup::ChangeId,
-        (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
-        named: Option<DomainId>) -> Result<Prepared, Status>
+    /// One interpretation of the commands, creating under `packages`, this node's vettings
+    /// on one domain, and where the router sends it.
+    async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
+        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>)
+        -> Result<(Routed, DomainId), Status>
     {
-        let act_as = submitters.clone();
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
         let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-            .with_reader(reader);
-        // The client's seed is mixed in, never trusted: this participant draws its
-        // own entropy per request, so a reused or guessable seed still gives fresh,
-        // blinded contract ids (`derive_transaction_seed` names Canton's source).
-        let mut entropy = [0u8; 32];
-        getrandom::fill(&mut entropy)
-            .map_err(|e| Status::unavailable(format!("no randomness for the transaction seed: {e}")))?;
-        let seed = altcanton_model::ids::derive_transaction_seed(&seed, &self.id, &entropy);
-        let txn = interp.run_commands(submitters, seed, &commands).await.map_err(status_of)?;
+            .with_reader(reader)
+            .with_packages(packages);
+        let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
+        let routed = self.route(txn, submitters, named).await?;
+        let target = routed.rank.target.clone();
+        Ok((routed, target))
+    }
 
-        // §8's third step: build the index this decomposition needs.
+    /// §8's third step and the router (G1): index the inputs, decompose, and
+    /// rank the domains. The index and the views name no domain and no counter
+    /// (2a, D3), so the views decomposed here are the ones ordered after any move.
+    async fn route(&self, txn: altcanton_model::transaction::Transaction, submitters: &[PartyId],
+        named: Option<&DomainId>) -> Result<Routed, Status>
+    {
         let index = crate::request::contract_index(&self.store, &txn)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
@@ -719,11 +744,8 @@ where
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let inputs = held_domains(inputs)?;
-        // The index and the views name no domain and no counter (2a, D3), so
-        // the views decomposed here are the ones ordered after any move.
         let views = altcanton_validation::decompose(&txn, &index)
             .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
-        // The router (G1): the target, and the inputs to move there first.
         let inputs: Vec<crate::router::Input> = inputs.into_iter().map(|(id, domain)| {
             let c = index.get(&id).expect("contract_index reads every input input_domains does");
             crate::router::Input { contract_id: id, domain, signatories: c.signatories.clone(),
@@ -732,9 +754,92 @@ where
         let informees = crate::router::informees_of(&views);
         let maps: BTreeMap<DomainId, altcanton_model::Topology> = self.routes.keys()
             .map(|d| (d.clone(), self.topologies.snapshot(d))).collect();
-        let rank = crate::router::route(&crate::router::Request { node: &self.id, submitters: &act_as,
-            informees: &informees, inputs: &inputs, prescribed: named.as_ref(),
-            priorities: &self.priorities }, &maps)?;
+        // Code identity C5, the check every recipient runs, here before ordering, as
+        // Canton's submitter refuses with `PackageNotVettedByRecipients`. Run per domain,
+        // because the router drops a domain where it fails, as Canton's
+        // `UsableSynchronizers` does. At this node's applied head, so a vetting ordered
+        // since can still change the recipients' answer.
+        let unusable: BTreeMap<DomainId, String> = maps.iter()
+            .filter_map(|(d, topology)| runs_everywhere(&views, topology).err().map(|why| (d.clone(), why)))
+            .collect();
+        let rank = crate::router::route(&crate::router::Request { node: &self.id, submitters,
+            informees: &informees, inputs: &inputs, prescribed: named,
+            priorities: &self.priorities, unusable: &unusable }, &maps)?;
+        Ok(Routed { txn, views, rank })
+    }
+
+    /// §8's first four steps: interpret, index, route, decompose. Nothing is
+    /// ordered, and the root hash is the one the request will carry.
+    async fn prepare(&self, change: crate::dedup::ChangeId,
+        (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
+        named: Option<DomainId>) -> Result<Prepared, Status>
+    {
+        // The client's seed is mixed in, never trusted: this participant draws its
+        // own entropy per request, so a reused or guessable seed still gives fresh,
+        // blinded contract ids (`derive_transaction_seed` names Canton's source).
+        let mut entropy = [0u8; 32];
+        getrandom::fill(&mut entropy)
+            .map_err(|e| Status::unavailable(format!("no randomness for the transaction seed: {e}")))?;
+        let seed = altcanton_model::ids::derive_transaction_seed(&seed, &self.id, &entropy);
+
+        // Code identity C4(b): a new create runs the build this node vetted last for its
+        // module, on the domain the request orders on, which every recipient reads at the
+        // request's sequence. **The domain is the router's answer, which follows the inputs
+        // only interpretation finds**, so the first pass guesses it (the named domain, or the
+        // only one) and a second runs if the router sends the request elsewhere. Canton
+        // pre-selects a synchronizer for the same reason
+        // (`computeHighestRankedSynchronizerFromAdmissible`). Inputs run their recorded packages,
+        // so the second pass routes the same way unless a new contract's code chose them.
+        let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_modules(&self.id, LATEST);
+        let guess = named.clone()
+            .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
+        let (routed, domain) = match guess {
+            Some(guess) => {
+                // One pass when the inputs route where the guess said, a second when they
+                // route elsewhere.
+                let mut packages = vetted(&guess);
+                let mut passes = 0;
+                loop {
+                    passes += 1;
+                    let (routed, domain) =
+                        self.interpret(&submitters, seed, &commands, packages.clone(), named.as_ref()).await?;
+                    let resolved = vetted(&domain);
+                    if resolved == packages { break (routed, domain); }
+                    if passes == 2 {
+                        return Err(Status::failed_precondition(format!(
+                            "the request's inputs route it to {domain} only under another domain's \
+                             vettings; name the domain")));
+                    }
+                    packages = resolved;
+                }
+            }
+            // **Several domains and none named: try each domain's vettings**, and keep the
+            // first interpretation whose inputs route to that same domain. A first pass under
+            // the configured components cannot serve, because a module with several builds
+            // loaded has no configured build (found by independent review).
+            None => {
+                let mut found = None;
+                let mut last = None;
+                // In the router's order with no moves (G4): priority, then id.
+                let mut order: Vec<&DomainId> = self.routes.keys().collect();
+                order.sort_by_key(|d| (std::cmp::Reverse(self.priorities.get(*d).copied().unwrap_or(0)), *d));
+                for d in order {
+                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref()).await {
+                        Ok((routed, domain)) if &domain == d => { found = Some((routed, domain)); break; }
+                        Ok(_) => {}
+                        Err(e) => last = Some(e),
+                    }
+                }
+                match (found, last) {
+                    (Some(found), _) => found,
+                    (None, Some(e)) => return Err(e),
+                    (None, None) => return Err(Status::failed_precondition(
+                        "the request's inputs route it under no domain's vettings to that domain; name the domain")),
+                }
+            }
+        };
+        let Routed { txn, views, rank } = routed;
+        debug_assert_eq!(rank.target, domain);
         if !rank.moves.is_empty() {
             tracing::info!(node = %self.id, domain = %rank.target, moves = rank.moves.len(),
                 batches = rank.batches, "routed across domains");
