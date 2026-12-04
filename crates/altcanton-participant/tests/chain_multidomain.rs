@@ -152,7 +152,7 @@ impl Net {
     async fn admit(&self, node: &Node, alice: &PartyId) {
         for d in &self.domains {
             let member = Mapping::Member { id: NODE.to_string(), key: Some(self.node_key.pubkey().to_bytes()) };
-            let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
+            let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
             // Code identity C5: the node creates only under a build it vetted.
             let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
                 package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()) };

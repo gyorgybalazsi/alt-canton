@@ -6,8 +6,13 @@
 //! name would hide a dropped field. **Every fixture carries two co-signatures
 //! with distinct values**, because `co_signatures` is repeated and a dropped one
 //! decodes empty.
+//!
+//! **The hosting fixture names four hosts under threshold 2, every permission
+//! among them** (piece 6): a dropped host list decodes empty, a dropped
+//! threshold decodes 0, and a permission that read back as any other would
+//! change the map.
 
-use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
 use altcanton_model::{PackageId, PartyId};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
@@ -33,7 +38,10 @@ fn member() -> SignedTopologyTransaction {
 fn hosting() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 4,
-            mapping: Mapping::Hosting { party: PartyId("alice".into()), participant: "p1".into() } },
+            mapping: Mapping::Hosting { party: PartyId("alice".into()), threshold: 2, hosts: [
+                ("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Observation),
+                ("p3".to_string(), Permission::Confirmation), ("p4".to_string(), Permission::Submission),
+            ].into() } },
         signature: [5; 64],
         co_signatures: vec![([15; 32], [16; 64]), ([17; 32], [18; 64])],
     }
@@ -125,6 +133,34 @@ fn a_short_party_key_or_co_signature_is_refused() {
     wire.co_signatures[0].signature.clear();
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
         Err(CodecError::BadLength { field: "CoSignature.signature", len: 0 }));
+}
+
+/// Permission 0 is what a dropped field decodes to, so it is refused rather
+/// than read as any permission (piece 6, H1).
+#[test]
+fn a_permission_outside_one_to_three_is_refused() {
+    for n in [0, 4] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::Hosting(h)) = wire.mapping.as_mut() {
+            h.hosts[2].permission = n;
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::UnknownPermission(n)));
+    }
+}
+
+/// A participant named twice is refused, never merged, whichever permission
+/// each entry carries (H1).
+#[test]
+fn a_host_named_twice_is_refused() {
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+    if let Some(topo::topology_transaction::Mapping::Hosting(h)) = wire.mapping.as_mut() {
+        h.hosts.push(topo::HostEntry { participant: "p2".into(), permission: 2 });
+    }
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::DuplicateHost("p2".into())));
 }
 
 /// Code identity C5: a vetting's package is a hash, and only 32 bytes decode.

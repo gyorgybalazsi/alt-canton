@@ -4,7 +4,8 @@
 
 use crate::codec::CodecError;
 use crate::topology_proto as topo;
-use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
+use std::collections::BTreeMap;
 use altcanton_model::{PackageId, PartyId};
 use altcanton_validation::topology::{CoSignature, SignedTopologyTransaction};
 
@@ -37,12 +38,41 @@ pub fn member_from_wire(m: topo::Member) -> Result<Mapping, CodecError> {
     })
 }
 
-pub fn hosting_to_wire(party: &PartyId, participant: &str) -> topo::Hosting {
-    topo::Hosting { party: party.0.clone(), participant: participant.to_string() }
+/// A permission on the wire: 1 observe, 2 confirm, 3 submit.
+pub fn permission_to_wire(p: Permission) -> u32 {
+    match p { Permission::Observation => 1, Permission::Confirmation => 2, Permission::Submission => 3 }
 }
 
-pub fn hosting_from_wire(h: topo::Hosting) -> Mapping {
-    Mapping::Hosting { party: PartyId(h.party), participant: h.participant }
+/// A permission off the wire. 0, what a dropped field decodes to, is refused.
+pub fn permission_from_wire(n: u32) -> Result<Permission, CodecError> {
+    match n {
+        1 => Ok(Permission::Observation),
+        2 => Ok(Permission::Confirmation),
+        3 => Ok(Permission::Submission),
+        n => Err(CodecError::UnknownPermission(n)),
+    }
+}
+
+pub fn hosting_to_wire(party: &PartyId, threshold: u32, hosts: &BTreeMap<String, Permission>) -> topo::Hosting {
+    topo::Hosting {
+        party: party.0.clone(),
+        threshold,
+        hosts: hosts.iter().map(|(h, p)| topo::HostEntry {
+            participant: h.clone(), permission: permission_to_wire(*p) }).collect(),
+    }
+}
+
+/// A hosting off the wire. **A participant named twice is refused**, never
+/// merged (piece 6, H1), so the map the fold reads is exactly the list sent.
+pub fn hosting_from_wire(h: topo::Hosting) -> Result<Mapping, CodecError> {
+    let mut hosts = BTreeMap::new();
+    for e in h.hosts {
+        let permission = permission_from_wire(e.permission)?;
+        if hosts.insert(e.participant.clone(), permission).is_some() {
+            return Err(CodecError::DuplicateHost(e.participant));
+        }
+    }
+    Ok(Mapping::Hosting { party: PartyId(h.party), threshold: h.threshold, hosts })
 }
 
 pub fn party_key_to_wire(party: &PartyId, key: &[u8; 32]) -> topo::PartyKey {
@@ -97,9 +127,8 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
     let mapping = match &s.tx.mapping {
         Mapping::Member { id, key } =>
             topo::topology_transaction::Mapping::Member(member_to_wire(id, key)),
-        Mapping::Hosting { party, participant } =>
-            topo::topology_transaction::Mapping::Hosting(topo::Hosting {
-                party: party.0.clone(), participant: participant.clone() }),
+        Mapping::Hosting { party, threshold, hosts } =>
+            topo::topology_transaction::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts)),
         Mapping::PartyKey { party, key } =>
             topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
         Mapping::VettedPackage { participant, module, package } =>
@@ -127,7 +156,7 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
     let op = op_from_wire(t.op)?;
     let mapping = match t.mapping.ok_or(CodecError::MissingField("TopologyTransaction.mapping"))? {
         topo::topology_transaction::Mapping::Member(m) => member_from_wire(m)?,
-        topo::topology_transaction::Mapping::Hosting(h) => hosting_from_wire(h),
+        topo::topology_transaction::Mapping::Hosting(h) => hosting_from_wire(h)?,
         topo::topology_transaction::Mapping::PartyKey(k) => party_key_from_wire(k)?,
         topo::topology_transaction::Mapping::VettedPackage(v) => vetted_package_from_wire(v)?,
         topo::topology_transaction::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),

@@ -226,7 +226,7 @@ fn with_carol() -> Topology {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-        Mapping::Hosting { party: carol(), participant: NODE.into() }]
+        Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
     }
