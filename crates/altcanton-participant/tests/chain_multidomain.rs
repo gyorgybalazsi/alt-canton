@@ -147,13 +147,16 @@ impl Net {
         Node { apply, serving, client, topologies }
     }
 
-    /// Admit the node and host `alice` on both domains, through each domain's admin call, and
-    /// wait until the node has folded both.
+    /// Admit the node, host `alice` and vet the counter on both domains, through each domain's
+    /// admin call, and wait until the node has folded them.
     async fn admit(&self, node: &Node, alice: &PartyId) {
         for d in &self.domains {
             let member = Mapping::Member { id: NODE.to_string(), key: Some(self.node_key.pubkey().to_bytes()) };
             let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
-            for mapping in [member, hosting] {
+            // Code identity C5: the node creates only under a build it vetted.
+            let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
+                package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()) };
+            for mapping in [member, vetting, hosting] {
                 order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }
             let started = Instant::now();

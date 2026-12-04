@@ -338,8 +338,8 @@ where
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Order {NODE} as a member of both domains, then alice");
-    println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
+    println!("Order {NODE} as a member of both domains, its vetting of the counter, then alice");
+    println!("on {NODE}: six topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &node_key.pubkey().to_bytes());
@@ -347,7 +347,10 @@ where
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
         let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
-        for mapping in [member, hosting] {
+        // Code identity C5: the node creates only under a build it vetted on the domain.
+        let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
+            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?) };
+        for mapping in [member, vetting, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }

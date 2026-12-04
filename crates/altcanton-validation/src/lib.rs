@@ -24,7 +24,7 @@ pub mod topology;
 pub mod view;
 
 pub use checks::{check_envelope_consistency, check_submitters, check_view_consistency, check_view_domain, check_view_informees,
-    check_view_root_authorization,
+    check_view_root_authorization, check_view_vetting,
     LayeredStore};
 pub use confirmation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict,
     ViewResponse};

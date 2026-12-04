@@ -15,3 +15,21 @@ pub fn fixture_package(module: &str) -> PackageId {
     let path = fixture_path(module);
     PackageId::of_bytes(&std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path}: {e}")))
 }
+
+/// The modules of the six committed component fixtures.
+pub const FIXTURE_MODULES: [&str; 6] = ["counter", "disclosure", "iou", "market", "probes", "token"];
+
+/// `topology` with every member it holds at its head vetting every committed fixture from
+/// genesis (code identity C5). A participant creates only under a build its topology says it
+/// vetted, and a recipient rejects a package its informees' hosts never vetted, so a test that
+/// submits through a participant starts from this.
+pub fn vet_fixtures(topology: altcanton_model::Topology) -> altcanton_model::Topology {
+    let members: Vec<String> = topology.members(u64::MAX).into_keys().collect();
+    let mut t = topology;
+    for member in &members {
+        for module in FIXTURE_MODULES {
+            t = t.with_vetting(member, module, fixture_package(module));
+        }
+    }
+    t
+}
