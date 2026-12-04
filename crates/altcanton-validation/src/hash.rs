@@ -47,6 +47,12 @@ pub(crate) const REQUEST_SIG_DS: &[u8] = b"altcanton-request-sig-v1";
 pub(crate) const RESPONSE_SIG_DS: &[u8] = b"altcanton-response-sig-v1";
 pub(crate) const VERDICT_SIG_DS: &[u8] = b"altcanton-verdict-sig-v1";
 pub(crate) const PARTY_SIG_DS: &[u8] = b"altcanton-party-sig-v1";
+// The ACS commitments design: H1's element, under which BLAKE3's XOF expands
+// one element to its lattice-hash lanes; H5's wire digest of a lattice hash;
+// and the signature over a commitment.
+pub(crate) const ACS_ELEMENT_DS: &[u8] = b"altcanton-acs-element-v1";
+pub(crate) const ACS_DIGEST_DS: &[u8] = b"altcanton-acs-digest-v1";
+pub(crate) const ACS_COMMITMENT_SIG_DS: &[u8] = b"altcanton-acs-commitment-sig-v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -365,7 +371,9 @@ mod tests {
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
             ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
-            ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
+            ("party-sig", PARTY_SIG_DS), ("acs-element", ACS_ELEMENT_DS),
+            ("acs-digest", ACS_DIGEST_DS), ("acs-commitment-sig", ACS_COMMITMENT_SIG_DS),
+            ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
             ("tx-seed", altcanton_model::ids::TX_SEED_DS), ("cid", altcanton_model::ids::CID_DS),
             ("node-seed", altcanton_model::ids::SEED_DS),
             ("source-bundle", altcanton_model::ids::SOURCE_DS)];

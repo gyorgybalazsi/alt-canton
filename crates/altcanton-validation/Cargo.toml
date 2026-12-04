@@ -11,6 +11,9 @@ testing = []
 
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
+# The ACS commitments design, H5: Canton's LtHash16Blake3 expands each element with BLAKE3's XOF.
+# The version is the one the lock already holds.
+blake3 = "1.8"
 # Piece 3: a topology transaction is signed by its domain's ed25519 topology key. The version is
 # the one `solana-signature` already resolves, so the lock gains no second copy.
 ed25519-dalek = "2.2"
@@ -19,5 +22,6 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 serde_json = { workspace = true }
 altcanton-testkit = { path = "../altcanton-testkit" }

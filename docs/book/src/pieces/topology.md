@@ -14,7 +14,7 @@ Topology used to be fixed at startup by flags such as `--party-map`. Nothing cou
 | `Hosting {party, threshold, hosts}` | the party | places the party on its hosts, each with a permission (observe, confirm or submit), and sets how many confirming hosts must agree: see [Multi-host parties](multi-host-parties.md) |
 | `PartyKey {party, key}` | the party | makes the party **external**: it signs its own requests |
 | `VettedPackage {participant, module, package, source}` | the participant and package | says the participant runs that build of the module, rebuilt from that source bundle |
-| `DomainParameters {ledger_time_tolerance_micros}` | the domain | how far a transaction's ledger time may stray from its record time, 60 s by default |
+| `DomainParameters {ledger_time_tolerance_micros, reconciliation_interval_secs}` | the domain | how far a transaction's ledger time may stray from its record time, 60 s by default, and the spacing of the record-time grid at which participants will exchange ACS commitments, 60 s by default |
 
 A transaction is `{op, serial, mapping}`, with `op` replace or remove. The domain's **topology key** signs it, and the keys it affects co-sign. **A party's hosts are fixed by its first hosting**: a later one may change the threshold and permissions, or remove hosts, but never add one. A **party id is `name::fingerprint`**, where the fingerprint names the key that created the party: the creating host's member key for a local party, the party's own key for an external one.
 
@@ -52,7 +52,7 @@ just topology <synchronizer-url> add hosting alice p1 --sign p1.json
 just topology <synchronizer-url> add vet p1 counter <bundle-dir> --sign p1.json
 ```
 
-Each `--sign` is a keypair file for one consenting key. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file and a source id. `add ledger-time-tolerance <seconds>` sets the domain parameters. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
+Each `--sign` is a keypair file for one consenting key. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file and a source id. `add ledger-time-tolerance <seconds>` sets the domain parameters with the default reconciliation interval, and `add domain-parameters <tolerance-seconds> <interval-seconds>` sets both; an interval of 0 is refused. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
 
 ## Compared with Canton
 
