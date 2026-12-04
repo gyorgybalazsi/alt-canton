@@ -3,7 +3,8 @@
 //! `check_consistency_tolerant`), and authorization at the ROOT level only.
 //! A nested action's authority comes from its parent exercise (Canton's
 //! one-level rule, since 2026-11-30), which a partial view may not hold, so
-//! nested authorization is 3d's check 6.
+//! nested authorization is judged by conformance, 3d's check 3, where the
+//! interpreter checks each action as it re-runs a subtree.
 
 use crate::error::{Rejection, RejectionReason};
 use altcanton_model::transaction::{Action, Transaction};

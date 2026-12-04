@@ -18,7 +18,7 @@ use altcanton_execution::reader::ContractReader;
 use altcanton_model::topology::Topology;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_validation::hash::view_hash;
-use altcanton_validation::{check_envelope_consistency, check_inclusion, check_seeds_and_ids,
+use altcanton_validation::{check_envelope_consistency, check_inclusion, check_ledger_time, check_seeds_and_ids,
     check_top_grounding, check_view_conflict, check_view_consistency, check_view_coverage,
     check_view_domain,
     check_view_informees,
@@ -26,6 +26,16 @@ use altcanton_validation::{check_envelope_consistency, check_inclusion, check_se
     View, ViewEnvelope, ViewRejection};
 use altcanton_model::transaction::Action;
 use std::collections::BTreeSet;
+
+/// Where and when a request was ordered: the delivering domain's topology, the
+/// request's sequence, and the record time the ordering authority stamped on it
+/// (the ledger time design, L1).
+#[derive(Clone, Copy, Debug)]
+pub struct Ordered<'a> {
+    pub topology: &'a Topology,
+    pub sequence: u64,
+    pub record_time: i64,
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct ViewVerdict {
@@ -68,8 +78,9 @@ fn fail(v: &mut ViewVerdict, r: &ViewRejection) {
 /// `None` skips the coverage check. The apply loop always passes `Some`; the tests of
 /// the other checks pass `None`, so that each isolates its own.
 ///
-/// `vetting` is the delivering domain's topology and the request's sequence, for code
-/// identity's vetting check (C5), and `None` skips it, as `declared` does coverage.
+/// `ordered` is where and when the request was ordered, for code identity's vetting check
+/// (C5) and the ledger time design's tolerance check (L5). `None` skips both, as
+/// `declared` does coverage.
 #[allow(clippy::too_many_arguments)]
 pub async fn validate_envelope(
     env: &ViewEnvelope,
@@ -80,7 +91,7 @@ pub async fn validate_envelope(
     locks: &LockRegistry,
     store: &(dyn LedgerStore + Sync),
     declared: Option<&[Hash]>,
-    vetting: Option<(&Topology, u64)>,
+    ordered: Option<Ordered<'_>>,
 ) -> Result<Vec<ViewVerdict>, StoreError> {
     // Check 1 is per envelope, and it fails the whole envelope: without it no
     // view hash below is bound to the root hash, so a per-view answer would be
@@ -91,6 +102,23 @@ pub async fn validate_envelope(
             push_view_verdicts(&top.view, &mut out);
         }
         let r = ViewRejection::new(ReasonCode::ViewHash, format!("{e:?}"));
+        for verdict in &mut out { fail(verdict, &r); }
+        return Ok(out);
+    }
+
+    // The ledger time design, L5: the ledger time within the domain's tolerance of
+    // the record time, at the request's sequence. Per request, like check 1, and
+    // after it, because the root hash is what binds the ledger time to the views.
+    if let Some(o) = ordered
+        && let Err(r) = check_ledger_time(env.ledger_time, o.record_time,
+            o.topology.ledger_time_tolerance(o.sequence))
+    {
+        let mut out = Vec::new();
+        for top in &env.tops {
+            push_view_verdicts(&top.view, &mut out);
+        }
+        // Piece 6, H9: a ledger time rejection blocks, as every check but 5
+        // and 6 does, so an outvoted host never writes a top it did not check.
         for verdict in &mut out { fail(verdict, &r); }
         return Ok(out);
     }
@@ -115,7 +143,7 @@ pub async fn validate_envelope(
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
-            domain, interp, own, store, vetting).await?;
+            domain, interp, own, store, ordered.map(|o| (o.topology, o.sequence))).await?;
         push_view_verdicts(&top.view, &mut out);
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { fail(verdict, &r); }
@@ -158,19 +186,20 @@ pub async fn validate_envelope(
         //
         // **The gate is no longer a precondition.** Before 2026-11-30 check 6
         // read held ancestors' declared informees, and check 7 was what made
-        // reading them safe. Under Canton's one-level rule it judges each edge
-        // from the parent's content and input contracts, and reads no declared
-        // list. The gate stays because it fires only on a top that is already
+        // reading them safe. Since 2026-12-04 it holds only Canton's gap rule,
+        // which reads the top's own action and the hosted parties, and no
+        // declared list; conformance (check 3) judges every edge inside the
+        // subtree. The gate stays because it fires only on a top that is already
         // rejected, so it loses diagnosis and never safety. Issue #90 carries
         // the cost.
         //
-        // **Per top, not per envelope.** `check_top_grounding` reads one top's
-        // subtree, so no top's answer depends on another's. Folding into
+        // **Per top, not per envelope.** `check_top_grounding` reads one top,
+        // so no top's answer depends on another's. Folding into
         // `out[first..]` is what check 8 above already does, and it is what §19
         // point 11 asks for: a failure applies to every view below it, not to
         // every view in the envelope.
         let passing = out[first..].iter().all(|v| v.outcome.is_ok());
-        if passing && let Err(r) = check_top_grounding(top, hosted, store)? {
+        if passing && let Err(r) = check_top_grounding(top, hosted) {
             // The same `is_ok` guard check 8 uses above. It is a no-op while
             // `passing` holds, and it is here for the day #90 narrows the gate:
             // a per-view gate lets check 6 run beside a check-7 rejection, and
@@ -276,8 +305,8 @@ async fn whole_subtree_checks(
     // answer, and this check's own case — a replay holding only fetches and
     // non-consuming exercises, which check 4 passes — gets `wrong_domain`.
     if let Err(r) = check_view_domain(&subtree, store, domain)? { return Ok(Err(r)); }
-    // 5. Authorization, at a root view only. §9 makes this the base case and
-    //    check 6 the inductive one, so a non-root view skips it.
+    // 5. Authorization, at a root view only. A nested action's authority is
+    //    judged by conformance (check 3), so a non-root view skips it.
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {
         return Ok(Err(r));
     }

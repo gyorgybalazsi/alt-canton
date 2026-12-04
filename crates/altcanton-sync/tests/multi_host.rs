@@ -92,7 +92,7 @@ fn views() -> Vec<View> {
     }]
 }
 
-fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")]) }
+fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")], LT) }
 
 fn hosting(party: &str, threshold: u32, hosts: &[(&str, Permission)]) -> Mapping {
     Mapping::Hosting { party: p(party), threshold,
@@ -181,7 +181,7 @@ fn a_vote_after_the_party_settled_is_not_counted() {
     let mut views = views();
     views[0].informees[1].role = Role::Confirming;
     views[0].threshold = 2;
-    let t = informee_tree(&views, &[p("alice")]);
+    let t = informee_tree(&views, &[p("alice")], LT);
     let mut a = agg(&t, &topo);
     a.on_response(&answer("p1", &t, true), &topo);
     a.on_response(&answer("p2", &t, false), &topo);
@@ -220,3 +220,7 @@ fn every_host_of_every_informee_receives_the_verdict() {
     let recipients: BTreeSet<&str> = a.recipients().keys().map(String::as_str).collect();
     assert_eq!(recipients, BTreeSet::from(["p1", "p2", "p3", "p4", "p5"]));
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The
+/// mediator checks no time.
+const LT: i64 = 1_764_000_000_000_000;

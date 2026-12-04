@@ -29,6 +29,12 @@ fn surreal_bin() -> String {
 pub struct TestServer {
     port: u16,
     child: Child,
+    /// This server's own root password. Two tests can probe the same free port, and the
+    /// second server then fails to bind; until it exits, its port answers with the first
+    /// test's server, and a shared password let the second test sign in there and share its
+    /// database (a CI run of `a_create_records_the_domain_that_ordered_it` read another
+    /// test's `c0`). A password no other server holds refuses that sign-in.
+    pass: String,
 }
 
 impl TestServer {
@@ -38,8 +44,9 @@ impl TestServer {
         // and the bind. A server that does not come up is replaced on another port.
         for _ in 0..5 {
             let port = free_port();
+            let pass = unique_pass(port);
             let child = Command::new(&bin)
-                .args(["start", "--log", "warn", "--user", "root", "--pass", "root",
+                .args(["start", "--log", "warn", "--user", "root", "--pass", &pass,
                     "--bind", &format!("127.0.0.1:{port}"), "memory"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -47,7 +54,7 @@ impl TestServer {
                 .unwrap_or_else(|e| panic!(
                     "cannot start `{bin}` ({e}). The store tests need the SurrealDB 4 server \
                      program: install it, or set SURREAL_BIN to its path"));
-            let mut server = TestServer { port, child };
+            let mut server = TestServer { port, child, pass };
             if server.wait_ready().await {
                 return server;
             }
@@ -64,7 +71,7 @@ impl TestServer {
             }
             if TcpStream::connect(("127.0.0.1", self.port)).is_ok()
                 && let Ok(db) = any::connect(self.url()).await
-                && db.signin(Root { username: "root".into(), password: "root".into() }).await.is_ok()
+                && db.signin(Root { username: "root".into(), password: self.pass.clone() }).await.is_ok()
             {
                 return true;
             }
@@ -81,7 +88,7 @@ impl TestServer {
     /// and returns the configuration a node signs in with.
     pub async fn database(&self, name: &str) -> StoreConfig {
         let db = any::connect(self.url()).await.expect("root connect");
-        db.signin(Root { username: "root".into(), password: "root".into() })
+        db.signin(Root { username: "root".into(), password: self.pass.clone() })
             .await
             .expect("root signin");
         let user = format!("{name}_user");
@@ -181,6 +188,13 @@ pub async fn strings(store: &SurrealStore, sql: &str) -> Vec<String> {
         }).collect(),
         other => panic!("{sql}: expected rows, got {other:?}"),
     }
+}
+
+/// A root password no other server started by any test process holds.
+fn unique_pass(port: u16) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("root-{}-{}-{port}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 fn free_port() -> u16 {

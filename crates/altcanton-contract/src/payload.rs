@@ -36,10 +36,7 @@ pub struct PartyId(pub String);
 /// A contract id, distinct from `String` for the same reason.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContractId(pub String);
-/// Microseconds since the Unix epoch, UTC. An i64 of nanoseconds spans only
-/// 1678 to 2262; micros span roughly plus or minus 292,000 years.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Timestamp(pub i64);
+pub use crate::time::Timestamp;
 
 // `"alice".into()` is how an author writes a party, and the newtype should not make
 // that harder than the `String` field it replaced. The conversion only wraps: it is
@@ -193,15 +190,22 @@ impl PayloadField for ContractId {
     }
 }
 
+/// A decoded `Timestamp`, held to the storable range every `Timestamp` keeps, so a value a
+/// mock ledger or a hand-built payload carries cannot later panic in arithmetic.
+fn checked_timestamp(micros: i64) -> Result<Timestamp, String> {
+    Timestamp::checked_from_micros(micros)
+        .ok_or_else(|| format!("timestamp {micros} µs is outside the storable range"))
+}
+
 impl sealed::Scalar for Timestamp {}
 impl PayloadScalar for Timestamp {
     fn to_scalar(&self) -> Scalar { Scalar::Timestamp(self.0) }
     fn from_scalar(s: &Scalar) -> Result<Self, String> {
-        match s { Scalar::Timestamp(t) => Ok(Timestamp(*t)), other => Err(format!("expected Timestamp, found {other:?}")) }
+        match s { Scalar::Timestamp(t) => checked_timestamp(*t), other => Err(format!("expected Timestamp, found {other:?}")) }
     }
     fn to_leaf_scalar(&self) -> ScalarLeaf { ScalarLeaf::Timestamp(self.0) }
     fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String> {
-        match s { ScalarLeaf::Timestamp(t) => Ok(Timestamp(*t)), other => Err(format!("expected Timestamp, found {other:?}")) }
+        match s { ScalarLeaf::Timestamp(t) => checked_timestamp(*t), other => Err(format!("expected Timestamp, found {other:?}")) }
     }
 }
 impl sealed::Inner for Timestamp {}
@@ -358,7 +362,7 @@ mod tests {
     // the other tests here would catch it.
     #[test]
     fn a_timestamp_field_round_trips_through_scalar_timestamp_not_text() {
-        let ts = Timestamp(1_700_000_000_000_000);
+        let ts = Timestamp::from_micros(1_700_000_000_000_000);
         assert_eq!(ts.to_leaf(), Some(Scalar::Timestamp(1_700_000_000_000_000)));
         let back = <Timestamp as PayloadField>::from_leaf(Some(&Scalar::Timestamp(1_700_000_000_000_000))).unwrap();
         assert_eq!(back, ts);

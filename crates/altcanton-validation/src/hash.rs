@@ -23,9 +23,13 @@ const INFORMEES_DS: &[u8] = b"altcanton-view-informees-v1";
 const ANCHORS_DS: &[u8] = b"altcanton-view-anchors-v1";
 const VIEW_DS: &[u8] = b"altcanton-view-v1";
 const SUBMITTERS_DS: &[u8] = b"altcanton-submitters-v1";
-const ROOT_DS: &[u8] = b"altcanton-root-v1";
+// v2 since the ledger time design (L2): a transaction's root hash covers its ledger time.
+const ROOT_DS: &[u8] = b"altcanton-root-v2";
+// A reassignment's root hash, which carries no ledger time (the ledger time design, L2). It
+// was `ROOT_DS` v1's body until transactions moved to v2.
+const REASSIGN_ROOT_DS: &[u8] = b"altcanton-reassign-root-v1";
 // The batch commitment's three, which `batch.rs` uses. They live here beside the other seven so
-// that one test checks all seventeen against each other.
+// that one test checks all nineteen against each other.
 pub(crate) const BATCH_LEAF_DS: &[u8] = b"altcanton-batch-leaf-v1";
 pub(crate) const BATCH_NODE_DS: &[u8] = b"altcanton-batch-node-v1";
 pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
@@ -217,13 +221,8 @@ pub fn submitters_hash(submitters: &[PartyId]) -> Hash {
     hash_with(SUBMITTERS_DS, &out)
 }
 
-/// The transaction's global identity (§6.6): the submitters, then the root view
-/// hashes in the roots' own order.
-///
-/// This form takes the submitters already hashed, because the mediator holds
-/// only the hash. §4's fourth rule keeps a submitter's name away from it, and
-/// this is the same field-wise trick §6.6 plays for a view.
-pub fn root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash) -> Hash {
+/// The submitters' hash, then the root view hashes in the roots' own order.
+fn root_body(root_view_hashes: &[Hash], submitters_hash: Hash) -> Vec<u8> {
     let mut out = Vec::new();
     put_bytes(&mut out, &submitters_hash.0);
     // Accept: each entry is fixed-width (a length-prefixed 32-byte hash), so
@@ -232,19 +231,49 @@ pub fn root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash) ->
     // `put_field_map` gives its own outer prefix.
     put_u32(&mut out, root_view_hashes.len() as u32);
     for h in root_view_hashes { put_bytes(&mut out, &h.0); }
+    out
+}
+
+/// The transaction's global identity (§6.6): the submitters, then the root view
+/// hashes in the roots' own order, then the ledger time (the ledger time design,
+/// L2) as a fixed eight-byte big-endian `i64`, microseconds since the epoch.
+/// Covering the time is what makes every recipient re-run the contract at the
+/// one time the submitter chose.
+///
+/// This form takes the submitters already hashed, because the mediator holds
+/// only the hash. §4's fourth rule keeps a submitter's name away from it, and
+/// this is the same field-wise trick §6.6 plays for a view.
+pub fn root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash, ledger_time: i64) -> Hash {
+    let mut out = root_body(root_view_hashes, submitters_hash);
+    out.extend_from_slice(&ledger_time.to_be_bytes());
     hash_with(ROOT_DS, &out)
 }
 
 /// The same hash, for a holder that has the submitters themselves. A recipient
-/// recomputes it from the two fields its envelope carries, so a submitter
-/// cannot tell two recipients different submitter lists.
-pub fn root_hash(root_view_hashes: &[Hash], submitters: &[PartyId]) -> Hash {
-    root_hash_from_parts(root_view_hashes, submitters_hash(submitters))
+/// recomputes it from the fields its envelope carries, so a submitter cannot
+/// tell two recipients different submitter lists or different times.
+pub fn root_hash(root_view_hashes: &[Hash], submitters: &[PartyId], ledger_time: i64) -> Hash {
+    root_hash_from_parts(root_view_hashes, submitters_hash(submitters), ledger_time)
+}
+
+/// A reassignment's root hash: a transaction's body with no ledger time, under
+/// its own separator (the ledger time design, L2). A reassignment runs no
+/// contract, and Canton's unassignment carries no ledger time either.
+pub fn reassignment_root_hash_from_parts(root_view_hashes: &[Hash], submitters_hash: Hash) -> Hash {
+    hash_with(REASSIGN_ROOT_DS, &root_body(root_view_hashes, submitters_hash))
+}
+
+/// [`reassignment_root_hash_from_parts`], for a holder of the submitters.
+pub fn reassignment_root_hash(root_view_hashes: &[Hash], submitters: &[PartyId]) -> Hash {
+    reassignment_root_hash_from_parts(root_view_hashes, submitters_hash(submitters))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ledger time for the root hash tests that do not vary it.
+    const T: i64 = 1_764_000_000_000_000;
     use altcanton_model::fm;
     use altcanton_model::transaction::{Create, Fetch};
     use altcanton_model::{CodeRef, ContractId, NonEmpty, Seed};
@@ -331,7 +360,7 @@ mod tests {
     fn no_domain_separator_is_a_prefix_of_another() {
         let all = [("core", CORE_DS), ("inputs", INPUTS_DS), ("informees", INFORMEES_DS),
             ("anchors", ANCHORS_DS), ("view", VIEW_DS), ("submitters", SUBMITTERS_DS),
-            ("root", ROOT_DS), ("batch-leaf", BATCH_LEAF_DS), ("batch-node", BATCH_NODE_DS),
+            ("root", ROOT_DS), ("reassign-root", REASSIGN_ROOT_DS), ("batch-leaf", BATCH_LEAF_DS), ("batch-node", BATCH_NODE_DS),
             ("batch", BATCH_DS), ("reassign-core", REASSIGN_CORE_DS),
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
@@ -358,7 +387,7 @@ mod tests {
             hash_with(CORE_DS, body), hash_with(INPUTS_DS, body),
             hash_with(INFORMEES_DS, body), hash_with(ANCHORS_DS, body),
             hash_with(VIEW_DS, body), hash_with(SUBMITTERS_DS, body),
-            hash_with(ROOT_DS, body),
+            hash_with(ROOT_DS, body), hash_with(REASSIGN_ROOT_DS, body),
         ];
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
@@ -530,7 +559,7 @@ mod tests {
     #[test]
     fn the_root_hash_covers_the_submitters() {
         let tops = vec![view_hash(&two_children())];
-        assert_ne!(root_hash(&tops, &[p("alice")]), root_hash(&tops, &[p("bob")]));
+        assert_ne!(root_hash(&tops, &[p("alice")], T), root_hash(&tops, &[p("bob")], T));
     }
 
     /// `root_hash` takes `&[Hash]`, so nothing about a view is relevant to what
@@ -542,13 +571,13 @@ mod tests {
         let a = Hash([1u8; 32]);
         let b = Hash([2u8; 32]);
         let subs = [p("alice")];
-        assert_ne!(root_hash(&[a, b], &subs), root_hash(&[b, a], &subs));
+        assert_ne!(root_hash(&[a, b], &subs, T), root_hash(&[b, a], &subs, T));
     }
 
     #[test]
     fn the_root_hash_covers_how_many_root_views_there_are() {
         let a = view_hash(&two_children());
-        assert_ne!(root_hash(&[a], &[p("alice")]), root_hash(&[a, a], &[p("alice")]));
+        assert_ne!(root_hash(&[a], &[p("alice")], T), root_hash(&[a, a], &[p("alice")], T));
     }
 
     /// The mediator computes the root hash from a submitters hash it received,
@@ -558,15 +587,36 @@ mod tests {
     fn the_two_root_hash_forms_agree() {
         let tops = vec![view_hash(&two_children())];
         let subs = [p("alice"), p("bob")];
-        assert_eq!(root_hash(&tops, &subs),
-                   root_hash_from_parts(&tops, submitters_hash(&subs)));
+        assert_eq!(root_hash(&tops, &subs, T),
+                   root_hash_from_parts(&tops, submitters_hash(&subs), T));
     }
 
     /// The submitters are a set, like every other party list in this file.
     #[test]
     fn reordering_the_submitters_leaves_the_root_hash_alone() {
         let tops = vec![view_hash(&two_children())];
-        assert_eq!(root_hash(&tops, &[p("alice"), p("bob")]),
-                   root_hash(&tops, &[p("bob"), p("alice")]));
+        assert_eq!(root_hash(&tops, &[p("alice"), p("bob")], T),
+                   root_hash(&tops, &[p("bob"), p("alice")], T));
+    }
+
+    /// The ledger time design, L2: the root hash covers the ledger time, to the
+    /// microsecond, so a recipient re-runs the contract at the time the
+    /// submitter chose and no other.
+    #[test]
+    fn the_root_hash_covers_the_ledger_time() {
+        let tops = vec![view_hash(&two_children())];
+        assert_ne!(root_hash(&tops, &[p("alice")], T), root_hash(&tops, &[p("alice")], T + 1));
+        assert_ne!(root_hash(&tops, &[p("alice")], 0), root_hash(&tops, &[p("alice")], -1));
+    }
+
+    /// A reassignment's root hash is not a transaction's at any time, and the
+    /// two forms of each agree.
+    #[test]
+    fn a_reassignment_root_hash_is_not_a_transaction_root_hash() {
+        let tops = vec![view_hash(&two_children())];
+        let subs = [p("alice")];
+        let r = reassignment_root_hash(&tops, &subs);
+        assert_eq!(r, reassignment_root_hash_from_parts(&tops, submitters_hash(&subs)));
+        for t in [0, T, i64::MIN, i64::MAX] { assert_ne!(r, root_hash(&tops, &subs, t)); }
     }
 }

@@ -206,8 +206,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   A changed message, or a case with a second error, means a case no longer isolates its guard.
 - **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
   `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
-- **One `scalar_to_value` serves both writers.** `altcanton-store::script` holds it, and
-  `altcanton-view` calls it, so a new scalar arm goes in one place. Spec §19.1 decision 1 asked for
+- **One projection serves both writers.** `altcanton-store::script` holds `fieldmap_to_value`,
+  and `altcanton-view` calls it, so a new kind's
+  projection goes in one place. `fieldmap_canon` validates before it encodes, so no writer stores
+  bytes the strict read refuses. Spec §19.1 decision 1 asked for
   that dedup, and the SurrealDB port made it.
 - **A write is one SurrealQL script, run as `BEGIN … COMMIT`.** The server discards the whole
   script on the first failing statement, a `THROW` included, so no rollback-on-error path exists to
@@ -297,7 +299,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS` and `SOURCE_DS`, are the whole guarantee.
+  so the nineteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS` and `SOURCE_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
@@ -306,13 +308,17 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   the party's own key for an external one. `just topology` completes a plain name the same way.
 - **The root hash covers the submitters.** §6.3 lists eight things a view holds and the submitters
   are not among them, so §9's checks 5 and 6 read them off the envelope. Binding them into the root
-  hash is what makes reading them safe.
+  hash is what makes reading them safe. **It covers the ledger time too** (the ledger time design,
+  L2), under `altcanton-root-v2`. A reassignment carries no ledger time, so its root is its own
+  form under `altcanton-reassign-root-v1`, and an `InformeeTree` with no `ledger_time` is a
+  reassignment's: the mediator recomputes whichever form the tree's presence selects.
 - **Authorization is Canton's one-level rule, since 2026-11-30.** The submitters authorize the root
   actions. An exercise's consequences are authorized by its target's signatories and its actors,
-  and by nothing inherited from above. `authorization.rs` (Layer 1) and check 6 (`grounding.rs`)
-  both follow it. Check 6 judges every parent-child edge of a top's subtree for every party, and
-  for a top below the root applies Canton's gap rule: no required authorizer of the top's action
-  may be hosted here. It reads no spine step and no declared informee list.
+  and by nothing inherited from above. `authorization.rs` (Layer 1) and the interpreter both
+  follow it, and the interpreter checks as it goes, so conformance (check 3) rejects an internally
+  unauthorized subtree. Check 6 (`grounding.rs`) holds only Canton's gap rule, as Canton's
+  `AuthorizationValidator` does: for a top below the root, no required authorizer of the top's
+  action may be hosted here. It reads no store, no spine step and no declared informee list.
 - **`altcanton-sync` depends on `altcanton-validation` and `altcanton-model`.** §10 has the
   mediator recompute every view hash it is given, so the dependency is what that check needs.
 - **The workspace carries no clippy warnings**, and `just lint` and CI both hold it there at
@@ -388,8 +394,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey` and `VettedPackage` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_key`, `vets` and `vetted_modules` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
-| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, and piece 5-2's check 0: the request signature and the sender hosting every submitter), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_key`, `vets`, `vetted_modules` and `ledger_time_tolerance` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
+| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, piece 5-2's check 0: the request signature and the sender hosting every submitter, and the ledger time design's L5, `check_ledger_time`), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
@@ -412,9 +418,16 @@ named scalar leaves. A guest builds its own leaves, so the host validates what a
 `crates/altcanton-execution/src/wire.rs` rejects a duplicate and a reserved name, runs
 `altcanton_model::value::validate` (every name an identifier, depth 100, 1 MiB, 100,000 nodes,
 storable timestamps and dates), and compares the code ref a caller claims against the one it
-resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves,
-a client's `FieldEntry` and the store are still flat until that design's stages N3 to N5. A peer's
+resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves
+and a client's `FieldEntry` are still flat until that design's stages N4 and N5. A peer's
 payload is canonical bytes, run through the strict decoder (`value::decode_fields`).
+
+**A stored payload is its canonical bytes, with a projection beside them.** `created` holds
+`create_arguments_canon` and `exercised` holds `choice_argument_canon`, and every read decodes
+those strictly. `create_arguments` and `choice_argument` are the projection, in
+canton-event-graph-syncer's shapes, for queries and the explorer; nothing reads them back. The
+projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.0.1 never answers
+a write nested about 97 levels deep, and that hang would stop the node.
 
 **Where identity is checked, and where it deliberately is not.** A payload names the type it
 came from. Compare that against an independently resolved name wherever both exist — a client

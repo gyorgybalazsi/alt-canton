@@ -246,13 +246,14 @@ impl std::error::Error for RequestError {}
 pub fn confirmation_request(
     views: &[View],
     submitters: &[PartyId],
+    ledger_time: i64,
     topo: &Topology,
     seq: u64,
     mediator: &str,
     domain: &DomainId,
     signer: &SigningKey,
 ) -> Result<(Hash, Vec<Envelope>), RequestError> {
-    confirmation_request_signed(views, submitters, topo, seq, mediator, domain, signer, &[])
+    confirmation_request_signed(views, submitters, ledger_time, topo, seq, mediator, domain, signer, &[])
 }
 
 /// [`confirmation_request`], with every external submitter's own signature
@@ -262,6 +263,7 @@ pub fn confirmation_request(
 pub fn confirmation_request_signed(
     views: &[View],
     submitters: &[PartyId],
+    ledger_time: i64,
     topo: &Topology,
     seq: u64,
     mediator: &str,
@@ -286,7 +288,7 @@ pub fn confirmation_request_signed(
         }
     }
 
-    let mut tree = informee_tree(views, submitters);
+    let mut tree = informee_tree(views, submitters, ledger_time);
     let root_hash = tree.root_hash;
     let request_signature = sign(signer, &request_hash(domain, &root_hash));
     tree.request_signature = request_signature;
@@ -299,7 +301,7 @@ pub fn confirmation_request_signed(
         // participant's parties, each with its own spine. The subviews travel
         // inside them, so no view is sent twice.
         let env = ViewEnvelope { request_signature, party_signatures: party_signatures.to_vec(),
-            ..envelope_for(views, submitters, &parties) };
+            ..envelope_for(views, submitters, ledger_time, &parties) };
         envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
     }
     Ok((root_hash, envelopes))

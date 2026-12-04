@@ -11,6 +11,9 @@ use std::sync::Arc;
 
 fn counter_args(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
 
+/// The topmost action's recorded required authorizers, which stand in for the parent's context.
+fn alice() -> Vec<PartyId> { vec![PartyId("alice".into())] }
+
 fn interp() -> Interpreter {
     Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
 }
@@ -31,7 +34,7 @@ fn input(id: &str, count: i64) -> InputContract {
 async fn a_core_resolves_its_target_from_the_views_inputs() {
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "Increment".into(), arg: fm!{} };
-    let action = interp().run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 7)]).await.unwrap();
+    let action = interp().run_core(Seed([4u8; 32]), &cmd, &alice(), &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     assert_eq!(ex.target, ContractId("5#0".into()));
     match &ex.consequences[0] {
@@ -47,7 +50,7 @@ async fn a_cores_nested_create_derives_from_the_given_seed() {
     let given = Seed([4u8; 32]);
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "Increment".into(), arg: fm!{} };
-    let action = interp().run_core(given, &cmd, &[input("5#0", 7)]).await.unwrap();
+    let action = interp().run_core(given, &cmd, &alice(), &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     let created = match &ex.consequences[0] { Action::Create(c) => c, _ => panic!() };
     let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.package, &created.code_ref,
@@ -65,7 +68,7 @@ async fn the_participants_reader_answers_what_the_view_does_not_carry() {
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} };
     let action = interp().with_reader(Arc::new(own))
-        .run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 0)]).await.unwrap();
+        .run_core(Seed([4u8; 32]), &cmd, &alice(), &[input("5#0", 0)]).await.unwrap();
     let outer = match &action { Action::Exercise(e) => e, _ => panic!() };
     let inner = match &outer.consequences[0] { Action::Exercise(e) => e, _ => panic!() };
     assert_eq!(inner.target, ContractId("6#0".into()));
@@ -81,7 +84,7 @@ async fn a_views_input_stands_in_front_of_the_participants_reader() {
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "Increment".into(), arg: fm!{} };
     let action = interp().with_reader(Arc::new(own))
-        .run_core(Seed([4u8; 32]), &cmd, &[input("5#0", 7)]).await.unwrap();
+        .run_core(Seed([4u8; 32]), &cmd, &alice(), &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!() };
     match &ex.consequences[0] {
         Action::Create(c) => assert_eq!(c.arguments.0["count"], altcanton_model::Value::Int64(8)),
@@ -96,6 +99,6 @@ async fn a_views_input_stands_in_front_of_the_participants_reader() {
 async fn a_core_command_with_a_reserved_field_name_is_rejected() {
     let cmd = Command::Create { code_ref: CodeRef::new("counter", "Counter"),
         args: fm!{"owner" => "alice", "count" => 1i64, "offset" => 2i64} };
-    let err = interp().run_core(Seed([4u8; 32]), &cmd, &[]).await.unwrap_err();
+    let err = interp().run_core(Seed([4u8; 32]), &cmd, &alice(), &[]).await.unwrap_err();
     assert!(matches!(err, altcanton_execution::interp::ExErr::Reject(_)), "got {err:?}");
 }

@@ -416,7 +416,7 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
         act_as: vec!["alice".into()],
         seed: vec![2; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
-            target: cid.0.clone(), actors: vec!["alice".into()] })) }],
+            target: cid.0.clone() })) }],
     }).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Aborted, "{err:?}");
     assert!(err.message().contains(&cid.0) && err.message().contains("not ordered"), "{}", err.message());
@@ -469,7 +469,7 @@ fn alice_and_carol_fetch(cid: &altcanton_model::ContractId, domain: &str, seed: 
     SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some(domain.into()), act_as: vec!["alice".into(), carol().0], seed: vec![seed; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
-            target: cid.0.clone(), actors: vec!["alice".into()] })) }] }
+            target: cid.0.clone() })) }] }
 }
 
 /// **G7: Prepare routes, Execute moves.** The input sits on `a` and the request
