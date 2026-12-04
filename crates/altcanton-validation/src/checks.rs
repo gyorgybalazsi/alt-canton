@@ -286,10 +286,12 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
         return reject(format!("the request signature does not verify against {sender}'s key \
             at sequence {seq}"));
     }
+    // Piece 6, H5: a local submitter's sender hosts it with `Submission`, which
+    // the fold allows only at threshold 1; an external one's hosts it at all.
     for s in &env.submitters {
-        if topo.hosts(s, seq) != Some(sender) {
-            return reject(format!("submitter {} is not hosted by the sender {sender} at sequence {seq}",
-                s.0));
+        if !topo.may_submit(s, sender, seq) {
+            return reject(format!("submitter {} is not hosted by the sender {sender} with permission \
+                to submit at sequence {seq}", s.0));
         }
     }
     // Piece 5-3 (K4): an external submitter signs too, with its own key. The
@@ -343,12 +345,17 @@ pub fn check_view_vetting(v: &View, subtree: &Action, topology: &Topology, seq: 
         .collect();
     let inputs = v.inputs_deep();
     packages.extend(inputs.iter().map(|c| (c.code_ref.module.as_str(), c.package)));
+    // Piece 6: every host of an informee receives the view, an observer included,
+    // so each must have vetted every package, as Canton's
+    // `checkPackagesVetted` asks of every participant hosting an informee.
     for informee in &v.informees {
-        let Some(host) = topology.hosts(&informee.party, seq) else { continue };
-        if let Some((m, p)) = packages.iter().find(|(m, p)| !topology.vets(host, m, p, seq)) {
-            return Err(ViewRejection::new(ReasonCode::UnvettedPackage, format!(
-                "participant {host}, which hosts informee {}, has not vetted package {} as module {m}",
-                informee.party.0, p.to_hex())));
+        let Some(hosts) = topology.hosts_of(&informee.party, seq) else { continue };
+        for host in hosts.keys() {
+            if let Some((m, p)) = packages.iter().find(|(m, p)| !topology.vets(host, m, p, seq)) {
+                return Err(ViewRejection::new(ReasonCode::UnvettedPackage, format!(
+                    "participant {host}, which hosts informee {}, has not vetted package {} as module {m}",
+                    informee.party.0, p.to_hex())));
+            }
         }
     }
     Ok(())
@@ -427,6 +434,26 @@ mod tests {
         assert!(r.detail.contains("bob"), "{r}");
     }
 
+    /// Piece 6, H5: a local submitter's sender hosts it with `Submission`. A
+    /// host that only confirms or observes for alice is refused, and her
+    /// submitting host passes.
+    #[test]
+    fn only_a_submitting_host_submits_for_a_local_party() {
+        use altcanton_model::topology::{Mapping, Permission};
+        let hosting = |perms: [(&str, Permission); 3]| Topology::from_hostings([Mapping::Hosting {
+            party: PartyId("alice".into()), threshold: 1,
+            hosts: perms.iter().map(|(h, p)| (h.to_string(), *p)).collect() }])
+            .with_member_keys(|id| key(id).verifying_key().to_bytes());
+        let t = hosting([("p1", Permission::Submission), ("p2", Permission::Confirmation),
+            ("p3", Permission::Observation)]);
+        check_submitters(&envelope(&["alice"], "p1", &dom()), "p1", &dom(), &t, 0).unwrap();
+        for sender in ["p2", "p3"] {
+            let r = check_submitters(&envelope(&["alice"], sender, &dom()), sender, &dom(), &t, 0)
+                .unwrap_err();
+            assert!(r.detail.contains("permission to submit"), "{sender}: {r}");
+        }
+    }
+
     /// Carol's own key, and carol herself: external, `name::fingerprint` under it.
     fn carol_key() -> SigningKey { SigningKey::from_bytes(&[42; 32]) }
     fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
@@ -438,8 +465,8 @@ mod tests {
         let mut t = Topology::genesis();
         for mapping in [Mapping::Member { id: "p1".into(), key: Some(key("p1").verifying_key().to_bytes()) },
             Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-            Mapping::Hosting { party: carol(), participant: "p1".into() },
-            Mapping::Hosting { party: alice, participant: "p1".into() }]
+            Mapping::single_host(carol(), "p1"),
+            Mapping::single_host(alice, "p1")]
         {
             t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
         }

@@ -6,9 +6,14 @@
 //! name would hide a dropped field. **Every fixture carries two co-signatures
 //! with distinct values**, because `co_signatures` is repeated and a dropped one
 //! decodes empty.
+//!
+//! **The hosting fixture names four hosts under threshold 2, every permission
+//! among them** (piece 6): a dropped host list decodes empty, a dropped
+//! threshold decodes 0, and a permission that read back as any other would
+//! change the map.
 
-use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-use altcanton_model::{PackageId, PartyId};
+use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
+use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
     decode_settlement_notice_bytes, decode_verdict_bytes, decode_view_envelope_bytes,
@@ -33,7 +38,10 @@ fn member() -> SignedTopologyTransaction {
 fn hosting() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 4,
-            mapping: Mapping::Hosting { party: PartyId("alice".into()), participant: "p1".into() } },
+            mapping: Mapping::Hosting { party: PartyId("alice".into()), threshold: 2, hosts: [
+                ("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Observation),
+                ("p3".to_string(), Permission::Confirmation), ("p4".to_string(), Permission::Submission),
+            ].into() } },
         signature: [5; 64],
         co_signatures: vec![([15; 32], [16; 64]), ([17; 32], [18; 64])],
     }
@@ -52,7 +60,7 @@ fn vetted_package() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 6,
             mapping: Mapping::VettedPackage { participant: "p3".into(), module: "token".into(),
-                package: PackageId([29; 32]) } },
+                package: PackageId([29; 32]), source: SourceId([35; 32]) } },
         signature: [30; 64],
         co_signatures: vec![([31; 32], [32; 64]), ([33; 32], [34; 64])],
     }
@@ -127,6 +135,34 @@ fn a_short_party_key_or_co_signature_is_refused() {
         Err(CodecError::BadLength { field: "CoSignature.signature", len: 0 }));
 }
 
+/// Permission 0 is what a dropped field decodes to, so it is refused rather
+/// than read as any permission (piece 6, H1).
+#[test]
+fn a_permission_outside_one_to_three_is_refused() {
+    for n in [0, 4] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::Hosting(h)) = wire.mapping.as_mut() {
+            h.hosts[2].permission = n;
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::UnknownPermission(n)));
+    }
+}
+
+/// A participant named twice is refused, never merged, whichever permission
+/// each entry carries (H1).
+#[test]
+fn a_host_named_twice_is_refused() {
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+    if let Some(topo::topology_transaction::Mapping::Hosting(h)) = wire.mapping.as_mut() {
+        h.hosts.push(topo::HostEntry { participant: "p2".into(), permission: 2 });
+    }
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::DuplicateHost("p2".into())));
+}
+
 /// Code identity C5: a vetting's package is a hash, and only 32 bytes decode.
 #[test]
 fn a_vetting_whose_package_is_not_32_bytes_is_refused() {
@@ -138,6 +174,21 @@ fn a_vetting_whose_package_is_not_32_bytes_is_refused() {
         }
         assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
             Err(CodecError::BadLength { field: "VettedPackage.package", len }));
+    }
+}
+
+/// O2: a source is required on the wire, so a vetting sent without one fails to decode rather
+/// than reading as an empty source.
+#[test]
+fn a_vetting_whose_source_is_not_32_bytes_is_refused() {
+    for len in [0, 31, 33] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&vetted_package()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::VettedPackage(v)) = wire.mapping.as_mut() {
+            v.source = vec![35; len];
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::BadLength { field: "VettedPackage.source", len }));
     }
 }
 

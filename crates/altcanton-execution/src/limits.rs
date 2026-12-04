@@ -1,8 +1,8 @@
 //! What one transaction may spend, across every store it starts.
 //!
 //! Each export call runs in a fresh store, and a store's own limits (fuel, memory)
-//! apply to that store alone. A transaction starts three stores per create and four
-//! per exercise, so per-store limits alone let one transaction multiply them by its
+//! apply to that store alone. A transaction starts four stores per create or
+//! exercise, so per-store limits alone let one transaction multiply them by its
 //! node count (safety report, finding 5). The budget here is shared by every store a
 //! transaction starts.
 //!
@@ -28,7 +28,7 @@ use wasmtime::{ResourceLimiter, StoreLimits};
 /// Fuel for one whole transaction, summed over every store it starts.
 pub const FUEL_PER_TRANSACTION: u64 = 10 * crate::host::FUEL_PER_CALL;
 /// Actions one transaction may record: creates, fetches and exercises, at any depth.
-/// Each costs three or four fresh instances, whose setup fuel does not measure.
+/// Each costs up to four fresh instances, whose setup fuel does not measure.
 pub const MAX_NODES: u32 = 1_000;
 /// Linear memory one transaction may hold at once, across every live store.
 pub const MAX_MEMORY_PER_TRANSACTION: usize = 256 * 1024 * 1024;

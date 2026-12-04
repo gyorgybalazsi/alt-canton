@@ -1,0 +1,18 @@
+[book]
+title = "alt-canton"
+description = "An alternative implementation of the Canton ledger model, in Rust, with SurrealDB as a graph store and contracts compiled to WebAssembly"
+authors = ["György Balázsi"]
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/gyorgybalazsi/alt-canton"
+edit-url-template = "https://github.com/gyorgybalazsi/alt-canton/edit/main/docs/book/{path}"
+default-theme = "light"
+preferred-dark-theme = "navy"
+
+[output.html.search]
+limit-results = 30

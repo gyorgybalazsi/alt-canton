@@ -13,6 +13,9 @@ pub struct Iou { pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Iou {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+    fn agreement(&self) -> Option<String> {
+        Some(format!("{} holds an IOU for {}", self.owner.0, self.amount))
+    }
 }
 #[derive(Payload)]
 pub struct FetchAndFlag { pub other: ContractId }

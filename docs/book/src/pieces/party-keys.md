@@ -1,0 +1,78 @@
+# Party keys and signing
+
+Every message that speaks for someone is signed: a request by the participant that submits it, a response by the participant that sends it, and a verdict or settlement notice by the domain's topology key. Recipients check each signature against a key the [topology ledger](topology.md) holds. A party may also keep its own key outside every participant; it is then **external**, and nothing is submitted in its name without its signature.
+
+## The problem
+
+Before this piece three identities were claimed and never proven: who sent a request, which parties it was for, and who sent a response or a verdict. Any member could submit for another's party, answer under another member's name, or forge a verdict.
+
+## Keys
+
+Every key is ed25519.
+
+| Key | Held by | Signs |
+|---|---|---|
+| Member key | each participant, registered on each domain it joins | its requests and responses |
+| Topology key | the synchronizer, one per domain | topology transactions, verdicts, settlement notices |
+| Party key (optional) | an external party's wallet | requests in that party's name |
+
+A party id is `name::fingerprint`, naming the key that created the party: its own for an external party, its first host's member key for a local one. This follows Canton's `name::namespace` shape.
+
+## Signed messages
+
+Every signature covers a hash that binds the **domain**, so a signature made for one domain never verifies on another.
+
+| Message | Signed by | Covers |
+|---|---|---|
+| Confirmation request | the submitting participant | domain and root hash |
+| External party's approval | the party's key | domain and root hash, under its own tag |
+| Confirmation response | the responding participant | domain, sender and every field |
+| Verdict, settlement notice | the topology key | domain and every field |
+
+The root hash commits to every view, the submitter list and the transaction's [ledger time](../theory/ledger-time.md), so one signature covers the whole transaction.
+
+- **Every recipient** runs **check 0** before its view checks: the request signature verifies against the sender's member key, the sender hosts every submitter (a local one with `submit` permission, an external one with any), and every external submitter signed. A failure rejects every view under `submitter_authentication`.
+- **The mediator** verifies the request, and each response against its sender's key; a bad response is ignored, so a forged answer cannot count.
+- **Every participant** verifies a verdict against the topology key before applying it.
+
+Keys are read as of the request's own sequence. Nothing already applied is re-judged after a revocation.
+
+## External parties and the wallet
+
+An external party's key never reaches a participant. It submits in two steps:
+
+```text
+ wallet                        participant (host)                  domain
+ Prepare(commands) ----------> interpret, decompose, keep request
+                   <---------- root hash, domain, views
+ recompute the root hash from the views; sign it with the party key
+ Execute(signature) ---------> attach it, sign as participant, order ---> check 0 everywhere
+```
+
+The wallet recomputes the root hash from the views and the ledger time it was shown, and refuses to sign if it differs. Reassigning an external party's contract works the same way. `altcanton-wallet` is the wallet, and `just party` wraps it:
+
+```sh
+just party keygen carol.json
+just party register <sync-url> carol carol.json alice-node alice-node.json
+just party submit <participant-url> carol.json carol --create <module>:<template> amount=3
+```
+
+The network demo's carol is an external party.
+
+## Compared with Canton
+
+Read against Canton's source on 2026-10-02. As in Canton, a participant signs the root hash of a local submission, a confirming participant signs its responses, the mediator signs its result, hosting needs consent from both sides, external parties submit through prepare and execute, and revoking a key does not undo what it validated. **Differences:** Canton's external party signs a transaction hash with metadata, here the root hash; Canton's mediator is a group with a threshold, here one topology key signs; with no namespaces, re-keying a party needs both the topology key and the party's current key; and a party here has one key.
+
+## Limits
+
+- **An external party's hosts still confirm for it.** With one host, a dishonest host can approve or reject on the party's behalf. Accepted on 2026-10-02 and closed by [multi-host parties](multi-host-parties.md): hosted on several participants at a threshold, the party needs that many of them to agree.
+- A lost party key is unrecoverable.
+- A leaked topology key can still admit new members and sign verdicts.
+- The wallet recomputes the root hash but does not re-run the commands.
+- The transport is not authenticated: reading a member's envelopes needs encryption, not signatures.
+
+## Further reading
+
+- [Design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-09-27-altcanton-piece-5-party-keys-design.md), decisions K3 to K13, and the [Canton reading](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-10-02-altcanton-canton-party-keys-reading.md)
+- [`signature.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-validation/src/signature.rs), [`wallet.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/src/wallet.rs)
+- PRs [#191](https://github.com/gyorgybalazsi/alt-canton/pull/191) to [#196](https://github.com/gyorgybalazsi/alt-canton/pull/196)

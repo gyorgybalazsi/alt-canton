@@ -27,3 +27,9 @@ crates/altcanton-execution/src/bindings.rs
 
 # A local `surreal sql` writes its shell history to the folder it runs in.
 history.txt
+
+# mdBook output (`just docs`)
+/docs/book/book/
+
+# An Obsidian vault opened on docs/book/src
+.obsidian/

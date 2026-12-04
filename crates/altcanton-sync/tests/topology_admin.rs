@@ -64,7 +64,7 @@ fn party(name: &str, creator: &str) -> PartyId { PartyId::with_fingerprint(name,
 
 /// A local party created on the participant that hosts it.
 fn hosting(name: &str, participant: &str) -> Mapping {
-    Mapping::Hosting { party: party(name, participant), participant: participant.into() }
+    Mapping::single_host(party(name, participant), participant)
 }
 
 fn status(e: Box<dyn std::error::Error + Send + Sync>) -> tonic::Status {
@@ -103,11 +103,12 @@ async fn the_admin_call_refuses_what_the_fold_would_refuse_without_ordering_it()
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("did not co-sign"), "{e}");
     order_remote(&d.url, Op::Replace, &member("p2"), &[&own("p2")]).await.unwrap();
-    // Alice, created on p1, moving to p2 (T5).
-    let moved = Mapping::Hosting { party: party("alice", "p1"), participant: "p2".into() };
-    let e = status(order_remote(&d.url, Op::Replace, &moved, &[&own("p2")]).await.unwrap_err());
+    // Alice, created on p1, moving to p2 (T5, and H6 since piece 6).
+    let moved = Mapping::single_host(party("alice", "p1"), "p2");
+    // Piece 6, H7: the owner, p1, and the added host, p2, both consent, so only the fold refuses it.
+    let e = status(order_remote(&d.url, Op::Replace, &moved, &[&own("p1"), &own("p2")]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
-    assert!(e.message().contains("never changes"), "{e}");
+    assert!(e.message().contains("cannot gain host p2"), "{e}");
 
     assert_eq!(d.state.read().seen, Some(2), "four refusals ordered nothing");
 }

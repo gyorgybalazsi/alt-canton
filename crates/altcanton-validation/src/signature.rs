@@ -81,7 +81,8 @@ pub fn response_hash(domain: &DomainId, response: &ConfirmationResponse) -> Hash
 pub fn verdict_hash(domain: &DomainId, verdict: &Verdict) -> Hash {
     let mut out = Vec::new();
     put_str(&mut out, domain.as_str());
-    out.push(0x01);
+    // 0x02 since piece 6: each counted entry names its host.
+    out.push(0x02);
     out.extend_from_slice(&verdict.root_hash.0);
     put_bool(&mut out, verdict.approve);
     put_reason(&mut out, &verdict.reason);
@@ -89,6 +90,7 @@ pub fn verdict_hash(domain: &DomainId, verdict: &Verdict) -> Hash {
     for c in &verdict.counted {
         out.extend_from_slice(&c.view_hash.0);
         put_str(&mut out, &c.party.0);
+        put_str(&mut out, &c.participant);
         put_bool(&mut out, c.approve);
     }
     match &verdict.reject_view_hash {
@@ -160,7 +162,7 @@ mod tests {
         Verdict { root_hash: Hash([1; 32]), approve: false, signature: [0; 64],
             reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")),
             counted: vec![CountedResponse { view_hash: Hash([2; 32]), party: PartyId("alice".into()),
-                approve: false }],
+                participant: "p1".into(), approve: false }],
             reject_view_hash: Some(Hash([2; 32])) }
     }
 
@@ -215,12 +217,13 @@ mod tests {
             assert_ne!(response_hash(&a, &r), base, "response edit {i}");
         }
         let base = verdict_hash(&a, &verdict());
-        let edits: [fn(&mut Verdict); 6] = [
+        let edits: [fn(&mut Verdict); 7] = [
             |v| v.root_hash = Hash([3; 32]),
             |v| v.approve = true,
             |v| v.reason = Some(ViewRejection::new(ReasonCode::Timeout, "x")),
             |v| v.counted[0].approve = true,
             |v| v.counted[0].party = PartyId("bob".into()),
+            |v| v.counted[0].participant = "p2".into(),
             |v| v.reject_view_hash = None,
         ];
         for (i, edit) in edits.iter().enumerate() {

@@ -331,7 +331,7 @@ mod signatures {
     fn topo() -> Topology {
         let mut t = Topology::parse("alice=p1").unwrap().with_member_keys(|_| p1().verifying_key().to_bytes());
         for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-            Mapping::Hosting { party: carol(), participant: "p1".into() }]
+            Mapping::single_host(carol(), "p1")]
         {
             t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
         }
@@ -387,4 +387,82 @@ mod signatures {
         env.request_signature = sign(&key(7), &request_hash(&a, &root));
         assert!(check(&env, root, &a).unwrap_err().contains("request signature does not verify"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Piece 6, H11: Canton's reassigning participants.
+// ---------------------------------------------------------------------------
+
+use altcanton_model::topology::{Mapping, Permission};
+use altcanton_validation::reassignment::check_reassigning_participants;
+use Permission::{Confirmation as C, Observation as O};
+
+fn hosting(party: &str, threshold: u32, hosts: &[(&str, Permission)]) -> Mapping {
+    Mapping::Hosting { party: p(party), threshold,
+        hosts: hosts.iter().map(|(h, perm)| (h.to_string(), *perm)).collect() }
+}
+
+/// alice at 2-of-3 on domain `a`, over p1, p2 and p3, and on domain `b` under
+/// `on_b`; bob on p1 alone on both, which submits for him. A local party at
+/// threshold 2 cannot submit (H5), so bob, a stakeholder, submits here.
+fn multi(on_b: Mapping) -> BTreeMap<DomainId, Topology> {
+    let bob = || Mapping::single_host(p("bob"), "p1");
+    BTreeMap::from([
+        (dom("a"), Topology::from_hostings([hosting("alice", 2, &[("p1", C), ("p2", C), ("p3", C)]), bob()])),
+        (dom("b"), Topology::from_hostings([on_b, bob()])),
+    ])
+}
+
+fn counted(m: &BTreeMap<DomainId, Topology>) -> Result<(), &'static str> {
+    let (informees, _) = stakeholder_informees(&contract());
+    check_reassigning_participants(&informees, (&m[&dom("a")], 9), (&m[&dom("b")], 4))
+}
+
+/// **A 2-of-3 signatory with two confirming hosts on both domains reassigns**,
+/// and p3, on the source alone, is no reassigning participant. One host short
+/// is refused, and so is a host that only observes on one side: the boundary is
+/// `t` confirming hosts on each domain. The sabotage row that flips the
+/// comparison reddens the boundary.
+#[test]
+fn a_signatory_needs_its_threshold_of_confirming_hosts_on_both_domains() {
+    assert_eq!(counted(&multi(hosting("alice", 2, &[("p1", C), ("p2", C)]))), Ok(()));
+    assert!(counted(&multi(hosting("alice", 1, &[("p1", C)]))).is_err(), "one host on both domains");
+    // Each side counts its own permissions: p2 observes on the target, so the
+    // target's threshold of 2 sees one confirming host on both domains.
+    assert!(counted(&multi(hosting("alice", 2, &[("p1", C), ("p2", O), ("p4", C)]))).is_err(),
+        "one confirming reassigning host on the target, at threshold 2");
+    assert_eq!(counted(&multi(hosting("alice", 1, &[("p1", C), ("p2", O)]))), Ok(()),
+        "the target's threshold of 1 is met by p1, the source's 2 by p1 and p2");
+    // At target threshold 1 and source threshold 2, p1 and p2 on both still
+    // reach 2 on the source.
+    assert_eq!(counted(&multi(hosting("alice", 1, &[("p1", C), ("p2", C), ("p4", C)]))), Ok(()));
+}
+
+/// An observer stakeholder needs one host on both domains, and no threshold.
+#[test]
+fn an_observer_needs_one_host_on_both_domains() {
+    let mut m = multi(hosting("alice", 2, &[("p1", C), ("p2", C)]));
+    m.insert(dom("b"), Topology::from_hostings([hosting("alice", 2, &[("p1", C), ("p2", C)]),
+        hosting("bob", 1, &[("p9", O)])]));
+    assert!(counted(&m).is_err(), "bob's hosts on the two domains do not meet");
+}
+
+/// **Through `check_reassignment`: a co-host of a multi-host signatory is
+/// reassigning**, and judges, while a host on one side only abstains.
+#[test]
+fn every_host_on_both_domains_judges_a_multi_host_reassignment() {
+    let by_bob = || ReassignmentEnvelope { submitter: p("bob"), ..unassign(1) };
+    let m = multi(hosting("alice", 2, &[("p1", C), ("p2", C)]));
+    for node in ["p1", "p2"] {
+        assert_eq!(check(&by_bob(), node, "a", &m, &held(ContractStatus::Active, "a", 0)), None, "{node}");
+    }
+    assert_eq!(check(&by_bob(), "p3", "a", &m, &held(ContractStatus::Active, "a", 0)),
+        Some(ReasonCode::NotReassigning));
+    let short = multi(hosting("alice", 1, &[("p1", C)]));
+    assert_eq!(check(&by_bob(), "p1", "a", &short, &held(ContractStatus::Active, "a", 0)),
+        Some(ReasonCode::NotReassigning));
+    // H5: alice at threshold 2 has no submitting host, so p1 cannot submit for
+    // her, where before piece 6 her one host could.
+    assert_eq!(check(&unassign(1), "p1", "a", &m, &held(ContractStatus::Active, "a", 0)),
+        Some(ReasonCode::Reassignment));
 }
