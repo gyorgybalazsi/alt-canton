@@ -19,7 +19,10 @@ service Sequencer {
 // them, and refuses the order while any is held. `release` is set only by the
 // mediator, and names the request sequence whose nullifiers this order releases.
 message SubmitRequest    { string sender = 1; repeated Envelope envelopes = 2;
-                           repeated bytes nullifiers = 3; optional uint64 release = 4; }
+                           repeated bytes nullifiers = 3; optional uint64 release = 4;
+                           // The ledger time design, L8: the latest record time this order
+                           // may get, in µs since the epoch. Absent on a mediator's order.
+                           optional int64 max_record_time = 5; }
 // An empty recipient list is a broadcast, reaching every subscriber. That is
 // 3a's shape and the fan-out's one documented special case (spec 7.1).
 message Envelope         { repeated string recipients = 1; bytes payload = 2; }

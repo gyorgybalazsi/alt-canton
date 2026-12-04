@@ -24,6 +24,7 @@ impl ContractReader for StoreReader {
                 arguments: r.arguments,
                 signatories: r.signatories.into_iter().map(PartyId).collect(),
                 observers: r.observers.into_iter().map(PartyId).collect(),
+                salt: r.salt, created_at: r.created_at,
                 active: r.active,
             }),
         }

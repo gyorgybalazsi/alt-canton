@@ -79,12 +79,27 @@ pub struct Subview { pub anchor: Anchor, pub view: View }
 #[derive(Clone, PartialEq, Debug)]
 pub struct InputContract {
     pub contract_id: ContractId,
+    /// The salt and the creation time the id commits to (the ledger time design, L3
+    /// and L4). With the fields below they recompute the id, which a recipient does
+    /// before it believes any of them.
+    pub salt: altcanton_model::Salt,
+    pub created_at: i64,
     /// The package the contract's code came from: the SHA-256 of its component.
     pub package: altcanton_model::PackageId,
     pub code_ref: CodeRef,
     pub signatories: Vec<PartyId>,
     pub observers: Vec<PartyId>,
     pub arguments: FieldMap,
+}
+
+impl InputContract {
+    /// The id this copy's own salt, creation time and fields derive (the ledger time
+    /// design, L4). A copy is authentic when it equals `contract_id`.
+    pub fn derived_id(&self) -> ContractId {
+        altcanton_model::derive_contract_id(&self.salt, self.created_at, &self.package,
+            &self.code_ref, &altcanton_model::fieldmap::canonical_bytes(&self.arguments),
+            &self.signatories, &self.observers)
+    }
 }
 
 /// §6.3's eight things a view holds. The two anchors are fields of `CoreAction`
@@ -113,6 +128,9 @@ impl ContractIndex {
     pub fn new() -> Self { Self::default() }
     pub fn insert(&mut self, c: InputContract) { self.0.insert(c.contract_id.clone(), c); }
     pub fn get(&self, id: &ContractId) -> Option<&InputContract> { self.0.get(id) }
+    /// The latest creation time among the contracts, `None` when it holds none. A
+    /// submitter's ledger time is no earlier (the ledger time design, L2).
+    pub fn latest_creation(&self) -> Option<i64> { self.0.values().map(|c| c.created_at).max() }
 }
 
 /// The stakeholder half of an input contract, so a decomposition reuses
@@ -283,7 +301,7 @@ mod tests {
     fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
     fn create(id: &str) -> CoreKind {
-        CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(id.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),
@@ -423,11 +441,11 @@ mod tests {
     #[test]
     fn inputs_deep_unions_the_subviews_inputs_and_dedups_by_id() {
         let mut v = two_children();
-        let shared = InputContract { package: altcanton_model::PackageId([7; 32]),
+        let shared = InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64},
         };
-        let only_below = InputContract { package: altcanton_model::PackageId([7; 32]),
+        let only_below = InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("u".into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("bob")], observers: vec![], arguments: fm!{"n" => 2i64},
         };

@@ -17,7 +17,7 @@
 
 use crate::store::ParticipantStore;
 use altcanton_store::commit::RESERVED_CREATED;
-use altcanton_store::script::{bytes, fieldmap_canon, fieldmap_to_value, int, opt, string, strings, Script};
+use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt, string, strings, Script};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -115,7 +115,7 @@ pub(crate) fn check_payloads_of_create(c: &altcanton_validation::InputContract) 
         seed: altcanton_model::Seed::ZERO,
         submitters: Vec::new(),
         roots: vec![Action::Create(altcanton_model::transaction::Create { package: c.package,
-            contract_id: c.contract_id.clone(),
+            contract_id: c.contract_id.clone(), salt: c.salt, created_at: c.created_at,
             code_ref: c.code_ref.clone(),
             signatories,
             observers: c.observers.clone(),
@@ -511,11 +511,13 @@ async fn write_projection(
                 let name = sc.bind(string(c.code_ref.name.clone()));
                 let canon = sc.bind(fieldmap_canon(&c.arguments)?);
                 let args = sc.bind(payload(&c.arguments)?);
+                let [salt, micros, at] = creation_values(&c.salt, c.created_at)?.map(|v| sc.bind(v));
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                      template_name: {name}, domain: {d}, offset: {off}, create_arguments: {args}, \
-                     create_arguments_canon: {canon} }} RETURN NONE"));
+                     create_arguments_canon: {canon}, salt: {salt}, created_at_micros: {micros}, \
+                     created_at: {at} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);
                 v

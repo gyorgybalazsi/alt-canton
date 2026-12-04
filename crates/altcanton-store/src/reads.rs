@@ -31,6 +31,7 @@ fn contract_query(s: &mut Script, id: &ContractId) -> usize {
          domain: {c}.domain, reassigned_to: {c}.reassigned_to, \
          counter: {c}.reassignment_counter ?? 0, \
          package: {c}.package, module: {c}.template_module, name: {c}.template_name, create_arguments_canon: {c}.create_arguments_canon, \
+         salt: {c}.salt, created_at_micros: {c}.created_at_micros, \
          sigs: array::distinct({c}->signatory->party.party_id), \
          obs: array::distinct({c}->observer->party.party_id) }}"))
 }
@@ -108,8 +109,15 @@ impl SurrealStore {
             .ok_or_else(|| backend("package: a created record holds no 64-hex-digit package id"))?;
         let active = !row.bool("archived")? && row.get("reassigned_to").is_none();
         let arguments = fieldmap_from_canon("create_arguments_canon", row.get("create_arguments_canon"))?;
+        // Strict, as the package is: a record without them cannot authenticate the contract
+        // to a recipient, so it fails here rather than as a recipient's `contract_id`.
+        let salt = row.bytes("salt")?.try_into().map(altcanton_model::Salt)
+            .map_err(|b: Vec<u8>| backend(format!("salt: {} bytes, not 32", b.len())))?;
+        let created_at = row.i64("created_at_micros")?;
         Ok(Some(ContractRow {
             package,
+            salt,
+            created_at,
             code_ref,
             arguments,
             signatories: row.strs("sigs")?,
@@ -124,6 +132,9 @@ impl SurrealStore {
 pub struct ContractRow {
     /// The package the contract was created under.
     pub package: altcanton_model::PackageId,
+    /// The salt and the creation time its id commits to (the ledger time design, L3, L4).
+    pub salt: altcanton_model::Salt,
+    pub created_at: i64,
     pub code_ref: CodeRef,
     pub arguments: altcanton_model::FieldMap,
     pub signatories: Vec<String>,

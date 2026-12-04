@@ -97,11 +97,11 @@ mod tests {
     fn h(b: u8) -> Hash { Hash([b; 32]) }
     fn take(ns: &[u8]) -> OrderItem {
         OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers: ns.iter().map(|b| h(*b)).collect(),
-            release: None }
+            release: None, max_record_time: None }
     }
     fn release(seq: u64) -> OrderItem {
         OrderItem { sender: "mediator".into(), envelopes: vec![], nullifiers: vec![],
-            release: Some(Release { holder: seq, nullifiers: vec![] }) }
+            release: Some(Release { holder: seq, nullifiers: vec![] }), max_record_time: None }
     }
     fn locks() -> OrderLocks { OrderLocks::new("mediator", 40) }
 

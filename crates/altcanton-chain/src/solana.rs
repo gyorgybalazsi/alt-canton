@@ -250,7 +250,7 @@ impl SolanaOrderer {
 impl Orderer for SolanaOrderer {
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         let inner = self.inner.clone();
-        let OrderItem { sender, envelopes, nullifiers, release } = item;
+        let OrderItem { sender, envelopes, nullifiers, release, max_record_time } = item;
         async move {
             if sender != inner.id {
                 return Err(OrderError::WrongSender { sender, id: inner.id.clone() });
@@ -265,7 +265,7 @@ impl Orderer for SolanaOrderer {
                 return Err(OrderError::DuplicateNullifier { nullifier });
             }
             let deadline = tokio::time::Instant::now() + inner.timing.finality_timeout;
-            inner.order(envelopes, nullifiers, release, deadline).await
+            inner.order(envelopes, nullifiers, release, max_record_time, deadline).await
         }
     }
 
@@ -297,6 +297,8 @@ pub const NULLIFIER_HELD: u32 = 6012;
 pub const DUPLICATE_NULLIFIER: u32 = 6013;
 pub const NOT_THE_MEDIATOR: u32 = 6014;
 pub const STALE_RELEASE: u32 = 6015;
+/// The ledger time design's L8 error, the program's `OrderedTooLate`.
+pub const ORDERED_TOO_LATE: u32 = 6018;
 
 /// `order` is the transaction's second instruction, after the receipt.
 const ORDER_INSTRUCTION: u8 = 1;
@@ -305,24 +307,26 @@ impl Inner {
     /// **Two stages, one deadline.** Until the transaction is signed, a timeout proves nothing was
     /// sent. After it, a timeout names the signature, because the order may still land.
     async fn order(&self, envelopes: Vec<Envelope>, nullifiers: Vec<Hash>, release: Option<Release>,
-        deadline: tokio::time::Instant) -> Result<u64, OrderError>
+        max_record_time: Option<i64>, deadline: tokio::time::Instant) -> Result<u64, OrderError>
     {
         let holder = release.as_ref().map(|r| r.holder);
         let (tx, last_valid) = tokio::time::timeout_at(deadline,
-            self.prepare(envelopes, &nullifiers, release)).await
+            self.prepare(envelopes, &nullifiers, release, max_record_time)).await
             .unwrap_or(Err(OrderError::Unresolved { signature: None }))?;
         let signature = tx.signatures[0];
         let result = tokio::time::timeout_at(deadline, self.send_and_resolve(&tx, last_valid)).await
             .unwrap_or_else(|_| Err(OrderError::Unresolved { signature: Some(signature.to_string()) }));
         match result {
-            Err(e) => Err(self.refusal(e, &nullifiers, holder).await),
+            Err(e) => Err(self.refusal(e, &nullifiers, holder, max_record_time).await),
             ok => ok,
         }
     }
 
     /// A failed order whose error is one of the program's piece 4 refusals, as the `OrderError`
     /// the gRPC sequencer would give. Anything else passes through.
-    async fn refusal(&self, e: OrderError, nullifiers: &[Hash], holder: Option<u64>) -> OrderError {
+    async fn refusal(&self, e: OrderError, nullifiers: &[Hash], holder: Option<u64>,
+        max_record_time: Option<i64>) -> OrderError
+    {
         use solana_instruction::error::InstructionError;
         use solana_transaction_error::TransactionError;
         let OrderError::Failed { error: TransactionError::InstructionError(ORDER_INSTRUCTION,
@@ -339,6 +343,10 @@ impl Inner {
             NOT_THE_MEDIATOR => OrderError::NotTheMediator { sender: self.id.clone() },
             STALE_RELEASE => match holder {
                 Some(release) => OrderError::StaleRelease { release },
+                None => e,
+            },
+            ORDERED_TOO_LATE => match max_record_time {
+                Some(max_record_time) => OrderError::OrderedTooLate { max_record_time },
                 None => e,
             },
             _ => e,
@@ -382,8 +390,8 @@ impl Inner {
     }
 
     /// Store the batch, check the receipt, and sign the order transaction.
-    async fn prepare(&self, envelopes: Vec<Envelope>, nullifiers: &[Hash], release: Option<Release>)
-        -> Result<(Transaction, u64), OrderError>
+    async fn prepare(&self, envelopes: Vec<Envelope>, nullifiers: &[Hash], release: Option<Release>,
+        max_record_time: Option<i64>) -> Result<(Transaction, u64), OrderError>
     {
         let release = match release {
             Some(r) => Some(self.release_locks(&r).await?),
@@ -447,7 +455,7 @@ impl Inner {
         let message = Message::new(
             &[receipt_instruction(&self.relay_key, &receipt, &signature),
               order_instruction(&submitter, &self.relay_key, &root, nullifiers, release.as_ref(),
-                  None)],
+                  max_record_time)],
             Some(&submitter));
         Ok((Transaction::new(&[&self.keypair], message, blockhash), last_valid))
     }

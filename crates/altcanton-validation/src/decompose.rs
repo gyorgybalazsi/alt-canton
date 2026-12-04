@@ -98,7 +98,7 @@ pub fn decompose(tx: &Transaction, index: &ContractIndex) -> Result<Vec<View>, D
     let created: BTreeMap<ContractId, InputContract> = nodes.iter()
         .filter_map(|n| match n.action {
             Action::Create(c) => Some((c.contract_id.clone(), InputContract { package: c.package,
-                contract_id: c.contract_id.clone(), code_ref: c.code_ref.clone(),
+                contract_id: c.contract_id.clone(), salt: c.salt, created_at: c.created_at, code_ref: c.code_ref.clone(),
                 signatories: c.signatories.to_vec(), observers: c.observers.clone(),
                 arguments: c.arguments.clone(),
             })),

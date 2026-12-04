@@ -19,7 +19,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, count: i64) -> InputContract {
-    InputContract { package: fixture_package("counter"),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("counter"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![PartyId("alice".into())],
@@ -53,7 +53,7 @@ async fn a_cores_nested_create_derives_from_the_given_seed() {
     let action = interp().run_core(given, &cmd, &alice(), &[input("5#0", 7)]).await.unwrap();
     let ex = match &action { Action::Exercise(e) => e, _ => panic!("expected an exercise") };
     let created = match &ex.consequences[0] { Action::Create(c) => c, _ => panic!() };
-    let expected = derive_contract_id(&derive_node_seed(&given, 0), &created.package, &created.code_ref,
+    let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&given, 0)), 0, &created.package, &created.code_ref,
         &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
     assert_eq!(created.contract_id, expected);
 }

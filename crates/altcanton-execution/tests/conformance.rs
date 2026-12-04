@@ -122,7 +122,7 @@ async fn missing_code_is_missing_code() {
     // Build a tx with a create referencing an unregistered module (hand-built; ids irrelevant).
     let tx = Transaction {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
-        roots: vec![altcanton_model::transaction::Action::Create(altcanton_model::transaction::Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![altcanton_model::transaction::Action::Create(altcanton_model::transaction::Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: altcanton_model::ContractId("x".into()),
             code_ref: altcanton_model::CodeRef::new("counter", "Counter"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
@@ -140,7 +140,7 @@ async fn precond_failing_reinterpret_is_nonconformant_reject() {
     let interp = counter_interp();
     let tx = Transaction {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("x".into()),
             code_ref: CodeRef::new("counter", "Counter"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],

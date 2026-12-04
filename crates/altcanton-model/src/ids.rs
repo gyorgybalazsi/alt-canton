@@ -124,27 +124,52 @@ pub struct Seed(pub [u8; 32]);
 
 impl Seed { pub const ZERO: Seed = Seed([0u8; 32]); }
 
-pub const CID_DS: &[u8] = b"altcanton-cid-v2";
+/// A contract's salt (the ledger time design, L4): `SHA-256(SALT_DS ‖ node_seed)`.
+/// An input contract carries it, so a participant that never saw the create can
+/// recompute the contract's id, and it reveals nothing of the seed it came from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Salt(pub [u8; 32]);
 
-/// Authenticated, content-addressed contract id (§4.1):
-/// `SHA-256(DS ‖ node_seed ‖ package ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
+pub const SALT_DS: &[u8] = b"altcanton-contract-salt-v1";
+
+/// The salt of the create whose node seed is `node_seed`.
+///
+/// Canton authenticates a contract the same way, with a salt the id commits to and
+/// the contract carries (`ContractAuthenticationData`, `UnicumGenerator.recomputeUnicum`,
+/// read 2026-12-03 at `3694e3f`). Canton's salt is an HMAC keyed by the view's salt
+/// (`ContractSalt.createV1`). The node seed already binds the transaction and the
+/// create's position (§6.4), so one hash of it gives the same two properties: unique
+/// per create, and unlinkable to any other node's secret.
+pub fn derive_salt(node_seed: &Seed) -> Salt {
+    let mut h = Sha256::new();
+    h.update(SALT_DS);
+    h.update(node_seed.0);
+    Salt(h.finalize().into())
+}
+
+pub const CID_DS: &[u8] = b"altcanton-cid-v3";
+
+/// Authenticated, content-addressed contract id (§4.1, and the ledger time design, L4):
+/// `SHA-256(DS ‖ salt ‖ created_at ‖ package ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
 /// hex-rendered. Party sets are sorted (they are sets). All variable-length
 /// fields are length-prefixed, so the module/name split is committed to: the pair
 /// `("a", "b#c")` and the pair `("a#b", "c")` give different ids.
 ///
-/// The node seed carries the create's position in the transaction tree, which a
-/// transaction-wide index used to carry (§6.4). A participant holding one subtree
-/// can re-derive every id inside it, because the seed of that subtree's top is all
-/// it needs.
+/// The salt derives from the node seed, which carries the create's position in the
+/// transaction tree (§6.4), so a participant holding one subtree can re-derive every
+/// id inside it from that subtree's top seed. Every input in it is checked from the
+/// salt alone. `created_at` is the ledger time of the creating transaction, in
+/// microseconds since the epoch.
 pub fn derive_contract_id(
-    node_seed: &Seed, package: &PackageId, code_ref: &CodeRef, args_canonical: &[u8],
+    salt: &Salt, created_at: i64, package: &PackageId, code_ref: &CodeRef, args_canonical: &[u8],
     signatories: &[PartyId], observers: &[PartyId],
 ) -> ContractId {
     let mut h = Sha256::new();
     h.update(CID_DS);
-    h.update(node_seed.0);
-    // Fixed 32 bytes, so it needs no length prefix: the next field's prefix still
-    // starts at a fixed offset.
+    // The salt, the time and the package are fixed-width, so they need no length
+    // prefix: the next field's prefix still starts at a fixed offset.
+    h.update(salt.0);
+    h.update(created_at.to_be_bytes());
     h.update(package.0);
     put_lp(&mut h, code_ref.module.as_bytes());
     put_lp(&mut h, code_ref.name.as_bytes());
@@ -309,8 +334,8 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let id1 = derive_contract_id(&seed, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
-        let id2 = derive_contract_id(&seed, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id2 = derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_eq!(id1, id2);
     }
 
@@ -319,8 +344,8 @@ mod tests {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
         let tx = Seed([7u8; 32]);
-        let id0 = derive_contract_id(&derive_node_seed(&tx, 0), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
-        let id1 = derive_contract_id(&derive_node_seed(&tx, 1), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id0 = derive_contract_id(&derive_salt(&derive_node_seed(&tx, 0)), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&derive_salt(&derive_node_seed(&tx, 1)), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_ne!(id0, id1);
     }
 
@@ -328,10 +353,10 @@ mod tests {
     fn differ_by_seed_and_by_contents_and_by_parties() {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let base = derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
-        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("bob".into())], &[]));
+        let base = derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        assert_ne!(base, derive_contract_id(&derive_salt(&Seed([2u8;32])), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([7; 32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("bob".into())], &[]));
     }
 
     /// Two builds of one template mint different ids from the same create, so a
@@ -342,8 +367,8 @@ mod tests {
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         assert_ne!(
-            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &sigs, &[]),
-            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([8; 32]), &cr, &a, &sigs, &[]),
+            derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([7; 32]), &cr, &a, &sigs, &[]),
+            derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([8; 32]), &cr, &a, &sigs, &[]),
         );
     }
 
@@ -363,8 +388,8 @@ mod tests {
         let s1 = vec![PartyId("alice".into()), PartyId("bob".into())];
         let s2 = vec![PartyId("bob".into()), PartyId("alice".into())];
         assert_eq!(
-            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &s1, &[]),
-            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &s2, &[]),
+            derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([7; 32]), &cr, &a, &s1, &[]),
+            derive_contract_id(&derive_salt(&Seed([1u8;32])), 0, &crate::PackageId([7; 32]), &cr, &a, &s2, &[]),
         );
     }
 
@@ -392,8 +417,8 @@ mod tests {
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         assert_ne!(
-            derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
-            derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
+            derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
+            derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
         );
     }
 
@@ -402,22 +427,56 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
-        let base = derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("m", "T"), &a, &sigs, &[]);
-        assert_ne!(base, derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("n", "T"), &a, &sigs, &[]));
-        assert_ne!(base, derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("m", "U"), &a, &sigs, &[]));
+        let base = derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &CodeRef::new("m", "T"), &a, &sigs, &[]);
+        assert_ne!(base, derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &CodeRef::new("n", "T"), &a, &sigs, &[]));
+        assert_ne!(base, derive_contract_id(&derive_salt(&seed), 0, &crate::PackageId([7; 32]), &CodeRef::new("m", "U"), &a, &sigs, &[]));
     }
 
-    /// Pins the byte format for sub-project 3d. The literal is captured from a
-    /// green run: it cannot prove the field order is right, only that no later
-    /// edit changes it. The seed here is a node seed, so this pins the two
-    /// functions together.
+    /// Pins the byte format (L4) against a hand-built preimage, field by field, so a
+    /// reordered or dropped field fails here rather than only moving a literal.
     #[test]
     fn derive_contract_id_byte_format_is_pinned() {
-        let id = derive_contract_id(
-            &derive_node_seed(&Seed([7u8; 32]), 0), &crate::PackageId([7; 32]), &CodeRef::new("m", "Iou"),
-            &canon(fm!{"amount" => 5i64}), &[PartyId("alice".into())], &[],
-        );
-        assert_eq!(id.0, "9e73a373849965f754de784f87d6c16016fff5866ed4bae6246c71780e35726b");
+        let seed = derive_node_seed(&Seed([7u8; 32]), 0);
+        let salt = derive_salt(&seed);
+        let t: i64 = 1_767_225_600_000_000;
+        let args = canon(fm!{"amount" => 5i64});
+        let id = derive_contract_id(&salt, t, &crate::PackageId([7; 32]), &CodeRef::new("m", "Iou"),
+            &args, &[PartyId("bob".into()), PartyId("alice".into())], &[PartyId("carol".into())]);
+        let mut pre = Vec::new();
+        pre.extend_from_slice(b"altcanton-cid-v3");
+        pre.extend_from_slice(&Sha256::digest([b"altcanton-contract-salt-v1".as_slice(), &seed.0].concat()));
+        pre.extend_from_slice(&t.to_be_bytes());
+        pre.extend_from_slice(&[7; 32]);
+        for b in [b"m".as_slice(), b"Iou"] { pre.extend_from_slice(&(b.len() as u32).to_be_bytes()); pre.extend_from_slice(b); }
+        pre.extend_from_slice(&(args.len() as u32).to_be_bytes());
+        pre.extend_from_slice(&args);
+        pre.extend_from_slice(&2u32.to_be_bytes());
+        for p in [b"alice".as_slice(), b"bob"] { pre.extend_from_slice(&(p.len() as u32).to_be_bytes()); pre.extend_from_slice(p); }
+        pre.extend_from_slice(&1u32.to_be_bytes());
+        pre.extend_from_slice(&5u32.to_be_bytes());
+        pre.extend_from_slice(b"carol");
+        assert_eq!(id.0, hex(&Sha256::digest(&pre)));
+    }
+
+    /// L3: two creates that differ only in their creation time get different ids, so
+    /// an input's `created_at` cannot be changed without changing its id.
+    #[test]
+    fn the_creation_time_changes_the_id() {
+        let salt = derive_salt(&Seed([1u8; 32]));
+        let a = canon(fm!{"amount" => 5i64});
+        let sigs = [PartyId("alice".into())];
+        let at = |t| derive_contract_id(&salt, t, &crate::PackageId([7; 32]), &CodeRef::new("m", "T"), &a, &sigs, &[]);
+        assert_ne!(at(0), at(1));
+        assert_ne!(at(i64::MIN), at(i64::MAX));
+    }
+
+    /// L4: the salt is neither the seed nor a node seed derived from it.
+    #[test]
+    fn the_salt_is_not_the_seed() {
+        let seed = Seed([1u8; 32]);
+        assert_ne!(derive_salt(&seed).0, seed.0);
+        assert_ne!(derive_salt(&seed).0, derive_node_seed(&seed, 0).0);
+        assert_ne!(derive_salt(&seed), derive_salt(&Seed([2u8; 32])));
     }
 
     #[test]

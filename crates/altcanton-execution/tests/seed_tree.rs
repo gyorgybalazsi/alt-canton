@@ -42,7 +42,7 @@ async fn a_nested_creates_id_walks_the_seed_tree() {
     let outer_seed = derive_node_seed(&Seed::ZERO, 0);
     let inner_seed = derive_node_seed(&outer_seed, 0);
     let create_seed = derive_node_seed(&inner_seed, 0);
-    let expected = derive_contract_id(&create_seed, &created.package, &created.code_ref,
+    let expected = derive_contract_id(&altcanton_model::derive_salt(&create_seed), 0, &created.package, &created.code_ref,
         &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
     assert_eq!(created.contract_id, expected);
 }
@@ -79,7 +79,7 @@ async fn every_id_re_derives_from_the_transaction_alone() {
         seeds.push(derive_node_seed(&parent_seed, n.child_pos as u32));
         if let Action::Create(c) = n.action {
             creates += 1;
-            let expected = derive_contract_id(&seeds[n.index], &c.package, &c.code_ref,
+            let expected = derive_contract_id(&altcanton_model::derive_salt(&seeds[n.index]), 0, &c.package, &c.code_ref,
                 &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
             assert_eq!(c.contract_id, expected, "create at preorder index {}", n.index);
         }

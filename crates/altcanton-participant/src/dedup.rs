@@ -184,10 +184,26 @@ impl Pending<'_> {
         self.ordering = false;
     }
 
+    /// The orderer refused the request outright, and the change is freed now, before the
+    /// client hears of the refusal, so a retry straight after it is not refused as in
+    /// flight. Dropping the guard afterwards does nothing more.
+    pub async fn refused(&mut self) {
+        self.ordering = false;
+        if self.done { return; }
+        if self.recorded
+            && let Err(e) = table::record_rejected(&self.dedup.store, &self.change.command_id,
+                &self.change.parties()).await
+        {
+            tracing::warn!(command_id = %self.change.command_id, error = %e,
+                "could not free a refused command");
+        }
+        self.dedup.release(&self.change);
+        self.done = true;
+    }
+
     /// The request was accepted, its transaction applied at `offset`. The apply
     /// path has already recorded that; this covers a node that applied nothing.
     pub async fn accepted(mut self, offset: u64) {
-        self.done = true;
         if let Err(e) = table::record_accepted(&self.dedup.store, &self.change.command_id,
             &self.change.parties(), offset, now_micros()).await
         {
@@ -195,12 +211,12 @@ impl Pending<'_> {
                 "could not record an accepted command");
         }
         self.dedup.release(&self.change);
+        self.done = true;
     }
 
     /// The request was answered, and the answer does not say whether it
     /// committed: a node addressed no verdict skips it. It stays refused.
     pub async fn unknown(mut self, sequence: u64) {
-        self.done = true;
         if let Err(e) = table::record_unknown(&self.dedup.store, &self.change.command_id,
             &self.change.parties(), Some(sequence)).await
         {
@@ -208,12 +224,12 @@ impl Pending<'_> {
                 "could not record a command with an unknown outcome; it stays refused as pending");
         }
         self.dedup.release(&self.change);
+        self.done = true;
     }
 
     /// The request was rejected: the client may retry the change at once. A
     /// record that cannot be deleted stays, and reads as unknown.
     pub async fn rejected(mut self) {
-        self.done = true;
         if let Err(e) = table::record_rejected(&self.dedup.store, &self.change.command_id,
             &self.change.parties()).await
         {
@@ -221,9 +237,15 @@ impl Pending<'_> {
                 "could not free a rejected command");
         }
         self.dedup.release(&self.change);
+        self.done = true;
     }
 }
 
+/// **Each answer sets `done` only after its write and the release.** A client that hangs up
+/// drops the handler's future mid-await, and with `done` set first `Drop` would return at once
+/// and leave the change in flight until the process restarts (found by independent review).
+/// Dropped mid-answer, the guard falls back to what `ordering` and the sequence say, which
+/// for every answer is a cautious one.
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if self.done { return; }
