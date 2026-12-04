@@ -124,10 +124,9 @@ fn command_of(c: ProtoCommand) -> Result<Command, Status> {
             choice: x.choice,
             arg: args_of(x.argument)?,
         }),
-        Kind::Fetch(x) => Ok(Command::Fetch {
-            target: x.target,
-            actors: x.actors.into_iter().map(PartyId).collect(),
-        }),
+        // No actors: a fetch's actors are the submitters who are stakeholders of the
+        // target, which the interpreter derives (design A2).
+        Kind::Fetch(x) => Ok(Command::Fetch { target: x.target }),
     }
 }
 

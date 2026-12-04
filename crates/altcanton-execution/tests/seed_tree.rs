@@ -63,7 +63,7 @@ async fn a_nested_creates_id_walks_the_seed_tree() {
 #[tokio::test]
 async fn every_id_re_derives_from_the_transaction_alone() {
     let tx = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
-        Command::Fetch { target: "6#0".into(), actors: vec![PartyId("alice".into())] },
+        Command::Fetch { target: "6#0".into() },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(0) },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(7) },
         Command::Exercise { target: "5#0".into(), code_ref: None,

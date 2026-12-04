@@ -193,3 +193,20 @@ jobs:
           # the build changed all show here.
           changes=$(git status --porcelain; git status --porcelain --ignored -- crates/altcanton-execution/tests/fixtures | grep '^!!' || true)
           if [ -n "$changes" ]; then echo "$changes"; git diff --stat; exit 1; fi
+
+      # Verified builds at vetting (the overflow guarantee design, O2): a source bundle of each
+      # component must rebuild, offline and from nothing but itself, to the committed fixture.
+      - name: Rebuild each component from its source bundle
+        shell: bash
+        run: |
+          cargo build --locked --release -p altcanton-bundle
+          tool=target/release/altcanton-bundle
+          sed -n '/^const components = \[/,/^\]/p' scripts/tasks.nu \
+            | sed -nE 's/^ *\[([a-z0-9_]+) +([a-z0-9_]+)\]$/\1 \2/p' > "$RUNNER_TEMP/components"
+          test -s "$RUNNER_TEMP/components" || { echo "read no components"; exit 1; }
+          while read -r crate fixture; do
+            pkg=$(echo "$crate" | tr _ -)
+            "$tool" pack "$pkg" "$RUNNER_TEMP/bundles/$pkg"
+            "$tool" verify "$RUNNER_TEMP/bundles/$pkg" "crates/altcanton-execution/tests/fixtures/$fixture.wasm"
+            rm -rf "$RUNNER_TEMP/bundles/$pkg"
+          done < "$RUNNER_TEMP/components"

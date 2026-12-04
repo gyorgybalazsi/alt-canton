@@ -31,8 +31,7 @@ pub use confirmation::{ConfirmationResponse, CountedResponse, SettlementNotice, 
 pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use decompose::{decompose, DecomposeError};
 pub use error::{Rejection, RejectionReason};
-pub use grounding::{check_envelope_grounding, check_top_grounding, required_authorizers,
-    scope_increment};
+pub use grounding::{check_envelope_grounding, check_top_grounding, required_authorizers};
 pub use hash::{field_hashes, informee_hash, reassignment_root_hash, reassignment_root_hash_from_parts, root_hash,
     root_hash_from_parts, submitters_hash,
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};

@@ -138,6 +138,11 @@ pub struct InterpCtx {
     /// The transaction's ledger time, in microseconds since the epoch (the ledger time
     /// design, L2). `None` when the caller gave none, and then a guest that asks traps.
     pub ledger_time: Option<i64>,
+    /// Set by the first authorization failure under any call of this transaction. Speedy's
+    /// `FailedAuthorization` is an interpreter error, not a Daml exception, so no body can
+    /// recover from it. The host traps on it, and the top level reports this message as
+    /// `ExErr::Reject` whatever the guest made of the trap.
+    pub auth_failure: Arc<Mutex<Option<String>>>,
 }
 
 impl InterpCtx {
@@ -153,15 +158,30 @@ impl InterpCtx {
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
         Self { registry, reader, builder, packages: None, depth: Arc::new(AtomicU32::new(0)),
-            budget, store_failure: Arc::default(), ledger_time: None }
+            budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default() }
     }
 
-    /// `r`, or `ExErr::Store` when the store failed anywhere under it.
+    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Reject`
+    /// when an authorization check failed anywhere under it.
     fn surface_store_failure<T>(&self, r: Result<T, ExErr>) -> Result<T, ExErr> {
-        match self.store_failure.lock().expect("store failure lock poisoned").take() {
-            Some(m) => Err(ExErr::Store(m)),
+        if let Some(m) = self.store_failure.lock().expect("store failure lock poisoned").take() {
+            return Err(ExErr::Store(m));
+        }
+        match self.auth_failure.lock().expect("auth failure lock poisoned").take() {
+            Some(m) => Err(ExErr::Reject(m)),
             None => r,
         }
+    }
+
+    /// Records an authorization failure, the first one only, and returns it as a rejection.
+    fn unauthorized(&self, m: String) -> ExErr {
+        self.auth_failure.lock().expect("auth failure lock poisoned").get_or_insert_with(|| m.clone());
+        ExErr::Reject(m)
+    }
+
+    /// Whether an authorization check has failed under this transaction.
+    pub fn is_unauthorized(&self) -> bool {
+        self.auth_failure.lock().expect("auth failure lock poisoned").is_some()
     }
 
     fn count_node(&self) -> Result<(), ExErr> {
@@ -259,7 +279,8 @@ pub async fn precond(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, c
     }
 }
 
-struct Resolved { target: ContractId, package: PackageId, code_ref: CodeRef, arguments: FieldMap }
+struct Resolved { target: ContractId, package: PackageId, code_ref: CodeRef, arguments: FieldMap,
+    signatories: Vec<PartyId>, observers: Vec<PartyId> }
 
 async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     let target = parse_ref(cid);
@@ -267,13 +288,15 @@ async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     // then fall back to the committed store via the reader.
     let in_tx = {
         let b = ctx.builder();
-        b.local(&target).map(|lc| Resolved { target: target.clone(), package: lc.package, code_ref: lc.code_ref.clone(), arguments: lc.arguments.clone() })
+        b.local(&target).map(|lc| Resolved { target: target.clone(), package: lc.package, code_ref: lc.code_ref.clone(),
+            arguments: lc.arguments.clone(), signatories: lc.signatories.clone(), observers: lc.observers.clone() })
     };
     if let Some(r) = in_tx {
         return Ok(r);
     }
     match ctx.reader.resolve(&target).await {
-        Ok(rc) => Ok(Resolved { target, package: rc.package, code_ref: rc.code_ref, arguments: rc.arguments }),
+        Ok(rc) => Ok(Resolved { target, package: rc.package, code_ref: rc.code_ref, arguments: rc.arguments,
+            signatories: rc.signatories, observers: rc.observers }),
         Err(ReadError::NotFound) => Err(ExErr::NotFound(format!("contract {cid} not found"))),
         // A trap here, because a guest that called `fetch` or `exercise` gets no
         // other way out. The flag is what the top level reports instead.
@@ -284,32 +307,68 @@ async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     }
 }
 
-pub async fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: FieldMap) -> Result<ContractId, ExErr> {
+/// The parties of `required` that `authorizers` lacks, or `None` when it holds them all.
+fn missing(required: &[PartyId], authorizers: &[PartyId]) -> Option<Vec<PartyId>> {
+    let m: Vec<PartyId> = required.iter().filter(|p| !authorizers.contains(p)).cloned().collect();
+    (!m.is_empty()).then_some(m)
+}
+
+fn names(parties: &[PartyId]) -> String {
+    parties.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// `authorizers` is the context the create runs in: the submitters at the root, a
+/// body's target signatories and actors below it (design A1). The check follows the
+/// precondition and the party exports, as Canton's `insertCreate` follows Speedy's
+/// evaluation of them, and comes before the create is recorded.
+pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &CodeRef, args: FieldMap)
+    -> Result<ContractId, ExErr>
+{
     ctx.count_node()?;
     let empty = FieldMap::default();
     let package = package_for_create(ctx, code_ref)?;
     precond(ctx, &package, code_ref, &args).await?;
     let sigs = required_parties(ctx, &package, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
     let obs = party_list_export(ctx, &package, code_ref, PartyExport::Observers, &args, "", &empty).await?;
+    if let Some(m) = missing(&sigs, authorizers) {
+        return Err(ctx.unauthorized(format!(
+            "Create of {code_ref} is not authorized: its signatories need the authority of {}, which this context lacks",
+            names(&m))));
+    }
     Ok(ctx.builder().record_create(package, code_ref.clone(), args, sigs, obs))
 }
 
 /// The fetched contract's own code ref travels with its arguments, because the guest
 /// now receives a payload that names the template it is decoding.
-pub async fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<(CodeRef, FieldMap), ExErr> {
+///
+/// The actors are the context's authorizers that are stakeholders of the target, and
+/// there must be one: Canton's `insertFetch` and `authorizeFetch` (design A2).
+pub async fn do_fetch(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str) -> Result<(CodeRef, FieldMap), ExErr> {
     ctx.count_node()?;
     let r = resolve(ctx, cid).await?;
-    let actors = NonEmpty::new(actors)
-        .map_err(|_| ExErr::Reject(format!("Fetch on {cid} has no actors")))?;
+    let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
+    let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
+        "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
+        names(authorizers))))?;
     ctx.builder().record_fetch(r.target, actors);
     Ok((r.code_ref, r.arguments))
+}
+
+/// The authorizers that are stakeholders of a contract with these signatories and
+/// observers, sorted and without repeats, so every participant records one order.
+pub fn fetch_actors(authorizers: &[PartyId], signatories: &[PartyId], observers: &[PartyId]) -> Vec<PartyId> {
+    let mut a: Vec<PartyId> = authorizers.iter()
+        .filter(|p| signatories.contains(p) || observers.contains(p)).cloned().collect();
+    a.sort();
+    a.dedup();
+    a
 }
 
 /// `claim` is what the caller said the target is. A client command carries the
 /// choice's template, from `exercise_args`; a guest's nested exercise carries a
 /// payload naming both the template and the choice. The host resolves the target
 /// independently, so the comparison has two real sources. That is what closes #40.
-pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
+pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
     -> Result<FieldMap, ExErr>
 {
     let d = ctx.depth.load(Ordering::Relaxed);
@@ -331,11 +390,22 @@ pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &st
         let consuming = consuming_of(ctx, &package, &code_ref, choice).await?;
         let actors = required_parties(ctx, &package, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
         let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
+        // Before the body, as Canton's `beginExercises` checks before Speedy runs it, so
+        // a party without the authority never sees what the body would say (design A1).
+        if let Some(m) = missing(&actors, authorizers) {
+            return Err(ctx.unauthorized(format!(
+                "Exercise of {choice} on {code_ref} is not authorized: its controllers need the authority of {}, which this context lacks",
+                names(&m))));
+        }
+        // The body's own context: the target's signatories and this exercise's actors,
+        // and nothing inherited from above (one-level authorization, #214). The same
+        // function names an exercise's confirmers, which check 6's gap rule relies on.
+        let body_auth = altcanton_validation::projection::exercise_authority(&r.signatories, &actors);
         // Re-entrancy discipline: push a per-body frame, run the guest with NO builder borrow held
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder().push_frame();
-        let body = run_choice_body(ctx, &package, &code_ref, &contract_args, choice, &arg, actors.to_vec()).await;
+        let body = run_choice_body(ctx, &package, &code_ref, &contract_args, choice, &arg, body_auth).await;
         let (consequences, derived_at) = ctx.builder().pop_frame();
         let result = body?;
         ctx.builder().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
@@ -346,11 +416,11 @@ pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &st
 }
 
 async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap,
-    choice: &str, choice_arg: &FieldMap, actors: Vec<PartyId>) -> Result<FieldMap, ExErr> {
+    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<FieldMap, ExErr> {
     let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
-    let mut store = store_for(ctx, Mode::Update, actors)?;
+    let mut store = store_for(ctx, Mode::Update, authorizers)?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await;
     match metered(&store, r)? {
@@ -367,7 +437,10 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
 /// calls it once. Sharing it is what gives a view core the same leaf-name rules
 /// a submitted command gets — and on the wire a core's arguments come from a
 /// submitter this participant does not trust.
-async fn run_one(ctx: &InterpCtx, cmd: &Command) -> Result<(), ExErr> {
+///
+/// `authorizers` is the root context: the submitters for a transaction, and a view
+/// core's recorded required authorizers for a core (design A1).
+async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Result<(), ExErr> {
     // A command's arguments never become leaves, so they miss the leaf path's
     // rules entirely. Without this a client submitting a field named `offset`
     // or `_lock` builds a transaction that only fails at commit, which is the
@@ -379,12 +452,12 @@ async fn run_one(ctx: &InterpCtx, cmd: &Command) -> Result<(), ExErr> {
         Command::Fetch { .. } => {}
     }
     match cmd {
-        Command::Create { code_ref, args } => { do_create(ctx, code_ref, args.clone()).await?; }
+        Command::Create { code_ref, args } => { do_create(ctx, authorizers, code_ref, args.clone()).await?; }
         Command::Exercise { target, code_ref, choice, arg } => {
             let claim = Claim { code_ref: code_ref.clone(), choice: None };
-            run_exercise(ctx, target, &claim, choice, arg.clone()).await?;
+            run_exercise(ctx, authorizers, target, &claim, choice, arg.clone()).await?;
         }
-        Command::Fetch { target, actors } => { do_fetch(ctx, target, actors.clone()).await?; }
+        Command::Fetch { target } => { do_fetch(ctx, authorizers, target).await?; }
     }
     Ok(())
 }
@@ -395,14 +468,15 @@ impl ContractReader for EmptyReader {
     async fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Command {
     Create { code_ref: CodeRef, args: FieldMap },
     /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It
     /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
     /// an `Exercise` action does not record one. `None` asserts nothing.
     Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap },
-    Fetch { target: String, actors: Vec<PartyId> },
+    /// Names no actors: they are the root context's stakeholders of the target.
+    Fetch { target: String },
 }
 
 /// One per envelope on a validating participant: every `run_core` on it shares
@@ -457,9 +531,9 @@ impl Interpreter {
     }
 
     pub async fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters, seed);
+        let (ctx, builder) = self.start(submitters.clone(), seed);
         for cmd in commands {
-            let r = run_one(&ctx, cmd).await;
+            let r = run_one(&ctx, &submitters, cmd).await;
             ctx.surface_store_failure(r)?;
         }
         Self::finish(ctx, builder)
@@ -491,7 +565,7 @@ impl Interpreter {
             // so replay has no independent source to claim one from. The original
             // command already passed that check when it ran.
             Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds).await
     }
@@ -509,8 +583,13 @@ impl Interpreter {
     /// `inputs` stand in front of the interpreter's own reader, and they are the
     /// whole subtree's inputs rather than one core's: running a core runs every
     /// subview below it.
+    ///
+    /// `authorizers` is the topmost action's recorded required authorizers: a create's
+    /// signatories, an exercise's or a fetch's actors. A recipient does not hold the
+    /// parent's context, so this stands in for it, as Canton's `RootAction.authorizers`
+    /// does, and §9's check 6 judges the top itself.
     pub async fn run_core(&self, node_seed: altcanton_model::Seed, command: &Command,
-        inputs: &[InputContract]) -> Result<Action, ExErr>
+        authorizers: &[PartyId], inputs: &[InputContract]) -> Result<Action, ExErr>
     {
         let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)));
         let reader: Arc<dyn ContractReader> = Arc::new(Layered {
@@ -522,7 +601,7 @@ impl Interpreter {
         ctx.packages = self.packages.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame();
-        let r = run_one(&ctx, command).await;
+        let r = run_one(&ctx, authorizers, command).await;
         ctx.surface_store_failure(r)?;
         let mut actions = Self::unwrap_builder(ctx, builder)?.finish_actions();
         match actions.len() {

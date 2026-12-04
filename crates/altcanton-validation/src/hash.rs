@@ -367,7 +367,8 @@ mod tests {
             ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
             ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
             ("tx-seed", altcanton_model::ids::TX_SEED_DS), ("cid", altcanton_model::ids::CID_DS),
-            ("node-seed", altcanton_model::ids::SEED_DS)];
+            ("node-seed", altcanton_model::ids::SEED_DS),
+            ("source-bundle", altcanton_model::ids::SOURCE_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
                 if i != j {
