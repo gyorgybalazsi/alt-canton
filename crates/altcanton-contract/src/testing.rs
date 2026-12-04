@@ -29,8 +29,11 @@
 //! fails leaves nothing behind: its consumption, its consequences and any reuse inside it are
 //! undone, as the interpreter discards the failed sub-tree.
 //!
+//! A failed command or sub-tree also takes back the lines its bodies logged, where the
+//! interpreter's log events, once emitted, stay emitted.
+//!
 //! **The mock is a convenience, not the authority.** It checks no package vetting, no privacy and
-//! no limits. The execution crate's fixture tests run the same contracts through the real
+//! no resource limits beyond the exercise depth of 100. The execution crate's fixture tests run the same contracts through the real
 //! interpreter, and `mock_parity.rs` there runs one scenario both ways and compares the outcome.
 
 use crate::prelude::*;
@@ -183,27 +186,29 @@ impl MockLedger {
             .ok_or_else(|| "a MockLedger call ran outside a command; use create_as or exercise_as".to_string())
     }
 
-    /// The contract `cid`, of any template, active or not: the third value says it is inactive.
-    fn stored(&self, cid: &ContractId) -> Update<(usize, Stored, bool)> {
+    /// The contract `cid`, of any template, active or not. The third value is `None` for an active
+    /// contract, and for an inactive one says whether this command consumed it, read before the
+    /// call consumes anything itself.
+    fn stored(&self, cid: &ContractId) -> Update<(usize, Stored, Option<bool>)> {
         let st = self.state.borrow();
         let i = index(cid).filter(|i| *i < st.contracts.len())
             .ok_or_else(|| format!("contract {} does not exist", cid.0))?;
         let c = st.contracts[i].clone();
-        let inactive = !c.active;
+        let inactive = (!c.active).then(|| st.consumed_now.contains(&i));
         Ok((i, c, inactive))
     }
 
     /// The contract `cid`, as [`stored`](Self::stored) finds it, checked to be a `T`.
-    fn target<T: Template>(&self, cid: &ContractId) -> Update<(usize, Stored, bool)> {
+    fn target<T: Template>(&self, cid: &ContractId) -> Update<(usize, Stored, Option<bool>)> {
         let found = self.stored(cid)?;
         Self::of_template::<T>(cid, &found.1)?;
         Ok(found)
     }
 
-    /// Records that the transaction now holds a use of `cid`, which is inactive.
-    fn note_reuse(&self, cid: &ContractId) {
+    /// Records that the transaction now holds a use of `cid`, which is inactive: consumed by this
+    /// command when `now`, archived by an earlier one otherwise.
+    fn note_reuse(&self, cid: &ContractId, now: bool) {
         let mut st = self.state.borrow_mut();
-        let now = index(cid).is_some_and(|i| st.consumed_now.contains(&i));
         st.reused.get_or_insert_with(|| if now {
             format!("contract {} was consumed earlier in this command", cid.0)
         } else {
@@ -255,7 +260,7 @@ impl MockLedger {
             return self.fatal(format!("fetch {}: no authorizer is a stakeholder of it", cid.0));
         }
         // The interpreter records the fetch here, before the guest decodes it as a `T`.
-        if reused { self.note_reuse(cid); }
+        if let Some(now) = reused { self.note_reuse(cid, now); }
         Self::of_template::<T>(cid, &c)?;
         T::from_fields(c.fields)
     }
@@ -290,7 +295,7 @@ impl MockLedger {
         if out.is_err() { *st = before; } else { st.authorizers.pop(); }
         drop(st);
         // The interpreter records an exercise only once its body returns.
-        if reused && out.is_ok() { self.note_reuse(cid); }
+        if let (Some(now), true) = (reused, out.is_ok()) { self.note_reuse(cid, now); }
         out
     }
 
@@ -304,7 +309,7 @@ impl MockLedger {
         if let Some(p) = c.signatories.iter().find(|p| !auth.contains(*p)) {
             return self.fatal(format!("archive {}: signatory {} not authorized", cid.0, p.0));
         }
-        if reused { self.note_reuse(cid); }
+        if let Some(now) = reused { self.note_reuse(cid, now); }
         let mut st = self.state.borrow_mut();
         st.contracts[i].active = false;
         st.consumed_now.insert(i);

@@ -292,6 +292,17 @@ mod tests {
         }
     }
 
+    /// A consuming exercise of a contract an earlier command archived says so, though the
+    /// exercise consumes it again before its body runs.
+    #[test]
+    fn a_consuming_exercise_of_an_archived_contract_names_the_earlier_archive() {
+        let l = MockLedger::new();
+        let o = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        l.archive_as::<Counter>(&[alice()], &o).unwrap();
+        let err = l.exercise_as(&[alice()], &o, Increment).unwrap_err();
+        assert!(err.contains("is archived"), "{err}");
+    }
+
     /// Fetches `other` as a `Facility` and carries on whatever the fetch answers.
     #[derive(Payload)]
     struct TryFetchFacility { other: ContractId }

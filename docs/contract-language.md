@@ -810,11 +810,12 @@ fn increment_archives_the_old_counter_and_creates_the_next() {
 ```
 
 **It applies the interpreter's rules at each step**: a create needs a non-empty signatory set, all
-of it authorized, and the precondition to hold; an exercise needs an active contract of the
+of it authorized, and the precondition to hold; an exercise needs a contract of the
 choice's template and every controller authorized, and a consuming choice archives before its body
 runs; a fetch needs an authorizer who is a stakeholder; an archive needs the signatories. The
 authorizers are Canton's one level: the submitters at the root, and inside a body the target's
-signatories and the choice's controllers. A command that fails leaves the mock as it was.
+signatories and the choice's controllers. A command that fails leaves the mock as it was, log lines included, where the interpreter's log
+events stay emitted.
 **Which failures a body may catch follows the interpreter**: a failed create, and any
 authorization failure, fail the whole command even when a body catches the `Err`; any other failed
 `fetch` or `exercise` reaches the body as an `Err`, and a nested exercise that fails leaves no
@@ -822,7 +823,7 @@ effect behind, neither its consumption nor its creates.
 `get`, `is_active`, `active`, `logs` and `set_time` read and set the rest.
 
 **The mock is a convenience, not the authority.** It checks no package vetting, no privacy and no
-limits, and it never encodes a payload, so the value rules (size, depth, storable timestamps,
+resource limits beyond the exercise depth, and it never encodes a payload, so the value rules (size, depth, storable timestamps,
 reserved names) are not applied. An archived contract, whether this command or an earlier one
 archived it, fails the whole command when the transaction records a use of it: a fetch, an archive,
 or an exercise whose body succeeded, as Layer 1's consistency check rejects it. A use inside a

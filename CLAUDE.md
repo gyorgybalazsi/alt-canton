@@ -231,7 +231,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **`MockLedger` is a convenience, not the authority.** It lives behind `altcanton-contract`'s
   `testing` feature, which a guest takes as a dev-dependency only, so no component carries it.
   It applies the interpreter's authorization and precondition rules natively, and checks no
-  vetting, privacy or limits. `altcanton-execution/tests/mock_parity.rs` runs one set of
+  vetting, privacy or resource limits beyond the exercise depth. `altcanton-execution/tests/mock_parity.rs` runs one set of
   scenarios both ways; a rule changed in the interpreter changes there too.
 - **`#[derive(Payload)]` implements `ToValue`, `FromValue` and `MapKey`, and for a struct
   `PayloadRecord` too**, which `Template` and `Choice` require. A template or a choice is
