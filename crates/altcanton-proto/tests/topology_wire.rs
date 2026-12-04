@@ -66,7 +66,13 @@ fn every_mapping_and_op_round_trips() {
         signature: [1; 64],
         co_signatures: vec![([25; 32], [26; 64]), ([27; 32], [28; 64])],
     };
-    for s in [member(), hosting(), party_key(), vetted_package(), keyless] {
+    let params = SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 3,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 } },
+        signature: [35; 64],
+        co_signatures: vec![],
+    };
+    for s in [member(), hosting(), party_key(), vetted_package(), keyless, params] {
         assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
     }
 }
@@ -148,7 +154,7 @@ fn a_missing_mapping_is_refused() {
 /// order in the apply loop can mistake one for the other.
 #[test]
 fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
-    let view = encode_view_envelope_bytes(&ViewEnvelope { request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]),
+    let view = encode_view_envelope_bytes(&ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]),
         submitters: vec![PartyId("alice".into())], root_view_hashes: vec![Hash([2; 32])],
         tops: Vec::new() });
     let verdict = encode_verdict_bytes(&Verdict { signature: [6; 64], root_hash: Hash([1; 32]), approve: false,

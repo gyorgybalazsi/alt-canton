@@ -354,9 +354,26 @@ pub fn check_view_vetting(v: &View, subtree: &Action, topology: &Topology, seq: 
     Ok(())
 }
 
+/// The ledger time design, L5: a request's ledger time is within `tolerance`
+/// microseconds of the record time its ordering authority stamped, on either side.
+/// Canton's two-sided `TimeValidator.checkTimestamps` (read 2026-12-03 at `3694e3f`).
+///
+/// **Saturating, and never `abs()`**: `ledger_time - record_time` overflows for
+/// times near `i64`'s ends, and `abs` panics at `i64::MIN`. A request whose time
+/// the codec let through still cannot crash a recipient here.
+pub fn check_ledger_time(ledger_time: i64, record_time: i64, tolerance: i64) -> Result<(), ViewRejection> {
+    let earliest = record_time.saturating_sub(tolerance);
+    let latest = record_time.saturating_add(tolerance);
+    if ledger_time < earliest || ledger_time > latest {
+        return Err(ViewRejection::new(ReasonCode::LedgerTime, format!(
+            "ledger time {ledger_time} µs is outside {tolerance} µs of record time {record_time} µs")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::check_submitters;
+    use super::{check_ledger_time, check_submitters};
     use crate::hash::Hash;
     use crate::reason::ReasonCode;
     use crate::signature::{request_hash, sign};
@@ -373,7 +390,7 @@ mod tests {
     /// An envelope from `sender`'s point of view, signed by `signer` for `domain`.
     fn envelope(submitters: &[&str], signer: &str, domain: &DomainId) -> ViewEnvelope {
         let root_hash = Hash([5; 32]);
-        ViewEnvelope { root_hash, submitters: submitters.iter().map(|s| PartyId(s.to_string())).collect(),
+        ViewEnvelope { root_hash, ledger_time: 0, submitters: submitters.iter().map(|s| PartyId(s.to_string())).collect(),
             root_view_hashes: Vec::new(), tops: Vec::new(),
             request_signature: sign(&key(signer), &request_hash(domain, &root_hash)),
             party_signatures: Vec::new() }
@@ -489,5 +506,26 @@ mod tests {
         let e = envelope(&["alice"], "p1", &dom());
         let keyless = Topology::parse("alice=p1").unwrap();
         assert_eq!(code(check_submitters(&e, "p1", &dom(), &keyless, 0)), ReasonCode::SubmitterAuthentication);
+    }
+
+    /// L5's boundaries: exactly the tolerance away passes on both sides, one
+    /// microsecond further fails on both sides.
+    #[test]
+    fn the_ledger_time_check_is_two_sided_and_inclusive() {
+        let (rt, tol) = (1_000_000_000, 60_000_000);
+        assert!(check_ledger_time(rt, rt, tol).is_ok());
+        assert!(check_ledger_time(rt - tol, rt, tol).is_ok());
+        assert!(check_ledger_time(rt + tol, rt, tol).is_ok());
+        assert_eq!(check_ledger_time(rt - tol - 1, rt, tol).unwrap_err().code, ReasonCode::LedgerTime);
+        assert_eq!(check_ledger_time(rt + tol + 1, rt, tol).unwrap_err().code, ReasonCode::LedgerTime);
+    }
+
+    /// No overflow and no panic at `i64`'s ends.
+    #[test]
+    fn the_ledger_time_check_saturates_at_the_ends() {
+        assert!(check_ledger_time(i64::MIN, i64::MIN, 60).is_ok());
+        assert!(check_ledger_time(i64::MAX, i64::MAX, 60).is_ok());
+        assert!(check_ledger_time(i64::MIN, i64::MAX, 60).is_err());
+        assert!(check_ledger_time(i64::MAX, i64::MIN, i64::MAX).is_err());
     }
 }

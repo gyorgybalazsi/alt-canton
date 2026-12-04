@@ -23,7 +23,7 @@ pub mod testing;
 pub mod topology;
 pub mod view;
 
-pub use checks::{check_envelope_consistency, check_submitters, check_view_consistency, check_view_domain, check_view_informees,
+pub use checks::{check_envelope_consistency, check_ledger_time, check_submitters, check_view_consistency, check_view_domain, check_view_informees,
     check_view_root_authorization, check_view_vetting,
     LayeredStore};
 pub use confirmation::{ConfirmationResponse, CountedResponse, SettlementNotice, Verdict,
@@ -32,7 +32,8 @@ pub use consistency::{check_consistency, check_consistency_tolerant};
 pub use decompose::{decompose, DecomposeError};
 pub use error::{Rejection, RejectionReason};
 pub use grounding::{check_envelope_grounding, check_top_grounding, required_authorizers};
-pub use hash::{field_hashes, informee_hash, root_hash, root_hash_from_parts, submitters_hash,
+pub use hash::{field_hashes, informee_hash, reassignment_root_hash, reassignment_root_hash_from_parts, root_hash,
+    root_hash_from_parts, submitters_hash,
     subview_hashes, view_hash, view_hash_from_parts, FieldHashes, Hash};
 pub use informee::{informee_tree, InformeeTree, InformeeView};
 pub use locks::{check_view_conflict, consumed_and_held, LockRegistry};

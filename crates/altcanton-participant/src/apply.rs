@@ -129,8 +129,9 @@ impl ApplyState {
     /// participant answers for no view of that request, and stops.
     ///
     /// `domain` is the domain that delivered the envelope. The domain check
-    /// reads it, and the pending entry is filed under it. `vetting` is its topology
-    /// and the request's sequence, for the vetting check (`validate_envelope`).
+    /// reads it, and the pending entry is filed under it. `ordered` is its topology,
+    /// the request's sequence and its record time, for the vetting and ledger time
+    /// checks (`validate_envelope`).
     #[allow(clippy::too_many_arguments)]
     pub async fn on_envelope(
         &mut self,
@@ -142,7 +143,7 @@ impl ApplyState {
         hosted: &BTreeSet<PartyId>,
         store: &(dyn LedgerStore + Sync),
         declared: Option<&[Hash]>,
-        vetting: Option<(&altcanton_model::topology::Topology, u64)>,
+        ordered: Option<crate::confirm::Ordered<'_>>,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
         // §11: two in-flight requests can share a root hash, because §6.6
         // makes it content-addressed. **Rejected before validation, and
@@ -163,7 +164,7 @@ impl ApplyState {
         }
 
         let verdicts = validate_envelope(env, domain, interp, own, hosted, &self.locks, store, declared,
-            vetting).await?;
+            ordered).await?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the

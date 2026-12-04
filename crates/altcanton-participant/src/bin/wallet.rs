@@ -103,8 +103,8 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
             };
             let mut client = SubmissionClient::connect(url.clone()).await?;
             let (reviewed, response) = wallet::submit(&mut client, request, &party, &key).await?;
-            println!("prepared on domain {}, root hash {} (recomputed from {} views)",
-                reviewed.domain, reviewed.root_hash, reviewed.views.len());
+            println!("prepared on domain {}, root hash {} (recomputed from {} views), ledger time {} µs",
+                reviewed.domain, reviewed.root_hash, reviewed.views.len(), reviewed.ledger_time);
             for line in wallet::summary(&reviewed) {
                 println!("  {line}");
             }
