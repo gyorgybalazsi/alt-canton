@@ -35,7 +35,8 @@ runs, and `insertFetch` checks the fetch, each failing at once with `FailedAutho
 the target's signatories and the exercise's actors. `do_create` checks after the precondition and
 the party exports, as `insertCreate` runs after Speedy evaluated them. `run_exercise` checks after
 the controller and choice-observer exports and before the body. Layer 1 and check 6 stay as the
-validators: this check stops early, it does not replace them.
+validators: this check stops early, it does not replace them. (Amended below: check 6's internal
+half went, because conformance now does its work.)
 
 **A view core's root context** is the top action's recorded required authorizers, as Canton's
 `RootAction.authorizers` is: a create's signatories, an exercise's actors, a fetch's actors. A
@@ -71,3 +72,14 @@ nothing, as Daml's compiler does. An author's own choice named `Archive` on a li
 then a duplicate, which `guest!` already rejects. The host does not demand the choice: like Daml,
 which puts it in the compiler rather than in Daml-LF, the guarantee belongs to the language, and a
 hand-written dispatch table can omit it.
+
+## Amendment, 2026-12-04: check 6 keeps only the gap rule
+
+A1 left check 6's internal half in place, and it then judged exactly what conformance judges:
+conformance re-runs a top's whole subtree with the interpreter's checks, so it rejects every
+internally unauthorized edge first. Replacing the internal half with a pass left every
+participant test green. Canton's `AuthorizationValidator` holds only
+`checkAuthorizersAreNotHosted`, and the engine checks the rest during model conformance, so the
+internal half is removed and check 6 holds the gap rule alone. Its cases move to
+`authorization_as_it_goes.rs` and `confirm.rs`. György accepted this on 2026-12-04.
+
